@@ -361,7 +361,8 @@ def cmd_curate(args) -> int:
                 print("refused: --proposals is a JSON list of proposals", file=sys.stderr)
                 return EXIT_REFUSED
     result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
-                        confirm_as_person=args.confirm_as_person, gone=args.conflict_gone)
+                        confirm_as_person=args.confirm_as_person, gone=args.conflict_gone,
+                        plan_id=args.plan_id)
     pending = [r for r in result.rechecks if r["outcome"] == "pending"]
     counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
               "rechecks_pending": len(pending)}
@@ -694,6 +695,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--conflict-gone", action="append", default=[], metavar="RUN#ITEM",
                    help="report that a flag this pass must recheck no longer describes a conflict; "
                         "this adds a review item, and the flag stays until a person accepts it")
+    s.add_argument("--plan-id", metavar="ID",
+                   help="the plan_id of the `curate --plan` the curator read; a gone report needs it, and is "
+                        "refused if the selected records changed since that plan")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_curate)
 

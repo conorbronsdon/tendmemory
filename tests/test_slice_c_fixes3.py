@@ -148,14 +148,19 @@ def test_2_a_material_change_with_both_active_needs_a_recheck_that_selects_the_p
     assert [r["outcome"] for r in load_run(mstore, run2)["rechecks"]] == ["re-raised"]
 
 
+def plan_id(store):
+    return curate.plan(store, "contradiction")["plan_id"]
+
+
 def gone_run(store):
     a, b = two_rules(store)
     run, flag = contradiction(store, a, b)
     change_validity(store, a)
     ref = "%s#%s" % (run, flag["id"])
     with pytest.raises(StoreError, match="recheck"):
-        curate.curate(store, "contradiction", proposals=[], gone=["%s#contradiction-009" % run])
-    result = curate.curate(store, "contradiction", proposals=[], gone=[ref])
+        curate.curate(store, "contradiction", proposals=[], gone=["%s#contradiction-009" % run],
+                      plan_id=plan_id(store))
+    result = curate.curate(store, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(store))
     [g] = [i for i in result.items if i["action"] == "conflict_gone"]
     return run, flag, ref, result, g
 
@@ -318,7 +323,7 @@ def test_2_a_gone_item_never_settles_another_recheck_on_the_same_record(mstore, 
     # when the second (sharing a record) is settled.
     ref1, ref2 = [r["flag"] for r in curate.plan(mstore, "contradiction")["rechecks"]]
     f2 = f2 if ref2.endswith("#" + f2["id"]) and ref2.startswith(run2) else f1
-    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref1])
+    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref1], plan_id=plan_id(mstore))
     outcomes = {r["flag"]: r["outcome"] for r in result.rechecks}
     assert outcomes == {ref1: "gone-for-review", ref2: "pending"}
     assert labelled(mstore, f2["id"])
@@ -345,7 +350,7 @@ def test_2_a_gone_report_from_a_pass_that_omitted_a_record_is_refused(mstore, at
     [r] = curate.plan(mstore, "contradiction")["rechecks"]
     assert len(r["forced"]) == 1
     with pytest.raises(StoreError, match="every record"):
-        curate.curate(mstore, "contradiction", proposals=[], gone=[ref])
+        curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(mstore))
     assert labelled(mstore, flag["id"])
 
 

@@ -1014,7 +1014,11 @@ These are the export and restore half of the `import-restore` module
     --conflict-gone RUN#ITEM`), but only from a pass that selected every
     record the flag binds, and its word settles nothing: the pass adds a
     `conflict_gone` review item held for a person, binding each record's
-    material digest as the pass read it. While that item waits, the label
+    material digest as the curator's plan showed it. `curate --plan`
+    gives every selected record's material digest and a `plan_id` over
+    them; a gone report carries it (`--plan-id`), and the pass refuses the
+    report if its own selection gives another id, so an edit between the
+    plan and the pass is never bound unread. While that item waits, the label
     stays and the forced selection stops. Only a person accepting it in
     review with a `--statement` closes the flag, and only while those
     digests still hold: review refuses a stale report, apply returns it as
@@ -1046,6 +1050,12 @@ These are the export and restore half of the `import-restore` module
     rechecks left pending count against it. `--json` output carries
     `counts` with `refused` and `stale`, plus `kept` and `rechecks_pending`
     for `curate` and `applied` for `apply`.
+72. **Curation reads and restore.** Every curate and review read takes the
+    same guard as `Store.load` (choice 50): `curate --plan`, `measure`, the
+    pass statistics and `review RUN` refuse while a restore is unfinished
+    and when the restore epoch moved during the read. `curate`, `review`
+    decisions, `apply` and `retract` check the marker when they start and
+    the epoch again before their first write.
 
 ## Not in this slice
 

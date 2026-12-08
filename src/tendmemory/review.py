@@ -37,6 +37,7 @@ from .proposals import (
     record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
+from .store import refuses_unfinished_restore
 from .textsafe import visible
 
 RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
@@ -129,6 +130,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
     resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
     with store._lock():
         store._require_receipted_config()
+        epoch = store._read_begin()
         data = load_run(store, run)
         items = {i["id"]: i for i in data["items"] if isinstance(i, dict) and isinstance(i.get("id"), str)}
         named = accept + reject + acknowledge + list(resolve)
@@ -221,6 +223,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         path = run_dir(store, run) / "decisions" / ("%d.json" % seq)
         if path.exists():
             raise _err("decision record %s exists already" % path.name)
+        store._read_end(epoch)
         write_json(path, record)
         paths = [path]
         for iid in reject:
@@ -523,6 +526,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
         raise _err("--confirm takes the review digest that `tendmem review` printed")
     with store._lock():
         store._require_receipted_config()
+        epoch = store._read_begin()
         data = load_run(store, run)
         match = [(seq, path, d) for seq, path, d in load_decisions(store, run) if file_digest(path) == confirm]
         if not match:
@@ -589,6 +593,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     # aborts the rest of the review.
                     result.refused.append({"id": iid, "reasons": ["the item is malformed: %s" % type(exc).__name__]})
                     continue
+                store._read_end(epoch)
                 for p, text in writes:
                     if p not in before:
                         before[p] = p.read_bytes() if p.exists() else None
@@ -632,6 +637,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 # ------------------------------------------------------------ show
 
 
+@refuses_unfinished_restore
 def show(store, run: str, fmt: str = "text"):
     data = load_run(store, run)
     done = decided(store, run)
