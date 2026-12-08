@@ -449,7 +449,7 @@ person's date never write it.
 | Capture | Capture date plus the interval | Not written |
 | `renew`: the kernel re-read every source and found each selected span equal to its stored digest | Re-read date plus the interval, if that is later | Not written |
 | A person sets a date (`renew <id> --until DATE`) | The person's date | Not written |
-| `confirm`: tier 0 on an unchanged system-of-record source, or applied after review | Confirm date plus the interval | `at`, `source_ref` and `authority` of the qualifying source, `basis: live` |
+| `confirm`: tier 0 on an unchanged system-of-record source, or applied after review | Confirm date plus the interval | `at`, `source_ref` and `authority` of the qualifying source, `basis: live`. On a sensitive stub, `source_ref` is not written in the record; the locator goes in the sidecar's `last_verified_source_ref`. |
 | `apply` of a supersede or repoint | Successor: apply date plus the interval. The superseded record keeps its fields and moves to `history/`. | Successor: the apply's own re-read of a qualifying evidence source, `basis: live`. Not written when no evidence item is `system_of_record` or `principal_statement`. |
 | `restore` | Kept from the export | `basis: export` with the check time for a record checked against the export's evidence. `basis: unchecked` with no time for a sensitive stub restored without evidence or key. |
 
@@ -1217,7 +1217,7 @@ record model or the interfaces.
 | Operation | Contract |
 |---|---|
 | `read_active(query, reader)` | Returns only records that pass the eligibility check for `reader` at read time. Every default read path goes through it. |
-| `read_history(id?, valid_at or believed_at, reader)` | With an id and no date, returns that record's supersession or retraction chain. With `valid_at`, returns every record, active or retired, whose validity window covers the date; with `believed_at`, every record the store held on that date, from record time and git history. An id narrows either date query to that record's chain. Retired records are marked, the reader check applies, and the output is history-class. Never called by default read paths. |
+| `read_history(id?, valid_at or believed_at, reader)` | With an id and no date, returns that record's supersession or retraction chain. With `valid_at`, returns every record, active or retired, whose validity window covers the date, except records retracted as `never_true`, which were never valid and appear only in belief history; with `believed_at`, every record the store held on that date, from record time and git history. An id narrows either date query to that record's chain. Retired records are marked, the reader check applies, and the output is history-class. Never called by default read paths. |
 | `check(records or since_ref)` | Compares stored span digests with live sources and records the outcome and date per span as the last check. Changes no record: review dates move only through the operations in section 4, review dates. |
 | `impact(base_ref)` | Lists records whose selected spans differ between two refs of the source repository. Changes nothing. |
 | `put_proposal(proposal)` | Append-only. Never changes a record. |
