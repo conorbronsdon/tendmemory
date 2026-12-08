@@ -383,6 +383,14 @@ def plan(bundle: dict, config: dict, at: str) -> list:
         _refuse("the bundle's evidence does not cover exactly its non-sensitive records")
     for rid in sorted(parsed):
         _, record, _ = parsed[rid]
+        if "confirmation" in record:
+            # What restore accepts, restore-confirm must accept: the same
+            # projection and validators, applied here, up front.
+            held = {"confirmation": record["confirmation"], "claim_sha256": claim_digest(record.get("claim"))}
+            problems = _store_mod().held_confirmation_problems(held)
+            if problems:
+                _refuse("%s: its confirmation could never be confirmed after restore (%s); "
+                        "nothing was written" % (rid, "; ".join(problems)))
         conf = record.get("confirmation")
         if record.get("sensitive") or not isinstance(conf, dict):
             continue
@@ -599,9 +607,10 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     directory inside .git. Then a marker is created in .git, listing every
     path about to appear; while it exists, reads, lint, doctor and every
     write refuse the store. The restore epoch (.git/tendmem-restore.epoch)
-    moves before the first write and after the last step, success or
-    rollback, so a read that began before a restore and ends after it
-    refuses too. Each file is published by exclusive creation and
+    moves just before the marker is created and again just before it is
+    removed, at the finish or at rollback, so a read that began before a
+    restore and ends after it refuses too. A failure to move it at the end
+    rolls the restore back. Each file is published by exclusive creation and
     tracked before it is written. One commit follows, and the marker is
     removed last. Any failure inside the process resets HEAD, unstages and
     removes exactly the files this restore created, then removes the marker.
@@ -612,9 +621,6 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     root = store.root
     head = sm._git(root, "rev-parse", "HEAD").stdout.strip()
     marker = marker_path(root)
-    # The epoch moves before anything is written and again when the restore
-    # finishes or rolls back, so a read that spans any part of it refuses.
-    bump_epoch(root)
     staging = Path(tempfile.mkdtemp(dir=str(root / ".git"), prefix="tendmem-restore-"))
     created, marked = [], False
     try:
@@ -648,6 +654,11 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
                 fh.write(data)
             _checkpoint("staged")
         _checkpoint("marker")
+        # The epoch moves before the marker appears, and again before the
+        # marker goes, at the finish or at rollback: the marker is always
+        # removed last. A read that saw neither at its start sees one of them
+        # at its end (IMPLEMENTATION.md choice 50).
+        bump_epoch(root)
         fd = os.open(str(marker), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
         marked = True
         with os.fdopen(fd, "wb") as fh:
@@ -663,24 +674,27 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
                % (len(texts), len(texts), bundle["payload_sha256"], Path(receipt_rel).name))
         store._commit(["records", "review", "history", receipt_rel], msg)
         _checkpoint("committed")
+        # A failure here rolls the commit back like any other.
+        bump_epoch(root)
         os.remove(marker)
         marked = False
     except BaseException as exc:
         clean = _roll_back(store, head, created, marker if marked else None)
         if isinstance(exc, OSError):
             raise StoreError("restore could not write the store (%s); %s"
-                             % (exc.strerror or exc, "nothing was kept" if clean is not False
-                                else "some files could not be removed")) from exc
+                             % (exc.strerror or exc, "nothing was kept" if clean else
+                                "it could not be fully undone, so the unfinished-restore marker "
+                                "stays and the store is refused until a person clears it")) from exc
         raise
     finally:
         _rmtree(staging)
-        bump_epoch(root)
 
 
 def _roll_back(store, head, created, marker) -> bool:
     """Put the store back: HEAD, the index, and exactly the files this
-    restore created. The marker goes last, and only when everything else
-    is gone. Returns False when something could not be undone."""
+    restore created. Then the epoch moves, and the marker goes last, only
+    when everything else is undone and the epoch has moved. Returns False
+    when something could not be undone; the marker then stays."""
     sm = _store_mod()
     root = store.root
     ok = True
@@ -696,6 +710,11 @@ def _roll_back(store, head, created, marker) -> bool:
             os.remove(p)
         except FileNotFoundError:
             pass
+        except OSError:
+            ok = False
+    if marker is not None and ok:
+        try:
+            bump_epoch(root)
         except OSError:
             ok = False
     if marker is not None and ok:

@@ -408,8 +408,11 @@ a capture to supply.
     (`get`, recall's scan, `why`) each record file is read once and each
     record's eligibility and recomputed class are decided once, so a long
     `derived_from` chain or a stack of shared ancestors costs reads linear
-    in the records involved. The memo is made by the call and passed down,
-    never kept on the store, so overlapping reads never share one.
+    in the records involved. The memo is made by the call and passed down a
+    private path, never kept on the store, so overlapping reads never share
+    one. No public method accepts a memo: `Store.eligible(rid, path)` always
+    makes its own and runs the restore checks (choice 50), so a caller
+    cannot pass one that skips them.
 33. **Recall ranking.** Query words against the subject (3 points a word),
     entities (2) and claim (1); a query with `/` that prefixes the subject
     adds 10. The score of a record depends on that record alone, so adding
@@ -641,8 +644,11 @@ These are the export and restore half of the `import-restore` module
     characters; the record with it must pass the core schema. The record is
     never written in place: a temporary file in the same directory, fsync,
     then `os.replace`, and the same on rollback, so a full disk leaves it
-    whole. `restore_fixture` writes fixture confirmations directly (choice
-    51).
+    whole. Restore applies the same projection and validators to every
+    bundled confirmation while it plans, and refuses the bundle up front,
+    naming the record, if one fails them: whatever restore accepts can be
+    confirmed. `restore_fixture` writes fixture confirmations directly
+    (choice 51).
 50. **An empty store, all or nothing.** The target is an initialized store
     with no record files, an empty `inbox/` and `proposals/`, only config
     receipts, and no uncommitted changes in those directories. Its own
@@ -651,30 +657,39 @@ These are the export and restore half of the `import-restore` module
     `import-restore` module must be on. Under the store lock:
     1. every file, the receipt included, is written to a fresh staging
        directory inside `.git`;
-    2. a marker, `.git/tendmem-restore.marker`, is created exclusively,
-       listing every path about to appear;
+    2. the restore epoch moves, then a marker,
+       `.git/tendmem-restore.marker`, is created exclusively, listing every
+       path about to appear;
     3. each file is published by exclusive creation (`O_EXCL`), tracked as
        created the moment the create succeeds and before any byte is written,
        so a file that appears meanwhile is never overwritten or removed;
     4. one commit;
-    5. the marker is removed last.
+    5. the epoch moves again;
+    6. the marker is removed last.
 
-    Any failure inside the process, including one after the commit lands,
-    moves `HEAD` back (with `update-ref`, so no `ORIG_HEAD` is left),
-    unstages and removes exactly the files it tracked, and only then removes
-    the marker. If a process is killed partway, the marker stays: `get`,
+    Any failure inside the process, including one after the commit lands
+    and a failure to move the epoch in step 5, moves `HEAD` back (with
+    `update-ref`, so no `ORIG_HEAD` is left), unstages and removes exactly
+    the files it tracked, moves the epoch, and only then removes the marker,
+    so the store is empty again and a retry works. If the rollback cannot
+    undo everything or cannot move the epoch, the marker stays and the error
+    says so. If a process is killed partway, the marker stays: `get`,
     `load`, parent lookups, `lint`, `doctor`, `export`, slice B's `recall`,
     `why`, `history`, `check` and `impact`, and every write refuse the
     store, saying a restore did not finish, so a partial prefix is never
     read as a store. A marker alone cannot cover a read that pauses while a
     restore publishes and rolls back, since the rollback clears it. So a
     restore also moves a restore epoch, `.git/tendmem-restore.epoch`, a
-    counter that is never deleted: once before its first write and once
-    more when it finishes or rolls back. Every read path reads the epoch and
-    then checks the marker when it starts, and when it ends refuses if the
-    marker is present or the epoch moved. The tests inject a fault at every
-    write point in turn, and replay a read that pauses across a restore's
-    publish and rollback.
+    counter that is never deleted: just before the marker is created, and
+    again just before it is removed, at the finish or at rollback. Every
+    read path reads the epoch and then checks the marker when it starts, and
+    when it ends checks the marker and then the epoch, refusing if the
+    marker is present or the epoch moved. Since the marker never exists
+    without a moved epoch on either side of it, a read that overlapped any
+    part of a restore sees one or the other. The tests inject a fault at
+    every write point in turn, including the final epoch write, and replay a
+    read that starts after the first epoch move and ends just before the
+    last.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an

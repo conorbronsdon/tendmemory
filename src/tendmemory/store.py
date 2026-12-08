@@ -915,14 +915,16 @@ class Store:
         return None
 
     @staticmethod
-    def new_read_memo() -> dict:
+    def _new_read_memo() -> dict:
         """One read call's memo: each record file is read once and each
         record's eligibility and recomputed class are decided once, however
         many children share it. Without it, every level of a derived_from
         chain checks the whole chain above it again, which grows
-        exponentially. Each read entry point (get, iter_eligible, a direct
-        eligible call) makes its own and passes it down; it is never kept on
-        the store, so concurrent or overlapping reads never share one."""
+        exponentially. Each read entry point (get, iter_eligible, eligible)
+        makes its own and passes it down the private path; it is never kept
+        on the store and no public method accepts one, so concurrent or
+        overlapping reads never share one and no caller can pass one that
+        skips the restore checks."""
         return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}}
 
     @staticmethod
@@ -1259,7 +1261,7 @@ class Store:
             epoch = self._read_begin()
         except StoreError as exc:
             return GetResult(rid, None, None, None, [str(exc)])
-        result = self._get(rid, self.new_read_memo())
+        result = self._get(rid, self._new_read_memo())
         # A restore that started, finished or rolled back while this read
         # ran may have shown it a partial prefix: the read is refused.
         problem = self._read_problem(epoch)
@@ -1274,7 +1276,7 @@ class Store:
             _, path = self._record_path(current)
             if path is None:
                 return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
-            found = self.eligible(current, path, memo=memo)
+            found = self._eligible_memo(current, path, frozenset(), memo)
             if found.record is None and found.unreadable:
                 return GetResult(rid, None, None, None, reasons + ["%s: %s" % (current, found.reasons[0])])
             if found.eligible:
@@ -1285,7 +1287,7 @@ class Store:
             current = nxt if isinstance(nxt, str) else None
         return GetResult(rid, None, None, None, reasons)
 
-    def eligible(self, rid: str, path, _seen=frozenset(), memo=None) -> "Eligibility":
+    def eligible(self, rid: str, path) -> "Eligibility":
         """The one eligibility check for every default read path (DESIGN
         section 5, Recall): get, recall, and pointer resolution all call it.
 
@@ -1295,18 +1297,21 @@ class Store:
         file name rule. A record that passes the core but falls short of the
         profile in force is served with a `below profile` label and queued.
 
-        Within one read call (memo, see new_read_memo) a record's result is
-        decided once. That is sound under cycle detection: a record only
-        reports a derived_from cycle when it lies on one, and then it is
-        ineligible however it is reached. Without a memo the call makes its
-        own.
+        A direct call is its own read, guarded like one: it refuses while a
+        restore is unfinished and when one ran while it did. It takes no
+        memo; the reads that share one go through _eligible_memo.
         """
-        if memo is None:
-            # A direct call is its own read: guarded like one.
-            epoch = self._read_begin()
-            found = self._eligible(rid, path, _seen, self.new_read_memo())
-            self._read_end(epoch)
-            return found
+        epoch = self._read_begin()
+        found = self._eligible_memo(rid, path, frozenset(), self._new_read_memo())
+        self._read_end(epoch)
+        return found
+
+    def _eligible_memo(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
+        """eligible() within one read call: a record's result is decided once
+        (see _new_read_memo). That is sound under cycle detection: a record
+        only reports a derived_from cycle when it lies on one, and then it is
+        ineligible however it is reached. Only private callers that have
+        already started a guarded read reach it."""
         key = (rid, str(path))
         if key not in memo["eligible"]:
             memo["eligible"][key] = self._eligible(rid, path, _seen, memo)
@@ -1362,7 +1367,7 @@ class Store:
             if ppath is None:
                 reasons.append("parent %s not found" % pid)
                 continue
-            if not self.eligible(pid, ppath, seen, memo).eligible:
+            if not self._eligible_memo(pid, ppath, seen, memo).eligible:
                 reasons.append("parent %s is not eligible" % pid)
         return reasons
 
@@ -1373,12 +1378,12 @@ class Store:
         predicate decide, so a file put in the wrong directory by hand is
         still judged by its content, never by where it sits."""
         epoch = self._read_begin()
-        memo, judged = self.new_read_memo(), []
+        memo, judged = self._new_read_memo(), []
         for d, p in self.iter_record_files(RECORD_DIRS):
             rid = p.stem
             if not valid_id(rid) or unsafe_id(rid):
                 continue
-            judged.append((rid, self.eligible(rid, p, memo=memo)))
+            judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
         self._read_end(epoch)
         for rid, found in judged:
             if found.eligible:
@@ -1529,7 +1534,9 @@ class Store:
     def _read_problem(self, epoch=None):
         """Why a read cannot stand: a restore is unfinished, or (given the
         epoch the read started at) a restore started, finished or rolled back
-        since. None when it can."""
+        since. None when it can. The marker is checked before the epoch: a
+        restore moves the epoch before it removes the marker, so a marker
+        gone by the first check means the epoch has already moved."""
         from .restore import restore_epoch
 
         problem = self._unfinished_restore()
