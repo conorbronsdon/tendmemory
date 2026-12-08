@@ -1,11 +1,13 @@
 """The one eligibility check for default reads (DESIGN section 5, Recall).
 
-Every default read path calls eligibility_reasons(). An empty list means the
-record may be returned. Slice A has one default read path, `get`.
+Every default read path calls eligibility_reasons(), through Store.eligible():
+`get`, `recall`, and pointer resolution. An empty list means the record may
+be returned.
 
 Not checked here yet, with the reason:
-- check 4, stale through lineage: lineage staleness arrives with supersede
-  and apply. Parents are checked for eligibility.
+- check 4, stale through lineage: lineage staleness marks arrive with
+  supersede and apply. Every parent must itself be eligible, so a record
+  derived from a superseded or retracted record is already excluded.
 - check 5, readers: on the file backend access is the store boundary
   (decision 19), and slice A has no caller identity.
 """

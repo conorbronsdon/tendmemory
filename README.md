@@ -11,9 +11,12 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
-**Status: design phase, with the first slice of the kernel.** The `tendmem`
-command can create a store, capture and validate records, and read one back.
-Recall, curation and everything else in the design are still to be built
+**Status: design phase, with the first two slices of the kernel.** The
+`tendmem` command can create a store, capture and validate records,
+including pointers with deterministic selectors over local files, and recall
+them with a read-time source check and its read states. It also has `why`,
+`history`, `check`, `impact`, and review-date renewal. Curation, review and
+apply, and everything else in the design are still to be built
 ([implementation notes](docs/IMPLEMENTATION.md)). This repository holds the
 design, a record schema, example records, and that code. Read the
 [design doc](docs/DESIGN.md) and open an issue where you think it is wrong.
@@ -190,7 +193,7 @@ results are.
 | [`docs/EVAL.md`](docs/EVAL.md) | The correction eval and attack fixtures, with related work |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ordered build list, every item marked core or module |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | The code layout, how to run the tests, and the choices the code made |
-| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel's first slice and its tests |
+| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel's first two slices and their tests |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
 | [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
 | [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |
