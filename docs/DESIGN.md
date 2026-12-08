@@ -1246,7 +1246,7 @@ person's interface with configuration, review queue, and history views. It
 starts as a static HTML page rendered from `proposals/`. Both are specified in
 [MODULES.md section 15](MODULES.md#15-mcp-server-and-ui).
 
-Install is one command (`pipx`, `uvx`, or `npx`), and the tool needs no API
+Install is one command (`pipx` or `uvx`), and the tool needs no API
 key, because the kernel makes no model calls and curators run inside the
 user's own agent. Python and TypeScript SDKs over the storage contract come
 after the CLI and the file format are stable.
@@ -1388,18 +1388,19 @@ ordered list: every item, whether it is core or a module, and its stage. Two
 rules set the order. A module ships after the things it depends on. And the
 cheapest way to be wrong ships first.
 
-| Stage | Theme |
-|---|---|
-| 1 | The core on local files: records, pointers, read states, curation with review, the correction and attack evals, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
-| 2 | `authority` and `source-registry` |
-| 3 | `remote-readers` with GitHub, `ci`, `context-drift` |
-| 4 | `sensitive-sidecar`, erase, and break-glass |
-| 5 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
-| 6 | `mcp-server`, the review viewer and `ui`, more adapters |
-| 7 | `subject-registry`, `access-inheritance`, `dependencies` |
-| 8 | `hybrid-index`, `extra-curators`, `eval-adapters`, the SDKs |
-| 9 | Risk and high-cost modules: `abstain-notices`, `model-reviewers`, `scheduled-passes`, `ablation` |
-| 10 | `db-backend`, then `shared-scope` with attributable approvals |
+| Stage | Release | Theme |
+|---|---|---|
+| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm, a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
+| 2 | v1.0 | `authority` and `source-registry` |
+| 3 | v1.0 | `remote-readers` with GitHub, `ci`, `context-drift` |
+| 4 | v1.0 | `sensitive-sidecar`, erase, and break-glass |
+| 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
+| 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |
+| 7 | v1.0 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
+| 8 | v1.x | `abstain-notices` (off), a session-start source check, suggested selectors |
+| 9 | v2 | More curators and remote readers, `eval-adapters` for other systems, the SDKs |
+| 10 | v2 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
+| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals, and an `npx` launcher |
 
 Not planned: an always-on mode, capture of every turn, and generating skills
 from experience.
@@ -1457,8 +1458,9 @@ from experience.
 ## 16. Open questions
 
 1. **Name.** Settled: the project is `tendmemory` and the CLI is `tendmem`.
-2. **Relationship to agent-memory-kit.** Is this the kit's next major version
-   with a migration, or a separate project the kit points to? The kit's four
+2. **Relationship to agent-memory-kit.** Settled 2026-12-07: a separate
+   project. At v1.0 the kit enters maintenance and points here, and `import`
+   is the migration path. The kit's four
    types map over (`feedback` to `procedural`, `reference` to `pointer`,
    `project` to `semantic` or `episodic` with a stage, `user` to `semantic`),
    and its records fit the minimal profile once each has a source.

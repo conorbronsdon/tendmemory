@@ -143,7 +143,7 @@ Off in every preset, and turned on by choice: `shared-scope`,
 | `read-receipts` | A local log of which records each session was served | | Feature | `why` cannot say which sessions loaded a record. |
 | `ci` | `impact` as a pre-push hook and a GitHub Action, with a report | | Feature | `impact --ci` still runs by hand. |
 | `dependencies` | `depends_on` edges and `whatif` | | Feature | A change reaches same-subject and derived records only. |
-| `context-drift` | Shared source declarations, change events, and budgets with the companion instruction-file checker | | Feature | Instruction files are not checked by `lint`. |
+| `context-drift` | Shared source declarations, change events, and budgets with the companion instruction-file checker | `source-registry` | Feature | Instruction files are not checked by `lint`. |
 | `abstain-notices` | One-line "superseded on DATE" and "unverifiable" notices in place of an empty result | | Risk | A query on a retired subject returns nothing. |
 | `eval-adapters` | Run the evals against other memory systems, a plain instruction file, and a cited recall benchmark | | Feature | The evals run on this tool only. |
 | `ablation` | `eval value`: keep or drop advice per record from replay with the record on and off. High cost. | `read-receipts` | Feature | Keep or drop is a judgment call. |
@@ -746,7 +746,8 @@ What the module does, using what that tool has today:
 - **Source declarations.** A fact's `canonical` entry in `.ssot.yaml` (a file
   plus a one-group regex or a JSON path) is the same shape as a source with a
   selector. The module reads the manifest and offers each canonical as a
-  `sources.yaml` entry. Accepting one is tier 2, like any registry change.
+  `sources.yaml` entry, which is why the module depends on
+  `source-registry`. Accepting one is tier 2, like any registry change.
 - **Change events.** Its pre-commit hook runs `check` on every commit, and
   its GitHub Action runs the same check with a JSON option. The module adds
   `check --since` beside it in the same hook, and reads the `check --json`
