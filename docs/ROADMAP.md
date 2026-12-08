@@ -109,7 +109,11 @@ Rules for every 0.x release:
 - After 0.1, every spec change is a new spec version, as
   [SPEC.md section 4](SPEC.md#4-versioning) requires, and `migrate` covers it.
   `migrate` ships with the first such change, in 0.2 at the latest.
-- New modules are off in every preset.
+- Modules that are opt-in by design (the risk modules, `hybrid-index`,
+  `extra-curators`, and the others
+  [MODULES.md section 2](MODULES.md#2-profiles) lists) stay off in every
+  preset when they arrive. Which modules each preset turns on is set there,
+  not here.
 - SDKs and integrations built on a 0.x release get no compatibility promise.
   That promise starts at 1.0.
 
@@ -122,9 +126,20 @@ standard profile's trust core.
 
 - `conformance/check.py` passes every record case and example.
 - On the file backend, store tests 1 to 5, 8 to 15, 23 to 28, and 31 to
-  35 in [DESIGN.md section 9](DESIGN.md#9-storage-contract) pass. The rest
-  join with the release that ships what they exercise: 6, 7, 16, and 21 at
-  0.2, 20 at 0.3, 17, 18, 29, and 30 at 0.4, and 19 and 22 at 0.5.
+  35 in [DESIGN.md section 9](DESIGN.md#9-storage-contract) pass, each
+  without the subcases that need a later module. The rest join with the
+  release that ships what they exercise: 6, 7, 16, and 21 at 0.2, 20 at 0.3,
+  17, 18, 29, and 30 at 0.4, and 19 and 22 at 0.5.
+- Staged subcases, each joining the cumulative gate at the release that
+  ships what it needs, so the full test holds from that release on:
+  - test 5, evidence that resolves in a sidecar: 0.2 (`sensitive-sidecar`);
+  - test 6, the read-receipt and default-export checks: 0.3
+    (`read-receipts`, `import-restore`);
+  - test 13, `import.mode` staying pending until a person confirms it: 0.3
+    (`import-restore`);
+  - test 3, the strict-profile case: 0.4 (standard runs at 0.1);
+  - test 31, raising a store to strict: 0.4 (raising minimal to standard
+    runs at 0.1).
 - `init --demo` runs end to end. The Claude Code and Codex adapters each load
   the hot set through the kernel.
 - CI on Windows, macOS, and Linux. `pipx` and `uvx` install with no API key.
@@ -160,8 +175,9 @@ changes the spec.
 
 **Done means:**
 
-- Store tests 6, 7, 16, and 21 pass on the file backend. CI runs tests 6 and
-  7 with no keyring.
+- Store tests 6, 7, 16, and 21 pass on the file backend, with test 6's
+  read-receipt and default-export checks left to 0.3, and test 5's sidecar
+  case joins. CI runs tests 6 and 7 with no keyring.
 - `impact --ci` exit codes hold in the pre-push hook and the GitHub Action.
 - `eval correction` on the release-blocker fixture, every arm, and it passes
   the store checks in EVAL.md step 6. `eval attack` on all six cases, with
@@ -210,8 +226,10 @@ notes will say.
   context-store adapter offers registry entries only as a proposal, and
   writes nothing to the workspace.
 - The Python SDK passes `conformance/check.py` and, through its own API, the
-  same file-backend store tests as the kernel (1 to 35 except 19 and 22,
-  which need `db-backend`; from 0.5 it also runs them on `db-backend`). The
+  same file-backend store tests as the kernel (every test that applies to
+  the file backend: all but 19 and 22, which need `db-backend`). From 0.5 it
+  also runs every test that applies to `db-backend` on it, 19 and 22
+  included. The
   TypeScript SDK passes `conformance/check.py` and the read, recall,
   eligibility, frame, and propose tests through its own API; tests of writes
   it leaves to the kernel (apply, erase, scrub, confirm, renew) run through
@@ -253,8 +271,9 @@ This is last among the 0.x releases on purpose, so that solo feedback from
 
 - `conformance/check.py` passes against records written through
   `db-backend`.
-- Store tests 1 to 35 pass on `db-backend`, 19 and 22 included and required
-  (21 is a git-backend test). The file backend still passes every test that
+- Every store test that applies to the database backend runs on
+  `db-backend` and passes, 19 and 22 included and required. Test 21
+  (`scrub`) runs on the git file store, which still passes every test that
   applies to it.
 - `export` from `db-backend` produces the plain-file layout, and `restore`
   of it into an empty file store passes test 20.
