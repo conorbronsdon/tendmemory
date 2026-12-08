@@ -13,6 +13,7 @@ docs/MODULES.md section 2 describes. Core blocks are never dropped.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from functools import lru_cache
 from importlib import resources
@@ -111,8 +112,20 @@ _RANGE = {"minimum": "below the minimum of", "maximum": "above the maximum of",
           "exclusiveMaximum": "at or above the exclusive maximum of"}
 
 
+def key_label(key) -> str:
+    """How a key from a record file is printed. A key some schema declares
+    is printed as itself; any other key is data, so it is printed as
+    `key#` and the first 8 hex digits of the SHA-256 of its text, with its
+    length: enough to find it, nothing of what it says."""
+    if isinstance(key, str) and key in _KNOWN:
+        return key
+    text = key if isinstance(key, str) else repr(key)
+    return "key#%s(%d chars)" % (hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8],
+                                 len(text))
+
+
 def _key(p) -> str:
-    return str(p) if isinstance(p, int) or p in _KNOWN else "<key>"
+    return str(p) if isinstance(p, int) and not isinstance(p, bool) else key_label(p)
 
 
 def _describe(e) -> str:
@@ -145,10 +158,9 @@ def _describe(e) -> str:
     if rule in ("additionalProperties", "unevaluatedProperties"):
         allowed = set(e.schema.get("properties") or {}) if isinstance(e.schema, dict) else set()
         extra = [k for k in value if k not in allowed] if isinstance(value, dict) else []
-        named = sorted(k for k in extra if k in _KNOWN)
+        named = sorted(key_label(k) for k in extra)
         return "has %d propert%s the schema does not allow here%s" % (
-            len(extra), "y" if len(extra) == 1 else "ies",
-            " (%s)" % ", ".join(named) if named and len(named) == len(extra) else "")
+            len(extra), "y" if len(extra) == 1 else "ies", " (%s)" % ", ".join(named) if named else "")
     if rule == "propertyNames":
         return "has a property name the schema does not allow"
     if rule == "uniqueItems":

@@ -847,14 +847,17 @@ N+4 (lane iss). **A schema error never echoes the rejected value.**
     never from jsonschema's own message, which quotes the value. Text
     reports its length (`sources/0/quote: is 520 characters, over the limit
     of 500`), a number the bound it crossed, a wrong type the type it is.
-    A key is printed in a path, or named as not allowed, only if some
-    schema declares it as a property name; any other key is input, and is
-    counted or shown as `<key>`. This holds whichever way the text came in:
-    inline, a file or stdin. Repeated identical messages are printed once.
-    A record file whose frontmatter is not valid YAML is reported by the
-    kind of parser error and its line and column in the file
-    (`ScannerError at line 3, column 8`), never the parser's message, which
-    quotes the source line.
+    A key from a record file is data too. A key some schema declares as a
+    property name is printed as itself; any other key, in a schema message,
+    a "not allowed" list or a credential finding's path, is printed as
+    `key#` and the first 8 hex digits of the SHA-256 of its text, with its
+    length (`key#1a2b3c4d(7 chars)`). This holds whichever way the text
+    came in: inline, a file or stdin. Repeated identical messages are
+    printed once. Loading a record file's frontmatter turns any exception
+    (a YAMLError, the ValueError of a bad `!!int`, a RecursionError) into
+    one error that gives the exception's class and, when the parser has
+    one, the line and column in the file (`ScannerError at line 3, column
+    8`), never the exception's text, which quotes the source.
 
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then
