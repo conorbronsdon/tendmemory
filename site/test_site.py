@@ -1,0 +1,340 @@
+"""Tests for the documentation site build.
+
+Run with: python site/test_site.py
+
+These live here, not under tests/, because they need the `markdown` package
+from site/requirements.txt, which the package's own test matrix does not
+install.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import build_site  # noqa: E402
+
+REPO_ROOT = build_site.REPO_ROOT
+
+
+def repo_ids() -> dict[str, list[Path]]:
+    """Every tendmemory.com `$id` in the repository, found independently of
+    the build's own discovery code."""
+    ids: dict[str, list[Path]] = {}
+    for path in REPO_ROOT.rglob("*.json"):
+        rel = path.relative_to(REPO_ROOT)
+        if any(part in build_site.SKIP_DIRS for part in rel.parts):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("$id"), str):
+            ids.setdefault(data["$id"], []).append(path)
+    return ids
+
+
+def write_tree(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+class RealRepoBuild(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.out = Path(cls._tmp.name) / "out"
+        cls.site = build_site.build(cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_repo_has_schema_ids(self):
+        ids = repo_ids()
+        self.assertIn("https://tendmemory.com/schema/record-schema.json", ids)
+        self.assertIn("https://tendmemory.com/schema/sidecar-schema.json", ids)
+
+    def test_every_id_maps_to_a_file_in_the_output(self):
+        for schema_id, sources in repo_ids().items():
+            with self.subTest(schema_id=schema_id):
+                self.assertTrue(
+                    schema_id.startswith("https://tendmemory.com/"),
+                    f"{schema_id} is not under https://tendmemory.com/",
+                )
+                served = self.out / schema_id[len("https://tendmemory.com/"):]
+                self.assertTrue(served.is_file(), f"{schema_id} has no file at {served}")
+                published = json.loads(served.read_text(encoding="utf-8"))
+                self.assertEqual(published["$id"], schema_id)
+                for src in sources:
+                    self.assertEqual(
+                        json.loads(src.read_text(encoding="utf-8")),
+                        published,
+                        f"{src} differs from the published {schema_id}",
+                    )
+
+    def test_every_doc_has_a_page(self):
+        expected = {"index.html", "SECURITY.html"} | {
+            f"docs/{p.stem}.html" for p in (REPO_ROOT / "docs").glob("*.md")
+        }
+        built = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*.html")}
+        self.assertEqual(built, expected)
+
+    def test_link_check_passes_on_output(self):
+        self.assertEqual(build_site.check_links(self.out), [])
+
+    def test_no_md_links_left(self):
+        for page in self.out.rglob("*.html"):
+            text = page.read_text(encoding="utf-8")
+            for href in __import__("re").findall(r'href="([^"]+)"', text):
+                if not href.startswith("http"):
+                    self.assertNotRegex(href, r"\.md(#|$)", f"{page}: {href}")
+
+
+class FixtureBuilds(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "repo"
+        self.out = Path(self._tmp.name) / "out"
+        write_tree(
+            self.root,
+            {
+                "README.md": """\
+                    # Project
+
+                    See [the spec](docs/SPEC.md#2-rules), [the schema](docs/s.json),
+                    [code](src/) and [license](LICENSE).
+                    """,
+                "LICENSE": "license text\n",
+                "src/x.py": "",
+                "docs/SPEC.md": """\
+                    # Spec
+
+                    ## 2. Rules
+
+                    ## 2. Rules
+
+                    Back to [top](#spec), the [second](#2-rules-1), [home](../README.md).
+
+                    1. Item
+                       - nested
+                    """,
+                "docs/s.json": '{"$id": "https://tendmemory.com/schema/s.json"}\n',
+            },
+        )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def build(self):
+        return build_site.build(self.out, root=self.root)
+
+    def test_good_fixture_builds_and_rewrites(self):
+        self.build()
+        index = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn('href="docs/SPEC.html#2-rules"', index)
+        self.assertIn('href="schema/s.json"', index)
+        self.assertIn('href="https://github.com/conorbronsdon/tendmemory/tree/main/src"', index)
+        self.assertIn('href="https://github.com/conorbronsdon/tendmemory/blob/main/LICENSE"', index)
+        spec = (self.out / "docs/SPEC.html").read_text(encoding="utf-8")
+        self.assertIn('id="2-rules-1"', spec)
+        self.assertIn('href="../index.html"', spec)
+        self.assertRegex(spec, r"<li>Item<ul>\s*<li>nested</li>")
+        self.assertTrue((self.out / "schema/s.json").is_file())
+
+    def assert_fails(self, needle: str):
+        with self.assertRaises(build_site.BuildError) as ctx:
+            self.build()
+        joined = "\n".join(ctx.exception.errors)
+        self.assertIn(needle, joined)
+
+    def test_broken_file_link_fails(self):
+        write_tree(self.root, {"docs/EXTRA.md": "# Extra\n\n[gone](MISSING.md)\n"})
+        self.assert_fails("broken link 'MISSING.md'")
+
+    def test_broken_anchor_to_other_page_fails(self):
+        write_tree(self.root, {"docs/EXTRA.md": "# Extra\n\n[x](SPEC.md#no-such-heading)\n"})
+        self.assert_fails("no anchor #no-such-heading in docs/SPEC.html")
+
+    def test_broken_same_page_anchor_fails(self):
+        write_tree(self.root, {"docs/EXTRA.md": "# Extra\n\n[x](#nowhere)\n"})
+        self.assert_fails("no anchor #nowhere in docs/EXTRA.html")
+
+    def test_link_outside_repo_fails(self):
+        write_tree(self.root, {"docs/EXTRA.md": "# Extra\n\n[x](../../elsewhere.md)\n"})
+        self.assert_fails("points outside the repository")
+
+    def test_conflicting_ids_fail(self):
+        write_tree(
+            self.root,
+            {"other/s.json": '{"$id": "https://tendmemory.com/schema/s.json", "x": 1}\n'},
+        )
+        self.assert_fails("is declared by files that differ")
+
+    def test_identical_duplicate_ids_are_fine(self):
+        write_tree(self.root, {"other/s.json": '{"$id": "https://tendmemory.com/schema/s.json"}\n'})
+        self.build()
+
+    # ---- $id paths that would write outside the output directory
+
+    def assert_id_rejected(self, rel: str, escape: Path | None = None):
+        write_tree(
+            self.root,
+            {"other/bad.json": json.dumps({"$id": "https://tendmemory.com/" + rel}) + "\n"},
+        )
+        with self.assertRaises(build_site.BuildError) as ctx:
+            self.build()
+        self.assertTrue(
+            any("unusable $id" in e for e in ctx.exception.errors), ctx.exception.errors
+        )
+        if escape is not None:
+            self.assertFalse(escape.exists(), f"the build wrote {escape}")
+
+    # Every escape target is inside the test's own temporary directory, so a
+    # build that wrongly honours the path writes there and nowhere else.
+
+    def test_id_with_absolute_path_is_rejected(self):
+        # On POSIX "/<tmp>/escape.json"; on Windows "C:/<tmp>/escape.json".
+        escape = Path(self._tmp.name) / "escape.json"
+        self.assert_id_rejected(escape.as_posix(), escape)
+
+    def test_id_with_leading_slash_is_rejected(self):
+        # "//<tmp>/escape1.json" on POSIX, "/<tmp without drive>/escape1.json" on Windows.
+        escape = Path(self._tmp.name) / "escape1.json"
+        no_drive = escape.as_posix()[len(escape.drive):]
+        self.assert_id_rejected("/" + no_drive.lstrip("/") if escape.drive else "/" + no_drive, escape)
+
+    def test_id_with_backslashes_is_rejected(self):
+        escape = Path(self._tmp.name) / "escape2.json"
+        self.assert_id_rejected(r"schema\..\..\escape2.json", escape)
+
+    def test_id_with_dot_segments_is_rejected(self):
+        escape = Path(self._tmp.name) / "escape3.json"
+        self.assert_id_rejected("schema/../../escape3.json", escape)
+
+    def test_id_with_drive_letter_is_rejected(self):
+        escape = Path(self._tmp.name) / "escape4.json"
+        if escape.drive:
+            self.assert_id_rejected(escape.as_posix(), escape)
+        else:
+            self.assert_id_rejected("C:/escape4.json")
+
+    # ---- raw HTML and link schemes
+
+    def test_raw_html_is_escaped(self):
+        write_tree(
+            self.root,
+            {
+                "docs/EXTRA.md": (
+                    "# Extra\n\n<script>alert(1)</script>\n\n"
+                    "Inline <img src=x onerror=alert(1)> and <b onclick=alert(2)>bold</b>.\n"
+                )
+            },
+        )
+        self.build()
+        out = (self.out / "docs/EXTRA.html").read_text(encoding="utf-8")
+        self.assertNotIn("<script", out)
+        self.assertNotIn("<img src=x", out)
+        self.assertNotIn("<b onclick", out)
+        self.assertIn("&lt;script&gt;", out)
+
+    def test_disallowed_link_schemes_fail(self):
+        for url in (
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            " javascript:alert(1)",
+            "java\tscript:alert(1)",
+            "data:text/html;base64,PHNjcmlwdD4=",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(url=url):
+                write_tree(self.root, {"docs/EXTRA.md": f"# Extra\n\n[x](<{url}>) ![i](<{url}>)\n"})
+                self.assert_fails("scheme")
+
+    def test_allowed_link_schemes_pass(self):
+        write_tree(
+            self.root,
+            {
+                "docs/EXTRA.md": (
+                    "# Extra\n\n[a](https://example.org/x) [b](http://example.org) "
+                    "[c](mailto:someone@example.org) [d](SPEC.md)\n"
+                )
+            },
+        )
+        self.build()
+
+    # ---- absolute links to the site itself
+
+    def test_same_origin_link_to_missing_file_fails(self):
+        write_tree(
+            self.root,
+            {"docs/EXTRA.md": "# Extra\n\n[x](https://tendmemory.com/schema/missing.json)\n"},
+        )
+        self.assert_fails("schema/missing.json")
+
+    def test_same_origin_link_to_missing_anchor_fails(self):
+        write_tree(
+            self.root,
+            {"docs/EXTRA.md": "# Extra\n\n[x](https://tendmemory.com/docs/SPEC.html#nope)\n"},
+        )
+        self.assert_fails("no anchor #nope")
+
+    def test_same_origin_link_with_explicit_port_is_checked(self):
+        for url in (
+            "https://tendmemory.com:443/schema/missing.json",
+            "http://tendmemory.com:80/schema/missing.json",
+            "https://TendMemory.COM./schema/missing.json",
+            "https://user@tendmemory.com/schema/missing.json",
+        ):
+            with self.subTest(url=url):
+                write_tree(self.root, {"docs/EXTRA.md": f"# Extra\n\n[x]({url})\n"})
+                self.assert_fails("schema/missing.json")
+
+    def test_other_port_is_another_site(self):
+        write_tree(
+            self.root,
+            {"docs/EXTRA.md": "# Extra\n\n[x](https://tendmemory.com:8443/anything)\n"},
+        )
+        self.build()
+
+    def test_id_must_name_a_json_file(self):
+        for rel in ("schema/s.html", "schema/s", "index.html", "schema/s.json.html"):
+            with self.subTest(rel=rel):
+                self.assert_id_rejected(rel)
+
+    def test_same_origin_links_that_resolve_pass(self):
+        write_tree(
+            self.root,
+            {
+                "docs/EXTRA.md": (
+                    "# Extra\n\n[x](https://tendmemory.com/schema/s.json) "
+                    "[y](https://tendmemory.com/docs/SPEC.html#2-rules) [z](https://tendmemory.com/)\n"
+                )
+            },
+        )
+        self.build()
+
+
+class Slugs(unittest.TestCase):
+    def test_github_slugs(self):
+        cases = {
+            "14. hybrid-index, extra-curators, cost-ledger": "14-hybrid-index-extra-curators-cost-ledger",
+            "5. What the spec leaves out: signing": "5-what-the-spec-leaves-out-signing",
+            "The `tendmem` command": "the-tendmem-command",
+            "snake_case stays": "snake_case-stays",
+        }
+        for text, slug in cases.items():
+            self.assertEqual(build_site.github_slug(text), slug)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
