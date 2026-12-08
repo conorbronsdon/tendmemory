@@ -39,6 +39,11 @@ def test_01_superseded_content_reaches_no_default_read_path(sstore):
     hand_write(sstore, "history", _superseded("acme-pending-old", current))
     # A superseded file put in records/ by hand is still judged by content.
     hand_write(sstore, "records", _superseded("acme-pending-stray", current, subject="vendor/acme-hosting/x"))
+    # Superseded ahead of a planned end: its window is still open, so only
+    # the status keeps it out of default reads.
+    open_window = _superseded("acme-pending-open", current, subject="vendor/acme-hosting/y")
+    open_window["valid_to"] = "2027-03-01"
+    hand_write(sstore, "history", open_window)
     hand_write(sstore, "records", {
         "id": "acme-derived-summary", "subject": "vendor/acme-hosting/summary", "mode": "value",
         "status": "active", "claim": "Summary: Acme Hosting is pending approval.",
@@ -51,6 +56,7 @@ def test_01_superseded_content_reaches_no_default_read_path(sstore):
     # Lookup by id redirects to the eligible successor or returns nothing.
     assert sstore.get("acme-pending-old").id == current
     assert sstore.get("acme-pending-stray").id == current
+    assert sstore.get("acme-pending-open").id == current
     assert sstore.get("acme-derived-summary").record is None
 
 

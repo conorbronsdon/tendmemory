@@ -180,7 +180,13 @@ def _heading(text: str, sel) -> Selection:
         if i > start and lvl <= level:
             end = i
             break
-    span = "\n".join(lines[start + 1:end]).strip("\n")
+    body = lines[start + 1:end]
+    # Blank lines, empty or whitespace-only, are trimmed from both ends.
+    while body and not body[0].strip():
+        body = body[1:]
+    while body and not body[-1].strip():
+        body = body[:-1]
+    span = "\n".join(body)
     return Selection(OK, span, span)
 
 

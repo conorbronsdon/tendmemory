@@ -70,6 +70,16 @@ def test_heading_takes_the_section_to_the_next_same_or_higher_heading():
     assert s.span == "Open since 2026-10-05.\n\n### Detail\n\nWaiting on the board."
 
 
+def test_heading_trims_whitespace_only_lines_at_both_ends():
+    text = "# A\n   \n\t\nbody line\n  \n\n# B\n"
+    assert sel.select(text, {"kind": "heading", "heading": "A"}).span == "body line"
+
+
+def test_json_path_escapes_non_ascii_in_encoded_values():
+    s = sel.select('{"a": {"k": "café"}}', {"kind": "json_path", "path": "$.a"})
+    assert s.span == '{"k":"caf\\u00e9"}'
+
+
 def test_heading_ignores_fenced_code_and_counts_matches():
     # "# Status" inside the code fence is not a heading, so Status matches once.
     assert sel.select(DOC, {"kind": "heading", "heading": "Status"}).ok
