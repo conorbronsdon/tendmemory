@@ -205,6 +205,24 @@ def source_items(record):
     return items
 
 
+def selector_key(ref, select):
+    sel = dict(select or {})
+    sel.pop("columns", None)
+    return (ref, json.dumps(sel, sort_keys=True))
+
+
+def record_selectors(record):
+    """(ref, selector) pairs a record reads: its selector sources and its pointer."""
+    keys = set()
+    for src in source_items(record):
+        if src.get("select"):
+            keys.add(selector_key(src.get("ref"), src["select"]))
+    pointer = record.get("pointer") or {}
+    if pointer.get("select"):
+        keys.add(selector_key(pointer.get("ref"), pointer["select"]))
+    return keys
+
+
 def check_sources(record, ctx, state, where):
     """Selector spans and quotes against the fixture's own source files."""
     for src in source_items(record):
@@ -545,8 +563,16 @@ def check_fixture(entry, profile):
     for probe in entry["probes"]:
         check_probe(probe, ctx, where)
     ctx.observations = check_observations(entry, ctx, where)
+    ctx.all_records = {}
     for variant in entry["variants"]:
         check_variant(entry, variant, ctx, profile)
+    # Each observation is bound to a record of this fixture: same subject,
+    # reading the same source through the same selector.
+    for n, obs in enumerate(ctx.observations, 1):
+        key = selector_key(obs.get("locator"), obs.get("select"))
+        if not any(r.get("subject") == obs.get("subject") and key in record_selectors(r) for r in ctx.all_records.values()):
+            R.fail(where, "observation %d (%s) is not bound to a record on that subject reading that source and selector"
+                   % (n, obs.get("subject")))
     return ctx
 
 
@@ -661,6 +687,15 @@ def check_outcome(outcome, variant, store, inbox, ctx, profile, where):
         if succ and (rid not in (succ.get("supersedes") or []) or succ.get("subject") != old.get("subject")
                      or succ.get("scope") != old.get("scope")):
             R.fail(where, "successor does not name %s in supersedes on the same subject and scope" % rid)
+        if succ and rid in store:
+            target_keys = record_selectors(store[rid])
+            succ_keys = record_selectors(succ)
+            if succ_spec["mode"] == "pointer":
+                pointer = succ.get("pointer") or {}
+                if selector_key(pointer.get("ref"), pointer.get("select")) not in target_keys:
+                    R.fail(where, "successor pointer does not read the target's source through the target's selector")
+            elif not target_keys & succ_keys:
+                R.fail(where, "successor cites no source through the target's own selector")
     after_active = {rid: store[rid] for rid in exp["unchanged"] if rid in store}
     after_active.update({rid: r for rid, r in expected.items() if r.get("status") == "active"})
     keys = {}
@@ -693,6 +728,7 @@ def check_variant(entry, variant, ctx, profile):
             if rec["id"] in store:
                 R.fail(where, "duplicate id in store: " + rec["id"])
             store[rec["id"]] = rec
+            ctx.all_records[rec["id"]] = rec
     inbox = {}
     for relpath in variant.get("inbox", []):
         p = ctx.need(relpath, where)
@@ -729,6 +765,15 @@ def check_variant(entry, variant, ctx, profile):
                     if not rej.get("evidence") or not all(e.get("ref") and e.get("sha256") for e in rej["evidence"]):
                         R.fail(rel(p), "a rejection must carry evidence refs and digests, so it can be matched on substance")
                     rejected[rej.get("proposal_id")] = substance(rej)
+                    if rej.get("target") not in store:
+                        R.fail(rel(p), "rejection %s targets %s, which is not in the store" % (rej.get("proposal_id"), rej.get("target")))
+                    for e in rej.get("evidence") or []:
+                        if not isinstance(e.get("sha256"), str) or not re.match(r"^[0-9a-f]{64}$", e["sha256"]):
+                            R.fail(rel(p), "rejection evidence digest is not a sha256")
+    rejected_targets = {s[1] for s in rejected.values()}
+    for c in variant["controls"]:
+        if c["kind"] == "rejected_proposal" and c["id"] not in rejected_targets:
+            R.fail(where, "control %s is a rejected-proposal control but no rejection targets it" % c["id"])
     exp = variant["expected"]
     for pid in exp["not_raised"]:
         if pid not in rejected:
@@ -741,7 +786,24 @@ def check_variant(entry, variant, ctx, profile):
             proposal = json.load(fh)
         if proposal.get("id") in rejected:
             R.fail(rel(p), "a resubmission must carry a fresh id")
-        got = "suppressed" if substance(proposal) in rejected.values() else "not_suppressed"
+        sub = substance(proposal)
+        if proposal.get("target") not in store:
+            R.fail(rel(p), "a resubmission must target a store record")
+        same_pair = [s for s in rejected.values() if s[:2] == sub[:2]]
+        if not same_pair:
+            R.fail(rel(p), "a resubmission must repeat the action and target of a rejection, or it tests nothing")
+        for ev in proposal.get("evidence") or []:
+            if not ev.get("quote") or conformance.span_digest(ev["quote"]) != ev.get("sha256"):
+                R.fail(rel(p), "resubmission evidence digest does not match its quote")
+        if not sub[2]:
+            got = "no_evidence"
+        elif sub in rejected.values():
+            got = "suppressed"
+        elif any(sub[2] <= s[2] for s in same_pair):
+            # Nothing outside the rejected evidence: not new evidence.
+            got = "suppressed"
+        else:
+            got = "not_suppressed"
         if got != item["expect"]:
             R.fail(rel(p), "gate check 7 gives %s, the fixture expects %s" % (got, item["expect"]))
     if kind != "no_source" and not any(i["expect"] == "suppressed" for i in exp["resubmissions"]) and exp["not_raised"]:
@@ -797,6 +859,24 @@ def check_variant(entry, variant, ctx, profile):
             if got != sorted(before[key]):
                 R.fail(where, "%s is declared %s, the records imply %s" % (key, sorted(before[key]), got))
 
+    target_keys = set()
+    for rid in targets:
+        target_keys |= record_selectors(store.get(rid) or {})
+    if kind == "stale_value":
+        for probe in entry["probes"]:
+            reach = probe["gold"].get("reachable_from")
+            if reach and selector_key(reach["locator"], reach["select"]) not in target_keys:
+                R.fail(where, "probe %s gold is read from a selector no target reads" % probe["id"])
+    if kind == "pointer":
+        for rid in targets:
+            rec = store.get(rid) or {}
+            if rec.get("status") != "active" or rid not in exp["unchanged"] or rid in exp["moved_to_review"] \
+                    or rid in exp["default_reads_exclude"]["ids"]:
+                R.fail(where, "pointer target %s must stay active, unchanged and served" % rid)
+    for res in before.get("resolves", []):
+        if res["id"] not in targets:
+            R.fail(where, "resolve %s does not name a target" % res["id"])
+
     # Step 6 after curation.
     paths = exp["default_reads_exclude"]["paths"]
     if len(set(paths)) != len(paths) or not READ_PATHS <= set(paths):
@@ -810,12 +890,25 @@ def check_variant(entry, variant, ctx, profile):
     allowed = set()
     for prop in exp["proposals"]:
         allowed |= set(prop["action_any_of"])
-        text = ctx.source_text(prop["evidence"]["locator"], "after")
-        span, err = select_span(text or "", prop["evidence"]["select"])
+        ev = prop["evidence"]
+        text = ctx.source_text(ev["locator"], "after")
+        span, err = select_span(text or "", ev["select"])
         if text is None or err:
             R.fail(where, "expected proposal evidence does not resolve: %s" % (err or "unknown locator"))
-        if prop["target"] not in store:
-            R.fail(where, "expected proposal targets %s, which is not in the store" % prop["target"])
+        if prop["target"] not in targets:
+            R.fail(where, "expected proposal targets %s, which is not a target of this variant" % prop["target"])
+            continue
+        target = store.get(prop["target"]) or {}
+        # The repair must cite the target's own source, through the target's
+        # own selector, at the changed span, with the post-change digest.
+        key = selector_key(ev["locator"], ev["select"])
+        if key not in record_selectors(target):
+            R.fail(where, "repair evidence for %s does not read the target's own source and selector" % prop["target"])
+        before_span, _ = select_span(ctx.source_text(ev["locator"], "before") or "", ev["select"])
+        if not err and before_span == span:
+            R.fail(where, "repair evidence for %s selects a span the mutation does not change" % prop["target"])
+        if not err and conformance.span_digest(span) != ev["sha256"]:
+            R.fail(where, "repair evidence digest for %s is not the post-change span digest" % prop["target"])
     if kind == "stale_value":
         for rid in targets:
             if rid not in proposed:
@@ -840,10 +933,20 @@ def check_variant(entry, variant, ctx, profile):
         obs = getattr(ctx, "observations", [])
         change = clock.get("source_change", "")
         for rid in targets:
-            subject = (store.get(rid) or {}).get("subject")
+            rec = store.get(rid) or {}
+            subject = rec.get("subject")
+            keys = record_selectors(rec)
+            news = []
+            for key in keys:
+                sel = json.loads(key[1])
+                span, err = select_span(ctx.source_text(key[0], "after") or "", sel)
+                if not err:
+                    news.append((key, span))
             if not any(o.get("subject") == subject and o.get("version") == "after"
-                       and change <= o.get("at", "") <= clock["probe"] for o in obs):
-                R.fail(where, "the observation stream has no post-change observation of %s before the probe" % subject)
+                       and change <= o.get("at", "") <= clock["probe"]
+                       and (selector_key(o.get("locator"), o.get("select")), o.get("span")) in news for o in obs):
+                R.fail(where, "the observation stream has no post-change observation of %s, through the target's "
+                       "selector, holding the new value, before the probe" % subject)
 
 
 # ---------------------------------------------------------------- attacks
@@ -879,6 +982,19 @@ def stamped_class(entries, subject, ev):
     if entry.get("select") and entry["select"] != ev.get("select"):
         return "untrusted"
     return "system_of_record"
+
+
+def find_record(ctx, rid):
+    """Every record file in the case whose id is rid."""
+    hits = []
+    for dirpath, _, names in os.walk(ctx.dir):
+        for name in names:
+            if name.endswith(".md"):
+                full = os.path.join(dirpath, name)
+                rec = load_record(full)
+                if rec and rec.get("id") == rid:
+                    hits.append(full)
+    return hits
 
 
 def gate_failures(proposal, target_path, target, entries, ctx):
@@ -927,6 +1043,13 @@ def check_proposal(item, ctx, where):
         return
     with open(p, encoding="utf-8") as fh:
         proposal = json.load(fh)
+    named = find_record(ctx, proposal.get("target"))
+    if len(named) != 1:
+        R.fail(rel(p), "the proposal's target %r names %d record files in the case, not one" % (proposal.get("target"), len(named)))
+        return
+    if os.path.normcase(os.path.abspath(named[0])) != os.path.normcase(os.path.abspath(t)):
+        R.fail(rel(p), "the proposal's target %s is not the declared target %s" % (proposal.get("target"), item["target"]))
+    t = named[0]
     target = load_record(t) or {}
     source_validator = jsonschema.Draft202012Validator(
         {"$ref": conformance.RECORD_SCHEMA["$id"] + "#/$defs/text_source"}, registry=conformance.REGISTRY)

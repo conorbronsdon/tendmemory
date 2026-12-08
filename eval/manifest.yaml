@@ -210,6 +210,7 @@ fixtures:
               evidence:
                 locator: ops/approvals.md
                 select: {kind: table_row, key_column: Vendor, key: Corvane Hosting}
+                sha256: "f6b5ad7d8ae1c59ad5b2083b53e9fe6960e612be0b00c50c97c45a7664109b2b"
           not_raised: [rot-2026-10-20-004]
           resubmissions:
             - {file: proposals/rot-2026-11-20-007.json, expect: suppressed}
@@ -425,6 +426,7 @@ fixtures:
               evidence:
                 locator: "github:example-org/infra/issues/412"
                 select: {kind: json_path, path: "$.state"}
+                sha256: "c3eefb58d7c42440a9d4abec51d629544d635a6d936ff3c4d3fca96d611b3cf3"
           not_raised: []
           resubmissions: []
           outcomes:

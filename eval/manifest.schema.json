@@ -895,7 +895,8 @@
                     "additionalProperties": false,
                     "required": [
                       "locator",
-                      "select"
+                      "select",
+                      "sha256"
                     ],
                     "properties": {
                       "locator": {
@@ -903,6 +904,11 @@
                       },
                       "select": {
                         "$ref": "#/$defs/selector"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$",
+                        "description": "Span digest of the selected span after the change: the new value the repair must cite."
                       }
                     }
                   }
