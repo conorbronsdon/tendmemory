@@ -55,12 +55,14 @@ def checkable_sources(record) -> list:
     return out
 
 
-def source_key(record) -> list:
-    """The identity a last check is bound to: [locator, selector, digest] for
-    every checkable source, in order. A change to any of them is a different
-    check."""
-    return [[s["ref"], json.dumps(s["select"], sort_keys=True, separators=(",", ":")), s["sha256"]]
-            for _, s in checkable_sources(record)]
+def source_key(record, root: reader.SourceRoot) -> dict:
+    """The identity a last check is bound to: the resolved source root the
+    locators were read under, and [locator, selector, digest] for every
+    checkable source, in order. A change to any of them is a different check,
+    so a check made under another source root is never reused."""
+    return {"source_root": root.root.as_posix() if root.root is not None else None,
+            "sources": [[s["ref"], json.dumps(s["select"], sort_keys=True, separators=(",", ":")), s["sha256"]]
+                        for _, s in checkable_sources(record)]}
 
 
 @dataclass
@@ -121,7 +123,7 @@ def combine(outcomes) -> str:
 class ChecksFile:
     """`.derived/checks.json`: the last completed check per record.
 
-    {"version": 2, "records": {id: {"sources": [[ref, selector, sha256], ...],
+    {"version": 3, "records": {id: {"key": {"source_root": ..., "sources": [[ref, selector, sha256], ...]},
                                     "outcome": ..., "at": ...}}}
     A corrupt or unreadable file counts as empty. Writes are atomic.
     """
@@ -129,9 +131,9 @@ class ChecksFile:
     def __init__(self, store_root: Path):
         self.path = Path(store_root) / ".derived" / "checks.json"
         self.queue_path = Path(store_root) / ".derived" / "queue" / "source-changed.json"
-        self.data = self._load(self.path, {"version": 2, "records": {}})
-        if self.data.get("version") != 2 or not isinstance(self.data.get("records"), dict):
-            self.data = {"version": 2, "records": {}}
+        self.data = self._load(self.path, {"version": 3, "records": {}})
+        if self.data.get("version") != 3 or not isinstance(self.data.get("records"), dict):
+            self.data = {"version": 3, "records": {}}
         self.queue = self._load(self.queue_path, {})
 
     @staticmethod
@@ -142,16 +144,16 @@ class ChecksFile:
             return empty
         return data if isinstance(data, dict) else empty
 
-    def last(self, rid: str, key: list):
+    def last(self, rid: str, key: dict):
         entry = self.data["records"].get(rid)
-        if not isinstance(entry, dict) or entry.get("sources") != key:
+        if not isinstance(entry, dict) or entry.get("key") != key:
             return None
         if entry.get("outcome") not in (VERIFIED, CHANGED) or not isinstance(entry.get("at"), str):
             return None
         return {"outcome": entry["outcome"], "at": entry["at"]}
 
-    def record(self, rid: str, key: list, outcome: str, at: str) -> None:
-        self.data["records"][rid] = {"sources": key, "outcome": outcome, "at": at}
+    def record(self, rid: str, key: dict, outcome: str, at: str) -> None:
+        self.data["records"][rid] = {"key": key, "outcome": outcome, "at": at}
         if outcome == CHANGED:
             self.queue[rid] = at
         else:
@@ -176,7 +178,7 @@ def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: Ch
     """
     rid = record.get("id")
     cs = checkable_sources(record)
-    key = source_key(record)
+    key = source_key(record, root)
     last = checks.last(rid, key) if cs else None
     if not cs:
         return ReadState(UNVERIFIABLE, None, [], "no source the kernel can read and compare")

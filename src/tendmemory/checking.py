@@ -164,7 +164,7 @@ def check_since(store: Store, since: str, repo=None) -> DiffReport:
         for a in report.affected:
             # Only a completed check is kept: every source read and compared.
             if a.complete and a.state in (chk.VERIFIED, chk.CHANGED):
-                checks.record(a.id, chk.source_key(records[a.id]), a.state, at)
+                checks.record(a.id, chk.source_key(records[a.id], store.source_root()), a.state, at)
         checks.save()
         report.wrote_checks = True
     return report

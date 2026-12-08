@@ -1321,7 +1321,7 @@ class Store:
                 # confirmation, which renewal is not.
                 review["next_review"] = new_date
                 record = dict(record, review=review)
-                checks.record(rid, source_key(record), VERIFIED, _ts(now))
+                checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
                 write_text_lf(path, render_record_file(record, body))
                 renewed.append(rid)
                 written.append(path)

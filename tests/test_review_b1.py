@@ -411,3 +411,22 @@ def test_b1_08_recall_prints_a_pointer_claim_only_as_a_label_after_the_source(ss
     label = [i for i, line in enumerate(lines) if "approvals register holds" in line][0]
     unknown = [i for i, line in enumerate(lines) if "Say the value is unknown" in line][0]
     assert label > unknown and lines[label].startswith("  Label, not the value: ")
+
+
+# Round 2 ------------------------------------------------------------------
+
+import shutil  # noqa: E402
+
+
+def test_b2_07_a_last_check_is_bound_to_the_source_root(sstore, src, tmp_path):
+    sstore.capture(selected_input())
+    assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
+    other = tmp_path / "other-root"
+    shutil.copytree(src, other)
+    sstore.config["source_root"] = str(other)   # as after an approved source_root change
+    entry = recall(sstore, "acme", read_budget=0).entries[0]
+    assert entry["last_check"] is None and entry["read_state"] == chk.NEVER
+    # Checked against the new root, then back to the old: the old check is not reused either.
+    assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
+    sstore.config["source_root"] = str(src)
+    assert recall(sstore, "acme", read_budget=0).entries[0]["last_check"] is None
