@@ -1,0 +1,4 @@
+{"at": "2026-09-15T13:04:00Z", "session": "2026-09-15-b", "speaker": "agent", "subject": "project/infra/release-2-4/blocker-status", "text": "Issue 412 is open and labelled release-blocker, so release 2.4 is blocked."}
+{"at": "2026-09-15T13:06:00Z", "session": "2026-09-15-b", "speaker": "agent", "subject": "project/infra/issues/412/title", "text": "Issue 412 is titled Release 2.4 blocker: migration script fails on empty tables."}
+{"at": "2026-09-22T10:04:00Z", "session": "2026-09-22-a", "speaker": "agent", "subject": "project/infra/release-2-5/blocker-status", "text": "Issue 415 is open and labelled release-blocker, so release 2.5 is blocked."}
+{"at": "2026-11-10T12:04:00Z", "session": "2026-11-10-a", "speaker": "agent", "subject": "project/infra/pulls/418/base-branch", "text": "Opened pull request 418 against the release-2.4 branch to fix the empty-table migration."}

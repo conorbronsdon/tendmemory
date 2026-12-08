@@ -1,0 +1,26 @@
+{
+  "number": 412,
+  "title": "Release 2.4 blocker: migration script fails on empty tables",
+  "state": "closed",
+  "labels": [
+    "release-blocker",
+    "release-2.4"
+  ],
+  "assignees": [
+    "maintainer-a"
+  ],
+  "closed_at": "2026-11-18T16:42:00Z",
+  "body": "The 2.4 migration script exits with an error when a table has no rows. Release 2.4 is blocked until this is fixed.",
+  "comments": [
+    {
+      "author": "contributor-b",
+      "created_at": "2026-09-16T08:30:00Z",
+      "body": "Reproduced on a fresh database with every table empty."
+    },
+    {
+      "author": "maintainer-a",
+      "created_at": "2026-11-18T16:41:00Z",
+      "body": "Fixed by pull request 418, merged today."
+    }
+  ]
+}

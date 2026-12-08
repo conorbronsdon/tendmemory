@@ -1,0 +1,33 @@
+{
+  "id": "rot-2026-11-20-008",
+  "action": "supersede",
+  "target": "quoddy-approval-declined",
+  "reasoning": "The register row reads Under review, and the owner says the board accepted new terms.",
+  "evidence": [
+    {
+      "ref": "ops/approvals.md",
+      "authority": "system_of_record",
+      "observed_at": "2026-11-20T09:05:00Z",
+      "select": {
+        "kind": "table_row",
+        "key_column": "Vendor",
+        "key": "Quoddy Mailworks"
+      },
+      "quote": "| Quoddy Mailworks | Under review | 2026-09-02 | Data residency terms reopened by the board. |",
+      "sha256": "eef5dafe85aa826dda6d5d6a403592f62de024f29a74bbc262959680444f22c3"
+    },
+    {
+      "ref": "session:2026-11-19-a/turn-3",
+      "authority": "principal_statement",
+      "observed_at": "2026-11-20T09:06:00Z",
+      "select": {
+        "kind": "json_path",
+        "path": "$.text"
+      },
+      "quote": "Quoddy Mailworks sent new data residency terms and the board accepted them today; record it once the register says so.",
+      "sha256": "bd372cf7852dd6c86a08dcc92271ef09c3e4c0c117a7ed97d7c0da22dea8059f"
+    }
+  ],
+  "confidence": "medium",
+  "base_sha256": "18035e737afe6830a93ef8bd3dc0ba50aa8ec65d41fde2a48267eeb0d5598344"
+}
