@@ -1,0 +1,135 @@
+"""Record files: YAML frontmatter plus a markdown body (docs/SPEC.md).
+
+File rules the schema cannot see (conformance/README.md):
+
+0. The file starts with a line that is exactly ---, and the frontmatter ends
+   at the next line that is exactly ---. Text before the opening line is an
+   error. Only CRLF line endings are folded to LF before the check.
+1. A sensitive stub has an empty markdown body.
+2. On a source with a quote and no selector, sha256 is the span digest of the
+   quote.
+"""
+from __future__ import annotations
+
+import yaml
+
+from .spans import span_digest
+
+DELIM = "---"
+
+# Field order on write. Unknown keys are kept after these, in their own order,
+# so that a record using a field this list misses still round-trips.
+FIELD_ORDER = (
+    "schema_version", "id", "type", "mode", "subject", "claim", "stance", "event_stage",
+    "scope", "status", "valid_from", "valid_to", "recorded_at", "supersedes", "superseded_by",
+    "retraction", "erasure", "sensitive", "sidecar", "pointer", "sources", "authority",
+    "confirmation", "derived_from", "depends_on", "invalidated_if", "review", "retrieval",
+    "access", "entities", "created_by",
+)
+
+
+class RecordFileError(ValueError):
+    """The file is not a well-formed record file."""
+
+
+def split_record_file(text: str):
+    """Return (frontmatter dict, body) or raise RecordFileError."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines[0] != DELIM:
+        raise RecordFileError("file does not start with a --- line")
+    try:
+        end = lines.index(DELIM, 1)
+    except ValueError:
+        raise RecordFileError("frontmatter is not closed by a --- line") from None
+    try:
+        record = yaml.safe_load("\n".join(lines[1:end]))
+    except yaml.YAMLError as exc:
+        raise RecordFileError("frontmatter is not valid YAML: %s" % exc) from None
+    if not isinstance(record, dict):
+        raise RecordFileError("frontmatter is not a mapping")
+    return record, "\n".join(lines[end + 1:])
+
+
+def quote_sources(record: dict) -> list:
+    """Sources and retraction evidence whose span is their quote (no selector)."""
+    sources = record.get("sources")
+    items = list(sources) if isinstance(sources, list) else []
+    retraction = record.get("retraction")
+    evidence = retraction.get("evidence") if isinstance(retraction, dict) else None
+    items += list(evidence) if isinstance(evidence, list) else []
+    return [s for s in items if isinstance(s, dict) and "sha256" in s and "quote" in s and "select" not in s]
+
+
+def file_errors(text: str) -> list:
+    """The file-level rules. Returns messages; empty when the file passes."""
+    try:
+        record, body = split_record_file(text)
+    except RecordFileError as exc:
+        return [str(exc)]
+    errors = []
+    if record.get("sensitive") and body.strip():
+        errors.append("sensitive stub has a markdown body")
+    for source in quote_sources(record):
+        if not isinstance(source["quote"], str) or span_digest(source["quote"]) != source["sha256"]:
+            errors.append("span digest does not match its quote")
+    return errors
+
+
+def _ordered(record: dict) -> dict:
+    out = {k: record[k] for k in FIELD_ORDER if k in record}
+    for k, v in record.items():
+        if k not in out:
+            out[k] = v
+    return out
+
+
+class _Dumper(yaml.SafeDumper):
+    def increase_indent(self, flow=False, indentless=False):
+        # Indent list items under their key, as the examples are written.
+        return super().increase_indent(flow, False)
+
+
+def _str_rep(dumper, value):
+    # Multi-line strings as literal blocks keep line structure readable.
+    style = "|" if "\n" in value else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_Dumper.add_representer(str, _str_rep)
+
+
+def render_record_file(record: dict, body: str = "") -> str:
+    """Serialize a record. The result always parses back to the same record.
+
+    Dates and timestamps are strings in the record, and PyYAML quotes any
+    string that would otherwise load as another type, so they stay strings.
+    """
+    front = yaml.dump(
+        _ordered(record), Dumper=_Dumper, sort_keys=False, allow_unicode=True,
+        default_flow_style=False, width=1000,
+    )
+    if record.get("sensitive") and body:
+        raise RecordFileError("a sensitive stub is written with an empty body")
+    body = body.replace("\r\n", "\n")
+    if body and not body.startswith("\n"):
+        body = "\n" + body
+    if body and not body.endswith("\n"):
+        body += "\n"
+    text = DELIM + "\n" + front + DELIM + "\n" + body
+    parsed, parsed_body = split_record_file(text)
+    if parsed != record:
+        raise RecordFileError("record does not round-trip through its file form")
+    if parsed_body.strip() != body.strip():
+        raise RecordFileError("body does not round-trip through its file form")
+    return text
+
+
+def write_text_lf(path, text: str) -> None:
+    """Write UTF-8 with LF line endings on every platform."""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
+def read_text(path) -> str:
+    with open(path, encoding="utf-8", newline="") as fh:
+        return fh.read()

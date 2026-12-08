@@ -40,6 +40,18 @@ constrained" and avoids "enforced" for that reason.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach.
+- **Not safe to open a store you did not create.** A store's .git
+  directory is trusted as executable configuration. The kernel's git
+  commands set the hooks path to a location under .git/HEAD, which is a
+  file, so no hook file runs, whether it sits in .git/hooks or in a hooks
+  path the store's own config names. The kernel refuses to write while the
+  store's git config, or a file it includes, declares hooks (`hook.<name>.*`),
+  and `doctor` reports them. Filters configured in the store's own git
+  config or .gitattributes still run when records are added, so never open
+  a store directory you did not create.
+- **Not protected against concurrent local tampering.** Another local
+  process changing the store's parent directories while the kernel works
+  (for example swapping one for a link during `init`) is out of scope.
 - **Not a poisoning detector.** There is no classifier that tries to spot
   malicious text. The defences are how records are typed, stamped, and
   rendered.

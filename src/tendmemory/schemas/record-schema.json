@@ -1,0 +1,665 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tendmemory.com/schema/record-schema.json",
+  "title": "Memory record (schema_version 1, draft)",
+  "description": "One memory record. On disk a record is a markdown file whose YAML frontmatter matches this schema; the markdown body is optional human-readable detail and is never parsed for structure. Dates are quoted ISO 8601 strings so every YAML parser reads them the same way. This root schema is the core: it applies in every profile and carries the rules that cannot be switched off. A capture needs six things: id, subject, claim, mode, sources, status. The kernel fills the rest. Stricter profiles add required fields and module rules: validate against #/$defs/profile_standard or #/$defs/profile_strict, each of which includes the core. Design draft: field names may change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "mode", "sources", "status"],
+  "properties": {
+    "schema_version": { "const": 1, "default": 1 },
+    "id": {
+      "$ref": "#/$defs/record_id",
+      "description": "Stable identifier. Equals the filename stem. Never reused. Opaque (s- plus random characters) on sensitive records, because a slug can give the content away."
+    },
+    "type": {
+      "enum": ["episodic", "semantic", "procedural"],
+      "default": "semantic",
+      "description": "episodic: something that happened or was discussed. semantic: a fact or belief about the user or the environment. procedural: a standing rule for how the agent should work. Working memory is the context window and is not stored."
+    },
+    "mode": {
+      "enum": ["value", "pointer"],
+      "description": "value: the claim states the fact. pointer: the claim states where the fact lives, and the reader must read that location before using it."
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$",
+      "maxLength": 160,
+      "description": "Normalized key for what the claim is about, for example vendor/acme-hosting/approval-status. Two active records with the same subject in the same scope are a lint error. Lint warns on near-duplicate subjects in every profile; the subject registry module makes the allowed prefixes a declared, enforced list."
+    },
+    "claim": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "One claim, in one or two sentences, with absolute dates. In pointer mode the claim names the location and must not restate the value held there."
+    },
+    "stance": {
+      "enum": ["asserted", "reported"],
+      "default": "asserted",
+      "description": "asserted: the store holds this to be true. reported: the store holds only that the source said it."
+    },
+    "event_stage": {
+      "enum": ["considered", "planned", "done", "cancelled"],
+      "description": "For claims about an event or decision: which of these actually happened. Required for episodic records."
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "name"],
+      "description": "Absent means the store's own scope.",
+      "properties": {
+        "level": { "enum": ["private", "project", "shared"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 }
+      }
+    },
+    "status": {
+      "enum": ["active", "superseded", "retracted", "erased"],
+      "description": "active records live in records/ (or in review/ while a reached date holds them out of default reads). superseded, retracted, and erased records live in history/ and are never returned by default reads. erased applies to sensitive records only: the stub stays for audit and the text is gone."
+    },
+    "valid_from": {
+      "$ref": "#/$defs/date",
+      "description": "First date the claim is believed true in the world. Separate from recorded_at. The kernel writes the capture date when none is given. On a retracted record it is kept as the date the claim asserted."
+    },
+    "valid_to": {
+      "anyOf": [{ "$ref": "#/$defs/date" }, { "type": "null" }],
+      "description": "Last date the claim was true. Null or absent means no known end. An active record whose valid_to has passed fails the read eligibility check. Must be null or absent on a retracted record."
+    },
+    "recorded_at": {
+      "$ref": "#/$defs/timestamp",
+      "description": "When the record was written to the store (UTC). Written by the kernel."
+    },
+    "supersedes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/record_id" },
+      "uniqueItems": true
+    },
+    "superseded_by": {
+      "$ref": "#/$defs/record_id",
+      "description": "Successor id. Present on superseded records only."
+    },
+    "retraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "kind", "evidence"],
+      "description": "Present only on retracted records. A retracted record is gone from every default read and kept in history so the same claim is not captured again from old transcripts.",
+      "properties": {
+        "at": { "$ref": "#/$defs/timestamp" },
+        "kind": {
+          "enum": ["never_true", "withdrawn"],
+          "description": "never_true: a capture error, a misread, a planted claim. Evidence is what shows it was wrong. withdrawn: a principal asked for it to be forgotten, whether or not it was true. Evidence is that request."
+        },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/source" }
+        }
+      }
+    },
+    "erasure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "by"],
+      "description": "Present only on erased records: when the sidecar entry was deleted and its key destroyed, and which principal confirmed it.",
+      "properties": {
+        "at": { "$ref": "#/$defs/timestamp" },
+        "by": { "type": "string", "minLength": 1 },
+        "recapture_digest": {
+          "type": "string",
+          "pattern": "^hmac-sha256:[0-9a-f]{64}$",
+          "description": "Opt-in at erase. A digest of the claim under a store-wide key that outlives the record, so capture can refuse the same text if an old transcript offers it again. The cost: anyone holding that store key can confirm a guess of a short claim. Absent by default."
+        }
+      }
+    },
+    "sensitive": {
+      "type": "boolean",
+      "default": false,
+      "description": "Decided at capture: personal data, anything credential-adjacent, or the user's call. A sensitive record is a stub in git. Every field that can carry its text lives in the sidecar entry instead: subject, claim, entities, body, source locators and quotes, invalidation details, pointer target, retraction reason, down-weight reason, and the locator of the last verification. Inherited by every record that names a sensitive record in derived_from. Requires the sensitive-sidecar module."
+    },
+    "sidecar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest", "key_id"],
+      "description": "Where the text of a sensitive record lives. See sidecar-schema.json for the entry.",
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^hmac-sha256:[0-9a-f]{64}$",
+          "description": "Keyed digest of the normalized claim, using this record's own key. It lets the kernel check that the sidecar entry belongs to this stub. A plain digest is not allowed here: a short claim can be guessed back from one. Once the key is destroyed at erase, this value can no longer be tested against a guess."
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Names the per-record key in the keyring. Destroying that key is the erase."
+        },
+        "cipher": { "enum": ["aes-256-gcm", "xchacha20-poly1305"] }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/source" },
+      "description": "What the claim rests on. The record is as strong as its weakest source, so background material that merely agrees belongs in the body."
+    },
+    "authority": {
+      "$ref": "#/$defs/authority",
+      "default": "agent_report",
+      "description": "Effective authority of the record: the lowest class among its sources and, if it has derived_from parents, among those parents. Recomputed by the kernel on every write; the stored value is checked, never trusted. The core distinguishes untrusted from everything else. The authority module adds the full ordering and what evidence can change a record. This schema cannot see parents, so for a record with derived_from the weakest-parent check is done by the kernel and by lint. Authority never makes a record usable as evidence."
+    },
+    "confirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by", "at"],
+      "description": "A principal reviewed this exact claim text and confirmed it. Written by the kernel at apply and bound to a digest of the claim in the receipt. For a sensitive record that digest is keyed with the record's own key, like every other value about it outside the sidecar, so it stops being testable when the key is destroyed. Required on procedural records in every profile. Part of the record: preserved by export and restore, dropped by import from a foreign directory.",
+      "properties": {
+        "by": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "derived_from": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/record_id" },
+      "uniqueItems": true,
+      "description": "Lineage edge to parent records. Drives authority inheritance, sensitivity inheritance, access inheritance, staleness after supersession, and erase cascade. A record with parents cannot be procedural. For an assumption that is not a derivation, use depends_on."
+    },
+    "depends_on": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/dependency" },
+      "description": "Assumptions this claim rests on without being built from them (dependencies module). When a dependency is superseded, retracted, or its source span changes, this record is labelled and queued for review. It is never invalidated automatically. The edge lives on the dependent record, so a record can only cause itself to be flagged. Different from derived_from, which is derivation and does exclude a stale descendant from default reads."
+    },
+    "invalidated_if": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/invalidation" },
+      "description": "The conditions under which this claim should stop being believed. Required from the standard profile up. In the minimal profile a record without one still gets a review date from the kernel."
+    },
+    "pointer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["read_before", "if_unreadable"],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Locator for the source of record: a repo-relative path, or a locator a registered reader understands, such as github:owner/repo/issues/412."
+        },
+        "select": {
+          "$ref": "#/$defs/selector",
+          "description": "How the kernel finds the value at that location without a model call."
+        },
+        "read": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Optional note for humans about what the selector picks out. Never used to do the read."
+        },
+        "read_before": {
+          "enum": ["answer", "act"],
+          "description": "answer: read the source before stating the fact at all. act: the fact may be discussed as unverified, but must be read before any action depends on it."
+        },
+        "if_unreadable": {
+          "enum": ["say_unknown", "ask"],
+          "description": "What the agent does when the source cannot be read or the selector does not match exactly once. There is deliberately no option to fall back to a remembered value."
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Inputs to the review schedule. Cadence comes from the source, how fast the fact changes, and what a wrong answer costs, not from the record type.",
+      "properties": {
+        "volatility": { "enum": ["static", "slow", "fast"], "default": "slow" },
+        "consequence": { "enum": ["low", "medium", "high"], "default": "low" },
+        "next_review": {
+          "$ref": "#/$defs/date",
+          "description": "Written by the kernel at capture in every profile, from volatility and consequence, so that every record has a date on which someone looks at it again."
+        },
+        "last_verified": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["basis"],
+          "if": { "properties": { "basis": { "const": "unchecked" } }, "required": ["basis"] },
+          "then": { "not": { "anyOf": [{ "required": ["at"] }, { "required": ["authority"] }, { "required": ["source_ref"] }] } },
+          "else": { "required": ["at"] },
+          "properties": {
+            "at": { "$ref": "#/$defs/timestamp", "description": "When the check happened. Absent when basis is unchecked, because nothing was checked." },
+            "source_ref": { "type": "string", "minLength": 1 },
+            "authority": { "enum": ["system_of_record", "principal_statement"] },
+            "basis": {
+              "enum": ["live", "export", "unchecked"],
+              "description": "live: the kernel read the source. export: the record was restored and checked only against the evidence its export carried; it stays that way until the next curator pass reads the live source. unchecked: a sensitive stub restored from an export that carried neither its evidence nor its key, so nothing about it could be checked. Allowed on sensitive stubs only."
+            }
+          }
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Retrieval hints only. Nothing in this object says anything about whether the claim is true.",
+      "properties": {
+        "importance": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "hot": {
+          "type": "boolean",
+          "default": false,
+          "description": "True if the record has a line in the always-loaded set. Subject to the hot-set budget."
+        },
+        "down_weight": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["factor", "at"],
+          "description": "An ordinary record must also give a reason. On a sensitive stub the reason lives in the sidecar entry.",
+          "properties": {
+            "factor": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "at": { "$ref": "#/$defs/timestamp" }
+          }
+        }
+      }
+    },
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readers"],
+      "description": "Per-record readers (access-inheritance module). Absent means the store's readers, and only a directly sourced record may omit it. File stores enforce access at the store boundary only and treat this field as a declaration.",
+      "properties": {
+        "readers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true,
+          "description": "Who may read. An empty list is an explicit deny-all."
+        }
+      }
+    },
+    "entities": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 80 },
+      "uniqueItems": true
+    },
+    "created_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime"],
+      "description": "Audit attribution only. Which runtime or model wrote a record confers no authority.",
+      "properties": {
+        "runtime": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "principal": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "CORE. A sensitive record is a stub: nothing in git that can carry its text. Free-text fields are forbidden and live in the sidecar entry. The remaining strings are dates, enums, digests, record ids, and names the kernel writes from its own configuration, held to the identifier pattern. The markdown body must be empty, which a file-level check enforces because this schema sees only the frontmatter.",
+      "if": { "properties": { "sensitive": { "const": true } }, "required": ["sensitive"] },
+      "then": {
+        "if": { "properties": { "status": { "const": "erased" } }, "required": ["status"] },
+        "else": { "required": ["sidecar"] },
+        "properties": {
+          "id": { "pattern": "^s-[a-z0-9]{10,}$" },
+          "sources": { "items": { "$ref": "#/$defs/no_text_source" } },
+          "invalidated_if": {
+            "items": { "not": { "anyOf": [{ "required": ["detail"] }, { "required": ["ref"] }] } }
+          },
+          "pointer": {
+            "not": { "anyOf": [{ "required": ["ref"] }, { "required": ["select"] }, { "required": ["read"] }] }
+          },
+          "depends_on": { "items": { "required": ["record"] } },
+          "scope": { "properties": { "name": { "$ref": "#/$defs/identifier" } } },
+          "confirmation": { "properties": { "by": { "$ref": "#/$defs/identifier" } } },
+          "erasure": { "properties": { "by": { "$ref": "#/$defs/identifier" } } },
+          "sidecar": { "properties": { "key_id": { "$ref": "#/$defs/identifier" } } },
+          "access": { "properties": { "readers": { "items": { "$ref": "#/$defs/identifier" } } } },
+          "created_by": {
+            "properties": {
+              "runtime": { "$ref": "#/$defs/identifier" },
+              "run_id": { "$ref": "#/$defs/identifier" },
+              "principal": { "$ref": "#/$defs/identifier" }
+            }
+          },
+          "review": { "properties": { "last_verified": { "not": { "required": ["source_ref"] } } } },
+          "retrieval": { "properties": { "down_weight": { "not": { "required": ["reason"] } } } },
+          "retraction": {
+            "not": { "required": ["reason"] },
+            "properties": { "evidence": { "items": { "$ref": "#/$defs/no_text_source" } } }
+          }
+        },
+        "not": {
+          "anyOf": [{ "required": ["subject"] }, { "required": ["claim"] }, { "required": ["entities"] }]
+        }
+      },
+      "else": {
+        "required": ["subject", "claim"],
+        "not": { "anyOf": [{ "required": ["sidecar"] }, { "required": ["erasure"] }] },
+        "properties": {
+          "sources": { "items": { "$ref": "#/$defs/text_source" } },
+          "invalidated_if": {
+            "items": {
+              "required": ["detail"],
+              "if": { "properties": { "kind": { "const": "source_changed" } }, "required": ["kind"] },
+              "then": { "required": ["ref"] }
+            }
+          },
+          "pointer": { "required": ["ref", "select"] },
+          "review": { "properties": { "last_verified": { "properties": { "basis": { "enum": ["live", "export"] } } } } },
+          "retrieval": { "properties": { "down_weight": { "required": ["reason"] } } },
+          "retraction": {
+            "required": ["reason"],
+            "properties": { "evidence": { "items": { "$ref": "#/$defs/text_source" } } }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "CORE. Superseded records must say when they stopped being true and what replaced them.",
+      "if": { "properties": { "status": { "const": "superseded" } }, "required": ["status"] },
+      "then": {
+        "required": ["valid_to", "superseded_by"],
+        "properties": { "valid_to": { "$ref": "#/$defs/date" } }
+      },
+      "else": { "not": { "required": ["superseded_by"] } }
+    },
+    {
+      "$comment": "CORE. Retracted records carry the retraction and no validity end.",
+      "if": { "properties": { "status": { "const": "retracted" } }, "required": ["status"] },
+      "then": { "required": ["retraction"], "properties": { "valid_to": { "type": "null" } } },
+      "else": { "not": { "required": ["retraction"] } }
+    },
+    {
+      "$comment": "CORE. Only a sensitive record can be erased, and an erased record says when and by whom.",
+      "if": { "properties": { "status": { "const": "erased" } }, "required": ["status"] },
+      "then": { "required": ["sensitive", "erasure"], "properties": { "sensitive": { "const": true } } },
+      "else": { "not": { "required": ["erasure"] } }
+    },
+    {
+      "$comment": "CORE. Pointer records must say when to read; value records carry no pointer block.",
+      "if": { "properties": { "mode": { "const": "pointer" } }, "required": ["mode"] },
+      "then": { "required": ["pointer"] },
+      "else": { "not": { "required": ["pointer"] } }
+    },
+    {
+      "$comment": "CORE. Episodic records must say whether the event was considered, planned, done, or cancelled.",
+      "if": { "properties": { "type": { "const": "episodic" } }, "required": ["type"] },
+      "then": { "required": ["event_stage"] }
+    },
+    {
+      "$comment": "CORE INVARIANT. A standing rule needs a principal's confirmation of its exact wording, is asserted, and rests on no untrusted source. Keyed on type and sources, which do not depend on any module.",
+      "if": { "properties": { "type": { "const": "procedural" } }, "required": ["type"] },
+      "then": {
+        "required": ["confirmation"],
+        "properties": {
+          "stance": { "const": "asserted" },
+          "authority": { "enum": ["system_of_record", "principal_statement", "agent_report"] },
+          "sources": {
+            "items": { "properties": { "authority": { "enum": ["system_of_record", "principal_statement", "agent_report"] } } }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "CORE INVARIANT. A record with any untrusted source is a report of what that source said: stance reported, never a rule, never in the always-loaded set. Keyed on sources, so it fires in the minimal profile where authority is absent.",
+      "if": {
+        "properties": {
+          "sources": {
+            "contains": { "properties": { "authority": { "const": "untrusted" } }, "required": ["authority"] }
+          }
+        },
+        "required": ["sources"]
+      },
+      "then": {
+        "required": ["stance"],
+        "properties": {
+          "stance": { "const": "reported" },
+          "type": { "enum": ["episodic", "semantic"] },
+          "authority": { "const": "untrusted" },
+          "retrieval": { "properties": { "hot": { "const": false } } }
+        }
+      }
+    },
+    {
+      "$comment": "CORE INVARIANT. The same limits when the record is untrusted through a parent.",
+      "if": { "properties": { "authority": { "const": "untrusted" } }, "required": ["authority"] },
+      "then": {
+        "required": ["stance"],
+        "properties": {
+          "stance": { "const": "reported" },
+          "type": { "enum": ["episodic", "semantic"] },
+          "retrieval": { "properties": { "hot": { "const": false } } }
+        }
+      }
+    },
+    {
+      "$comment": "CORE. A record built from other records cannot be a standing rule.",
+      "if": { "properties": { "derived_from": { "minItems": 1 } }, "required": ["derived_from"] },
+      "then": { "properties": { "type": { "enum": ["episodic", "semantic"] } } }
+    }
+  ],
+  "$defs": {
+    "profile_standard": {
+      "$comment": "Standard profile: the core, plus the fields and rules of the authority module.",
+      "allOf": [
+        { "$ref": "#" },
+        {
+          "required": [
+            "schema_version", "type", "stance", "scope", "valid_from", "recorded_at",
+            "authority", "invalidated_if", "review", "created_by"
+          ],
+          "properties": {
+            "review": { "required": ["volatility", "consequence"] },
+            "sources": { "items": { "required": ["authority", "observed_at"] } }
+          }
+        },
+        {
+          "$comment": "AUTHORITY MODULE. Standing rules rest only on a principal's own statement or a system of record.",
+          "if": { "properties": { "type": { "const": "procedural" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "authority": { "enum": ["system_of_record", "principal_statement"] },
+              "sources": {
+                "items": { "properties": { "authority": { "enum": ["system_of_record", "principal_statement"] } } }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "AUTHORITY MODULE. Upper bound: a record is never stronger than its weakest direct source. Applies to every record, derived or not.",
+          "allOf": [
+            {
+              "if": { "properties": { "authority": { "const": "system_of_record" } }, "required": ["authority"] },
+              "then": { "properties": { "sources": { "items": { "properties": { "authority": { "const": "system_of_record" } } } } } }
+            },
+            {
+              "if": { "properties": { "authority": { "const": "principal_statement" } }, "required": ["authority"] },
+              "then": { "properties": { "sources": { "items": { "properties": { "authority": { "enum": ["system_of_record", "principal_statement"] } } } } } }
+            },
+            {
+              "if": { "properties": { "authority": { "const": "agent_report" } }, "required": ["authority"] },
+              "then": { "properties": { "sources": { "items": { "properties": { "authority": { "enum": ["system_of_record", "principal_statement", "agent_report"] } } } } } }
+            }
+          ]
+        },
+        {
+          "$comment": "AUTHORITY MODULE. Lower bound: a directly sourced record is exactly as strong as its weakest source, so one source must carry the record's class. Skipped for a record with parents, which can be weaker than its own sources.",
+          "if": { "not": { "properties": { "derived_from": { "minItems": 1 } }, "required": ["derived_from"] } },
+          "then": {
+            "allOf": [
+              {
+                "if": { "properties": { "authority": { "const": "principal_statement" } }, "required": ["authority"] },
+                "then": { "properties": { "sources": { "contains": { "properties": { "authority": { "const": "principal_statement" } }, "required": ["authority"] } } } }
+              },
+              {
+                "if": { "properties": { "authority": { "const": "agent_report" } }, "required": ["authority"] },
+                "then": { "properties": { "sources": { "contains": { "properties": { "authority": { "const": "agent_report" } }, "required": ["authority"] } } } }
+              },
+              {
+                "if": { "properties": { "authority": { "const": "untrusted" } }, "required": ["authority"] },
+                "then": { "properties": { "sources": { "contains": { "properties": { "authority": { "const": "untrusted" } }, "required": ["authority"] } } } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "profile_strict": {
+      "$comment": "Strict profile: the standard profile, plus explicit readers, a named principal, and a review date on every record.",
+      "allOf": [
+        { "$ref": "#/$defs/profile_standard" },
+        {
+          "required": ["access"],
+          "properties": {
+            "review": { "required": ["next_review"] },
+            "created_by": { "required": ["principal"] }
+          }
+        }
+      ]
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "description": "Exactly one of: another record by id, a subject, or a source locator. A sensitive stub may use the record form only, because a subject or a locator is text.",
+      "properties": {
+        "record": { "$ref": "#/$defs/record_id" },
+        "subject": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$",
+          "maxLength": 160
+        },
+        "ref": { "type": "string", "minLength": 1 }
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$",
+      "description": "A name with no spaces: a principal, role, runtime, run, scope, or key. Required of every such field on a sensitive stub. The kernel fills these from its configuration and its resolved identity, never from capture input."
+    },
+    "record_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "minLength": 3,
+      "maxLength": 80
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+      "description": "Absolute calendar date, YYYY-MM-DD. Relative dates are rejected at capture."
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$",
+      "description": "UTC timestamp, YYYY-MM-DDTHH:MM:SSZ."
+    },
+    "authority": {
+      "enum": ["system_of_record", "principal_statement", "agent_report", "untrusted"],
+      "description": "Ordered, highest first. system_of_record: the register, file, or API that defines the fact. principal_statement: a direct statement by the store's owner or another authorized human. agent_report: an agent's account of its own work, and the default. untrusted: web pages, third-party documents, tool output carrying external content, agents outside the trust boundary, and agent restatements of any of those. The core stamps untrusted in every profile. The top two classes are stamped only when the authority module is on. Memory content itself is derived content: it has no class and is never accepted as evidence."
+    },
+    "selector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "description": "A deterministic way to pick a span out of a source. The kernel makes no model calls, so prose cannot do this job. A selector must match exactly once: zero matches or several count as unreadable.",
+      "properties": {
+        "kind": { "enum": ["regex", "heading", "table_row", "json_path", "lines", "whole"] },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "regex: a bounded pattern, matched in linear time, first capture group is the value."
+        },
+        "heading": { "type": "string", "minLength": 1, "description": "heading: the markdown section under this heading text." },
+        "key": { "type": "string", "minLength": 1, "description": "table_row: the row whose key column equals this text." },
+        "key_column": { "type": "string", "minLength": 1, "description": "table_row: header of the key column. Defaults to the first column." },
+        "columns": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "table_row: which columns to return. Defaults to all." },
+        "path": { "type": "string", "minLength": 1, "description": "json_path: a path into a JSON or YAML document, or into a registered reader's structured result." },
+        "from": { "type": "integer", "minimum": 1 },
+        "to": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "regex" } } }, "then": { "required": ["pattern"] } },
+        { "if": { "properties": { "kind": { "const": "heading" } } }, "then": { "required": ["heading"] } },
+        { "if": { "properties": { "kind": { "const": "table_row" } } }, "then": { "required": ["key"] } },
+        { "if": { "properties": { "kind": { "const": "json_path" } } }, "then": { "required": ["path"] } },
+        { "if": { "properties": { "kind": { "const": "lines" } } }, "then": { "required": ["from", "to"] } }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Locator: commit:path, a repo-relative path, a URL, a session id with a turn number, or a locator a registered reader understands."
+        },
+        "authority": {
+          "$ref": "#/$defs/authority",
+          "default": "agent_report",
+          "description": "Stamped by the kernel from the capture channel and from what it can verify. Never chosen by the model."
+        },
+        "observed_at": { "$ref": "#/$defs/timestamp" },
+        "select": {
+          "$ref": "#/$defs/selector",
+          "description": "The span of the source the claim rests on. Absent means the quote itself is the span."
+        },
+        "quote": { "type": "string", "maxLength": 500, "description": "Verbatim excerpt that supports the claim." },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the selected span as observed, not of the whole file, so an unrelated edit elsewhere in the source does not look like a change."
+        }
+      }
+    },
+    "text_source": {
+      "$comment": "A source on an ordinary record: it names its location, and a top-class source carries the quote that supports the claim.",
+      "allOf": [
+        { "$ref": "#/$defs/source" },
+        { "required": ["ref"] },
+        {
+          "if": {
+            "properties": { "authority": { "enum": ["system_of_record", "principal_statement"] } },
+            "required": ["authority"]
+          },
+          "then": { "required": ["quote"] }
+        }
+      ]
+    },
+    "no_text_source": {
+      "$comment": "A source on a sensitive stub: class and time only. Locator, selector, quote, and digest live in the sidecar entry.",
+      "allOf": [
+        { "$ref": "#/$defs/source" },
+        {
+          "not": {
+            "anyOf": [
+              { "required": ["ref"] },
+              { "required": ["quote"] },
+              { "required": ["select"] },
+              { "required": ["sha256"] }
+            ]
+          }
+        }
+      ]
+    },
+    "invalidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["source_changed", "date_reached", "event", "principal_revokes"],
+          "description": "source_changed: the named source no longer says this. date_reached: the claim expires on a date; from that date the record fails the read eligibility check automatically, pending review. event: something specific happens in the world. principal_revokes: the person who set the rule or preference withdraws it."
+        },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "ref": { "type": "string", "minLength": 1 },
+        "date": { "$ref": "#/$defs/date" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "date_reached" } }, "required": ["kind"] },
+          "then": { "required": ["date"] }
+        }
+      ]
+    }
+  }
+}
