@@ -108,7 +108,9 @@ class Attestations:
         """Whether the kernel read this exact span live under the registry,
         as system_of_record, for this record and this claim (choice 54)."""
         ident = span_identity(source)
-        return ident is not None and (record.get("id"), claim_digest(record.get("claim"))) + ident             in self.witnessed_spans
+        if ident is None:
+            return False
+        return (record.get("id"), claim_digest(record.get("claim"))) + ident in self.witnessed_spans
 
     def attested(self, source: dict) -> bool:
         return (source.get("ref"), quote_digest(source.get("quote"))) in self.statements

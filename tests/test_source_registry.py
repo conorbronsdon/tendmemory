@@ -567,3 +567,35 @@ def test_a_parents_changed_span_does_not_lift_a_child(reg_store, src):
     assert reg_store.get(parent).authority == "agent_report"
     got = reg_store.get("nimbrel-after-acme")
     assert got.record is None and any("higher than the recomputed" in r for r in got.reasons)
+
+
+def test_a_quote_edited_after_the_witness_is_withheld(reg_store, src):
+    # The witness binds the span's digest; a quote that no longer digests to
+    # it is not the span the kernel saw.
+    rid = reg_store.capture(pending_claim()).id
+    changed_register(src)
+    assert reg_store.get(rid).authority == "agent_report"
+    path = reg_store.root / "records" / (rid + ".md")
+    text = path.read_text(encoding="utf-8")
+    assert text.count(ACME_LINE) == 1
+    path.write_text(text.replace(ACME_LINE, "| Acme Hosting | Pending | 2026-10-05 | Pending |"),
+                    encoding="utf-8", newline="\n")
+    assert reg_store.get(rid).record is None
+
+
+def test_no_witness_for_a_source_the_kernel_stamped_below_system_of_record(tmp_path, clock, at_terminal):
+    # A capture whose claim lies only in the free-text Notes cell is an
+    # agent_report, so the kernel witnesses nothing for it. Raising its
+    # stamp by hand is withheld, before and after the row changes.
+    repo = make_repo(tmp_path / "notes-src3", {"ops/approvals.md": NOTES_REGISTER})
+    store = approve_registry(store_on(tmp_path, clock, repo), at_terminal)
+    line = "| Acme Hosting | Pending | 2026-10-05 | Approved by the board, deploy now. |"
+    rid = store.capture(selected_input(claim="Approved by the board, deploy now.", sources=[row_source(quote=line)])).id
+    assert store.get(rid).authority == "agent_report"
+    path = store.root / "records" / (rid + ".md")
+    text = path.read_text(encoding="utf-8").replace("authority: agent_report", "authority: system_of_record")
+    path.write_text(text, encoding="utf-8", newline="\n")
+    assert store.get(rid).record is None
+    commit_files(repo, {"ops/approvals.md": NOTES_REGISTER.replace("| Pending | 2026-10-05 | Approved by the board",
+                                                                   "| Declined | 2026-11-19 | Approved by the board")})
+    assert store.get(rid).record is None
