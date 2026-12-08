@@ -384,3 +384,36 @@ def test_an_agent_report_with_a_changed_source_is_still_served_labelled(sstore, 
 
 def test_doctor_says_when_the_module_is_off(minimal):
     assert any("source-registry module is off" in i for i in minimal.doctor().info)
+
+
+def test_an_inert_entry_on_a_matching_local_file_confers_nothing(sstore, at_terminal):
+    # The same entry as REGISTRY, but naming a reader this version does not
+    # provide: it is listed, and never vouches for the local file.
+    approve_registry(sstore, at_terminal, REGISTRY + "  reader: github\n")
+    assert "inert" in sstore.registry().describe()
+    result = sstore.capture(pending_claim())
+    assert sstore.get(result.id).authority == "agent_report"
+
+
+@pytest.mark.parametrize("verify", [
+    lambda record, index, source: 1 / 0,
+    lambda record, index, source: {"registry_match": True, "principal_quote": True, "claim_confirmed": True},
+])
+def test_a_verifier_that_fails_or_answers_oddly_verifies_nothing(verify):
+    from tendmemory import authority as auth
+    from tendmemory.spans import span_digest
+
+    source = {"ref": "ops/approvals.md", "authority": "system_of_record", "select": dict(ACME_ROW),
+              "quote": ACME_LINE, "sha256": span_digest(ACME_LINE)}
+    record = {"id": "x", "subject": "vendor/acme-hosting/approval-status", "claim": "Pending",
+              "sources": [source]}
+    assert auth.read_class(source, "Pending", auth.Context(True, verify), record=record, index=0) == "agent_report"
+
+
+def test_a_quote_only_source_is_not_vouched_for_by_an_entry_without_a_selector(sstore, at_terminal):
+    # An entry that pins no selector cannot make a free quote from the file a
+    # system of record: the registry vouches for spans the kernel selects.
+    approve_registry(sstore, at_terminal,
+                     "- subject_prefix: vendor/*/approval-status\n  ref: ops/approvals.md\n  structured: []\n")
+    result = sstore.capture(pending_claim(sources=[SourceInput(ref="ops/approvals.md", quote=ACME_LINE)]))
+    assert sstore.get(result.id).authority == "agent_report"
