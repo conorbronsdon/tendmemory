@@ -2,7 +2,7 @@
 
 The single source is `version` in pyproject.toml. This script checks that:
 
-- `src/tendmemory/__init__.py` has the same `__version__`;
+- `tendmemory.__version__`, imported from `src/` at runtime, is the same;
 - `npm/package.json` pins it in `tendmemory.pythonVersion`, which is the
   version the launcher passes to uvx or pipx;
 - `npm/package.json` `version` is the same release written as semver, since
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -53,14 +54,36 @@ def to_semver(version: str) -> str:
     return m["release"] + ("-" + ".".join(parts) if parts else "")
 
 
+# Imports the package from <root>/src in a fresh, isolated interpreter and
+# prints tendmemory.__version__ as JSON. Importing, rather than reading the
+# file, sees the value the package really has, however it is computed.
+IMPORT_VERSION = (
+    "import json, sys; sys.path.insert(0, sys.argv[1]); import tendmemory; "
+    "print(json.dumps(getattr(tendmemory, '__version__', None)))"
+)
+
+
+def runtime_version(root: Path) -> str:
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", IMPORT_VERSION, str(root / "src")],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        cwd=root,
+    )
+    if proc.returncode != 0:
+        lines = proc.stderr.strip().splitlines()
+        return f"<import failed: {lines[-1] if lines else proc.returncode}>"
+    value = json.loads(proc.stdout)
+    return value if isinstance(value, str) else f"<not a string: {value!r}>"
+
+
 def read_versions(root: Path) -> dict[str, str]:
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    init = (root / "src" / "tendmemory" / "__init__.py").read_text(encoding="utf-8")
-    m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', init, re.M)
     pkg = json.loads((root / "npm" / "package.json").read_text(encoding="utf-8"))
     return {
         "pyproject": pyproject["project"]["version"],
-        "init": m[1] if m else "<missing>",
+        "init": runtime_version(root),
         "npm_pin": pkg.get("tendmemory", {}).get("pythonVersion", "<missing>"),
         "npm_version": pkg.get("version", "<missing>"),
     }
@@ -72,7 +95,7 @@ def check(root: Path) -> list[str]:
     errors = []
     if v["init"] != source:
         errors.append(
-            f"src/tendmemory/__init__.py __version__ is {v['init']!r}, "
+            f"tendmemory.__version__ (imported from src/) is {v['init']!r}, "
             f"pyproject.toml has {source!r}"
         )
     if v["npm_pin"] != source:
