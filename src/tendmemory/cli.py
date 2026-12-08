@@ -205,7 +205,7 @@ def cmd_restore(args) -> int:
 
     store = _store(args)
     bundle = read_bundle(args.bundle)
-    # Restore is tier 3 (DESIGN section 7): a person, typed confirmation.
+    # Restore is tier 3 (DESIGN section 5): a person, typed confirmation.
     require_person(args.confirm_as_person, "restore",
                    "Restoring %d records into %s" % (len(bundle["files"]), store.root))
     result = store.restore(bundle)

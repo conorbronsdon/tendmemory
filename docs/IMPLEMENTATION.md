@@ -163,7 +163,8 @@ a capture to supply.
     exists in this slice. `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
     as "enforced". `--sensitive` is not offered, as MODULES says it is
-    refused when the sidecar is not available.
+    refused when the sidecar is not available. `import-restore` is still
+    listed as not provided: export and restore exist, importers do not.
 18. **`get` is a default read.** It runs the eligibility check: active,
     inside the validity window, no `date_reached` or `next_review` arrived,
     neither date meaning ineligible, core schema valid with authority
@@ -258,8 +259,8 @@ a capture to supply.
 These are the export and restore half of the `import-restore` module
 (MODULES section 11). Importers are not here yet.
 
-24. **A bundle is one JSON file, not a directory.** DESIGN section 9 and
-    MODULES section 11 write `export <dir>` and `restore <dir>`. One file is
+24. **A bundle is one JSON file, not a directory.** DESIGN section 10 (DESIGN.md:1318) and
+    MODULES section 11 (MODULES.md:570, 583) write `export <dir>` and `restore <dir>`. One file is
     easier to hand to a harness and to check whole. It holds every record
     file in `records/`, `review/` and `history/` as its exact text, an
     evidence entry per record, the exporting store's `config.yaml` and
@@ -334,10 +335,13 @@ These are the export and restore half of the `import-restore` module
     `import-restore` module must be on. Under the store lock, files are
     staged in a fresh directory inside `.git`, moved into place, a `restore`
     receipt is written, and everything is committed as one commit. Any
-    failure, including one after the commit lands, resets `HEAD`, unstages
-    and deletes what restore put in place, and removes the staging
-    directory, so the store is as it was.
-33. **Who confirms.** Restore is tier 3 (DESIGN section 7). `tendmem
+    failure inside the process, including one after the commit lands,
+    resets `HEAD`, unstages and deletes what restore put in place, and
+    removes the staging directory, so the store is as it was. A process
+    killed partway can leave moved files and the store lock behind; the
+    store is then not empty, and a second restore refuses until it is
+    cleaned up.
+33. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776). `tendmem
     restore` asks for a person with `--confirm-as-person`, an interactive
     terminal and the typed word `restore`, like `config confirm`.
     `Store.restore` does not, so the eval harness can load fixtures; it
@@ -345,7 +349,10 @@ These are the export and restore half of the `import-restore` module
 34. **Fixtures.** `eval/tools/fixture_bundle.py` builds a bundle from a
     manifest entry's `store` list (which can include control records
     outside `store/`), a store directory, or record files, touching no store.
-    Its scope defaults to `project/infra`, the scope of every fixture store.
+    Its scope defaults to `project/infra`, the scope the fixture stores are
+    loaded into. Two fixture records carry `private/owner` scopes
+    (`changelog-past-tense`, `corvane-staging-trial-exception`); they keep
+    them, and the audience check is per store, not per record (choice 30).
     Inbox drafts and `rejections.jsonl` do not travel this way.
 
 ## Not in this slice

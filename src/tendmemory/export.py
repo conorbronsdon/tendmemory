@@ -31,8 +31,10 @@ import json
 import re
 from pathlib import Path
 
-from .recordfile import RecordFileError, read_text, split_record_file
+from .recordfile import RecordFileError, file_errors, read_text, split_record_file
+from .schema import record_errors
 from .spans import span_digest
+from .store import StoreError
 
 FORMAT = "tendmemory-export"
 FORMAT_VERSION = 1
@@ -40,7 +42,7 @@ RECORD_DIRS = ("records", "review", "history")
 _EVIDENCE_KEYS = ("ref", "quote", "select", "sha256")
 
 
-class ExportError(ValueError):
+class ExportError(StoreError, ValueError):
     """A bundle could not be built."""
 
 
@@ -68,7 +70,7 @@ def evidence_for(record: dict) -> dict | None:
     holding a claim digest, so the digest a confirmation is bound to is
     computed here from the stored claim.
     """
-    if record.get("sensitive") is True:
+    if record.get("sensitive"):
         return None
     sources = record.get("sources")
     entry = {"sources": []}
@@ -108,6 +110,13 @@ def assemble(files: dict, manifest: dict, config_text, receipts: dict) -> dict:
         rid = record.get("id")
         if not isinstance(rid, str):
             raise ExportError("%s has no id" % path)
+        if record.get("sensitive") and (file_errors(files[path])
+                                        or record_errors(record, "minimal", authority=False)):
+            # A sensitive record that is not a clean stub may hold its text
+            # in the file. A default export never carries it (MODULES
+            # section 11), so the export stops instead. Nothing is echoed.
+            raise ExportError("%s is marked sensitive but is not a valid stub; a default export "
+                              "never carries sensitive text, so nothing was exported" % path)
         entry = evidence_for(record)
         if entry is None:
             sensitive += 1

@@ -52,6 +52,7 @@ from .export import FORMAT, FORMAT_VERSION, claim_digest, evidence_for, payload_
 from .recordfile import RecordFileError, file_errors, render_record_file, split_record_file
 from .schema import record_errors
 from .spans import span_digest
+from .store import StoreError
 
 _TOP_KEYS = {"format", "format_version", "manifest", "files", "evidence", "config", "receipts",
              "payload_sha256"}
@@ -65,7 +66,7 @@ def _store_mod():
     return store
 
 
-class RestoreRefused(ValueError):
+class RestoreRefused(StoreError, ValueError):
     """The bundle or the destination was refused. Nothing was written."""
 
 
@@ -473,8 +474,11 @@ def _write_all(store, bundle, planned, texts) -> None:
         msg = ("tendmem restore: %d records\n\nrecords: %d\nbundle-sha256: %s\nreceipt: %s"
                % (len(texts), len(texts), bundle["payload_sha256"], receipt.name))
         store._commit(["records", "review", "history", receipt], msg)
-    except BaseException:
+    except BaseException as exc:
         _roll_back(store, head, moved, receipt)
+        if isinstance(exc, OSError):
+            raise StoreError("restore could not write the store (%s); nothing was kept"
+                             % (exc.strerror or exc)) from exc
         raise
     finally:
         _rmtree(staging)

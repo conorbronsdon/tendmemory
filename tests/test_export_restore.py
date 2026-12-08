@@ -100,21 +100,36 @@ def test_round_trip_identical_records_confirmation_included(tmp_path):
     a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE))
     a.capture(basic_input())
     exported = a.export()
-    b = project_store(tmp_path / "b")
+    later = datetime(2026, 11, 20, 8, 30, 0, tzinfo=timezone.utc)
+    b = project_store(tmp_path / "b", clock=lambda: later)
     result = b.restore(exported)
     before, after = store_records(a), store_records(b)
-    assert before == after
+    # Identical except the time of the check, which is the restore's own.
+    assert before.keys() == after.keys()
+    for path in before:
+        old, new = copy.deepcopy(before[path]), copy.deepcopy(after[path])
+        lv_old = old[0].get("review", {}).pop("last_verified", None)
+        lv_new = new[0].get("review", {}).pop("last_verified", None)
+        assert old == new
+        if lv_old and lv_old.get("basis") == "export":
+            assert lv_new == {"at": "2026-11-20T08:30:00Z", "basis": "export"}
+        else:
+            assert lv_new == lv_old
     assert sorted(result.restored) == sorted(r["id"] for r, _ in before.values())
     confirmed = [r["id"] for r, _ in after.values() if "confirmation" in r]
     assert "cross-family-code-review" in confirmed and len(confirmed) >= 4
     for path, (record, _) in after.items():
         assert record.get("confirmation") == before[path][0].get("confirmation")
-    # Same records, same bytes on disk.
-    for path in before:
-        assert (a.root / path).read_bytes() == (b.root / path).read_bytes()
     # Checked against bundled evidence: basis export with the check time.
-    rec = after["records/export-api-rate-limit-reported.md"][0]
+    rec = before["records/export-api-rate-limit-reported.md"][0]
     assert rec["review"]["last_verified"] == {"at": FIXTURE_AT, "basis": "export"}
+    # A source restore cannot recompute (a selector over a span the bundle
+    # does not carry) is not checked, and a basis: live from the export is
+    # dropped, never carried over.
+    src, _ = split_record_file(read_text(REPO / "examples/records/release-blocker-issue-pointer.md"))
+    assert src["review"]["last_verified"]["basis"] == "live"
+    pointer = before["records/release-blocker-issue-pointer.md"][0]
+    assert "last_verified" not in pointer["review"]
     assert "export-api-rate-limit-reported" in result.checked
     # A sensitive stub has no evidence and no key: basis unchecked, no time,
     # and no content at read.
@@ -317,6 +332,35 @@ def test_refuses_a_parent_outside_the_bundle(tmp_path):
         store.restore(bad)
 
 
+def test_refuses_a_child_above_its_parent(tmp_path):
+    store = project_store(tmp_path / "s")
+    # quoddy is stored system_of_record; its new parent reads principal_statement.
+    bad = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "invalidated_if:",
+                "derived_from:\n- corvane-staging-trial-exception\ninvalidated_if:")
+    with pytest.raises(RestoreRefused, match="higher than the recomputed principal_statement"):
+        store.restore(bad)
+
+
+def test_accepts_a_child_no_higher_than_its_parent(tmp_path):
+    store = project_store(tmp_path / "s")
+    ok = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "invalidated_if:",
+               "derived_from:\n- nimbrel-approval-approved\ninvalidated_if:")
+    assert "quoddy-approval-declined" in store.restore(ok).restored
+
+
+def test_export_refuses_a_sensitive_record_that_is_not_a_stub(tmp_path):
+    from tendmemory.export import ExportError
+
+    a = project_store(tmp_path / "a")
+    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE))
+    stub = a.root / "records" / "s-7k2m9x4q1d8f.md"
+    # A hand edit a kernel write would never make: text in a sensitive stub.
+    stub.write_text(read_text(stub) + "\nThe secret text.\n", encoding="utf-8")
+    with pytest.raises(ExportError, match="not a valid stub") as exc:
+        a.export()
+    assert "secret text" not in str(exc.value)
+
+
 def test_refuses_a_confirmation_not_bound_to_its_claim(tmp_path):
     store = project_store(tmp_path / "s")
     bundle = copy.deepcopy(fixture_bundle())
@@ -424,12 +468,13 @@ def test_failure_at_commit_leaves_the_store_unchanged(tmp_path, monkeypatch):
         assert list((store.root / "records").glob("*.md"))
         raise StoreError("simulated commit failure")
 
-    monkeypatch.setattr(store, "_commit", boom)
-    with pytest.raises(StoreError, match="simulated"):
-        store.restore(fixture_bundle())
+    # A nested context, so undoing it keeps the autouse git identity.
+    with monkeypatch.context() as mp:
+        mp.setattr(store, "_commit", boom)
+        with pytest.raises(StoreError, match="simulated"):
+            store.restore(fixture_bundle())
     assert snapshot(store) == snap
     assert not [p for p in (store.root / ".git").iterdir() if p.name.startswith("tendmem-restore-")]
-    monkeypatch.undo()
     store.restore(fixture_bundle())  # still an empty store
 
 
@@ -445,10 +490,10 @@ def test_failure_partway_through_the_moves_leaves_the_store_unchanged(tmp_path, 
             raise OSError("simulated disk error")
         return real(src, dst)
 
-    monkeypatch.setattr(restore_mod.os, "rename", flaky)
-    with pytest.raises(OSError, match="simulated"):
-        store.restore(fixture_bundle())
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(restore_mod.os, "rename", flaky)
+        with pytest.raises(StoreError, match="simulated disk error"):
+            store.restore(fixture_bundle())
     assert calls["n"] == 3
     assert snapshot(store) == snap
 
