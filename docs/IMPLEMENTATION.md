@@ -927,7 +927,7 @@ N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
     commit holds a named path and that every removed object is gone, unless
     a path that was not named holds identical content, which the receipt
     lists.
-N+13 (lane s4). **Scrub never pushes** (DESIGN decision 48). The receipt
+N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
     lists every remote in `remotes.jsonl`, current or former, with
     `not_updated` and the force-push that would replace its history, or
     `removed_before_scrub`, plus `pushed: false` and the residue list.

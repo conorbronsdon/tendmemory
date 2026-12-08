@@ -1,7 +1,7 @@
 """The sensitive-sidecar module: keys, the encrypted entry, the stub split
 (MODULES section 7). Every test here runs with no OS keyring: the autouse
 fixture in conftest.py points the key store at a temporary key directory,
-which is the documented fallback (ROADMAP v1.0: tests 6 and 7 with no keyring).
+which is the documented fallback (ROADMAP 0.2: tests 6 and 7 with no keyring).
 """
 import json
 import os

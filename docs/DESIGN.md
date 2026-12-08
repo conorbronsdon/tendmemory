@@ -503,7 +503,7 @@ and record time are separate fields, so "what did we believe on March 3" and
 - **Off switch.** A session can run with capture off: it reads and recalls,
   and capture and propose write nothing. Turning capture off adds
   protection, so it applies at once. It lasts for the session only.
-- **Suggested selectors** (v1.5). When a claim names a path, a make target, a
+- **Suggested selectors** (0.4). When a claim names a path, a make target, a
   script, or an environment variable, capture proposes a selector on the
   file that defines it. "The fast tests are `make test-fast`" then has a
   source, the Makefile, and moves from expiry alone to verification. A person
@@ -822,8 +822,8 @@ Curators are prompts. Each asks one question.
 |---|---|---|
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
-| `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
-| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v1.5 |
+| `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in 0.1. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
+| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, 0.4 |
 
 ### Memory impact in code review
 
@@ -1240,7 +1240,9 @@ backend, where history exists to be rewritten.
 
 A backend conforms when it passes these, each with a positive case and a
 must-not-change assertion for unrelated records. Tests marked with a module
-run when that module is on.
+run when that module is on. A test's subcases that need a module other than
+the one the test is marked with run once that module is on, which is how
+[ROADMAP.md](ROADMAP.md#releases) stages them across releases.
 
 | # | Test | Module |
 |---|---|---|
@@ -1362,7 +1364,8 @@ starts as a static HTML page rendered from `proposals/`. Both are specified in
 Install is one command (`pipx` or `uvx`), and the tool needs no API
 key, because the kernel makes no model calls and curators run inside the
 user's own agent. Python and TypeScript SDKs over the storage contract come
-in v1.5, after v1.0 fixes the CLI and the file format.
+in 0.4, and promise compatibility only from 1.0, when the CLI and the file
+format freeze.
 
 Coding-agent integrations are thin adapters over the CLI: command or skill
 files for session start (load the hot set through the kernel), session close
@@ -1370,7 +1373,7 @@ files for session start (load the hot set through the kernel), session close
 where the runtime supports one. Claude Code and Codex come first, then Cursor,
 Copilot CLI, and opencode. A mid-session apply takes effect at the next
 session or on an explicit reload, so the loaded prefix stays stable.
-From v1.5, the session-start command also runs `check --since` against the
+From 0.4, the session-start command also runs `check --since` against the
 commit the last session started at and prints one line naming records whose
 source changed. It filters the results through recall eligibility for the
 calling reader first, so no id the caller could not recall is printed. A cue alone may do little (arXiv 2608.25553), so the eval
@@ -1507,21 +1510,24 @@ against a process with the user's own file access.
 Everything in this document is in scope. [ROADMAP.md](ROADMAP.md) is the
 ordered list: every item, whether it is core or a module, and its stage. Two
 rules set the order. A module ships after the things it depends on. And the
-cheapest way to be wrong ships first.
+cheapest way to be wrong ships first. Everything before 1.0 is 0.x work; 1.0
+freezes the file format, the CLI, and the storage contract after outside
+users have run the tool (decision 48). Stage 11 ships in 0.5, before stages 9
+and 10.
 
 | Stage | Release | Theme |
 |---|---|---|
-| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm (run with every class above `agent_report` capped at `agent_report`), a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
-| 2 | v1.0 | `authority` and `source-registry`, and the eval checks that need them |
-| 3 | v1.0 | `remote-readers` with GitHub and the fixtures that need it, `ci`, `context-drift` |
-| 4 | v1.0 | `sensitive-sidecar`, erase, and break-glass |
-| 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
-| 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |
-| 7 | v1.0 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
-| 8 | v1.5 | `abstain-notices` (off, first as v1.1), a session-start source check, suggested selectors, `pattern` and `lineage`, the SDKs, more readers and adapters, `migrate`, scale budgets, an `npx` launcher, a recall number for this system |
-| 9 | v2 | `eval-adapters` for other systems |
-| 10 | v2 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
-| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals |
+| 1 | 0.1 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm (run with every class above `agent_report` capped at `agent_report`), a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
+| 2 | 0.1 | `authority` and `source-registry`, and the eval checks that need them |
+| 3 | 0.2 | `remote-readers` with GitHub and the fixtures that need it, `ci`, `context-drift` |
+| 4 | 0.2 | `sensitive-sidecar`, erase, and break-glass |
+| 5 | 0.3 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
+| 6 | 0.3 | `mcp-server`, the review viewer and the served `ui`, more adapters |
+| 7 | 0.4 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
+| 8 | 0.2, 0.4 | `migrate` in 0.2; in 0.4, `abstain-notices` (off), a session-start source check, suggested selectors, `pattern` and `lineage`, the SDKs, more readers and adapters, scale budgets, an `npx` launcher, a recall number for this system |
+| 9 | v2, after 1.0 | `eval-adapters` for other systems |
+| 10 | v2, after 1.0 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
+| 11 | 0.5 | `db-backend`, then `shared-scope` with attributable approvals |
 
 Not planned: an always-on mode, capture of every turn, and generating skills
 from experience.
@@ -1577,13 +1583,15 @@ from experience.
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
 | 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
 | 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
-| 48 | `scrub` never pushes or force-pushes. It rewrites the local store, deletes remote-tracking refs, and its receipt lists every remote in the ledger with what it still holds and the push that would replace it. | A force-push rewrites history for everyone who shares the remote and cannot be taken back, so it is the user's act, made knowingly. A receipt that says "not updated" is honest about what the scrub reached. | The kernel force-updating each remote itself (the earlier step 5 of break-glass). Refusing to scrub while a remote exists (the user removes the remote and it vanishes from the record). |
+| 48 | Accepted 2026-12-08, superseding the release labels of 46 and 47: everything planned for v1.0, v1.5, and Later is 0.x work. 0.1 is stages 1 and 2, 0.2 stages 3 and 4 plus `migrate`, 0.3 stages 5 and 6, 0.4 stage 7 and the rest of stage 8, and 0.5 stage 11 (`db-backend`, `shared-scope`). 1.0 freezes the file format, the CLI, and the storage contract after outside-user feedback, and may include features that feedback calls for; nothing new is planned for it in advance. Stages 9 and 10 stay after 1.0. | 1.0 is a compatibility promise, and making it before outside users run the tool would be a guess. Teams come before 1.0 because server-resolved identity can change the storage contract. The risk is building the team backend before solo users validate the core, so it is last among the 0.x releases. | A feature-complete 1.0 with the format frozen before outside use. Teams after 1.0, with the contract changing under them in a major version. |
+| 49 | `scrub` never pushes or force-pushes. It rewrites the local store, deletes remote-tracking refs, and its receipt lists every remote in the ledger with what it still holds and the push that would replace it. | A force-push rewrites history for everyone who shares the remote and cannot be taken back, so it is the user's act, made knowingly. A receipt that says "not updated" is honest about what the scrub reached. | The kernel force-updating each remote itself (the earlier step 5 of break-glass). Refusing to scrub while a remote exists (the user removes the remote and it vanishes from the record). |
 
 ## 16. Open questions
 
 1. **Name.** Settled: the project is `tendmemory` and the CLI is `tendmem`.
 2. **Relationship to agent-memory-kit.** Settled 2026-12-07: a separate
-   project. At v1.0 the kit enters maintenance and points here, and `import`
+   project. When 0.4 ships (the scope then planned as v1.0) the kit enters
+   maintenance and points here, and `import`
    is the migration path. The kit's four
    types map over (`feedback` to `procedural`, `reference` to `pointer`,
    `project` to `semantic` or `episodic` with a stage, `user` to `semantic`),

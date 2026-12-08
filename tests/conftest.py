@@ -30,7 +30,7 @@ def isolated_git(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("TENDMEM_STORE", raising=False)
     monkeypatch.delenv("TENDMEM_RUNTIME", raising=False)
     # Sidecar keys go to a temporary key directory, never the machine's own
-    # keyring: the tests run as CI does, with no keyring (ROADMAP v1.0).
+    # keyring: the tests run as CI does, with no keyring (ROADMAP 0.2).
     monkeypatch.setenv("TENDMEM_KEYS", "dir")
     monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path_factory.mktemp("keys")))
 
