@@ -1,0 +1,1218 @@
+"""The file backend: a store directory that is its own git repository.
+
+Layout (docs/DESIGN.md section 3):
+
+    records/ history/ review/ inbox/ proposals/ receipts/ eval/fixtures/
+    config.yaml, .gitignore covering .sidecar/ .local/ .derived/
+
+The kernel is the only writer to records/ and history/. Commit messages and
+receipts carry ids, counts and digests, never record text.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import string
+import stat
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+from . import authority as auth
+from . import config as cfg
+from .credentials import credential_findings
+from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
+from .recordfile import (
+    RecordFileError, file_errors, read_text, render_record_file, split_record_file, write_text_lf,
+)
+from .schema import RECORD_SCHEMA, record_errors
+from .spans import span_digest
+
+LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
+ACTIVE_DIRS = ("records", "review")
+RECORD_DIRS = ("records", "review", "history")
+GITIGNORE_ENTRIES = (".sidecar/", ".local/", ".derived/")
+PLACEHOLDER = ".gitkeep"
+RECORD_ID_RE = re.compile(RECORD_SCHEMA["$defs"]["record_id"]["pattern"])
+_ALNUM = string.ascii_lowercase + string.digits
+
+
+class StoreError(Exception):
+    """An operation was refused. The message says why."""
+
+
+class CaptureRejected(StoreError):
+    pass
+
+
+class CredentialRejected(CaptureRejected):
+    pass
+
+
+class SubjectHeld(CaptureRejected):
+    def __init__(self, existing_id: str, scope):
+        self.existing_id = existing_id
+        self.scope = scope
+        super().__init__(
+            "an active record already holds this subject in scope %s/%s: %s. Nothing was written."
+            % (scope[0], scope[1], existing_id)
+        )
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _ts(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rand(n: int) -> str:
+    return "".join(secrets.choice(_ALNUM) for _ in range(n))
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# Variables that make git act on a repository, index or object store other
+# than the one named by -C, or inject configuration for one invocation.
+_GIT_REDIRECT_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
+    "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
+)
+
+_IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _without_redirects() -> dict:
+    return {k: v for k, v in os.environ.items()
+            if k not in _GIT_REDIRECT_VARS and k != "GIT_CONFIG_PARAMETERS"
+            and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
+
+
+def git_env() -> dict:
+    """The environment every kernel git call runs in.
+
+    No redirection variables, no configuration injected through the
+    environment, and no system or global configuration file: settings there
+    (hooks, a moved work tree, filters, fsmonitor) could change what a store
+    commit does. Only the store's own .git/config is read, and the commands
+    pin the git dir, the work tree and the hooks path on top of it.
+    """
+    env = _without_redirects()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
+
+
+def commit_identity(root) -> dict:
+    """GIT_AUTHOR_* and GIT_COMMITTER_* for a store commit.
+
+    The identity is the one piece of the person's own git configuration the
+    kernel uses. It is resolved with git's own precedence: for the author,
+    GIT_AUTHOR_NAME, then author.name, then user.name (and GIT_AUTHOR_EMAIL,
+    author.email, user.email, then EMAIL); the committer the same way with
+    committer.*. Configuration is read from the person's normal files, with
+    only the repository redirection variables removed, and the result is
+    passed to the commit as environment variables, so nothing else from those
+    files reaches the commit. Git's last resort, a name and address made up
+    from the machine, is not used: with no identity the write is refused.
+    Works before the store exists (reads from the nearest existing parent).
+    """
+    probe = Path(root)
+    while not probe.exists():
+        probe = probe.parent
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_VARS}
+
+    def conf(key):
+        proc = subprocess.run(["git", "-C", str(probe), "config", "--get", key], cwd=str(probe),
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    cache = {}
+
+    def lookup(key):
+        if key not in cache:
+            cache[key] = conf(key)
+        return cache[key]
+
+    found = {}
+    for role in ("AUTHOR", "COMMITTER"):
+        lower = role.lower()
+        found["GIT_%s_NAME" % role] = (os.environ.get("GIT_%s_NAME" % role)
+                                       or lookup(lower + ".name") or lookup("user.name"))
+        found["GIT_%s_EMAIL" % role] = (os.environ.get("GIT_%s_EMAIL" % role)
+                                        or lookup(lower + ".email") or lookup("user.email")
+                                        or os.environ.get("EMAIL", ""))
+    missing = sorted(k for k, v in found.items() if not v)
+    if missing:
+        raise StoreError("no commit identity (%s): set user.name and user.email in your git "
+                         "configuration, or GIT_AUTHOR_* and GIT_COMMITTER_*" % ", ".join(missing))
+    return found
+
+
+def _is_junction(path) -> bool:
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def config_hooks(root) -> list:
+    """Hook settings (hook.<name>.*) in the store's own git configuration,
+    includes followed. Newer git runs hooks declared this way whatever the
+    hooks path says, so the kernel refuses to write while any exist. No
+    scope flag is passed: system and global config are already off in the
+    kernel's git environment, so git reads the repository config and the
+    per-worktree config (extensions.worktreeConfig), which --local would
+    leave out."""
+    proc = _git(root, "config", "--includes", "--get-regexp", r"^hook\.", check=False)
+    if proc.returncode not in (0, 1):
+        raise StoreError("could not read the store's git configuration for hooks: %s"
+                         % (proc.stderr.strip() or proc.returncode))
+    return sorted({line.split(None, 1)[0] for line in proc.stdout.splitlines() if line.strip()})
+
+
+def _refuse_config_hooks(root) -> None:
+    found = config_hooks(root)
+    if found:
+        raise StoreError("the store's git configuration declares hooks (%s); the kernel will "
+                         "not write while git could run them. Remove them from .git/config "
+                         "and any file it includes." % ", ".join(found))
+
+
+def _store_git_args(root) -> list:
+    dot_git = Path(root) / ".git"
+    if not dot_git.exists() and not dot_git.is_symlink():
+        return []
+    if dot_git.is_symlink() or not dot_git.is_dir():
+        raise StoreError("the store's .git is not a directory; refusing to follow it")
+    return ["--git-dir", str(dot_git), "--work-tree", str(root),
+            # HEAD is always a regular file in a git dir, so nothing can exist
+            # under this absolute path on any OS: no hook can be found there.
+            "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
+            "-c", "core.fsmonitor=false"]
+
+
+def _git(root, *args, check=True, store=True, identity=None):
+    env = git_env()
+    if identity:
+        env.update(identity)
+    pinned = _store_git_args(root) if store else []
+    proc = subprocess.run(
+        ["git", "-C", str(root), *pinned, *args], cwd=str(root), capture_output=True, text=True,
+        encoding="utf-8", env=env,
+    )
+    if check and proc.returncode != 0:
+        raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
+    return proc
+
+
+def inside_git_work_tree(path: Path) -> bool:
+    probe = path
+    while not probe.exists():
+        probe = probe.parent
+    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False, store=False)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+@dataclass
+class SourceInput:
+    ref: str
+    quote: str | None = None
+    channel: str = auth.CHANNEL_AGENT
+
+
+@dataclass
+class CaptureInput:
+    """The six fields (id is optional and generated from the subject), plus
+    the fields stricter profiles ask a capture to supply."""
+
+    claim: str
+    subject: str
+    sources: list
+    id: str | None = None
+    mode: str = "value"
+    status: str = "active"
+    type: str | None = None
+    stance: str | None = None
+    event_stage: str | None = None
+    valid_from: str | None = None
+    invalidated_if: list = field(default_factory=list)
+    volatility: str | None = None
+    consequence: str | None = None
+    readers: list | None = None
+    entities: list = field(default_factory=list)
+    body: str = ""
+    run_id: str | None = None
+
+
+@dataclass
+class CaptureResult:
+    id: str
+    path: Path
+    inbox: bool
+    warnings: list
+
+
+@dataclass
+class GetResult:
+    requested: str
+    id: str | None
+    record: dict | None
+    body: str | None
+    reasons: list
+    labels: list = field(default_factory=list)
+    authority: str | None = None
+
+
+@dataclass
+class Report:
+    errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    info: list = field(default_factory=list)
+
+
+_DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
+
+
+def impossible_dates(record) -> list:
+    """Date and timestamp strings that match the schema's pattern but name no
+    real day, such as 2026-02-31. The pattern alone cannot catch them."""
+    out = []
+
+    def walk(value, path):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, path + (str(k),))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, path + (str(i),))
+        elif isinstance(value, str) and _DATE_LIKE.match(value):
+            try:
+                datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ" if "T" in value else "%Y-%m-%d")
+            except ValueError:
+                out.append("%s: %s is not a real date" % ("/".join(path), value))
+
+    walk(record, ())
+    return out
+
+
+def policy_findings(record: dict, profile: str) -> tuple:
+    """Pointer policy (DESIGN section 4, Pointers; MODULES section 2)."""
+    errors, warnings = [], []
+    review = record.get("review")
+    review = review if isinstance(review, dict) else {}
+    if record.get("mode") == "value" and review.get("volatility") == "fast":
+        if review.get("consequence") == "high":
+            errors.append("a fast-changing, high-consequence fact must be a pointer record")
+        elif review.get("consequence") == "medium":
+            msg = "a fast-changing, medium-consequence fact should be a pointer record"
+            (errors if profile == "strict" else warnings).append(msg)
+    return errors, warnings
+
+
+_WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} \
+    | {"lpt%d" % i for i in range(1, 10)}
+
+
+def valid_id(rid) -> bool:
+    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid)) and 3 <= len(rid) <= 80
+
+
+def unsafe_id(rid: str):
+    """Why an id cannot be a file name on every platform, or None.
+
+    Windows reserves CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 in any
+    case and with any extension, and drops trailing dots and spaces. The
+    record_id pattern already excludes dots, spaces and upper case, so the
+    stem before the first dot is the whole id; the checks stay for safety.
+    """
+    stem = rid.split(".", 1)[0].rstrip(" .").lower()
+    if stem in _WINDOWS_RESERVED:
+        return "is a reserved device name on Windows"
+    if rid != rid.rstrip(" ."):
+        return "ends in a dot or space"
+    return None
+
+
+def locator_digest(ref: str) -> str:
+    """How a rejected locator is named in a message: a digest only. No part
+    of the locator is printed, since a path segment can carry a token as
+    easily as a query string can."""
+    return "sha256 %s" % sha256_bytes(ref.encode("utf-8"))[:12]
+
+
+# The earlier name, kept for callers; it no longer shows any of the locator.
+redact_locator = locator_digest
+
+
+def _has_traversal(ref: str) -> bool:
+    return ".." in re.split(r"[\\/]", ref or "")
+
+
+class Store:
+    def __init__(self, root, clock=None, runtime: str | None = None):
+        self.root = Path(root).resolve()
+        self.init_warnings: list = []
+        self.clock = clock or utcnow
+        self.runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
+        if not (self.root / "config.yaml").is_file():
+            raise StoreError("no tendmemory store at %s (no config.yaml)" % self.root)
+        self.config, self.config_warning = self._load_config()
+
+    # ------------------------------------------------------------------ init
+
+    @classmethod
+    def init(cls, path, profile="standard", import_mode="propose", scope_level="private",
+             scope_name=None, principal="owner", writers="one", clock=None, runtime=None):
+        """Create a store. Returns (store, pending request ids)."""
+        root = Path(path).resolve()
+        if root.exists() and any(root.iterdir()):
+            raise StoreError("%s exists and is not empty" % root)
+        if inside_git_work_tree(root):
+            raise StoreError(
+                "%s is inside a git work tree; a store is its own repository, never a "
+                "subdirectory of another one" % root
+            )
+        if import_mode not in cfg.IMPORT_MODES:
+            raise StoreError("import mode must be one of %s" % ", ".join(cfg.IMPORT_MODES))
+        if scope_name is None:
+            scope_name = "owner" if scope_level == "private" else (
+                re.sub(r"[^a-z0-9._-]+", "-", root.name.lower()).strip("-") or "project"
+            )
+        try:
+            config = cfg.default_config(profile, scope_level, scope_name, principal, writers)
+        except cfg.ConfigError as exc:
+            raise StoreError(str(exc)) from None
+        # Resolve everything that can fail for want of a setting before any
+        # file exists, so a refusal leaves nothing behind.
+        identity = commit_identity(root)
+        root.parent.mkdir(parents=True, exist_ok=True)
+        # Everything is built in a fresh directory beside the target, then
+        # moved into place. A failure removes only that directory, so init
+        # never deletes anything it did not create itself.
+        staging = Path(tempfile.mkdtemp(dir=str(root.parent), prefix=".tendmem-init-"))
+        made = (os.lstat(staging), os.path.normcase(os.path.realpath(staging)))
+        try:
+            _, pending = cls._init_files(staging, config, profile, import_mode, clock, runtime,
+                                         identity)
+            # Check the staging directory before touching the target at all.
+            problem = cls._staging_problem(staging, made)
+            if problem:
+                raise StoreError("init's staging directory %s %s; nothing was put in place"
+                                 % (staging, problem))
+            if not root.exists() and not root.is_symlink():
+                # rename, not replace: it never overwrites a directory with content.
+                os.rename(staging, root)
+                moved_whole = True
+            else:
+                # An existing empty directory (often the current one, which
+                # Windows will not remove) receives the entries one by one.
+                cls._move_entries(staging, root)
+                moved_whole = False
+        except BaseException as exc:
+            left = cls._remove_staging(staging, made)
+            if left:
+                raise StoreError("init failed (%s); its staging directory was left at %s: %s"
+                                 % (exc, staging, left)) from exc
+            if isinstance(exc, OSError):
+                raise StoreError("init could not put the store in place at %s: %s"
+                                 % (root, exc.strerror or exc)) from exc
+            raise
+        store = cls(root, clock=clock, runtime=runtime)
+        if not moved_whole:
+            try:
+                os.rmdir(staging)
+            except OSError as exc:
+                store.init_warnings.append(
+                    "the store is in place, but its empty staging directory %s could not be "
+                    "removed (%s); it holds nothing and can be deleted" % (staging, exc.strerror or exc))
+        return store, pending
+
+    @staticmethod
+    def _move_entries(staging: Path, root: Path) -> None:
+        """Move each top-level entry of staging into an existing, empty root.
+        Never overwrites: a name that already exists stops the move, and
+        everything moved so far goes back to staging."""
+        if os.path.isdir(root) and os.listdir(root):
+            raise StoreError("%s is no longer empty; nothing was moved into it" % root)
+        moved = []
+        try:
+            for name in sorted(os.listdir(staging)):
+                dst = root / name
+                if os.path.lexists(dst):
+                    raise StoreError("%s appeared in %s during init; nothing was overwritten"
+                                     % (name, root))
+                os.rename(staging / name, dst)
+                moved.append(name)
+        except BaseException as exc:
+            stuck = []
+            for name in reversed(moved):
+                try:
+                    os.rename(root / name, staging / name)
+                except OSError as err:
+                    stuck.append("%s (%s)" % (name, err.strerror or err))
+            if stuck:
+                raise StoreError("init failed while moving the store into %s (%s), and these "
+                                 "entries could not be moved back out of it: %s"
+                                 % (root, exc, ", ".join(stuck))) from exc
+            raise
+
+    @staticmethod
+    def _staging_problem(staging: Path, made) -> str | None:
+        """None while staging is still the directory init created, reached
+        by the same real path; otherwise what changed."""
+        try:
+            now = os.lstat(staging)
+        except FileNotFoundError:
+            return "has vanished"
+        except OSError as exc:
+            return "could not be inspected (%s)" % exc
+        if stat.S_ISLNK(now.st_mode) or _is_junction(staging):
+            return "is now a link, so it was not followed"
+        first, real = made
+        if (now.st_dev, now.st_ino) != (first.st_dev, first.st_ino):
+            return "is no longer the directory init created"
+        if os.path.normcase(os.path.realpath(staging)) != real:
+            return "is reached through a parent that now leads somewhere else"
+        return None
+
+    @staticmethod
+    def _remove_staging(staging: Path, made) -> str | None:
+        """Delete init's staging directory, only if it is still the one init
+        created, reached through the same real path. Returns None when it is
+        gone, otherwise why it was left."""
+        if not os.path.lexists(staging):
+            return None
+        problem = Store._staging_problem(staging, made)
+        if problem:
+            return "it %s, so it was not removed" % problem
+        problems = []
+
+        def unlock(func, path, _exc):
+            # git writes read-only object files, which Windows will not delete.
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                func(path)
+            except OSError as err:
+                problems.append("%s (%s)" % (path, err.strerror or err))
+
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(staging, onexc=unlock)
+        else:
+            shutil.rmtree(staging, onerror=unlock)
+        if staging.exists() or problems:
+            return "could not remove everything: %s" % "; ".join(problems[:5] or ["unknown"])
+        return None
+
+    @classmethod
+    def _init_files(cls, root, config, profile, import_mode, clock, runtime, identity):
+        for d in LAYOUT:
+            (root / d).mkdir(parents=True, exist_ok=True)
+            write_text_lf(root / d / PLACEHOLDER, "")
+        write_text_lf(root / ".gitignore", "".join(e + "\n" for e in GITIGNORE_ENTRIES))
+        clock = clock or utcnow
+        runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
+        pending = []
+        if import_mode == "active_labeled":
+            # A lowering of protection, even at init: the store starts in
+            # propose and the choice waits for a person (DESIGN section 10).
+            req = cls._new_request("import.mode", "active_labeled", clock(), runtime)
+            config["pending"].append(req)
+            pending.append(req["id"])
+        cls._dump_config(root, config)
+        _git(root, "init", "-q")
+        _git(root, "config", "core.autocrlf", "false")
+        store = cls(root, clock=clock, runtime=runtime)
+        receipts = [store._config_receipt("init", by=runtime)]
+        if pending:
+            receipts.append(store._config_receipt(
+                "request", by=runtime, request_id=pending[0],
+                change={"key": "import.mode", "value": "active_labeled"},
+            ))
+        _git(root, "add", "-A")
+        msg = "tendmem init: profile %s\n\npending requests: %d\nconfig-sha256: %s" % (
+            profile, len(pending), store._config_digest())
+        _git(root, "commit", "-q", "-m", msg, identity=identity)
+        store.config, store.config_warning = store._load_config()
+        return store, pending
+
+    # ---------------------------------------------------------------- config
+
+    @staticmethod
+    def _dump_config(root: Path, config: dict) -> None:
+        text = yaml.safe_dump(config, sort_keys=False, default_flow_style=False, allow_unicode=True)
+        tmp = root / "config.yaml.tmp"
+        write_text_lf(tmp, text)
+        os.replace(tmp, root / "config.yaml")
+
+    def _config_digest(self) -> str:
+        return sha256_bytes((self.root / "config.yaml").read_bytes())
+
+    def _receipt_paths(self):
+        return sorted(p for p in (self.root / "receipts").glob("*.json"))
+
+    def _last_config_receipt(self):
+        for p in reversed(self._receipt_paths()):
+            try:
+                data = json.loads(read_text(p))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("kind") == "config" and isinstance(data.get("config"), dict):
+                return data
+        return None
+
+    def _load_config(self):
+        """The configuration to run on, and a warning when it is not approved.
+
+        Read fresh on every call; writers call it again under the lock.
+        """
+        try:
+            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+        except (OSError, yaml.YAMLError):
+            on_disk = None
+        last = self._last_config_receipt()
+        if last is None:
+            # Nothing shows a person approved this file. Run on the safest
+            # value of every field and refuse writes until a person accepts it.
+            return cfg.safest(on_disk), (
+                "config.yaml has no config receipt, so nothing shows it was approved. Running on "
+                "the safest setting for every field, and refusing writes, until a person runs "
+                "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
+            )
+        if last.get("config_sha256") == self._config_digest() and not cfg.shape_problems(on_disk):
+            return on_disk, None
+        warning = (
+            "config.yaml does not match the last config receipt; it was edited by hand. "
+            "Running on the last receipted configuration until a person runs "
+            "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
+        )
+        return last["config"], warning
+
+    def _write_receipt(self, payload: dict) -> Path:
+        seq = len(self._receipt_paths()) + 1
+        stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+        path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
+        payload = dict(payload, seq=seq, at=_ts(self.clock()))
+        write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return path
+
+    def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
+        payload = {
+            "kind": "config", "action": action, "by": by,
+            "config_sha256": self._config_digest(),
+            "config": yaml.safe_load(read_text(self.root / "config.yaml")),
+        }
+        if request_id:
+            payload["request_id"] = request_id
+        if change is not None:
+            payload["change"] = change
+        return self._write_receipt(payload)
+
+    @staticmethod
+    def _new_request(key, value, moment, by) -> dict:
+        return {"id": "req-" + _rand(8), "key": key, "value": value,
+                "requested_at": _ts(moment), "requested_by": by}
+
+    def _save_config(self, config, action, by, request_id=None, change=None, message=""):
+        before = (self.root / "config.yaml").read_bytes()
+        receipt = None
+        try:
+            self._dump_config(self.root, config)
+            receipt = self._config_receipt(action, by, request_id=request_id, change=change)
+            self._commit(["config.yaml", receipt], message + "\nconfig-sha256: %s" % self._config_digest())
+        except BaseException:
+            # Leave the store as it was: no half-written change, no stray receipt.
+            self._unstage(["config.yaml", receipt] if receipt else ["config.yaml"])
+            (self.root / "config.yaml").write_bytes(before)
+            if receipt is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(receipt)
+            raise
+        self.config, self.config_warning = self._load_config()
+
+    def _unstage(self, paths) -> None:
+        rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        _git(self.root, "reset", "-q", "--", *rel, check=False)
+
+    def _require_receipted_config(self):
+        if self.config_warning:
+            raise StoreError(self.config_warning)
+
+    def config_change(self, key: str, value) -> dict:
+        """Apply a change that adds protection at once; queue one that lowers it.
+
+        Returns {"status": "applied"|"pending"|"unchanged", "notes", "reasons", "request_id"}.
+        """
+        with self._lock():
+            self._require_receipted_config()
+            try:
+                new, notes = cfg.apply_change(self.config, key, value)
+            except cfg.ConfigError as exc:
+                raise StoreError(str(exc)) from None
+            if new == cfg.effective(self.config):
+                return {"status": "unchanged", "notes": notes, "reasons": [], "request_id": None}
+            reasons = cfg.loosening_reasons(self.config, new)
+            change = {"key": key, "value": value}
+            if reasons:
+                req = self._new_request(key, value, self.clock(), self.runtime)
+                full = copy.deepcopy(self.config)
+                full.setdefault("pending", []).append(req)
+                self._save_config(full, "request", self.runtime, request_id=req["id"], change=change,
+                                  message="tendmem config: request %s (pending)\n" % req["id"])
+                return {"status": "pending", "notes": notes, "reasons": reasons, "request_id": req["id"]}
+            full = dict(new, pending=list(self.config.get("pending", [])))
+            self._save_config(full, "set", self.runtime, change=change,
+                              message="tendmem config: set %s\n" % key)
+            return {"status": "applied", "notes": notes, "reasons": [], "request_id": None}
+
+    def config_confirm(self, request_id: str, confirm_as_person: bool) -> dict:
+        """A person confirms a pending request. Re-checks dependencies first."""
+        from .person import require_person
+
+        with self._lock():
+            self._require_receipted_config()
+            pending = list(self.config.get("pending", []))
+            match = [r for r in pending if r["id"] == request_id]
+            if not match:
+                raise StoreError("no pending request %s" % request_id)
+            req = match[0]
+            try:
+                new, notes = cfg.apply_change(self.config, req["key"], req["value"])
+            except cfg.ConfigError as exc:
+                raise StoreError("request %s can no longer apply: %s" % (request_id, exc)) from None
+            require_person(confirm_as_person, request_id, "Request %s" % request_id)
+            full = dict(new, pending=[r for r in pending if r["id"] != request_id])
+            self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
+                              change={"key": req["key"], "value": req["value"]},
+                              message="tendmem config: confirm %s\n" % request_id)
+            return {"status": "applied", "notes": notes}
+
+    def accept_hand_edit(self, confirm_as_person: bool) -> None:
+        from .person import require_person
+
+        with self._lock():
+            if not self.config_warning:
+                raise StoreError("config.yaml matches the last receipt; nothing to accept")
+            try:
+                on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+            except yaml.YAMLError:
+                on_disk = None
+            problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])
+            if problems:
+                raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
+            require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
+            receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
+            self._commit(["config.yaml", receipt],
+                         "tendmem config: accept hand edit\n\nconfig-sha256: %s" % self._config_digest())
+            self.config, self.config_warning = self._load_config()
+
+    # ------------------------------------------------------------------- git
+
+    @contextlib.contextmanager
+    def _lock(self):
+        lock = self.root / ".git" / "tendmem.lock"
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
+        os.close(fd)
+        try:
+            # Every write and config change works on the configuration as it
+            # is now, re-read and re-verified under the lock, never on a copy
+            # this instance loaded earlier.
+            self.config, self.config_warning = self._load_config()
+            _refuse_config_hooks(self.root)
+            yield
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(lock)
+
+    def _commit(self, paths, message: str) -> None:
+        rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        _refuse_config_hooks(self.root)
+        identity = commit_identity(self.root)
+        _git(self.root, "add", "--", *rel)
+        _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity)
+
+    # --------------------------------------------------------------- records
+
+    def today(self):
+        return self.clock().date()
+
+    def _record_path(self, rid: str):
+        for d in RECORD_DIRS:
+            p = self.root / d / (rid + ".md")
+            if p.is_file():
+                return d, p
+        return None, None
+
+    def load(self, rid: str):
+        """(directory, record, body) or (None, None, None). Raises on a malformed file."""
+        d, p = self._record_path(rid)
+        if p is None:
+            return None, None, None
+        record, body = split_record_file(read_text(p))
+        return d, record, body
+
+    def iter_record_files(self, dirs=RECORD_DIRS):
+        for d in dirs:
+            for p in sorted((self.root / d).glob("*.md")):
+                yield d, p
+
+    def _inbox_records(self):
+        for p in sorted((self.root / "inbox").glob("*.json")):
+            try:
+                data = json.loads(read_text(p))
+            except ValueError:
+                continue
+            if isinstance(data, dict) and isinstance(data.get("record"), dict):
+                yield p, data["record"]
+
+    def _taken_ids(self) -> set:
+        ids = {p.stem for _, p in self.iter_record_files()}
+        ids |= {r.get("id") for _, r in self._inbox_records() if isinstance(r.get("id"), str)}
+        return ids
+
+    def scope_key(self, record: dict) -> tuple:
+        scope = record.get("scope")
+        if not isinstance(scope, dict):
+            # Absent means the store's scope. A malformed scope is a lint
+            # error; here it fails closed by counting as the store's scope.
+            scope = self.config["scope"]
+        return scope.get("level"), scope.get("name")
+
+    def active_holder(self, subject: str, scope: tuple):
+        """Id of the active record holding subject in scope, or None."""
+        for _, p in self.iter_record_files(ACTIVE_DIRS):
+            try:
+                record, _ = split_record_file(read_text(p))
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                continue
+            if not isinstance(record, dict) or record.get("status") != "active":
+                continue
+            if record.get("subject") == subject and self.scope_key(record) == scope:
+                rid = record.get("id")
+                return rid if isinstance(rid, str) else p.stem
+        return None
+
+    def _parent(self, pid):
+        if not valid_id(pid) or unsafe_id(pid):
+            return None
+        try:
+            _, record, _ = self.load(pid)
+        except (OSError, UnicodeDecodeError, RecordFileError):
+            return None
+        return record
+
+    def _generate_id(self, subject: str) -> str:
+        base = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:70].strip("-")
+        if len(base) < 3:
+            base = ("rec-" + base).strip("-")
+        taken = self._taken_ids()
+        rid = base
+        while rid in taken or unsafe_id(rid):
+            rid = "%s-%s" % (base, _rand(6))
+        return rid
+
+    def _validate_for_profile(self, record: dict) -> list:
+        return record_errors(record, self.config["profile"], authority=self.config["modules"].get("authority"))
+
+    def stamp_authority(self, record: dict, verifications=None) -> dict:
+        """Recompute every source's class and the record's authority.
+
+        Never takes either from the caller: a source keeps a class only if the
+        kernel verifies it now, and the record is its weakest source and
+        weakest derived_from parent. A stored record authority higher than the
+        recomputed one is rejected (SPEC section 2, writer rule 1).
+        """
+        record = copy.deepcopy(record)
+        verifications = verifications or {}
+        authority_on = bool(self.config["modules"].get("authority"))
+        classes = []
+        for i, source in enumerate(record.get("sources") or []):
+            channel = auth.CHANNEL_EXTERNAL if source.get("authority") == "untrusted" else auth.CHANNEL_AGENT
+            source["authority"] = auth.stamp_source(
+                source.get("ref", ""), channel, source.get("quote"), record.get("claim", ""),
+                verifications.get(i, auth.NOTHING_VERIFIED), authority_on,
+                confirmed="confirmation" in record,
+            )
+            classes.append(source["authority"])
+        parents = []
+        for pid in record.get("derived_from") or []:
+            parent = self._parent(pid)
+            if parent is None:
+                raise CaptureRejected("derived_from parent %s is not in this store" % pid)
+            # The parent's class is recomputed from what it rests on, never
+            # read from its stored field.
+            parents.append(auth.effective_class(parent, self._parent, authority_on))
+        try:
+            recomputed = auth.record_authority(classes, parents)
+            auth.check_stored(record.get("authority"), recomputed)
+        except auth.AuthorityError as exc:
+            raise CaptureRejected(str(exc)) from None
+        record["authority"] = recomputed
+        return record
+
+    def _reject_credentials(self, record: dict, body: str) -> None:
+        found = credential_findings(record, body)
+        if found:
+            where = ", ".join(sorted({"%s (%s)" % f for f in found}))
+            raise CredentialRejected(
+                "credential-shaped content found in %s. Memory is not a secret store; "
+                "nothing was written." % where
+            )
+
+    def _reject_credentials_in_input(self, inp: CaptureInput) -> None:
+        """Scan every caller-supplied string before any other check, so that
+        no later error message can repeat a credential."""
+        raw = dict(vars(inp))
+        raw["sources"] = [dict(vars(x)) if hasattr(x, "__dict__") else x for x in (inp.sources or [])]
+        body = raw.pop("body", "") or ""
+        self._reject_credentials(raw, body if isinstance(body, str) else "")
+
+    def _build(self, inp: CaptureInput) -> tuple:
+        if inp.status != "active":
+            raise CaptureRejected("capture writes active records only")
+        if inp.mode != "value":
+            raise CaptureRejected("capture writes value records; pointer records need selectors, which arrive in a later slice")
+        if not inp.sources:
+            raise CaptureRejected("a capture needs at least one source")
+        now = self.clock()
+        today = now.date()
+        cfg_ = self.config
+        sources = []
+        for s in inp.sources:
+            if not isinstance(s, SourceInput):
+                s = SourceInput(**s)
+            if not isinstance(s.ref, str) or not s.ref:
+                raise CaptureRejected("source %d has no locator" % (len(sources) + 1))
+            if _has_traversal(s.ref):
+                # Never echo the locator: it can carry userinfo or a query token.
+                raise CaptureRejected("source %d locator contains path traversal (locator %s)"
+                                      % (len(sources) + 1, locator_digest(s.ref)))
+            src = {"ref": s.ref}
+            if s.channel == auth.CHANNEL_EXTERNAL:
+                src["authority"] = "untrusted"
+            elif s.channel != auth.CHANNEL_AGENT:
+                raise CaptureRejected("unknown source channel: %s" % s.channel)
+            src["observed_at"] = _ts(now)
+            if s.quote is not None:
+                src["quote"] = s.quote
+                src["sha256"] = span_digest(s.quote)
+            sources.append(src)
+        untrusted = any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources)
+        volatility = inp.volatility or "slow"
+        consequence = inp.consequence or "low"
+        if volatility not in cfg.VOLATILITY or consequence not in cfg.CONSEQUENCE:
+            raise CaptureRejected("volatility must be one of %s and consequence one of %s"
+                                  % ("/".join(cfg.VOLATILITY), "/".join(cfg.CONSEQUENCE)))
+        valid_from = inp.valid_from or today.isoformat()
+        days = cfg_["review_days"][volatility][consequence]
+        record = {
+            "schema_version": 1,
+            "id": inp.id,
+            "type": inp.type or "semantic",
+            "mode": inp.mode,
+            "subject": inp.subject,
+            "claim": inp.claim,
+            "stance": inp.stance or ("reported" if untrusted else "asserted"),
+            "scope": dict(cfg_["scope"]),
+            "status": "active",
+            "valid_from": valid_from,
+            "recorded_at": _ts(now),
+            "sources": sources,
+            "review": {
+                "volatility": volatility,
+                "consequence": consequence,
+                "next_review": (today + timedelta(days=days)).isoformat(),
+            },
+            "created_by": {"runtime": self.runtime},
+        }
+        if inp.event_stage:
+            record["event_stage"] = inp.event_stage
+        if inp.invalidated_if:
+            conds = []
+            for c in inp.invalidated_if:
+                c = dict(c)
+                if c.get("kind") == "source_changed" and "ref" not in c:
+                    c["ref"] = sources[0]["ref"]
+                conds.append(c)
+            record["invalidated_if"] = conds
+        if inp.readers is not None:
+            record["access"] = {"readers": list(inp.readers)}
+        if inp.entities:
+            record["entities"] = list(inp.entities)
+        if inp.run_id:
+            record["created_by"]["run_id"] = inp.run_id
+        if cfg_.get("principal"):
+            record["created_by"]["principal"] = cfg_["principal"]
+        return record, inp.body or ""
+
+    def capture(self, inp: CaptureInput) -> CaptureResult:
+        """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
+        with self._lock():
+            self._require_receipted_config()
+            self._reject_credentials_in_input(inp)
+            record, body = self._build(inp)
+            self._reject_credentials(record, body)
+            if record["id"] is None:
+                record["id"] = self._generate_id(inp.subject)
+            if not valid_id(record["id"]):
+                raise CaptureRejected("the id is not a valid record id")
+            problem = unsafe_id(record["id"])
+            if problem:
+                raise CaptureRejected("id %s %s" % (record["id"], problem))
+            if record["id"] in self._taken_ids():
+                raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
+            record = self.stamp_authority(record)
+            errors = self._validate_for_profile(record) + impossible_dates(record)
+            p_errors, warnings = policy_findings(record, self.config["profile"])
+            if errors or p_errors:
+                raise CaptureRejected("record fails the %s profile: %s"
+                                      % (self.config["profile"], "; ".join(errors + p_errors)))
+            holder = self.active_holder(record["subject"], self.scope_key(record))
+            if holder is not None:
+                raise SubjectHeld(holder, self.scope_key(record))
+            text = render_record_file(record, body)
+            if self.config["writers"] == "several":
+                stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+                runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
+                path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
+                payload = json.dumps({"kind": "capture", "record": record, "body": body},
+                                     indent=2, ensure_ascii=False) + "\n"
+                self._create(path, payload)
+                msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
+                    path.stem, sha256_bytes(path.read_bytes()))
+            else:
+                path = self.root / "records" / (record["id"] + ".md")
+                self._create(path, text)
+                msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
+                    record["id"], sha256_bytes(path.read_bytes()))
+            try:
+                self._commit([path], msg)
+            except StoreError:
+                self._unstage([path])
+                os.remove(path)
+                raise
+            return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
+
+    @staticmethod
+    def _create(path: Path, text: str) -> None:
+        try:
+            with open(path, "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        except FileExistsError:
+            raise CaptureRejected("%s already exists; ids are never reused" % path.name) from None
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                if path.is_file():
+                    os.remove(path)
+            raise StoreError("could not create %s: %s" % (path.name, exc.strerror or type(exc).__name__)) from None
+
+    # ------------------------------------------------------------------ read
+
+    def get(self, rid: str) -> GetResult:
+        """A default read of one record by id, through the eligibility check.
+
+        An id in history/ follows superseded_by to the first eligible record,
+        or returns no content. A cycle terminates. A record that is eligible
+        under the core but falls short of the profile in force is served with
+        a `below profile` label and queued for a person (DESIGN test 31).
+        """
+        if not valid_id(rid):
+            return GetResult(rid, None, None, None, ["not a valid record id"])
+        problem = unsafe_id(rid)
+        if problem:
+            return GetResult(rid, None, None, None, ["id %s" % problem])
+        today = self.today()
+        authority_on = bool(self.config["modules"].get("authority"))
+        seen, current, reasons = set(), rid, []
+        while current and valid_id(current) and not unsafe_id(current) and current not in seen:
+            seen.add(current)
+            _, path = self._record_path(current)
+            if path is None:
+                return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
+            try:
+                text = read_text(path)
+                record, body = split_record_file(text)
+            except (OSError, UnicodeDecodeError, RecordFileError) as exc:
+                return GetResult(rid, None, None, None,
+                                 reasons + ["%s: unreadable record file: %s" % (current, type(exc).__name__)])
+            found = eligibility_reasons(record, today, self._parent, authority_on)
+            if file_errors(text):
+                found.append("fails the file rules")
+            if record.get("id") != current:
+                found.append("filename stem does not equal id")
+            if not found:
+                _, authority = with_recomputed_authority(record, self._parent, authority_on)
+                # Never report more than the record claims for itself: a record
+                # stored as untrusted stays untrusted even when its sources
+                # would allow more.
+                stored = record.get("authority")
+                if isinstance(stored, str) and stored in auth.RANK:
+                    authority = auth.weakest([authority, stored])
+                labels = []
+                if self._validate_for_profile(record):
+                    labels.append("below profile")
+                    self._queue_below_profile(current)
+                return GetResult(rid, current, record, body, [], labels, authority)
+            reasons.append("%s: %s" % (current, "; ".join(found)))
+            nxt = record.get("superseded_by") if record.get("status") == "superseded" else None
+            current = nxt if isinstance(nxt, str) else None
+        return GetResult(rid, None, None, None, reasons)
+
+    def _queue_below_profile(self, rid: str) -> None:
+        """Queue a below-profile record for a person.
+
+        The queue is derived data under .derived/, never tracked, so a read
+        changes no record and no tracked file. lint lists the same records.
+        """
+        qdir = self.root / ".derived" / "queue"
+        path = qdir / "below-profile.json"
+        try:
+            qdir.mkdir(parents=True, exist_ok=True)
+            try:
+                queued = json.loads(read_text(path))
+            except (OSError, ValueError):
+                queued = {}
+            if not isinstance(queued, dict):
+                queued = {}
+            if queued.get(rid) == self.config["profile"]:
+                return
+            queued[rid] = self.config["profile"]
+            write_text_lf(path, json.dumps(queued, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass  # The label is the control; the queue is a convenience.
+
+    # ------------------------------------------------------------------ lint
+
+    def _module_lists(self, report: Report) -> None:
+        off = cfg.protections_off(self.config)
+        risk = cfg.risks_on(self.config)
+        unprovided = cfg.on_but_not_provided(self.config)
+        report.info.append("protections off: %s" % (", ".join(off) or "none"))
+        report.info.append("risk modules on: %s" % (", ".join(risk) or "none"))
+        report.info.append(
+            "modules on but not provided by this version: %s" % (", ".join(unprovided) or "none"))
+        for req in self.config.get("pending", []):
+            report.info.append("pending request %s: %s=%s, needs a person" % (req["id"], req["key"], req["value"]))
+
+    def lint(self) -> Report:
+        report = Report()
+        if self.config_warning:
+            report.errors.append(self.config_warning)
+        active_subjects = {}
+        for d, p in self.iter_record_files():
+            rel = p.relative_to(self.root).as_posix()
+            try:
+                self._lint_file(d, p, rel, report, active_subjects)
+            except Exception as exc:  # noqa: BLE001 - lint reports and continues
+                report.errors.append("%s: could not be checked (%s)" % (rel, type(exc).__name__))
+        for (subject, scope), ids in sorted(active_subjects.items()):
+            if len(ids) > 1:
+                report.errors.append(
+                    "%d active records share one subject in scope %s/%s: %s"
+                    % (len(ids), scope[0], scope[1], ", ".join(sorted(ids))))
+        for p, record in self._inbox_records():
+            rel = p.relative_to(self.root).as_posix()
+            for e in self._validate_for_profile(record):
+                report.errors.append("%s: %s" % (rel, e))
+        self._module_lists(report)
+        return report
+
+    def _lint_file(self, d, p, rel, report, active_subjects) -> None:
+        profile = self.config["profile"]
+        authority_on = bool(self.config["modules"].get("authority"))
+        if not valid_id(p.stem) or unsafe_id(p.stem):
+            report.errors.append("%s: the file name is not a usable record id" % rel)
+        try:
+            text = read_text(p)
+        except (OSError, UnicodeDecodeError) as exc:
+            report.errors.append("%s: unreadable (%s)" % (rel, type(exc).__name__))
+            return
+        for e in file_errors(text):
+            report.errors.append("%s: %s" % (rel, e))
+        try:
+            record, body = split_record_file(text)
+        except RecordFileError:
+            return
+        for e in self._validate_for_profile(record):
+            report.errors.append("%s: %s" % (rel, e))
+        for e in impossible_dates(record):
+            report.errors.append("%s: %s" % (rel, e))
+        for where, shape in credential_findings(record, body):
+            report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
+        core = core_reasons(record, self._parent, authority_on)
+        report.errors += ["%s: %s" % (rel, e) for e in core]
+        if "fails the core schema" in core:
+            # The kernel checks below assume the core shape. Reported, skipped.
+            return
+        if p.stem != record.get("id"):
+            report.errors.append("%s: filename stem does not equal id" % rel)
+        status = record.get("status")
+        if d in ACTIVE_DIRS and status != "active":
+            report.errors.append("%s: %s record outside history/" % (rel, status))
+        if d == "history" and status == "active":
+            report.errors.append("%s: active record in history/" % rel)
+        if not (record.get("review") or {}).get("next_review"):
+            report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
+        for i, source in enumerate(record.get("sources") or []):
+            cls = source.get("authority", "agent_report")
+            if cls in auth.TOP_CLASSES:
+                report.warnings.append(
+                    "%s: source %d is stamped %s, which this version cannot verify "
+                    "(needs source-registry or a transcript reader)" % (rel, i, cls))
+        for pid in record.get("derived_from") or []:
+            if self._parent(pid) is None:
+                report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
+        errs, warns = policy_findings(record, profile)
+        report.errors += ["%s: %s" % (rel, e) for e in errs]
+        report.warnings += ["%s: %s" % (rel, w) for w in warns]
+        if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
+            key = (record["subject"], self.scope_key(record))
+            active_subjects.setdefault(key, []).append(record.get("id", p.stem))
+
+    def doctor(self) -> Report:
+        report = Report()
+        if self.config_warning:
+            report.errors.append(self.config_warning)
+        if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
+            report.errors.append("the store is not a git repository")
+        else:
+            try:
+                hooks = config_hooks(self.root)
+            except StoreError as exc:
+                report.errors.append(str(exc))
+            else:
+                if hooks:
+                    report.errors.append(
+                        "the store's git configuration declares hooks (%s); writes are refused "
+                        "until they are removed" % ", ".join(hooks))
+        for d in LAYOUT:
+            if not (self.root / d).is_dir():
+                report.errors.append("missing directory %s/" % d)
+        gi = self.root / ".gitignore"
+        lines = read_text(gi).splitlines() if gi.is_file() else []
+        for entry in GITIGNORE_ENTRIES:
+            if entry not in lines:
+                report.errors.append(".gitignore does not cover %s" % entry)
+        for problem in cfg.check_dependencies(self.config["modules"]):
+            report.errors.append("module dependency: %s" % problem)
+        self._module_lists(report)
+        return report

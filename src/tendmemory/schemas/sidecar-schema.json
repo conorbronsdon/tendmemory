@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tendmemory.com/schema/sidecar-schema.json",
+  "title": "Sidecar entry for a sensitive record (schema_version 1, draft)",
+  "description": "The text of one sensitive record, as it exists before encryption. On disk an entry is <store>/.sidecar/<id>.enc: this JSON document encrypted with a key used for that record only. The .sidecar directory is never tracked by git. Keys live in a keyring outside the store directory. Erasing a record deletes its entry and destroys its key. There is one entry per record and no history of earlier text: amending a sensitive record replaces the entry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "subject", "claim", "sources"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^s-[a-z0-9]{10,}$",
+      "description": "The opaque id of the stub in git."
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$",
+      "maxLength": 160
+    },
+    "claim": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "entities": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 80 },
+      "uniqueItems": true
+    },
+    "body": { "type": "string", "description": "The markdown body the stub file does not carry." },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One item per source on the stub, in the same order, holding what the stub may not.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref"],
+        "properties": {
+          "ref": { "type": "string", "minLength": 1 },
+          "select": { "type": "object" },
+          "quote": { "type": "string", "maxLength": 500 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "invalidated_if": {
+      "type": "array",
+      "description": "One item per condition on the stub, in the same order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["detail"],
+        "properties": {
+          "detail": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "pointer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "select"],
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "select": { "type": "object" },
+        "read": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "retraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ref"],
+            "properties": {
+              "ref": { "type": "string", "minLength": 1 },
+              "quote": { "type": "string", "maxLength": 500 }
+            }
+          }
+        }
+      }
+    },
+    "down_weight_reason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The reason for retrieval.down_weight, which the stub may not carry." },
+    "last_verified_source_ref": { "type": "string", "minLength": 1, "description": "The locator read at the last verification, which the stub may not carry." },
+    "proposals": {
+      "type": "array",
+      "description": "Proposed text for this record that is awaiting review. Proposal files in git name the record and carry no text for it.",
+      "items": { "type": "object" }
+    }
+  }
+}
