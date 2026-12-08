@@ -294,7 +294,11 @@ a capture to supply.
     `json_path` takes `$` followed by `.name`, `[n]` or `["key"]` steps, with
     no wildcards, because a path must name one value; `.yaml` and `.yml`
     files parse as YAML, everything else as JSON; a path through a key given
-    twice is not a single match.
+    twice is not a single match. YAML values JSON cannot encode keep the
+    text the file gives them: a date or timestamp (`2026-12-08`) and a
+    `!!binary` value are strings of their source text, so the span is the
+    selected source text and a date-like key is addressed by its text. A
+    `!!set` is a mapping whose values are null.
 28. **Linear-time regex.** Python's `re` backtracks, so `regex` selectors run
     on a Thompson NFA (Pike VM) in `selectors.py`, with leftmost-first
     semantics that otherwise agree with `re` on the supported subset: literals, `.`,

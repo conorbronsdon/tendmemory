@@ -291,7 +291,25 @@ def _construct_mapping(loader, node, deep=False):
     return _Dup(pairs)
 
 
+def _scalar_text(loader, node):
+    return loader.construct_scalar(node)
+
+
 _DupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+# The safe loader turns some scalars into values JSON has no form for: dates
+# and datetimes (implicit or !!timestamp) and !!binary bytes. Each stays the
+# text the file gives it, so its span is the selected source text, and a
+# date-like key is addressed by that text. A !!set is a mapping whose values
+# are null, which is how YAML defines it.
+_DupLoader.add_constructor("tag:yaml.org,2002:timestamp", _scalar_text)
+_DupLoader.add_constructor("tag:yaml.org,2002:binary", _scalar_text)
+_DupLoader.add_constructor("tag:yaml.org,2002:set", _construct_mapping)
+
+
+def load_yaml(text: str):
+    """A YAML document as the json_path selector reads it: mappings that
+    remember duplicate keys, and every value one JSON can encode."""
+    return yaml.load(text, Loader=_DupLoader)  # noqa: S506 - a SafeLoader subclass
 
 
 def parse_path(path: str):
@@ -325,7 +343,7 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
     is_yaml = path_hint.lower().endswith((".yaml", ".yml"))
     try:
         if is_yaml:
-            doc = yaml.load(text, Loader=_DupLoader)  # noqa: S506 - a SafeLoader subclass
+            doc = load_yaml(text)
         else:
             doc = json.loads(text, object_pairs_hook=_Dup)
     except (ValueError, yaml.YAMLError):
@@ -752,7 +770,7 @@ def value_tokens(text: str, selector, path_hint: str = "") -> list:
         tokens = [selection.span]
         steps = parse_path(selector.get("path"))
         try:
-            doc = (yaml.safe_load(normalize_newlines(text))
+            doc = (load_yaml(normalize_newlines(text))
                    if path_hint.lower().endswith((".yaml", ".yml")) else json.loads(normalize_newlines(text)))
             value = doc
             for step in steps:

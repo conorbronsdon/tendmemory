@@ -527,3 +527,94 @@ def test_b2_why_on_a_ladder_tip_stays_fast(sstore):
     t = time.perf_counter()
     assert why(sstore, below)["eligible_now"]
     assert time.perf_counter() - t < 10
+
+
+# Round 3 ------------------------------------------------------------------
+
+from tendmemory import selectors as sel_mod  # noqa: E402
+from tendmemory.spans import span_digest  # noqa: E402
+
+YAML_SCALARS = [
+    ("date", "state: 2026-12-08\n", "2026-12-08"),
+    ("datetime", "state: 2026-12-08T10:30:00Z\n", "2026-12-08T10:30:00Z"),
+    ("timestamp with space and offset", "state: 2026-12-08 10:30:00 -08:00\n", "2026-12-08 10:30:00 -08:00"),
+    ("binary", "state: !!binary aGVsbG8=\n", "aGVsbG8="),
+    ("explicit timestamp tag", "state: !!timestamp 2026-12-08\n", "2026-12-08"),
+]
+
+
+@pytest.mark.parametrize("name,doc,source_text", YAML_SCALARS, ids=[s[0] for s in YAML_SCALARS])
+def test_b3_01_yaml_scalars_select_as_their_source_text(name, doc, source_text):
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.status == sel_mod.OK
+    assert found.span == source_text
+    assert span_digest(found.span) == span_digest(source_text)
+    assert source_text in sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+
+
+def test_b3_01_a_yaml_set_selects_as_a_mapping():
+    doc = "state: !!set {open, held}\n"
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.status == sel_mod.OK and found.span == '{"held":null,"open":null}'
+    assert sel_mod.select(doc, {"kind": "json_path", "path": "$.state.open"}, "cfg/release.yaml").span == "null"
+    sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+
+
+def test_b3_01_a_date_key_is_addressed_by_its_text():
+    doc = "2026-12-08: shipped\n"
+    found = sel_mod.select(doc, {"kind": "json_path", "path": '$["2026-12-08"]'}, "cfg/release.yaml")
+    assert found.status == sel_mod.OK and found.span == "shipped"
+
+
+@pytest.mark.parametrize("name,doc,source_text", YAML_SCALARS, ids=[s[0] for s in YAML_SCALARS])
+def test_b3_01_capture_and_lint_take_yaml_scalars(sstore, src, name, doc, source_text):
+    commit_files(src, {"cfg/release.yaml": doc})
+    pointer = {"ref": "cfg/release.yaml", "select": {"kind": "json_path", "path": "$.state"}}
+    rid = sstore.capture(selected_input(mode="pointer", subject="cfg/release/pointer",
+                                        claim="The release state is in cfg/release.yaml.", pointer=pointer)).id
+    with pytest.raises(CaptureRejected, match="restates"):
+        sstore.capture(selected_input(mode="pointer", subject="cfg/release/pointer2",
+                                      claim="Release state is %s." % source_text, pointer=pointer))
+    rid2 = sstore.capture(selected_input(subject="cfg/release/value", claim="The release has a state.",
+                                         sources=[SourceInput(ref="cfg/release.yaml", select=pointer["select"])])).id
+    _, path = sstore._record_path(rid2)
+    record, _ = split_record_file(path.read_text(encoding="utf-8"))
+    assert record["sources"][0]["sha256"] == span_digest(source_text)
+    report = sstore.lint()
+    assert not any(rid in e or rid2 in e for e in report.errors), report.errors
+
+
+# Round 3, item 2: a read's memo is its own --------------------------------
+
+import threading  # noqa: E402
+
+
+def test_b3_02_a_read_during_a_paused_scan_sees_the_record_as_it_is_now(sstore, monkeypatch):
+    hand_write(sstore, "records", _parent("aaa-first"))
+    hand_write(sstore, "records", _parent("zzz-last"))
+    real = store_mod.read_text
+    seen = {}
+
+    def hook(p):
+        if str(p).endswith("zzz-last.md") and "done" not in seen:
+            seen["done"] = True
+            # The scan has judged aaa-first. Mark it sensitive, then read it
+            # on another thread while the scan is paused here.
+            hand_write(sstore, "records", _parent("aaa-first", sensitive=True))
+            t = threading.Thread(target=lambda: seen.setdefault("got", sstore.get("aaa-first")))
+            t.start()
+            t.join()
+        return real(p)
+
+    monkeypatch.setattr(store_mod, "read_text", hook)
+    list(sstore.iter_eligible())
+    assert seen["got"].record is None
+    assert any("sensitive" in r for r in seen["got"].reasons)
+
+
+@pytest.mark.parametrize("doc", ["state: !!omap [a: 1, b: 2]\n", "state: !!pairs [a: 1, a: 2]\n",
+                                 "state: .nan\n", "state: .inf\n", "state: !!str 2026-12-08\n"])
+def test_b3_01_every_other_safe_yaml_value_selects_without_error(doc):
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.status == sel_mod.OK
+    sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
