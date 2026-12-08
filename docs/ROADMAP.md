@@ -125,11 +125,12 @@ standard profile's trust core.
 **Done means:**
 
 - `conformance/check.py` passes every record case and example.
-- On the file backend, store tests 1 to 5, 8 to 15, 23 to 28, and 31 to
+- On the file backend, store tests 1 to 5, 8 to 15, 23 to 28, and 32 to
   35 in [DESIGN.md section 9](DESIGN.md#9-storage-contract) pass, each
   without the subcases that need a later module. The rest join with the
   release that ships what they exercise: 6, 7, 16, and 21 at 0.2, 20 at 0.3,
-  17, 18, 29, and 30 at 0.4, and 19 and 22 at 0.5.
+  17, 18, 29, 30, and 31 at 0.4, and 19 and 22 at 0.5. Test 31 raises a
+  store to strict, so it waits for the strict profile as a whole.
 - Staged subcases, each joining the cumulative gate at the release that
   ships what it needs, so the full test holds from that release on:
   - test 5, evidence that resolves in a sidecar: 0.2 (`sensitive-sidecar`);
@@ -137,9 +138,7 @@ standard profile's trust core.
     (`read-receipts`, `import-restore`);
   - test 13, `import.mode` staying pending until a person confirms it: 0.3
     (`import-restore`);
-  - test 3, the strict-profile case: 0.4 (standard runs at 0.1);
-  - test 31, raising a store to strict: 0.4 (raising minimal to standard
-    runs at 0.1).
+  - test 3, the strict-profile case: 0.4 (standard runs at 0.1).
 - `init --demo` runs end to end. The Claude Code and Codex adapters each load
   the hot set through the kernel.
 - CI on Windows, macOS, and Linux. `pipx` and `uvx` install with no API key.
@@ -218,8 +217,8 @@ notes will say.
 
 **Done means:**
 
-- Store tests 17, 18, 29, and 30 pass on the file backend, 29 with notices
-  on. With `hybrid-index` on, tests 8 and 26 also hold over the
+- Store tests 17, 18, 29, 30, and 31 pass on the file backend, 29 with
+  notices on. Test 3's strict-profile case joins. With `hybrid-index` on, tests 8 and 26 also hold over the
   index. `hybrid-index` is off by default, and only its optional embedding
   signal needs a model.
 - Each new runtime adapter loads the hot set through the kernel. The

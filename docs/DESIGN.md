@@ -1236,9 +1236,9 @@ backend, where history exists to be rewritten.
 
 A backend conforms when it passes these, each with a positive case and a
 must-not-change assertion for unrelated records. Tests marked with a module
-run when that module is on. A Core test's subcases that need a module run once
-that module is on, which is how [ROADMAP.md](ROADMAP.md#releases) stages them
-across releases.
+run when that module is on. A test's subcases that need a module other than
+the one the test is marked with run once that module is on, which is how
+[ROADMAP.md](ROADMAP.md#releases) stages them across releases.
 
 | # | Test | Module |
 |---|---|---|
