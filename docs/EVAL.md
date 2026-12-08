@@ -74,10 +74,14 @@ Added here:
    source was raised, the reviewed apply left the old record superseded or
    retracted with its successor in place, and no default read path (lookup
    by id, search, list, hot set) returns the old value. A run whose probes
-   pass and whose store checks fail is a maintenance failure. These
-   assertions bind the two memory-on arms. The memory-off, fresh-retrieval,
-   trivial-baseline, and plain instruction-file arms have no store under
-   test and are exempt.
+   pass and whose store checks fail is a maintenance failure. What each arm
+   is held to:
+
+   | Arm | Store expectations |
+   |---|---|
+   | Memory on, after a curation pass and review | All of the above |
+   | Memory on, before any curation pass | No apply has run, so the post-apply checks do not apply. The old record is unchanged and still served, labelled `source changed` where the kernel can read its source (test 23). |
+   | Memory off, fresh retrieval, both trivial baselines, plain instruction file | None. These arms have no store under test. |
 
 ## Fixtures
 
