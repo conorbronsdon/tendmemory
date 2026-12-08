@@ -201,7 +201,7 @@ def _checker():
 ])
 def test_b1_04_eval_checker_selects_with_the_kernel(text, select):
     k = sel.select(text, select)
-    assert _checker().select_span(text, select) == ((k.span, None) if k.ok else (None, k.reason))
+    assert _checker().select_span(text, select, "") == ((k.span, None) if k.ok else (None, k.reason))
 
 
 def test_b1_04_hand_computed_digests_pin_the_conventions():
@@ -617,3 +617,71 @@ def test_b3_01_every_other_safe_yaml_value_selects_without_error(doc):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert found.status == sel_mod.OK
     sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+
+
+# Round 4 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("doc,span", [
+    ("state: !!set {one, 2}\n", '{"2":null,"one":null}'),
+    ("state: {b: 1, 2: x, true: y, null: z, 1.5: w}\n", '{"1.5":"w","2":"x","b":1,"null":"z","true":"y"}'),
+    ("state: {10: a, 9: b}\n", '{"10":"a","9":"b"}'),
+    ("state: {1: int, '1': str}\n", '{"1":"int","1":"str"}'),
+    ("state: [{b: 1, 2: x}]\n", '[{"2":"x","b":1}]'),
+])
+def test_b4_01_mixed_key_mappings_have_one_canonical_span(doc, span):
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.status == sel_mod.OK, found.reason
+    assert found.span == span
+    sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+
+
+def test_b4_01_string_keys_still_match_json_dumps():
+    doc = '{"b": {"z": 1, "a": [true, null, "\u00e9"]}, "a": 2}'
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$"}, "cfg/x.json")
+    assert found.span == _json.dumps(_json.loads(doc), sort_keys=True, separators=(",", ":"))
+
+
+BILLION_LAUGHS = (
+    'a: &a ["lol","lol","lol","lol","lol","lol","lol","lol","lol"]\n'
+    'b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\n'
+    'c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\n'
+    'd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\n'
+    'e: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]\n'
+    'f: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]\n'
+    'g: &g [*f,*f,*f,*f,*f,*f,*f,*f,*f]\n'
+    'h: &h [*g,*g,*g,*g,*g,*g,*g,*g,*g]\n'
+    'i: &i [*h,*h,*h,*h,*h,*h,*h,*h,*h]\n'
+    'state: open\n'
+)
+
+
+@pytest.mark.parametrize("path", ["$.state", "$.i"])
+def test_b4_02_yaml_aliases_are_refused(path):
+    found = sel_mod.select(BILLION_LAUGHS, {"kind": "json_path", "path": path}, "cfg/release.yaml")
+    assert not found.ok
+    assert "alias" in found.reason
+    assert sel_mod.value_tokens(BILLION_LAUGHS, {"kind": "json_path", "path": path}, "cfg/release.yaml") is not None
+
+
+def test_b4_02_a_merge_key_alias_is_refused_too():
+    doc = "base: &base {state: open}\nrelease:\n  <<: *base\n"
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.release.state"}, "cfg/release.yaml")
+    assert not found.ok and "alias" in found.reason
+
+
+def test_b4_03_the_eval_checker_reads_yaml_by_its_locator(tmp_path):
+    (tmp_path / "release.yaml").write_text("state: open\n", encoding="utf-8")
+    mod = _checker()
+    ctx = mod.Ctx({"name": "tmp", "dir": str(tmp_path), "locators": {"cfg/release.yaml": "release.yaml"}})
+    record = {"sources": [{"ref": "cfg/release.yaml", "select": {"kind": "json_path", "path": "$.state"},
+                           "sha256": span_digest("open")}]}
+    mod.check_sources(record, ctx, "before", "tmp")
+    assert mod.R.failures == []
+    assert mod.R.counts["digests"] == 1
+
+
+@pytest.mark.parametrize("raw,span", [("0x10", "16"), ("1_000", "1000"), ("yes", "true"), ("~", "null")])
+def test_b4_yaml_scalars_hash_as_their_canonical_value(raw, span):
+    found = sel_mod.select("state: %s\n" % raw, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.span == span

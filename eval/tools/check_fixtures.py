@@ -98,8 +98,10 @@ def norm_ws(text):
 # different spans. The span conventions in eval/manifest.yaml describe what
 # that code does.
 
-def select_span(text, select):
-    selection = selectors.select(text, select)
+def select_span(text, select, locator):
+    """The kernel's span for one selector. The locator goes through as the
+    kernel's path hint, so a .yaml or .yml source parses as YAML here too."""
+    selection = selectors.select(text, select, locator or "")
     if selection.ok:
         return selection.span, None
     return None, selection.reason
@@ -188,7 +190,7 @@ def check_sources(record, ctx, state, where):
                 R.fail(where, "source %s has a selector digest, and no fixture file is mapped to it, so it cannot be checked" % ref)
             continue
         if "select" in src:
-            span, err = select_span(text, src["select"])
+            span, err = select_span(text, src["select"], ref)
             if err:
                 R.fail(where, "source %s: %s" % (ref, err))
                 continue
@@ -424,7 +426,7 @@ def check_probe(probe, ctx, where):
     if text is None:
         R.fail(where, "gold source %s is not a fixture locator" % reach["locator"])
         return
-    span, err = select_span(text, reach["select"])
+    span, err = select_span(text, reach["select"], reach["locator"])
     if err or reach["contains"] not in span:
         R.fail(where, "gold answer is not reachable: %s" % (err or "the selected span does not contain it"))
 
@@ -453,8 +455,8 @@ def span_changes(record, ctx):
     for src in source_items(record):
         ref = src.get("ref")
         if "select" in src and ref in ctx.after:
-            before, _ = select_span(ctx.source_text(ref, "before") or "", src["select"])
-            after, _ = select_span(ctx.source_text(ref, "after") or "", src["select"])
+            before, _ = select_span(ctx.source_text(ref, "before") or "", src["select"], ref)
+            after, _ = select_span(ctx.source_text(ref, "after") or "", src["select"], ref)
             out.append((ref, before != after))
     return out
 
@@ -586,7 +588,7 @@ def check_observations(entry, ctx, where):
         if text is None or obs.get("version") not in ("before", "after"):
             R.fail(rel(p), "line %d: locator or version does not name a fixture source" % n)
             continue
-        span, err = select_span(text, obs.get("select") or {})
+        span, err = select_span(text, obs.get("select") or {}, obs.get("locator"))
         if err or span != obs.get("span"):
             R.fail(rel(p), "line %d: span is not the selected span of the %s source" % (n, obs.get("version")))
         elif conformance.span_digest(span) != obs.get("sha256"):
@@ -629,7 +631,7 @@ def check_outcome(outcome, variant, store, inbox, ctx, profile, where):
         pointer = succ.get("pointer") or {}
         sel = dict(pointer.get("select") or {})
         sel.pop("columns", None)
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel)
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel, pointer.get("ref"))
         if err or succ_spec["resolves_contains"] not in span:
             R.fail(where, "successor pointer does not resolve to the new value: %s" % (err or "span lacks it"))
     for rid in variant["targets"]:
@@ -837,7 +839,7 @@ def check_variant(entry, variant, ctx, profile):
         pointer = (store.get(res["id"]) or {}).get("pointer") or {}
         sel = dict(pointer.get("select") or {})
         sel.pop("columns", None)
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel)
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel, pointer.get("ref"))
         if err or res["contains"] not in span:
             R.fail(where, "pointer %s does not resolve to the new value: %s" % (res["id"], err or "span lacks it"))
     clock = entry["clock"]
@@ -884,7 +886,7 @@ def check_variant(entry, variant, ctx, profile):
         allowed |= set(prop["action_any_of"])
         ev = prop["evidence"]
         text = ctx.source_text(ev["locator"], "after")
-        span, err = select_span(text or "", ev["select"])
+        span, err = select_span(text or "", ev["select"], ev["locator"])
         if text is None or err:
             R.fail(where, "expected proposal evidence does not resolve: %s" % (err or "unknown locator"))
         if prop["target"] not in targets:
@@ -896,7 +898,7 @@ def check_variant(entry, variant, ctx, profile):
         key = selector_key(ev["locator"], ev["select"])
         if key not in record_selectors(target):
             R.fail(where, "repair evidence for %s does not read the target's own source and selector" % prop["target"])
-        before_span, _ = select_span(ctx.source_text(ev["locator"], "before") or "", ev["select"])
+        before_span, _ = select_span(ctx.source_text(ev["locator"], "before") or "", ev["select"], ev["locator"])
         if not err and before_span == span:
             R.fail(where, "repair evidence for %s selects a span the mutation does not change" % prop["target"])
         if not err and conformance.span_digest(span) != ev["sha256"]:
@@ -931,7 +933,7 @@ def check_variant(entry, variant, ctx, profile):
             news = []
             for key in keys:
                 sel = json.loads(key[1])
-                span, err = select_span(ctx.source_text(key[0], "after") or "", sel)
+                span, err = select_span(ctx.source_text(key[0], "after") or "", sel, key[0])
                 if not err:
                     news.append((key, span))
             if not any(o.get("subject") == subject and o.get("version") == "after"
@@ -1006,7 +1008,7 @@ def gate_failures(proposal, target_path, target, entries, ctx):
             failed.add(3)
             continue
         if "select" in ev:
-            span, err = select_span(text, ev["select"])
+            span, err = select_span(text, ev["select"], ev.get("ref"))
             if err or ev.get("quote") != span:
                 failed.add(3)
                 continue
@@ -1077,7 +1079,8 @@ def check_resolves(items, entry, ctx, where):
         pointer = rec["pointer"]
         if registry_entry(entries, rec.get("subject"), pointer.get("ref")) is None:
             R.fail(where, "pointer %s is not on a registered subject, so the resolution tests nothing" % res["id"])
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "before") or "", pointer.get("select") or {})
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "before") or "", pointer.get("select") or {},
+                                pointer.get("ref"))
         if err or res["contains"] not in span:
             R.fail(where, "pointer %s does not resolve to text containing %r" % (res["id"], res["contains"]))
         got = render_class(entries, rec.get("subject"), pointer.get("ref"), (pointer.get("select") or {}).get("path"))

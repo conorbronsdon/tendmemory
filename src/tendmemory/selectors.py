@@ -281,8 +281,21 @@ class _Dup(dict):
             self[k] = v
 
 
-class _DupLoader(yaml.SafeLoader):
+class YamlAliasRefused(yaml.YAMLError):
     pass
+
+
+class _DupLoader(yaml.SafeLoader):
+    """The safe loader with aliases refused. An alias (`*name`, including a
+    `<<: *base` merge) is expanded in memory, so a few lines of nested
+    aliases can name billions of nodes. Source YAML never needs one to name
+    a value, so the document is refused at the first alias, before anything
+    is expanded."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise YamlAliasRefused("the YAML document uses an alias (*name); aliases are not read")
+        return super().compose_node(parent, index)
 
 
 def _construct_mapping(loader, node, deep=False):
@@ -346,6 +359,8 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             doc = load_yaml(text)
         else:
             doc = json.loads(text, object_pairs_hook=_Dup)
+    except YamlAliasRefused as exc:
+        return _no(str(exc))
     except (ValueError, yaml.YAMLError):
         return _no("the document does not parse as %s" % ("YAML" if is_yaml else "JSON"))
     value = doc
@@ -360,11 +375,31 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             if isinstance(value, _Dup) and step in value.dups:
                 return _no("json_path matched a key given more than once")
             value = value[step]
-    if isinstance(value, str):
-        span = value
-    else:
-        span = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    span = value if isinstance(value, str) else canonical_json(value)
     return Selection(OK, span, span)
+
+
+_KEY_ORDER = {type(None): 0, bool: 1, int: 2, float: 3, str: 4}
+
+
+def _key_text(key) -> str:
+    return key if isinstance(key, str) else json.dumps(key, default=str)
+
+
+def canonical_json(value) -> str:
+    """JSON with no spaces, non-ASCII escaped, and each mapping's keys
+    written as JSON writes them (a string as itself, 2 as "2", true as
+    "true", null as "null") and sorted by that text; two keys with the same
+    text (1 and "1") are ordered null, bool, int, float, str. For a document
+    with only string keys, which every JSON document has, this is exactly
+    json.dumps(value, sort_keys=True, separators=(",", ":")). YAML mappings
+    may mix key types, which json.dumps cannot sort."""
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=lambda kv: (_key_text(kv[0]), _KEY_ORDER.get(type(kv[0]), 5)))
+        return "{" + ",".join(json.dumps(_key_text(k)) + ":" + canonical_json(v) for k, v in items) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(canonical_json(v) for v in value) + "]"
+    return json.dumps(value, default=str)
 
 
 # ------------------------------------------------------------------ regex
