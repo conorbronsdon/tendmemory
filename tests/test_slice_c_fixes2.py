@@ -383,3 +383,24 @@ def test_3_a_pointer_successor_passes_the_capture_pointer_check_at_the_gate(msto
     bad["successor"]["pointer"] = {"ref": "ops/../../outside.md", "select": dict(ACME_ROW)}
     res = gate.check(mstore, bad, ctx)
     assert res.outcome == REJECT and "pointer" in " ".join(res.reasons)
+
+
+def test_3_a_filesystem_error_on_one_proposal_refuses_only_that_one(mstore, monkeypatch):
+    # Windows without long paths raises ValueError on a long locator; the
+    # proposal is refused on its own and the pass runs on.
+    a = mstore.capture(selected_input()).id
+    b = mstore.capture(basic_input(id="dup-of-a", subject="x/dup")).id
+    real = gate.locate
+
+    def locate(store, ref):
+        if ref.startswith("long/"):
+            raise ValueError("stat: path too long for Windows")
+        return real(store, ref)
+
+    monkeypatch.setattr(gate, "locate", locate)
+    good = valid(mstore, a, b, "down_weight")
+    bad = dict(good, evidence=[{"ref": "long/" + "x" * 300, "select": dict(ACME_ROW)}])
+    res = gate.check(mstore, bad, GateContext.for_curate(mstore, "rot"))
+    assert res.outcome == REJECT and "cannot be checked" in res.reasons[0]
+    result = curate.curate(mstore, "rot", proposals=[bad, good])
+    assert [i["action"] for i in result.items if i["origin"] == "runtime"] == ["down_weight"]

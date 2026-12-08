@@ -304,6 +304,11 @@ def check(store, proposal, ctx: GateContext) -> GateResult:
         return GateResult(REJECT, [str(exc)])
     except _Stale as exc:
         return GateResult(STALE, [str(exc)], new_read=exc.new_read)
+    except (OSError, ValueError) as exc:
+        # A locator the filesystem refuses (Windows raises ValueError on a
+        # path that is too long). Refused on its own; the pass runs on.
+        return GateResult(REJECT, ["the proposal cannot be checked: the filesystem refused a locator (%s)"
+                                   % type(exc).__name__])
 
 
 def _shape(proposal: dict) -> None:

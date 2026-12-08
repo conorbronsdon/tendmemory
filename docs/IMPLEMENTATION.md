@@ -695,10 +695,12 @@ a capture to supply.
     pairs, a successor's `id` and `mode` are checked for type, and a pointer
     successor's block passes the capture-time pointer check at the gate. A
     malformed proposal is refused on its own with its reason, and the rest
-    of the pass runs. At apply, an item whose writes cannot be planned is
-    refused on its own and the rest of the review applies. The rule that a
-    successor's claim is verbatim in the statement or confirmed is checked
-    at apply in every profile, not only through checks 4 and 5.
+    of the pass runs. So is one whose locator the filesystem refuses
+    (Windows raises on a path that is too long). At apply, an item whose
+    writes cannot be planned is refused on its own and the rest of the
+    review applies. The rule that a successor's claim is verbatim in the
+    statement or confirmed is checked at apply in every profile, not only
+    through checks 4 and 5.
 
 ## Not in this slice
 
