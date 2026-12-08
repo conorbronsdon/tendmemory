@@ -175,8 +175,12 @@ def _is_junction(path) -> bool:
 def config_hooks(root) -> list:
     """Hook settings (hook.<name>.*) in the store's own git configuration,
     includes followed. Newer git runs hooks declared this way whatever the
-    hooks path says, so the kernel refuses to write while any exist."""
-    proc = _git(root, "config", "--local", "--includes", "--get-regexp", r"^hook\.", check=False)
+    hooks path says, so the kernel refuses to write while any exist. No
+    scope flag is passed: system and global config are already off in the
+    kernel's git environment, so git reads the repository config and the
+    per-worktree config (extensions.worktreeConfig), which --local would
+    leave out."""
+    proc = _git(root, "config", "--includes", "--get-regexp", r"^hook\.", check=False)
     if proc.returncode not in (0, 1):
         raise StoreError("could not read the store's git configuration for hooks: %s"
                          % (proc.stderr.strip() or proc.returncode))

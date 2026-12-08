@@ -12,7 +12,7 @@ import pytest
 from tendmemory import store as store_mod
 from tendmemory.cli import main
 from tendmemory.recordfile import render_record_file
-from tendmemory.store import CaptureRejected, SourceInput, StoreError
+from tendmemory.store import CaptureRejected, SourceInput, StoreError, config_hooks
 
 from conftest import basic_input, git_log
 
@@ -493,6 +493,18 @@ def test_r5_hooks_declared_through_an_include_refuse_writes(standard, tmp_path):
     inc = tmp_path / "included.gitconfig"
     inc.write_text("[hook \"x\"]\n\tcommand = true\n\tevent = pre-commit\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(standard.root), "config", "include.path", str(inc)], check=True)
+    with pytest.raises(StoreError, match="hook"):
+        standard.capture(basic_input())
+
+
+def test_r6_hooks_declared_in_per_worktree_config_refuse_writes(standard):
+    subprocess.run(["git", "-C", str(standard.root), "config", "extensions.worktreeConfig", "true"],
+                   check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "--worktree", "hook.wt.command", "true"],
+                   check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "--worktree", "hook.wt.event", "pre-commit"],
+                   check=True)
+    assert "hook.wt.command" in config_hooks(standard.root)
     with pytest.raises(StoreError, match="hook"):
         standard.capture(basic_input())
 
