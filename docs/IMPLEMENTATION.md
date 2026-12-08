@@ -72,6 +72,7 @@ tendmem config get [KEY] | set KEY VALUE | profile NAME | confirm [REQUEST] --co
 tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
+tendmem restore-recover --confirm-as-person
 ```
 
 The library calls are `Store.export(out=None)`, which returns the bundle's
@@ -638,7 +639,9 @@ These are the export and restore half of the `import-restore` module
     would reject or that drops a confirmation. Before writing, restore-confirm
     checks that the record's own id, its file name and the id asked for are
     one id, and takes the receipt's entry only as exactly a confirmation
-    (exactly a `by` matching the scope pattern and an `at` UTC timestamp)
+    (exactly a `by` and an `at` UTC timestamp; `by` follows the core
+    schema's rule for a confirming principal, a non-empty string, or an
+    identifier on a sensitive stub, and the scope pattern does not apply)
     and a claim digest (64 hex digits, or null for a sensitive stub, which
     has no claim), rescanned for credentials, local paths and control
     characters; the record with it must pass the core schema. The record is
@@ -647,7 +650,8 @@ These are the export and restore half of the `import-restore` module
     whole. Restore applies the same projection and validators to every
     bundled confirmation while it plans, and refuses the bundle up front,
     naming the record, if one fails them: whatever restore accepts can be
-    confirmed. `restore_fixture` writes fixture confirmations directly
+    confirmed. Export reaches the same check through its dry run, so the
+    three agree on one rule, and a rule confirmed by `Alice` round-trips. `restore_fixture` writes fixture confirmations directly
     (choice 51).
 50. **An empty store, all or nothing.** The target is an initialized store
     with no record files, an empty `inbox/` and `proposals/`, only config
@@ -690,6 +694,18 @@ These are the export and restore half of the `import-restore` module
     every write point in turn, including the final epoch write, and replay a
     read that starts after the first epoch move and ends just before the
     last.
+
+    A kept marker is never removed by hand, since that would skip the
+    epoch and let an overlapping read pass. `tendmem restore-recover
+    --confirm-as-person` (`Store.restore_recover`), tier 3 like restore,
+    clears it under the store lock. The marker records the commit before
+    the restore and the digest of every file it publishes. Recovery
+    checks that every one of those files still present has its digest
+    (refusing if any changed, before touching anything), moves `HEAD` back
+    if it is exactly the restore commit on that one, unstages and removes
+    exactly those files, moves the epoch, and removes the marker last. If a
+    step fails, the marker stays and the error names the step. `doctor`
+    and every refused read name this command.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an

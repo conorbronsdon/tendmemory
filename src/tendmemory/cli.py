@@ -384,6 +384,13 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def cmd_restore_recover(args) -> int:
+    store = _store(args)
+    removed = store.restore_recover(args.confirm_as_person)
+    print("recovered the unfinished restore: removed %d files it had created" % len(removed))
+    return 0
+
+
 def cmd_restore_confirm(args) -> int:
     store = _store(args)
     store.confirm_restored(args.id, args.confirm_as_person)
@@ -516,6 +523,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_restore_confirm)
+
+    s = sub.add_parser("restore-recover", help="a person clears a restore that did not finish")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore_recover)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)

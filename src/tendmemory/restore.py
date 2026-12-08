@@ -169,8 +169,8 @@ def unfinished(root) -> str | None:
     marker = marker_path(root)
     if not os.path.lexists(marker):
         return None
-    return ("%s: %s is present, so the files it lists may be a partial restore. Remove those "
-            "files and the marker by hand, or delete the store, before using it" % (UNFINISHED, marker))
+    return ("%s: %s is present, so the files it lists may be a partial restore. A person "
+            "recovers the store with `tendmem restore-recover --confirm-as-person`" % (UNFINISHED, marker))
 
 
 # ----------------------------------------------------------------- bundle
@@ -662,8 +662,11 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         fd = os.open(str(marker), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
         marked = True
         with os.fdopen(fd, "wb") as fh:
-            fh.write((json.dumps({"head": head, "paths": [rel for rel, _ in outputs]}, indent=2)
-                      + "\n").encode("utf-8"))
+            # What restore-recover needs: the commit to return to and each
+            # file's digest, so it removes only files nobody has changed.
+            fh.write((json.dumps({"head": head, "paths": [rel for rel, _ in outputs],
+                                  "files": {rel: sm.sha256_bytes(data) for rel, data in outputs}},
+                                 indent=2) + "\n").encode("utf-8"))
         _checkpoint("marked")
         for rel, _ in outputs:
             _checkpoint("publish")
@@ -721,3 +724,111 @@ def _roll_back(store, head, created, marker) -> bool:
         with contextlib.suppress(FileNotFoundError):
             os.remove(marker)
     return ok
+
+
+_COMMIT = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+def recover(store, confirm_as_person: bool = False) -> list:
+    """Clear a restore that did not finish and whose marker stayed, without
+    letting a read that overlapped it pass. Tier 3: a person confirms. Under
+    the store lock, in order:
+
+    1. read the marker: the commit before the restore and the digest of
+       every file the restore was to publish;
+    2. check each of those files that exists still has that digest, so a
+       file anyone changed since is never removed (refuses otherwise);
+    3. move HEAD back to the commit before the restore if the restore commit
+       landed (only when HEAD is that one restore commit);
+    4. unstage and remove exactly those files;
+    5. move the restore epoch;
+    6. remove the marker, last.
+
+    If any step fails, the marker stays and the error names the step.
+    Returns the paths removed."""
+    from .person import require_person
+    from .export import RECEIPT_PATH
+
+    sm = _store_mod()
+    root = store.root
+    marker = marker_path(root)
+
+    def stop(step, why):
+        raise StoreError("restore-recover stopped at %s: %s. The marker stays, so the store is still "
+                         "refused" % (step, why))
+
+    with store._lock(unfinished_restore_ok=True):
+        if not os.path.lexists(marker):
+            raise StoreError("no unfinished restore to recover: %s is not present" % marker)
+        step = "step 1, reading the marker"
+        try:
+            info = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            stop(step, "it cannot be read (%s)" % type(exc).__name__)
+        head = info.get("head") if isinstance(info, dict) else None
+        files = info.get("files") if isinstance(info, dict) else None
+        if not (isinstance(head, str) and _COMMIT.fullmatch(head)):
+            stop(step, "it does not name the commit before the restore")
+        if not isinstance(files, dict) or not all(
+                isinstance(rel, str) and (_PATH.fullmatch(rel) or RECEIPT_PATH.fullmatch(rel))
+                and isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for rel, d in files.items()):
+            stop(step, "it does not list the restore's files with their digests, so they cannot be "
+                 "checked; this marker predates restore-recover")
+        paths = sorted(files)
+        require_person(confirm_as_person, "recover",
+                       "Recovering an unfinished restore in %s" % root,
+                       detail="Removes these files if unchanged, and returns HEAD to %s:\n%s"
+                       % (head, "\n".join("    " + rel for rel in paths)))
+
+        step = "step 2, checking the restored files"
+        changed = []
+        for rel in paths:
+            p = root / rel
+            if not os.path.lexists(p):
+                continue
+            try:
+                same = (not p.is_symlink() and p.is_file()
+                        and sm.sha256_bytes(p.read_bytes()) == files[rel])
+            except OSError:
+                same = False
+            if not same:
+                changed.append(rel)
+        if changed:
+            stop(step, "changed since the restore published them: %s" % ", ".join(changed))
+
+        step = "step 3, moving HEAD back"
+        now = sm._git(root, "rev-parse", "HEAD", check=False).stdout.strip()
+        if now != head:
+            parent = sm._git(root, "rev-parse", "HEAD^", check=False).stdout.strip()
+            subject = sm._git(root, "log", "-1", "--format=%s", "HEAD", check=False).stdout.strip()
+            if parent != head or not subject.startswith("tendmem restore:"):
+                stop(step, "HEAD is not the restore commit on top of %s" % head)
+            if sm._git(root, "update-ref", "-m", "tendmem restore-recover", "HEAD", head, now,
+                       check=False).returncode != 0:
+                stop(step, "git could not move HEAD")
+
+        step = "step 4, removing the restored files"
+        store._unstage([root / rel for rel in paths])
+        failed = []
+        for rel in reversed(paths):
+            try:
+                os.remove(root / rel)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                failed.append(rel)
+        if failed:
+            stop(step, "could not remove %s" % ", ".join(failed))
+
+        step = "step 5, moving the restore epoch"
+        try:
+            bump_epoch(root)
+        except OSError as exc:
+            stop(step, exc.strerror or str(exc))
+
+        step = "step 6, removing the marker"
+        try:
+            os.remove(marker)
+        except OSError as exc:
+            stop(step, exc.strerror or str(exc))
+    return paths

@@ -67,8 +67,12 @@ def held_confirmation_problems(entry) -> list:
     record: the entry is projected onto exactly its two fields, the digest
     must be a digest (or null, for a stub with no claim), and the
     confirmation is exactly a by and an at, rescanned for credentials, local
-    paths and control characters."""
-    from .export import _LOCAL, SCOPE_PART
+    paths and control characters. `by` is held to the core schema's rule for
+    a confirming principal, a non-empty string (an identifier on a
+    sensitive stub, which the schema check of the whole record enforces),
+    not to the scope pattern: export, restore planning and restore-confirm
+    all apply this one check."""
+    from .export import _LOCAL
     from .credentials import find_credentials
     from .textsafe import line
 
@@ -84,8 +88,8 @@ def held_confirmation_problems(entry) -> list:
     by, at = conf["by"], conf["at"]
     if not (isinstance(at, str) and _STAMP.fullmatch(at)):
         problems.append("at is not a UTC timestamp")
-    if not isinstance(by, str) or not SCOPE_PART.fullmatch(by):
-        problems.append("by is not a plain principal name")
+    if not isinstance(by, str) or not by:
+        problems.append("by is not a non-empty principal name")
     for value in (by, at):
         if isinstance(value, str):
             if line(value) != value:
@@ -816,7 +820,7 @@ class Store:
     # ------------------------------------------------------------------- git
 
     @contextlib.contextmanager
-    def _lock(self):
+    def _lock(self, unfinished_restore_ok: bool = False):
         lock = self.root / ".git" / "tendmem.lock"
         try:
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -824,7 +828,8 @@ class Store:
             raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
         os.close(fd)
         try:
-            self._refuse_unfinished_restore()
+            if not unfinished_restore_ok:  # only restore-recover passes True
+                self._refuse_unfinished_restore()
             # Every write and config change works on the configuration as it
             # is now, re-read and re-verified under the lock, never on a copy
             # this instance loaded earlier.
@@ -1720,6 +1725,13 @@ class Store:
         from .restore import restore
 
         return restore(self, bundle, confirm_as_person=confirm_as_person)
+
+    def restore_recover(self, confirm_as_person: bool = False) -> list:
+        """A person clears a restore that did not finish and whose marker
+        stayed (tendmemory.restore.recover). Returns the paths removed."""
+        from .restore import recover
+
+        return recover(self, confirm_as_person=confirm_as_person)
 
     # ------------------------------------------------------------------ lint
 

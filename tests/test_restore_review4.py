@@ -179,8 +179,10 @@ def with_confirmation_by(bundle, by=None, at=None):
 
 
 def test_restore_refuses_a_confirmation_restore_confirm_would_refuse(tmp_path, approve):
-    bundle = with_confirmation_by(examples_bundle(), by="Alice")
-    with pytest.raises(RestoreRefused, match="billing-event-sourcing-declined"):
+    # Round 5: `Alice` is schema-valid and accepted (test_restore_review5);
+    # a confirming principal with a control character is not.
+    bundle = with_confirmation_by(examples_bundle(), by='"a\\x1b[2Jb"')
+    with pytest.raises(RestoreRefused, match="billing-event-sourcing-declined.*could never be confirmed"):
         infra_store(tmp_path / "s").restore(bundle, confirm_as_person=True)
 
 
