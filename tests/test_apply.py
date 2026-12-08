@@ -351,3 +351,19 @@ def test_apply_amend_adds_a_source_without_touching_the_claim(mstore, src, at_te
     assert review.apply(mstore, run, out["review_sha256"]).applied == [aid]
     rec = mstore.load(rid)[1]
     assert rec["claim"] == claim and [s["ref"] for s in rec["sources"]][-1] == "ops/approvals.md"
+
+
+def test_04_a_changed_statement_source_is_refused_by_the_item_digest(sstore, at_terminal):
+    """The reviewer's statement is added at review, so derivation from the run
+    ignores it; the item digest is what binds it."""
+    rid = sstore.capture(basic_input()).id
+    run = curate.retract(sstore, rid, "withdrawn").run
+    out = review.decide(sstore, run, accept=["retract-001"], statements={"retract-001": "Forget it."},
+                        confirm_as_person=True)
+    data = json.loads(out["path"].read_text(encoding="utf-8"))
+    data["accepted"][0]["item"]["review_source"]["quote"] = "Something I never said."
+    data["statements"]["retract-001"]["text"] = "Something I never said."
+    out["path"].write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    result = review.apply(sstore, run, file_digest(out["path"]))
+    assert result.applied == [] and "item digest" in result.refused[0]["reasons"][0]
+    assert sstore.get(rid).id == rid

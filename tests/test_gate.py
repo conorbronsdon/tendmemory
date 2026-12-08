@@ -317,3 +317,25 @@ def test_28_why_output_saved_into_a_source_is_rejected_as_evidence(setup):
         p = supersede(store, rid, evidence=[{"ref": "notes/why.md", "select": select}])
         res = run(store, p)
         assert res.outcome == REJECT and "history-class" in " ".join(res.reasons), (select, res.reasons)
+
+
+def test_credential_shaped_content_in_a_proposal_is_rejected(setup):
+    store, _, rid = setup
+    for field in ("reasoning", "successor"):
+        secret = "key AKIA" + "Q7" * 8
+        p = supersede(store, rid)
+        if field == "successor":
+            p["successor"] = {"claim": "The deploy key is " + secret}
+        else:
+            p["reasoning"] = secret
+        res = run(store, p)
+        assert res.outcome == REJECT and "credential" in " ".join(res.reasons), field
+
+
+def test_a_held_item_at_apply_without_a_statement_is_rejected(setup):
+    store, _, rid = setup
+    p = {"action": "retract", "target": rid, "base_sha256": record_digest(store, rid),
+         "kind": "withdrawn", "reason": "The owner asked to forget it.", "evidence": []}
+    ctx = GateContext.for_apply(store, "retract", {"run": "r", "seq": 1, "by": "owner", "statements": {}})
+    res = gate.check(store, p, ctx)
+    assert res.outcome == REJECT and "statement" in " ".join(res.reasons)
