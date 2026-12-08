@@ -21,7 +21,11 @@ def name():
 
 
 def record(extra):
-    entry = {"name": name(), "argv": sys.argv[1:]}
+    entry = {
+        "name": name(),
+        "where": os.environ.get("FAKE_WHERE") or os.path.abspath(sys.argv[0]),
+        "argv": sys.argv[1:],
+    }
     entry.update(extra)
     with open(os.environ["FAKE_RECORD"], "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")

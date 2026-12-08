@@ -40,8 +40,11 @@ One-time setup, by the maintainer:
    the trusted workflow can publish.
 3. **Protected environment.** In the repository settings, create the
    environment `npm-publish`, add the maintainer as a required reviewer, and
-   limit it to the `main` branch. Every run then waits for a person to
-   approve it.
+   limit it to the `main` branch. Turn off "Allow administrators to bypass
+   configured protection rules" for this environment; otherwise a repository
+   admin can publish without the review. Also tick "Prevent self-review" if
+   anyone other than the maintainer can start the workflow. Every run then
+   waits for a person to approve it.
 4. **Workflow file.** Copy the workflow below to
    `.github/workflows/npm-publish.yml` in a reviewed pull request. It runs only
    when started by hand (`workflow_dispatch`).
@@ -85,6 +88,8 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - name: Versions match
         run: python npm/check_version.py
+      - name: Version check tests
+        run: python npm/test_check_version.py
       - name: Launcher tests
         working-directory: npm
         run: npm test
@@ -98,8 +103,6 @@ jobs:
             const [a,b,c] = require('child_process').execFileSync('npm', ['--version']).toString().trim().split('.').map(Number);
             if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) { console.error('npm 11.5.1+ needed'); process.exit(1); }
           "
-      - name: Add the license files
-        run: cp LICENSE NOTICE npm/
       - name: Publish
         working-directory: npm
         run: |
@@ -115,7 +118,9 @@ Notes on the workflow:
 
 - Prerelease versions such as `0.1.0-dev.0` go to the `next` tag, so
   `npx tendmemory` keeps resolving to the last full release.
-- `LICENSE` and `NOTICE` are copied in at publish time rather than kept as
-  second copies in `npm/`.
+- `npm/LICENSE` and `npm/NOTICE` are copies of the repository's, listed in
+  `files`. A launcher test fails if they drift from the root copies, and
+  another checks with `npm pack --dry-run --json` that both are in the
+  tarball.
 - After publishing, check the package page on npmjs.com for the provenance
   badge, and run `npx tendmemory@<version> --help` on a machine with `uvx`.
