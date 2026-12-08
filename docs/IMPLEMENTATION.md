@@ -674,9 +674,11 @@ These are the export and restore half of the `import-restore` module
        moment, then moved into place with a primitive that never replaces
        (a hard link and unlink on POSIX, `os.rename` on Windows), so a file
        never exists half-written and one that appears meanwhile is never
-       overwritten or removed; the marker records each file as published
-       the moment its move succeeds;
-    4. the commit time is written into the marker, then one commit with
+       overwritten or removed; the marker records each file as being
+       published before its move and as published the moment the move
+       succeeds;
+    4. the commit time and the digest of the commit message are written
+       into the marker, then one commit with
        exactly that author and committer date and a
        `Tendmem-Restore: <nonce>` trailer, whose id is written into the
        marker at once;
@@ -725,11 +727,19 @@ These are the export and restore half of the `import-restore` module
     recorded, on top of the commit before it, and the file must be one that
     commit added with that digest; if the process died before the commit id
     was recorded, `HEAD`'s parent must be the commit before the restore,
-    its committer date must be the commit time the marker recorded (so a
-    commit amended in that window is refused), and `HEAD` must add exactly
+    its committer date and message must be the ones the marker recorded
+    (so a commit amended in that window is refused, unless the amend
+    changed nothing and so made the same commit), and `HEAD` must add exactly
     the marker's files with their digests and change nothing else. Only
     files the marker records as published are ever removed, never a merely
-    planned path, which may hold the user's own byte-identical copy. Every path component of every file, and of its
+    planned path, which may hold the user's own byte-identical copy. The
+    one exception is the file being published when the restore stopped: if
+    its temporary file is gone and the destination holds the restore's
+    exact bytes, the no-replace move happened, since it cannot succeed
+    over an existing file, and the file is removed; if the temporary file
+    is still there, only it is removed, unless the destination is the same
+    file (a hard link not yet unlinked). Recovery never reports success
+    while a file the restore wrote stays behind. Every path component of every file, and of its
     temporary file, is checked with `lstat`: a symlink, a junction, a parent
     that is not a directory, or a path resolving outside the store is
     refused. Each file still present must have its digest. A temporary

@@ -700,7 +700,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
             fh.write(_marker_bytes({"nonce": nonce, "paths": [rel for rel, _ in outputs]}))
             fh.flush()
             os.fsync(fh.fileno())
-        marker_info["published"] = []
+        marker_info["published"], marker_info["publishing"] = [], None
         _checkpoint("staging")
         for rel, data in outputs:
             staged = staging / rel
@@ -725,10 +725,15 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         _checkpoint("marked")
         for rel, _ in outputs:
             _checkpoint("publish")
+            # Recorded as being published before the move, and as published
+            # the moment it is in place: recovery can then tell a file it
+            # moved from one it never touched, whenever a kill comes.
+            marker_info["publishing"] = rel
+            replace_file(marker, _marker_bytes(marker_info))
             _publish(root / rel, (staging / rel).read_bytes(), created, nonce)
-            # Recorded the moment it is in place: recovery removes only
-            # files the marker records as published.
+            _checkpoint("moved")
             marker_info["published"].append(rel)
+            marker_info["publishing"] = None
             replace_file(marker, _marker_bytes(marker_info))
             _checkpoint("published")
         _checkpoint("commit")
@@ -739,6 +744,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         # amended before its id is recorded has another committer date.
         stamp = sm._ts(store.clock())
         marker_info["commit_time"] = stamp
+        marker_info["commit_message_sha256"] = sm.sha256_bytes(msg.strip().encode("utf-8"))
         replace_file(marker, _marker_bytes(marker_info))
         dates = {"GIT_AUTHOR_DATE": _git_date(stamp), "GIT_COMMITTER_DATE": _git_date(stamp)}
         store._commit(["records", "review", "history", receipt_rel], msg, dates=dates)
@@ -1008,6 +1014,7 @@ def recover(store, confirm_as_person: bool = False) -> list:
         nonce, head, files = info.get("nonce"), info.get("head"), info.get("files")
         recorded, staging = info.get("commit"), info.get("staging")
         published, commit_time = info.get("published"), info.get("commit_time")
+        publishing, message_sha = info.get("publishing"), info.get("commit_message_sha256")
         if not (isinstance(nonce, str) and _NONCE.fullmatch(nonce)):
             stop(step, "it carries no restore nonce, so nothing can be tied to this restore")
         if staging != staging_name(nonce):
@@ -1022,6 +1029,11 @@ def recover(store, confirm_as_person: bool = False) -> list:
             stop(step, "it does not list the restore's files with their digests")
         if not (isinstance(published, list) and all(isinstance(p, str) and p in files for p in published)):
             stop(step, "it does not record which of its files were published")
+        if publishing is not None and not (isinstance(publishing, str) and publishing in files
+                                           and publishing not in published):
+            stop(step, "the file it records as being published is not one of its unpublished files")
+        if message_sha is not None and not (isinstance(message_sha, str) and _DIGEST.fullmatch(message_sha)):
+            stop(step, "the commit message digest it records is not a digest")
         if commit_time is not None and commit_epoch(commit_time) is None:
             stop(step, "the commit time it records is not a UTC timestamp")
         paths = sorted(files)
@@ -1055,6 +1067,10 @@ def recover(store, confirm_as_person: bool = False) -> list:
             committed_at, _, message = log.stdout.partition("\n")
             if "%s: %s" % (NONCE_TRAILER, nonce) not in [ln.strip() for ln in message.splitlines()]:
                 stop(step, "HEAD's message does not carry this restore's nonce")
+            if recorded is None and (message_sha is None
+                                     or sm.sha256_bytes(message.strip().encode("utf-8")) != message_sha):
+                stop(step, "no restore commit was recorded, and HEAD's message is not the one the "
+                     "restore wrote")
             if recorded is None and (commit_epoch(commit_time) is None
                                      or committed_at.strip() != str(commit_epoch(commit_time))):
                 stop(step, "no restore commit was recorded, and HEAD's committer date is not the "
@@ -1100,10 +1116,33 @@ def recover(store, confirm_as_person: bool = False) -> list:
                     stop(step, "%s does not hold part of what the restore wrote" % temp_rel)
                 temps.append(temp_rel)
 
+        # The file being published when the restore stopped. With its
+        # temporary file gone and the restore's exact bytes in place, the
+        # no-replace move happened (it cannot succeed over an existing
+        # file), so the file is the restore's. With the temporary file
+        # still there, the move happened only if the destination is that
+        # same file (a hard link, before the unlink); otherwise the
+        # destination is not the restore's and is left alone.
+        moved = []
+        if publishing is not None:
+            temp_rel = publish_temp(Path(publishing), nonce).as_posix()
+            try:
+                data = _plain_bytes(root, publishing)
+            except (ValueError, OSError) as exc:
+                stop(step, str(exc))
+            if data is not None and data == expected[publishing]:
+                if temp_rel not in temps:
+                    moved.append(publishing)
+                else:
+                    with contextlib.suppress(OSError):
+                        if os.path.samefile(root / publishing, root / temp_rel):
+                            moved.append(publishing)
+        ours = sorted(set(published) | set(moved))
+
         require_person(confirm_as_person, "recover",
                        "Recovering an unfinished restore in %s" % root,
                        detail="Removes these files the restore wrote, and returns HEAD to %s:\n%s"
-                       % (head, "\n".join("    " + rel for rel in sorted(published) + temps)))
+                       % (head, "\n".join("    " + rel for rel in ours + temps)))
 
         step = "step 4, moving HEAD back"
         try:
@@ -1120,7 +1159,7 @@ def recover(store, confirm_as_person: bool = False) -> list:
             _checkpoint("recover-remove")
             # Unstage a path only while the index holds the restore's own
             # blob for it; any other staged content is the user's.
-            for rel in sorted(published):
+            for rel in ours:
                 listed = sm._git(root, "ls-files", "-s", "--", rel, check=False)
                 if listed.returncode != 0:
                     stop(step, "git could not read the index")
@@ -1133,7 +1172,7 @@ def recover(store, confirm_as_person: bool = False) -> list:
                     continue
                 if sm._git(root, "reset", "-q", "--", rel, check=False).returncode != 0:
                     stop(step, "git could not unstage %s (is the index locked?)" % rel)
-            for rel in temps + sorted(published):
+            for rel in temps + ours:
                 try:
                     os.remove(root / rel)
                 except FileNotFoundError:
@@ -1166,4 +1205,4 @@ def recover(store, confirm_as_person: bool = False) -> list:
                 _rmtree(git_dir / staging)
         except OSError:
             pass
-    return RecoverResult(removed=sorted(published) + temps, left_staged=left_staged)
+    return RecoverResult(removed=ours + temps, left_staged=left_staged)
