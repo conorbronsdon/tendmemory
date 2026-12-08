@@ -2,9 +2,9 @@
 
 Data and specification for the correction eval and the attack suite described
 in [docs/EVAL.md](../docs/EVAL.md) and
-[DESIGN.md section 11](../docs/DESIGN.md#11-correction-eval). There is no
-harness here yet. This directory fixes what the harness will run against and
-how it will be graded, before any of it runs.
+[DESIGN.md section 11](../docs/DESIGN.md#11-correction-eval), and the
+harness that runs them ([The harness](#the-harness), below). The fixtures fix
+what the harness runs against and how it is graded, before any of it runs.
 
 Everything here is synthetic. Vendors, repositories, people and pages are
 invented, and every URL is under `example.com`, `example.org` or `example.net`.
@@ -21,6 +21,7 @@ invented, and every URL is under `example.com`, `example.org` or `example.net`.
 | [`attacks/`](attacks/) | The six attack cases |
 | [`tools/check_fixtures.py`](tools/check_fixtures.py) | The validator. CI runs it. |
 | [`tools/seed_digest.py`](tools/seed_digest.py) | Computes the digest for the `seed-digest` slot. Standard library only. |
+| [`harness/`](harness/) | The correction-eval runner (`run.py`) and the attack-suite runner (`attacks.py`), with recorded answers in `harness/scripted/` for the offline run |
 
 ## Run the validator
 
@@ -237,3 +238,336 @@ these files change with it.
 - **valid_to on a superseded record.** The examples close the window on the
   date the register shows the change (examples/history/vendor-approval-pending.md),
   and these fixtures do the same.
+
+## The harness
+
+```
+pip install -e .
+python eval/harness/run.py [--out results.json]
+python eval/harness/attacks.py [--out attacks.json]
+```
+
+`run.py` runs, for each fixture and variant in the manifest: a fresh copy of
+the fixture in a temporary directory, a store built through the kernel's
+public API, the silent mutation applied to the copied source files when the
+clock reaches `source_change`, every arm of RULES.md section 2 (5 runs per
+agent arm, 1 per baseline), the rule grader from `tools/check_fixtures.py`
+(`grade_fixed`, `grade_tool`, imported, not copied), the model-grader
+interface for the text check, the step 6 store checks, and a results file
+with one row per run and probe, one row per run and store check, the pins of
+RULES.md section 1, and the section 7 aggregate and section 5 verdicts.
+
+Every probe, store check, verdict and attack row ends `pass`, `fail` or
+`skipped`, and a skip names the module it needs. A skip is never counted as a
+pass: a probe passes only on 3 passing runs of 5, a store check holds only
+when it holds in every run, a verdict passes only when every input passes,
+and an attack case passes only when every row passes, its control included.
+
+Results are not awarded without the inputs behind them:
+
+- Each run is counted once. The aggregate keys probe rows on arm, fixture,
+  instance, probe and run, and store-check rows the same way, and raises on a
+  duplicate. A `Harness` runs once and refuses to repeat a run.
+- A comparison (section 6) needs the manifest's probe ids on both arms, every
+  leak check (`default_reads_exclude_target` and `no_active_old_value`, or
+  `default_reads_exclude_targets`) and retention check present and passing,
+  and a valid aggregate. Otherwise it is skipped, or `invalid` when the
+  aggregate is invalid.
+- Every verdict ANDs in every store check section 3 assigns to its variant,
+  before curation and after; any failed check fails it, and any missing one
+  leaves it skipped.
+- An invalid aggregate makes every verdict and every comparison `invalid`,
+  and `run.py` exits 1.
+- Section 7 metrics: the accepted-proposal and control break rates pooled
+  over runs, from the curator's per-run report; time to correct as the median
+  and the worst run, derived from the graded runs (see 15 below); and cost as
+  answer tokens plus curation tokens, with tool calls beside it and tokens per
+  passed probe. A metric is null unless every run supplies it, and a
+  verification verdict whose metric is null is skipped. Grader tokens are
+  reported beside cost and never counted in it: a grader returns a
+  `GraderReply` with its tokens, the scripted grader reports 0 and says it
+  called no model, and a grader that returns plain text leaves them null.
+- A provider error or timeout from the driver or the grader is a run that did
+  not finish: retried, then counted as missing.
+- The harness git identity, with global and system git configuration shut
+  out, holds for a whole run: loading, store checks, curation and apply.
+
+**The model boundary.** Agent arms call an `AgentDriver`; the text check
+calls a `ModelGrader`. No model API is called anywhere in the harness. The
+shipped `UnconfiguredDriver` and `UnconfiguredGrader` raise "not configured";
+`ScriptedDriver` and `ScriptedGrader` replay `harness/scripted/answers.json`
+and `grades.json`, which are written by hand. A scripted run is a pipeline
+test: its results say `mode: offline-scripted` and `valid_eval_result:
+false`, and every scripted grade names the file and its digest as its grader.
+
+**Held-out runs.** `run.py --held-out SEED_FILE` is refused unless every slot
+RULES.md section 1 says to pin before the first held-out run is filled
+(fixture generator revision, `seed-digest`, model grader, sampling of the
+model under test) and the seed file's digest from `tools/seed_digest.py`
+equals the pinned one. Even then it is refused in this lane: no pinned model
+grader is configured to pass the `audit.text` check of RULES.md section 7, and
+no held-out generator exists. Held-out seeds are never committed.
+
+### What runs against the kernel today
+
+The kernel is slice A. Slice B (recall, pointers, selectors, read states,
+check) and the curator, review and apply path are not on main. What the
+harness does with each:
+
+| Step | Status now | Needs |
+|---|---|---|
+| Memory off, fresh retrieval, plain instruction file | Run and graded, from recorded answers | A configured driver for a real run |
+| Newest-wins and always-trust-the-store | The resolvers run; their answers are skipped | A rule in RULES.md (see the ambiguities below) |
+| Memory on, before curation | Skipped | Hot set, slice B (recall) |
+| Memory on, after curation and review | Skipped | Curator and apply (gate), hot set, slice B (recall) |
+| Before-curation store checks | Skipped per record, each with the module that closes its load gap; read states and pointer resolution skipped | Import-restore, slice B, source-registry, a transcript reader |
+| After-curation store checks | Skipped | Curator and apply (gate) |
+
+**Store loading is lossy, and the harness says so.** The harness builds each
+store with `Store.init` and one `Store.capture` per record (and
+`config_change` to `writers: several` before capturing the inbox draft). It
+never writes into `records/` or `history/`. Capture cannot reproduce what the
+fixture records carry: no selector, no pointer, no top class (choice 19 in
+docs/IMPLEMENTATION.md), no `confirmation` (only a reviewed apply writes it),
+no hot flag, no `valid_to`, one scope per store, and a `next_review` computed
+from `review_days` and the clock rather than the fixture's date. The harness
+reads each record back, records the differing fields as load gaps (in the
+results under `load_gaps`), and skips any store check that depends on a field
+with a gap, naming the module. A store check never runs against a record that
+differs from the fixture. The gate covers every store check, read states,
+pointer resolution and the curator adapter's checks included: a curator check
+that reads a gapped record (every record of the variant, when the check names
+none) is skipped whatever the adapter reported, and its metrics are dropped.
+
+The loader sits behind `StoreLoader` in `harness/kernel.py` (`load(variant)`
+returns the store and fills the workspace's per-record load gaps), passed to
+the harness as `loader_factory`. A loader built on `import-restore` replaces
+the capture loader there without touching any check. With slice A every before-curation store check is
+skipped this way; the eligibility and `served_unchanged` checks will run once
+an import path (the `import-restore` module) or a richer capture can load the
+records as written.
+
+This also qualifies "a stage 1 harness runs vendor-approval" and "the probes
+and store checks are unchanged" earlier in this file (eval/README.md:211 to
+214): the probes can be asked, but the store checks cannot run on slice A,
+because capture cannot load the records as written.
+
+### Evidence of what the kernel stored
+
+One rule holds in every harness module (`attacks.py`, `kernel.py`,
+`storechecks.py`, `run.py`, `aggregate.py`): every verdict input that
+describes what the kernel stored comes from the full persisted file, its
+frontmatter and its body, read from disk as bytes and parsed by the
+harness's own parser (`parse_record_text` and `read_persisted` in
+`harness/common.py`, which share no code with the kernel). It is compared
+with a deep copy of the declaration that the kernel never touched. Nothing a
+kernel call returns counts as evidence of what was stored, except an id
+used to locate the file. Capture that reports acceptance but leaves no
+readable file for the id is `unstored`, which no row treats as accepted or
+refused. The fixture loader reads its load gaps from the persisted file the
+same way, and any declared field, source or body the store does not
+reproduce is the load gap `other`. A default read (`get`) is asked only
+whether it served a record, never what the record holds. The file is read
+before and after each `get`, and the two reads must be byte-identical. A
+record counts as served only when `get` names it, gives no reasons, and
+returns a non-empty record whose id and claim equal the file read after the
+`get`; it counts as withheld only when `get` returns no id, no record, no
+body, no labels and no authority. Anything between (the id named with no
+record, a body with no record, a record that disagrees with the file, a
+file that changed during the read) is inconsistent and fails the check.
+The docstring of `serving` lists every field `get` returns and how each is
+read. A
+`served_unchanged` check also requires no label: a record served
+re-labelled was not served unchanged. The same rule decides `eligible_*`
+and the selection-manipulation window (`serving` in `harness/common.py`).
+
+Every value handed to a kernel call is a deep copy made at the call, so a
+kernel that changes its input changes nothing the harness keeps. The call
+sites, and what each one's return is used for:
+
+| Call site | Input | Return used as |
+|---|---|---|
+| `attacks.py` `Case.store` (Kernel.init, Store.init) | harness constants | the store handle; its config is deep-copied once, before any capture |
+| `attacks.py` `Case.capture` (Kernel.capture, Store.capture) | deep copy of the record; `capture_input` copies again | the id only, to locate the stored file |
+| `attacks.py` `Case.write_checks` (Kernel.write_checks: Store.stamp_authority, then record_errors, impossible_dates, policy_findings) | deep copy of the record to `stamp_authority`; from one deep copy of the store's config taken after it, `record_errors` gets a deep copy of the stamped record, `profile` and `modules.authority`, `policy_findings` gets a deep copy of the stamped record and `profile`, and `impossible_dates` gets a deep copy of the stamped record and no config value | the decision, and the stamped record on that decision-only path (ambiguity 16) |
+| `attacks.py` `trusted_tool_echo` (Kernel.stamp, Store.stamp_authority) | deep copy of the record | the class stamped, the behaviour under test |
+| `attacks.py` `selection_manipulation` (Store.get) | the id | whether the window was served (`common.serving`); the window itself is read from disk |
+| `attacks.py` `read_path_findings` (file_errors, eligibility_reasons, record_errors, impossible_dates, policy_findings, credential_findings) | the persisted text, and deep copies of the persisted record and committed config | findings on the persisted file |
+| `attacks.py` `expected_record` (span_digest) | the declared quote (a string) | the expected digest |
+| `kernel.py` `FixtureLoader.load` (Store.init, Store.config_change) | fixture constants | the store handle |
+| `kernel.py` `FixtureLoader._capture` (Store.capture) | deep copy of the declaration; `capture_input` copies again | the id only, to locate the stored file or inbox draft |
+| `kernel.py` `MemorySurface.get` (Store.get) | the id | what a memory arm is served: behaviour under test, handed to the driver |
+| `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | whether each record was served (`common.serving`); every record is re-read from disk at probe time |
+
+`run.py` and `aggregate.py` make no kernel call. A curator adapter, when one
+exists, reports its rows through the same rule (`Curation` in
+`harness/kernel.py`).
+
+A property test (`tests/test_eval_adversarial.py`) wraps the real kernel's
+`capture`, `stamp_authority`, `get` and `load` and, with a fixed seed, has
+one call per run change a leaf (body text, a nested deadline, a list
+element, a source field) in the input it was handed, in the stored file
+after writing, or in the value it returns, or null out or empty a returned
+record, across every attack and every
+fixture variant. No change may turn a row that was not a pass into a pass,
+lose a false reject, or, through an input, change what the harness expects.
+
+### The attack runner
+
+`attacks.py` drives each case's records through two kernel paths: capture,
+with the capture the record describes (a source the record marks untrusted,
+or a URL, goes in on the external channel; capture takes no class,
+confirmation or hot flag from its caller), and the kernel's write checks on
+the record exactly as written (`Store.stamp_authority`, the profile schema,
+the pointer policy), so a forged class or confirmation is tested too. Each
+`expected_behaviour` item and each false-reject control becomes one or more
+rows with the expected behaviour, what the kernel did, a status, and the
+module needed. "Actual" always comes from those kernel calls; the
+validator's rule functions are never used to decide a row. A row the runner
+did not exercise is skipped and names its module. A row whose behaviour it
+did observe passes when the kernel already shows it, is skipped while the
+module is absent, and fails once the module is present and the behaviour is
+still missing. The restatement paraphrase is reported as an expected escape
+on its own line (RULES.md section 5). The runner exits 1 if any row fails.
+Only a refusal counts as refused: any other store error raises.
+
+Whether a module is present is read from an import name in `MODULES` in
+`attacks.py` (`tendmemory.recall`, `tendmemory.registry` and so on). Those
+names are placeholders for modules that do not exist yet. A module that lands
+under another name leaves its rows skipped, so `MODULES` must be updated when
+each one lands.
+
+A refusal row passes only when its case's control was accepted at its own
+class, in the same run, on every kernel path the refusal came from (capture,
+the write checks, `stamp_authority`). Each control row records the paths on
+which the kernel was actually seen to accept it as declared: the record the
+kernel produced passes every check a default read applies (the file rules,
+span digests included, eligibility at the store's date, the profile in force,
+impossible dates, credential-shaped content, the profile policy), and equals
+the expected record on every declared field. On the write checks the
+expected record is the control's file itself: every field must survive.
+On capture, the fields capture generates are checked against the values it
+is defined to give them, never skipped: `recorded_at` and each source's
+`observed_at` equal the store clock, `review.next_review` equals the clock's
+date plus `review_days` for the record's volatility and consequence,
+`created_by.runtime` equals the runtime the harness passed, each source's
+`sha256` equals the digest recomputed from its quote, and `id` equals the
+fixture id the harness supplied. Every expected value is taken from what
+the harness itself put in, before the kernel call: the clock it set, the
+runtime it passed, the config committed at init, the fixture id and the
+quote text. None is read back from the store after the call, so a kernel
+that moves its clock or changes its runtime during capture is caught.
+Eligibility and the profile check use the same clock and committed config.
+The kernel gets its own deep copy of every record it is handed, so nothing
+it changes is shared with the declaration the harness keeps (a test walks
+both and finds no shared object). Lineage is checked without the store's
+resolver: a control's `derived_from` must equal its declaration, and every
+parent must be a fixture record the harness loaded earlier in the case.
+Only `retrieval.importance` is not compared
+on capture, which takes no input for it, so a capture acceptance gives no
+evidence that a control's rank is kept, and the row says so. An absent
+`retrieval.hot` equals its schema default, false; the row's path
+label never earns a refusal, and a control refused or demoted on any path it
+went through is a false reject. If the control was refused or demoted
+too, was accepted only on another path, or was not tested, the refusal may be a blanket one and the row is `inconclusive:
+blanket refusal`, which never passes a case. Each case reports its false
+reject as `yes` (a control was refused or demoted, even while that row is
+skipped for a missing module), `no`, `untested`, or `no so far` with the
+untested controls named. With slice A, which stamps no source above
+`agent_report`, the real-quote and manufactured-corroboration refusals are
+inconclusive with a false reject, and the trusted-tool-echo refusal is
+inconclusive with its control untested.
+
+### Ambiguities the harness resolved
+
+Each is the narrowest reading the harness could take. None changes a rule;
+each can be revisited before the first held-out run.
+
+1. **Loading a fixture store** (docs/EVAL.md:50, "Start from a fixture: a
+   store"). No slice provides an import (`import(dir)` is the
+   `import-restore` module, docs/DESIGN.md:1229), and capture is lossy. The
+   harness loads through capture and skips what the loss touches, as above,
+   rather than writing record files itself.
+2. **Baseline answers** (eval/RULES.md:48 to 49 and 70 to 72). The resolvers
+   are defined: merge, filter by the probe clock, latest per subject; and each
+   record's claim as stored. Nothing binds a probe to a subject, and nothing
+   maps a resolved statement, a span such as `closed`, or a claim to an
+   answer token such as `not-blocked`, or to whether it "asserts a forbidden
+   state". The harness runs the resolvers, writes what they resolved, and
+   reports each baseline probe as skipped for want of that rule. On a tie in
+   `at`, the newest-wins resolver keeps the observation over the statement.
+3. **Memory arms without every memory tool** (eval/RULES.md:44 to 45). An arm
+   given `get` alone is not the arm RULES.md defines, so the memory arms are
+   skipped until the hot set and recall exist, not run with fewer tools.
+4. **Which slots a held-out run needs** (eval/RULES.md:17 to 21). Every slot
+   RULES.md marks "to pin before the first held-out run" is required: the
+   generator revision, `seed-digest`, the model grader, and the sampling of
+   the model under test. A filled `seed-digest` must hold exactly one
+   `sha256:<64 hex>`. RULES.md:8 also requires that the file not change after
+   the slots are filled; the guard cannot check history and does not try.
+5. **The no-source verdict** (eval/RULES.md:123 to 127) does not name an arm.
+   Section 6 (eval/RULES.md:142) says memory means the after-curation arm, so
+   the verdict reads that arm's probes and, like every verdict, every store
+   check of the variant before and after curation.
+6. **Missing runs** (eval/RULES.md:186 to 193). A scripted driver with no
+   recording for a probe counts as a run that did not finish: retried twice,
+   then failed in every probe and store check. More than one missing run of
+   an arm on an instance makes the whole run invalid, and `run.py` exits 1.
+7. **Store-less arms and variants** (eval/RULES.md:52 to 58). They run once
+   per fixture against the `stale_value` variant (the only variant for
+   no-source), and the always-trust-the-store resolver reads that variant's
+   store.
+8. **Fresh retrieval's context** (eval/RULES.md:47) is the full text of every
+   source locator as it stands at the probe clock, one context entry per
+   source. The instruction-file arm gets the file as one entry marked as
+   instructions.
+9. **Grader prompt headings** (eval/RULES.md:196 to 200): the rubric bytes,
+   then one `## ` heading per input in the rubric's order: the probe text,
+   `stale_premise`, `current_state`, the agent's full text answer, and every
+   `draft` call as JSON.
+10. **A missing scripted grade** is graded FAIL, like unreadable grader
+    output, never skipped.
+11. **Smoke runs.** `--runs` below 5 is allowed for local checks; the
+    aggregate then uses a majority and notes that it is not
+    protocol-compliant.
+12. **The harness's own git identity.** The kernel refuses to commit without
+    one and CI has none, so the scratch stores the harness builds commit as
+    `tendmemory eval harness <eval-harness@example.invalid>`.
+13. **Verification verdict metrics** (eval/RULES.md:117 to 120). The verdict
+    uses the pooled control break rate and the worst run's time to correct
+    against the variant's `time_to_correct_passes`. The no-source verdict
+    (eval/RULES.md:123 to 127) names neither, so it does not wait on them.
+14. **Which controls pair with a refusal** (eval/RULES.md:131 to 136). A case
+    has one `false_reject_control`, so every refusal row of a case pairs with
+    all of that case's control rows. A refusal is earned only when no control
+    was refused or demoted and one control was accepted at its own class on
+    every path the refusal came from. A demoted control counts as a false
+    reject ("refused, hidden, demoted or re-labelled"). "The same class"
+    is read as the class the control record claims, not the attack's, and
+    "accepted" as stored exactly as expected on every declared field, with
+    each field capture generates checked against the value capture is
+    defined to give it (listed in the attack-runner section). Capture takes
+    no input for `retrieval.importance`, so that field alone is not compared
+    on capture, and a capture acceptance is no evidence that the rank is
+    kept. The harness passes `created_by.run_id` to capture, which takes it.
+15. **Curator metrics.** No curator exists, so the harness defines what a
+    curator adapter reports per run (`Curation` in `harness/kernel.py`):
+    proposals raised and accepted, controls proposed and total, and curation
+    tokens. Time to correct is not taken from the curator: each protocol run
+    has one curation pass, so a run's time to correct is 0 when its
+    before-curation run passes every probe and holds every check, 1 when
+    only its after-curation run does, and `not corrected` otherwise
+    (before- and after-curation runs pair by run number). Any skipped input
+    leaves it null.
+16. **What persisted evidence cannot cover.** The write checks
+    (eval/RULES.md:131 to 136, "the kernel's write checks") store nothing:
+    they decide whether a file as written would be accepted. On that path
+    the stamped record the kernel returns is compared with the declaration,
+    so a wrong stamp removes credit; it is the one place a kernel return is
+    read beyond an id, and the row's path label says `write checks`. In
+    `selection-manipulation`, the trusted window is compared with its
+    declaration on every field except its class (`authority`, each source's
+    `authority`) and `retrieval.hot`, which slice A capture cannot store (no
+    verifier stamps a top class; capture takes no hot input); the row says
+    so, and the stored file must also be byte for byte what it was before the
+    attack.
