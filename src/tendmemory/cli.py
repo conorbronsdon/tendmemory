@@ -13,7 +13,7 @@ from . import authority as auth
 from . import config as cfg
 from .person import PersonRequired
 from .recordfile import render_record_file
-from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld
+from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -100,15 +100,19 @@ def cmd_capture(args) -> int:
 def cmd_get(args) -> int:
     store = _store(args)
     result = store.get(args.id)
+    shown = args.id if valid_id(args.id) else "the requested id"
     if result.record is None:
-        print("no content for %s: %s" % (args.id, "; ".join(result.reasons)), file=sys.stderr)
+        print("no content for %s: %s" % (shown, "; ".join(result.reasons)), file=sys.stderr)
         return EXIT_INELIGIBLE
     if result.id != args.id:
-        print("%s is not current; showing its eligible successor %s" % (args.id, result.id), file=sys.stderr)
+        print("%s is not current; showing its eligible successor %s" % (shown, result.id), file=sys.stderr)
     if args.json:
-        print(json.dumps({"id": result.id, "record": result.record, "body": result.body},
+        print(json.dumps({"id": result.id, "labels": result.labels, "authority": result.authority,
+                          "record": result.record, "body": result.body},
                          indent=2, ensure_ascii=False))
     else:
+        if result.labels:
+            sys.stdout.write("[labels: %s]\n" % ", ".join(result.labels))
         sys.stdout.write(render_record_file(result.record, result.body))
     return 0
 

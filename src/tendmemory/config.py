@@ -105,6 +105,62 @@ def default_config(profile="standard", scope_level="private", scope_name="owner"
     }
 
 
+def shape_problems(config) -> list:
+    """Why a loaded config.yaml cannot be run on. Empty when its shape is sound."""
+    if not isinstance(config, dict):
+        return ["config.yaml is not a mapping"]
+    problems = []
+    if config.get("profile") not in PROFILES:
+        problems.append("unknown profile")
+    scope = config.get("scope")
+    if not (isinstance(scope, dict) and scope.get("level") in SCOPE_LEVELS and isinstance(scope.get("name"), str)):
+        problems.append("scope must have a known level and a name")
+    if not isinstance(config.get("principal"), str):
+        problems.append("principal must be a string")
+    if config.get("writers") not in WRITERS:
+        problems.append("unknown writers value")
+    if not (isinstance(config.get("import"), dict) and config["import"].get("mode") in IMPORT_MODES):
+        problems.append("unknown import.mode")
+    mods = config.get("modules")
+    if not (isinstance(mods, dict) and set(mods) == set(MODULES) and all(isinstance(v, bool) for v in mods.values())):
+        problems.append("modules must list every module as true or false")
+    days = config.get("review_days")
+    if not (isinstance(days, dict) and all(
+            isinstance(days.get(v), dict) and all(
+                isinstance(days[v].get(c), int) and not isinstance(days[v].get(c), bool) and days[v][c] >= 1
+                for c in CONSEQUENCE) for v in VOLATILITY)):
+        problems.append("review_days must give whole days for every volatility and consequence")
+    if not isinstance(config.get("pending", []), list):
+        problems.append("pending must be a list")
+    return problems
+
+
+def safest(config) -> dict:
+    """The safest value of every field, for a configuration nobody approved.
+
+    The strict preset (every safety module on, every risk module off),
+    import.mode propose, captures through the inbox, and the shorter of each
+    review interval. Only the scope and principal names are kept from the
+    file, because they name the store rather than protect it.
+    """
+    out = default_config("strict", writers="several")
+    if not isinstance(config, dict):
+        return out
+    scope = config.get("scope")
+    if isinstance(scope, dict) and scope.get("level") in SCOPE_LEVELS and isinstance(scope.get("name"), str):
+        out["scope"] = {"level": scope["level"], "name": scope["name"]}
+    if isinstance(config.get("principal"), str):
+        out["principal"] = config["principal"]
+    days = config.get("review_days")
+    if isinstance(days, dict):
+        for v in VOLATILITY:
+            for c in CONSEQUENCE:
+                given = days.get(v, {}).get(c) if isinstance(days.get(v), dict) else None
+                if isinstance(given, int) and not isinstance(given, bool) and given >= 1:
+                    out["review_days"][v][c] = min(given, out["review_days"][v][c])
+    return out
+
+
 def effective(config: dict) -> dict:
     """The configuration without the pending list."""
     return {k: v for k, v in config.items() if k != "pending"}

@@ -52,8 +52,11 @@ def split_record_file(text: str):
 
 def quote_sources(record: dict) -> list:
     """Sources and retraction evidence whose span is their quote (no selector)."""
-    items = list(record.get("sources") or [])
-    items += list((record.get("retraction") or {}).get("evidence") or [])
+    sources = record.get("sources")
+    items = list(sources) if isinstance(sources, list) else []
+    retraction = record.get("retraction")
+    evidence = retraction.get("evidence") if isinstance(retraction, dict) else None
+    items += list(evidence) if isinstance(evidence, list) else []
     return [s for s in items if isinstance(s, dict) and "sha256" in s and "quote" in s and "select" not in s]
 
 
@@ -67,7 +70,7 @@ def file_errors(text: str) -> list:
     if record.get("sensitive") and body.strip():
         errors.append("sensitive stub has a markdown body")
     for source in quote_sources(record):
-        if span_digest(str(source["quote"])) != source["sha256"]:
+        if not isinstance(source["quote"], str) or span_digest(source["quote"]) != source["sha256"]:
             errors.append("span digest does not match its quote")
     return errors
 

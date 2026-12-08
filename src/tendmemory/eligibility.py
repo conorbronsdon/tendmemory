@@ -11,6 +11,7 @@ Not checked here yet, with the reason:
 """
 from __future__ import annotations
 
+import copy
 from datetime import date
 
 from . import authority as auth
@@ -30,18 +31,48 @@ def _d(value):
         raise _BadDate(value) from None
 
 
-def eligibility_reasons(record: dict, today: date, lookup_parent, _seen=None) -> list:
+def with_recomputed_authority(record: dict, lookup_parent, authority_module: bool) -> tuple:
+    """(copy of record with every source class and the record's authority as
+    the kernel recomputes them now, recomputed record authority)."""
+    stamped = copy.deepcopy(record)
+    classes = auth.source_classes(record, authority_module)
+    if isinstance(stamped.get("sources"), list):
+        for source, cls in zip(stamped["sources"], classes):
+            if isinstance(source, dict):
+                source["authority"] = cls
+    recomputed = auth.recompute(record, lookup_parent, authority_module)
+    stamped["authority"] = recomputed
+    return stamped, recomputed
+
+
+def core_reasons(record, lookup_parent, authority_module: bool) -> list:
+    """Check 6: the file passes the core schema with authority recomputed,
+    and its stored authority is not above the recomputed value."""
+    if not isinstance(record, dict) or record_errors(record, "minimal", authority=False):
+        return ["fails the core schema"]
+    reasons = []
+    stamped, recomputed = with_recomputed_authority(record, lookup_parent, authority_module)
+    if record_errors(stamped, "minimal", authority=False):
+        reasons.append("fails the core schema with authority recomputed as %s" % recomputed)
+    try:
+        auth.check_stored(record.get("authority"), recomputed)
+    except auth.AuthorityError as exc:
+        reasons.append(str(exc))
+    return reasons
+
+
+def eligibility_reasons(record, today: date, lookup_parent, authority_module: bool, _seen=None) -> list:
     """Reasons this record may not be returned by a default read."""
     seen = set() if _seen is None else _seen
+    if not isinstance(record, dict):
+        return ["fails the core schema"]
+    reasons = core_reasons(record, lookup_parent, authority_module)
+    if "fails the core schema" in reasons:
+        return reasons
     rid = record.get("id")
     if rid in seen:
         return ["derived_from cycle"]
     seen = seen | {rid}
-    reasons = []
-    core = record_errors(record, "minimal", authority=False)
-    if core:
-        reasons.append("fails the core schema")
-        return reasons
     try:
         reasons += _dated_reasons(record, today)
     except _BadDate as exc:
@@ -52,12 +83,8 @@ def eligibility_reasons(record: dict, today: date, lookup_parent, _seen=None) ->
         parent = lookup_parent(pid)
         if parent is None:
             reasons.append("parent %s not found" % pid)
-        elif eligibility_reasons(parent, today, lookup_parent, seen):
+        elif eligibility_reasons(parent, today, lookup_parent, authority_module, seen):
             reasons.append("parent %s is not eligible" % pid)
-    try:
-        auth.check_stored(record.get("authority"), auth.recompute(record, lookup_parent))
-    except auth.AuthorityError as exc:
-        reasons.append(str(exc))
     return reasons
 
 

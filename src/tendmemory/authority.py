@@ -105,35 +105,78 @@ def record_authority(source_classes, parent_classes=()) -> str:
     return weakest(list(source_classes) + list(parent_classes))
 
 
-def effective_class(record: dict, lookup, _seen=frozenset()) -> str:
+def read_class(source, claim, authority_module: bool, confirmed: bool = False) -> str:
+    """The class of a stored source, recomputed with the capture function.
+
+    Used on every read and on every write of a stored record. The kernel
+    re-applies everything it can check without the source itself: an
+    unstamped or stamped locator with a URL scheme is untrusted, a stored
+    untrusted stamp stays untrusted, a top class needs the authority module,
+    its quote, and a claim verbatim in the quote or confirmed. A stored stamp
+    can lower the result and never raises it. The one thing taken from the
+    stamp is that the top-class verification happened at write time, because
+    this version has no source registry or transcript reader to repeat it.
+    Anything malformed is untrusted.
+    """
+    if not isinstance(source, dict):
+        return "untrusted"
+    stored = source.get("authority", "agent_report")
+    if stored not in RANK:
+        return "untrusted"
+    ref = source.get("ref", "")
+    quote = source.get("quote")
+    if not isinstance(ref, str) or (quote is not None and not isinstance(quote, str)):
+        return "untrusted"
+    channel = CHANNEL_EXTERNAL if stored == "untrusted" else CHANNEL_AGENT
+    verified = Verification(
+        registry_match=stored == "system_of_record",
+        principal_quote=stored == "principal_statement",
+    )
+    kernel = stamp_source(ref, channel, quote, claim if isinstance(claim, str) else "", verified,
+                          authority_module, confirmed)
+    return weakest([stored, kernel])
+
+
+def effective_class(record: dict, lookup, authority_module: bool, _seen=frozenset()) -> str:
     """A stored record's class, recomputed from what it rests on.
 
-    The weakest of its sources' stamps and its parents' own effective
-    classes, recursively, capped by its stored authority if that is lower.
-    Never reads a parent's stored authority as the answer, so a parent whose
-    field is missing or wrong cannot lend a child a higher class. Fails
-    closed: a missing parent, a cycle, or an unknown class counts as untrusted.
+    The weakest of its sources' read-time classes and its parents' own
+    effective classes, recursively, capped by its stored authority if that is
+    lower. Never reads a parent's stored authority or stamps as the answer.
+    Fails closed: a missing parent, a cycle, or a malformed value counts as
+    untrusted.
     """
-    classes = [recompute(record, lookup, _seen)]
+    classes = [recompute(record, lookup, authority_module, _seen)]
     stored = record.get("authority")
     if stored is not None:
         classes.append(stored if stored in RANK else "untrusted")
     return weakest(classes)
 
 
-def recompute(record: dict, lookup, _seen=frozenset()) -> str:
-    """Weakest of the record's source stamps and its parents' effective classes."""
+def source_classes(record: dict, authority_module: bool) -> list:
+    sources = record.get("sources")
+    if not isinstance(sources, list):
+        return ["untrusted"]
+    confirmed = isinstance(record.get("confirmation"), dict)
+    return [read_class(s, record.get("claim", ""), authority_module, confirmed) for s in sources]
+
+
+def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset()) -> str:
+    """Weakest of the record's read-time source classes and its parents' effective classes."""
+    if not isinstance(record, dict):
+        return "untrusted"
     rid = record.get("id")
-    if rid in _seen:
+    if not isinstance(rid, str) or rid in _seen:
         return "untrusted"
     seen = _seen | {rid}
-    classes = []
-    for s in record.get("sources") or []:
-        cls = s.get("authority", "agent_report") if isinstance(s, dict) else "untrusted"
-        classes.append(cls if cls in RANK else "untrusted")
-    for pid in record.get("derived_from") or []:
-        parent = lookup(pid)
-        classes.append("untrusted" if not isinstance(parent, dict) else effective_class(parent, lookup, seen))
+    classes = source_classes(record, authority_module)
+    parents = record.get("derived_from") or []
+    if not isinstance(parents, list):
+        return "untrusted"
+    for pid in parents:
+        parent = lookup(pid) if isinstance(pid, str) else None
+        classes.append("untrusted" if not isinstance(parent, dict)
+                       else effective_class(parent, lookup, authority_module, seen))
     return weakest(classes or ["untrusted"])
 
 

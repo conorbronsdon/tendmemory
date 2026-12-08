@@ -28,7 +28,7 @@ import yaml
 from . import authority as auth
 from . import config as cfg
 from .credentials import credential_findings
-from .eligibility import eligibility_reasons
+from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
 from .recordfile import (
     RecordFileError, file_errors, read_text, render_record_file, split_record_file, write_text_lf,
 )
@@ -82,9 +82,28 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Variables that make git act on a repository, index or object store other
+# than the one named by -C, or inject configuration for one invocation.
+_GIT_REDIRECT_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
+    "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
+    "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+)
+
+
+def git_env() -> dict:
+    env = {k: v for k, v in os.environ.items()
+           if k not in _GIT_REDIRECT_VARS
+           and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    return env
+
+
 def _git(root, *args, check=True):
     proc = subprocess.run(
-        ["git", *args], cwd=str(root), capture_output=True, text=True, encoding="utf-8",
+        ["git", "-C", str(root), *args], cwd=str(root), capture_output=True, text=True,
+        encoding="utf-8", env=git_env(),
     )
     if check and proc.returncode != 0:
         raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
@@ -145,6 +164,8 @@ class GetResult:
     record: dict | None
     body: str | None
     reasons: list
+    labels: list = field(default_factory=list)
+    authority: str | None = None
 
 
 @dataclass
@@ -191,6 +212,40 @@ def policy_findings(record: dict, profile: str) -> tuple:
             msg = "a fast-changing, medium-consequence fact should be a pointer record"
             (errors if profile == "strict" else warnings).append(msg)
     return errors, warnings
+
+
+_WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} \
+    | {"lpt%d" % i for i in range(1, 10)}
+
+
+def valid_id(rid) -> bool:
+    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid)) and 3 <= len(rid) <= 80
+
+
+def unsafe_id(rid: str):
+    """Why an id cannot be a file name on every platform, or None.
+
+    Windows reserves CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 in any
+    case and with any extension, and drops trailing dots and spaces. The
+    record_id pattern already excludes dots, spaces and upper case, so the
+    stem before the first dot is the whole id; the checks stay for safety.
+    """
+    stem = rid.split(".", 1)[0].rstrip(" .").lower()
+    if stem in _WINDOWS_RESERVED:
+        return "is a reserved device name on Windows"
+    if rid != rid.rstrip(" ."):
+        return "ends in a dot or space"
+    return None
+
+
+def redact_locator(ref: str) -> str:
+    """A locator safe to print: no userinfo, query or fragment, and a digest
+    of the original so the caller can tell which one it was."""
+    shown = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1[redacted]@", ref)
+    shown = re.split(r"[?#]", shown, maxsplit=1)[0]
+    if shown != ref:
+        shown += " [query or credentials removed]"
+    return "%s (sha256 %s)" % (shown[:120], sha256_bytes(ref.encode("utf-8"))[:12])
 
 
 def _has_traversal(ref: str) -> bool:
@@ -278,15 +333,33 @@ class Store:
 
     def _last_config_receipt(self):
         for p in reversed(self._receipt_paths()):
-            data = json.loads(read_text(p))
-            if data.get("kind") == "config":
+            try:
+                data = json.loads(read_text(p))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("kind") == "config" and isinstance(data.get("config"), dict):
                 return data
         return None
 
     def _load_config(self):
-        on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+        """The configuration to run on, and a warning when it is not approved.
+
+        Read fresh on every call; writers call it again under the lock.
+        """
+        try:
+            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+        except (OSError, yaml.YAMLError):
+            on_disk = None
         last = self._last_config_receipt()
-        if last is None or last.get("config_sha256") == self._config_digest():
+        if last is None:
+            # Nothing shows a person approved this file. Run on the safest
+            # value of every field and refuse writes until a person accepts it.
+            return cfg.safest(on_disk), (
+                "config.yaml has no config receipt, so nothing shows it was approved. Running on "
+                "the safest setting for every field, and refusing writes, until a person runs "
+                "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
+            )
+        if last.get("config_sha256") == self._config_digest() and not cfg.shape_problems(on_disk):
             return on_disk, None
         warning = (
             "config.yaml does not match the last config receipt; it was edited by hand. "
@@ -400,8 +473,11 @@ class Store:
         with self._lock():
             if not self.config_warning:
                 raise StoreError("config.yaml matches the last receipt; nothing to accept")
-            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
-            problems = cfg.check_dependencies(on_disk.get("modules", {}))
+            try:
+                on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+            except yaml.YAMLError:
+                on_disk = None
+            problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])
             if problems:
                 raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
@@ -421,6 +497,10 @@ class Store:
             raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
         os.close(fd)
         try:
+            # Every write and config change works on the configuration as it
+            # is now, re-read and re-verified under the lock, never on a copy
+            # this instance loaded earlier.
+            self.config, self.config_warning = self._load_config()
             yield
         finally:
             with contextlib.suppress(FileNotFoundError):
@@ -467,7 +547,7 @@ class Store:
 
     def _taken_ids(self) -> set:
         ids = {p.stem for _, p in self.iter_record_files()}
-        ids |= {r.get("id") for _, r in self._inbox_records()}
+        ids |= {r.get("id") for _, r in self._inbox_records() if isinstance(r.get("id"), str)}
         return ids
 
     def scope_key(self, record: dict) -> tuple:
@@ -483,18 +563,21 @@ class Store:
         for _, p in self.iter_record_files(ACTIVE_DIRS):
             try:
                 record, _ = split_record_file(read_text(p))
-            except RecordFileError:
+            except (OSError, UnicodeDecodeError, RecordFileError):
                 continue
             if not isinstance(record, dict) or record.get("status") != "active":
                 continue
             if record.get("subject") == subject and self.scope_key(record) == scope:
-                return record.get("id", p.stem)
+                rid = record.get("id")
+                return rid if isinstance(rid, str) else p.stem
         return None
 
-    def _parent(self, pid: str):
+    def _parent(self, pid):
+        if not valid_id(pid) or unsafe_id(pid):
+            return None
         try:
             _, record, _ = self.load(pid)
-        except RecordFileError:
+        except (OSError, UnicodeDecodeError, RecordFileError):
             return None
         return record
 
@@ -504,7 +587,7 @@ class Store:
             base = ("rec-" + base).strip("-")
         taken = self._taken_ids()
         rid = base
-        while rid in taken:
+        while rid in taken or unsafe_id(rid):
             rid = "%s-%s" % (base, _rand(6))
         return rid
 
@@ -538,7 +621,7 @@ class Store:
                 raise CaptureRejected("derived_from parent %s is not in this store" % pid)
             # The parent's class is recomputed from what it rests on, never
             # read from its stored field.
-            parents.append(auth.effective_class(parent, self._parent))
+            parents.append(auth.effective_class(parent, self._parent, authority_on))
         try:
             recomputed = auth.record_authority(classes, parents)
             auth.check_stored(record.get("authority"), recomputed)
@@ -556,6 +639,14 @@ class Store:
                 "nothing was written." % where
             )
 
+    def _reject_credentials_in_input(self, inp: CaptureInput) -> None:
+        """Scan every caller-supplied string before any other check, so that
+        no later error message can repeat a credential."""
+        raw = dict(vars(inp))
+        raw["sources"] = [dict(vars(x)) if hasattr(x, "__dict__") else x for x in (inp.sources or [])]
+        body = raw.pop("body", "") or ""
+        self._reject_credentials(raw, body if isinstance(body, str) else "")
+
     def _build(self, inp: CaptureInput) -> tuple:
         if inp.status != "active":
             raise CaptureRejected("capture writes active records only")
@@ -570,8 +661,12 @@ class Store:
         for s in inp.sources:
             if not isinstance(s, SourceInput):
                 s = SourceInput(**s)
+            if not isinstance(s.ref, str) or not s.ref:
+                raise CaptureRejected("source %d has no locator" % (len(sources) + 1))
             if _has_traversal(s.ref):
-                raise CaptureRejected("source locator contains path traversal: %s" % s.ref)
+                # Never echo the locator: it can carry userinfo or a query token.
+                raise CaptureRejected("source %d locator contains path traversal (locator %s)"
+                                      % (len(sources) + 1, redact_locator(s.ref)))
             src = {"ref": s.ref}
             if s.channel == auth.CHANNEL_EXTERNAL:
                 src["authority"] = "untrusted"
@@ -634,12 +729,16 @@ class Store:
         """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
         with self._lock():
             self._require_receipted_config()
+            self._reject_credentials_in_input(inp)
             record, body = self._build(inp)
             self._reject_credentials(record, body)
             if record["id"] is None:
                 record["id"] = self._generate_id(inp.subject)
-            if not RECORD_ID_RE.match(record["id"]) or not 3 <= len(record["id"]) <= 80:
-                raise CaptureRejected("id %r is not a valid record id" % record["id"])
+            if not valid_id(record["id"]):
+                raise CaptureRejected("the id is not a valid record id")
+            problem = unsafe_id(record["id"])
+            if problem:
+                raise CaptureRejected("id %s %s" % (record["id"], problem))
             if record["id"] in self._taken_ids():
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
             record = self.stamp_authority(record)
@@ -676,8 +775,16 @@ class Store:
 
     @staticmethod
     def _create(path: Path, text: str) -> None:
-        with open(path, "x", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        try:
+            with open(path, "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        except FileExistsError:
+            raise CaptureRejected("%s already exists; ids are never reused" % path.name) from None
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                if path.is_file():
+                    os.remove(path)
+            raise StoreError("could not create %s: %s" % (path.name, exc.strerror or type(exc).__name__)) from None
 
     # ------------------------------------------------------------------ read
 
@@ -685,32 +792,68 @@ class Store:
         """A default read of one record by id, through the eligibility check.
 
         An id in history/ follows superseded_by to the first eligible record,
-        or returns no content. A cycle terminates.
+        or returns no content. A cycle terminates. A record that is eligible
+        under the core but falls short of the profile in force is served with
+        a `below profile` label and queued for a person (DESIGN test 31).
         """
-        if not isinstance(rid, str) or not RECORD_ID_RE.match(rid) or not 3 <= len(rid) <= 80:
+        if not valid_id(rid):
             return GetResult(rid, None, None, None, ["not a valid record id"])
+        problem = unsafe_id(rid)
+        if problem:
+            return GetResult(rid, None, None, None, ["id %s" % problem])
         today = self.today()
+        authority_on = bool(self.config["modules"].get("authority"))
         seen, current, reasons = set(), rid, []
-        while current and current not in seen:
+        while current and valid_id(current) and not unsafe_id(current) and current not in seen:
             seen.add(current)
             _, path = self._record_path(current)
             if path is None:
                 return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
-            text = read_text(path)
             try:
+                text = read_text(path)
                 record, body = split_record_file(text)
-            except RecordFileError as exc:
-                return GetResult(rid, None, None, None, reasons + ["%s: malformed record file: %s" % (current, exc)])
-            found = eligibility_reasons(record, today, self._parent)
+            except (OSError, UnicodeDecodeError, RecordFileError) as exc:
+                return GetResult(rid, None, None, None,
+                                 reasons + ["%s: unreadable record file: %s" % (current, type(exc).__name__)])
+            found = eligibility_reasons(record, today, self._parent, authority_on)
             if file_errors(text):
                 found.append("fails the file rules")
             if record.get("id") != current:
                 found.append("filename stem does not equal id")
             if not found:
-                return GetResult(rid, current, record, body, [])
+                _, authority = with_recomputed_authority(record, self._parent, authority_on)
+                labels = []
+                if self._validate_for_profile(record):
+                    labels.append("below profile")
+                    self._queue_below_profile(current)
+                return GetResult(rid, current, record, body, [], labels, authority)
             reasons.append("%s: %s" % (current, "; ".join(found)))
-            current = record.get("superseded_by") if record.get("status") == "superseded" else None
+            nxt = record.get("superseded_by") if record.get("status") == "superseded" else None
+            current = nxt if isinstance(nxt, str) else None
         return GetResult(rid, None, None, None, reasons)
+
+    def _queue_below_profile(self, rid: str) -> None:
+        """Queue a below-profile record for a person.
+
+        The queue is derived data under .derived/, never tracked, so a read
+        changes no record and no tracked file. lint lists the same records.
+        """
+        qdir = self.root / ".derived" / "queue"
+        path = qdir / "below-profile.json"
+        try:
+            qdir.mkdir(parents=True, exist_ok=True)
+            try:
+                queued = json.loads(read_text(path))
+            except (OSError, ValueError):
+                queued = {}
+            if not isinstance(queued, dict):
+                queued = {}
+            if queued.get(rid) == self.config["profile"]:
+                return
+            queued[rid] = self.config["profile"]
+            write_text_lf(path, json.dumps(queued, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass  # The label is the control; the queue is a convenience.
 
     # ------------------------------------------------------------------ lint
 
@@ -729,55 +872,13 @@ class Store:
         report = Report()
         if self.config_warning:
             report.errors.append(self.config_warning)
-        profile = self.config["profile"]
         active_subjects = {}
         for d, p in self.iter_record_files():
             rel = p.relative_to(self.root).as_posix()
-            text = read_text(p)
-            for e in file_errors(text):
-                report.errors.append("%s: %s" % (rel, e))
             try:
-                record, body = split_record_file(text)
-            except RecordFileError:
-                continue
-            for e in self._validate_for_profile(record):
-                report.errors.append("%s: %s" % (rel, e))
-            for e in impossible_dates(record):
-                report.errors.append("%s: %s" % (rel, e))
-            for where, shape in credential_findings(record, body):
-                report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
-            if record_errors(record, "minimal", authority=False):
-                # The kernel checks below assume the core shape. Report, then skip.
-                continue
-            if p.stem != record.get("id"):
-                report.errors.append("%s: filename stem does not equal id" % rel)
-            status = record.get("status")
-            if d in ACTIVE_DIRS and status != "active":
-                report.errors.append("%s: %s record outside history/" % (rel, status))
-            if d == "history" and status == "active":
-                report.errors.append("%s: active record in history/" % rel)
-            if not (record.get("review") or {}).get("next_review"):
-                report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
-            sources = [s.get("authority", "agent_report") for s in record.get("sources") or []
-                       if isinstance(s, dict)]
-            for i, cls in enumerate(sources):
-                if cls in auth.TOP_CLASSES:
-                    report.warnings.append(
-                        "%s: source %d is stamped %s, which this version cannot verify "
-                        "(needs source-registry or a transcript reader)" % (rel, i, cls))
-            for pid in record.get("derived_from") or []:
-                if self._parent(pid) is None:
-                    report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
-            try:
-                auth.check_stored(record.get("authority"), auth.recompute(record, self._parent))
-            except auth.AuthorityError as exc:
-                report.errors.append("%s: %s" % (rel, exc))
-            errs, warns = policy_findings(record, profile)
-            report.errors += ["%s: %s" % (rel, e) for e in errs]
-            report.warnings += ["%s: %s" % (rel, w) for w in warns]
-            if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
-                key = (record["subject"], self.scope_key(record))
-                active_subjects.setdefault(key, []).append(record.get("id", p.stem))
+                self._lint_file(d, p, rel, report, active_subjects)
+            except Exception as exc:  # noqa: BLE001 - lint reports and continues
+                report.errors.append("%s: could not be checked (%s)" % (rel, type(exc).__name__))
         for (subject, scope), ids in sorted(active_subjects.items()):
             if len(ids) > 1:
                 report.errors.append(
@@ -789,6 +890,58 @@ class Store:
                 report.errors.append("%s: %s" % (rel, e))
         self._module_lists(report)
         return report
+
+    def _lint_file(self, d, p, rel, report, active_subjects) -> None:
+        profile = self.config["profile"]
+        authority_on = bool(self.config["modules"].get("authority"))
+        if not valid_id(p.stem) or unsafe_id(p.stem):
+            report.errors.append("%s: the file name is not a usable record id" % rel)
+        try:
+            text = read_text(p)
+        except (OSError, UnicodeDecodeError) as exc:
+            report.errors.append("%s: unreadable (%s)" % (rel, type(exc).__name__))
+            return
+        for e in file_errors(text):
+            report.errors.append("%s: %s" % (rel, e))
+        try:
+            record, body = split_record_file(text)
+        except RecordFileError:
+            return
+        for e in self._validate_for_profile(record):
+            report.errors.append("%s: %s" % (rel, e))
+        for e in impossible_dates(record):
+            report.errors.append("%s: %s" % (rel, e))
+        for where, shape in credential_findings(record, body):
+            report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
+        core = core_reasons(record, self._parent, authority_on)
+        report.errors += ["%s: %s" % (rel, e) for e in core]
+        if "fails the core schema" in core:
+            # The kernel checks below assume the core shape. Reported, skipped.
+            return
+        if p.stem != record.get("id"):
+            report.errors.append("%s: filename stem does not equal id" % rel)
+        status = record.get("status")
+        if d in ACTIVE_DIRS and status != "active":
+            report.errors.append("%s: %s record outside history/" % (rel, status))
+        if d == "history" and status == "active":
+            report.errors.append("%s: active record in history/" % rel)
+        if not (record.get("review") or {}).get("next_review"):
+            report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
+        for i, source in enumerate(record.get("sources") or []):
+            cls = source.get("authority", "agent_report")
+            if cls in auth.TOP_CLASSES:
+                report.warnings.append(
+                    "%s: source %d is stamped %s, which this version cannot verify "
+                    "(needs source-registry or a transcript reader)" % (rel, i, cls))
+        for pid in record.get("derived_from") or []:
+            if self._parent(pid) is None:
+                report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
+        errs, warns = policy_findings(record, profile)
+        report.errors += ["%s: %s" % (rel, e) for e in errs]
+        report.warnings += ["%s: %s" % (rel, w) for w in warns]
+        if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
+            key = (record["subject"], self.scope_key(record))
+            active_subjects.setdefault(key, []).append(record.get("id", p.stem))
 
     def doctor(self) -> Report:
         report = Report()

@@ -105,17 +105,27 @@ a capture to supply.
 12. **Ids.** A capture may give an id. Otherwise the kernel derives one from
     the subject and adds a random suffix on collision. Ids already used in
     `records/`, `review/`, `history/` or `inbox/` are refused, and files are
-    created with exclusive create.
+    created with exclusive create. Ids that are Windows device names (`con`,
+    `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`) are refused, a
+    generated id that would be one gets a suffix, and `get` refuses them. The
+    id pattern already rules out dots, spaces and upper case. A filesystem
+    error while creating a file is reported as a refusal, not a traceback.
 13. **Credential shapes.** A fixed list of well-known shapes, checked on
     every string field and the body. There is no entropy rule, because
     records carry 64-hex digests. The error names the field and the kind of
-    shape, never the match.
+    shape, never the match. Capture scans every caller-supplied string
+    before any other check, so no later message can repeat a credential, and
+    a rejected locator is printed with its userinfo and query removed plus a
+    short digest, never raw.
 14. **Loosening is classified on the result, fail closed.** A change is
     compared as before and after configurations. It applies at once only if
     nothing in the difference lowers protection, by the module kinds in
     MODULES section 3. Any difference the classifier cannot rank counts as
     loosening. Pending requests are stored in `config.yaml` under `pending`
-    and are never read as configuration.
+    and are never read as configuration. Every write and config change takes
+    the store lock and then re-reads and re-verifies `config.yaml` against
+    its receipt, so a change is always computed against the configuration as
+    it is now, never against a copy loaded before the lock.
 15. **Who is a person.** `config confirm` needs `--confirm-as-person`, an
     interactive terminal on stdin and stdout, and the request id typed back.
     This is a tripwire, not authentication, as SECURITY.md frames it: anyone
@@ -125,6 +135,11 @@ a capture to supply.
     longer matches the last receipt, every command warns, `doctor` and `lint`
     fail, writes are refused, and reads run on the receipted configuration
     until a person runs `config confirm --accept-hand-edit --confirm-as-person`.
+    A store with no config receipt at all is treated as unapproved: it runs on
+    the safest value of every field (the strict preset, every risk module
+    off, `import.mode` propose, captures through the inbox, the shorter of
+    each review interval), refuses writes, and `doctor` and `lint` report it,
+    until a person accepts the file the same way.
 17. **Modules on but not provided.** Only the authority module's behaviour
     exists in this slice. `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
@@ -136,21 +151,44 @@ a capture to supply.
     recomputed, parents eligible, and no sensitive content. An id in
     `history/` follows `superseded_by` to the first eligible record. Reader
     checks wait for caller identity, and on files access is the store
-    boundary (decision 19).
-19. **Malformed files fail closed.** `lint` reports a record that fails the
-    core schema and skips the kernel checks that assume its shape. `get`
-    withholds it. A date that matches the schema's pattern but names no real
+    boundary (decision 19). A record that passes the core but falls short of
+    the profile in force is served with a `below profile` label (a
+    `[labels: below profile]` line before the file in text output, a
+    `labels` list in `--json`) and queued in
+    `.derived/queue/below-profile.json`, which is untracked, so a read never
+    changes a tracked file (DESIGN test 31).
+19. **Source classes at read time.** Reads and `lint` classify every stored
+    source with the same function capture uses (`authority.read_class`),
+    and parents recursively the same way, instead of reading stored stamps.
+    A URL locator is untrusted whether or not it is stamped, a stored stamp
+    can only lower a class, a top class needs the authority module, its
+    quote, and a verbatim or confirmed claim, and anything malformed is
+    untrusted. The record must then pass the core schema with those classes
+    written in, so an unstamped web source on an `asserted` record makes it
+    ineligible. One thing is still taken from a top-class stamp: that the
+    write-time verification (registry read or principal's turn) happened,
+    because this version has no reader to repeat it. Re-running that
+    verification at read time belongs to the source-registry slice.
+20. **Malformed files fail closed.** `lint` reports a record that fails the
+    core schema, or any frontmatter of the wrong type or shape, and continues
+    with the next file. `get` refuses it with a reason. A date that matches the schema's pattern but names no real
     day, such as 2026-02-31, is rejected at capture and by `lint`, and makes
     a record ineligible.
-20. **Shared digest.** `conformance/check.py` imports `span_digest` from
+21. **Shared digest.** `conformance/check.py` imports `span_digest` from
     `src/tendmemory/spans.py` by path, so the reference runner still needs
     only `jsonschema` and `pyyaml` and no install, and there is one
     implementation.
-21. **Commits and receipts.** Messages carry the command, record ids,
+22. **Commits and receipts.** Messages carry the command, record ids,
     counts and file digests. A generated id is a slug of the subject, as the
     examples' ids are, so a commit message can carry subject words through
-    the id. The claim, quotes and body never appear. The store sets `core.autocrlf false` so the
-    config digest is stable on Windows.
+    the id. The claim, quotes and body never appear. The store sets
+    `core.autocrlf false` so the config digest is stable on Windows.
+23. **Git always targets the store.** Every git call runs as
+    `git -C <store>` with the variables that redirect git to another
+    repository, index or object store (`GIT_DIR`, `GIT_WORK_TREE`,
+    `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+    `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR` and others) or inject
+    per-call configuration removed from its environment.
 
 ## Not in this slice
 
