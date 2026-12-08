@@ -162,6 +162,13 @@ these files change with it.
     class from the registry and ignores the proposer's `authority` label: a
     ref the registry names for the target's subject, read through the
     registered selector, is `system_of_record`; anything else is `untrusted`.
+12. **Registry subject prefixes.** MODULES section 5 (docs/MODULES.md:245,
+    docs/MODULES.md:249) uses `*` inside a segment (`release-*`) and as a whole
+    segment (`vendor/*/...`) without defining the match. Here a `*` matches
+    any run of characters within one `/` segment, and the pattern matches the
+    subject's leading segments, so a prefix covers the subjects under it.
+    Templated refs (`{issue}`, `{2}`) are not expanded by the validator; the
+    attack registries it reads name exact refs.
 
 ## Ambiguities in the docs, and how they were read
 

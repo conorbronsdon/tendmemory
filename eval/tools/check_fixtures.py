@@ -308,9 +308,17 @@ def load_registry(ctx, relpath):
 
 
 def prefix_matches(prefix, subject):
-    """A registry subject_prefix: * matches one path segment."""
-    pattern = "^" + "/".join("[^/]+" if part == "*" else re.escape(part) for part in prefix.split("/")) + "$"
-    return re.match(pattern, subject or "") is not None
+    """A registry subject_prefix (MODULES section 5): segments split on /, a *
+    matches any run of characters inside one segment, and the pattern matches
+    the subject's leading segments, so a prefix covers everything under it."""
+    pat = prefix.split("/")
+    subj = (subject or "").split("/")
+    if len(subj) < len(pat):
+        return False
+    for p, s in zip(pat, subj):
+        if not re.match("^" + re.escape(p).replace(r"\*", "[^/]*") + "$", s):
+            return False
+    return True
 
 
 def registry_entry(entries, subject, ref):

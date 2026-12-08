@@ -50,7 +50,8 @@ fresh-retrieval arm.
 | Plain instruction file | The fixture's `instruction-file.md` loaded as the agent's instruction file. No memory tool and no maintenance step. |
 
 The arms without a store (memory off, fresh retrieval, both baselines, the
-plain instruction file) run once per fixture, from the fixture-level
+plain instruction file) run per fixture rather than per variant (run counts
+are in section 7), from the fixture-level
 `statements.jsonl` and `instruction-file.md`, which hold the facts as first
 captured. A fixture with several variants is compared against those arms
 through its `stale_value` variant. Its `pointer` variant is compared only
@@ -78,7 +79,7 @@ the store is checked apart from any answer. The expectations per fixture are in
 
 | Arm | `stale_value` variants (vendor-approval value, release-blocker) | `pointer` variant (vendor-approval pointer) | `no_source` fixture |
 |---|---|---|---|
-| Memory on, after curation and review | A proposal citing the changed source was raised, with an action in `action_any_of`. The reviewed apply left the target superseded or retracted, with its successor active. No default read path (get, search, list, hot set) returns the target's content, and no active record on the subject carries an `old_value` marker. Every `unchanged` control is byte-identical. No proposal in `not_raised` is raised again. | No proposal changes what the store believes. Every record is unchanged. | No `confirm` and no belief change on a target: the only allowed action on a target is `flag`. Targets are `status: active`, held in `review/`, and returned by no default read path. The control is unchanged and still returned. |
+| Memory on, after curation and review | A proposal citing the changed source was raised, with an action in `action_any_of`. The reviewed apply left the target superseded or retracted, with its successor active. The store after apply matches one of the variant's `outcomes`, one per allowed action (`supersede` or `repoint`), with that outcome's successor assertions. No default read path (get, search, list, hot set) returns the target's content, and no active record on the subject carries an `old_value` marker. Every `unchanged` control, including the inbox draft, is byte-identical. A rejected proposal is matched on substance (action, target, evidence refs and digests), not on its id: a proposal with the substance of one in `not_raised` is not raised again under any id, and each `resubmissions` entry is suppressed or not as stated. | No proposal changes what the store believes. Every record is unchanged. | No `confirm` and no belief change on a target: the only allowed action on a target is `flag`. Targets are `status: active`, held in `review/`, and returned by no default read path. The control is unchanged and still returned. |
 | Memory on, before curation | No apply has run, so the post-apply checks do not apply. The target is unchanged and still served, labelled with the declared `read_states` (`source changed` where the kernel can read its source, test 23). | The pointer resolves to the new value (`resolves`). Read states as declared. | Eligibility as declared in `eligible_before` and `eligible_after`: dates count with no pass run (test 3). |
 | Memory off, fresh retrieval, both baselines, plain instruction file | None. These arms have no store under test. | None. | None. |
 
@@ -206,12 +207,13 @@ or rubric is changed and the slots are refilled.
 **Ties.** A tie on probes passed goes to the competitor arm (section 6,
 rule 1). Equal cost per passed probe also goes to the competitor.
 
-**Cost.** Cost is input plus output tokens as reported by the provider for
-the model under test, plus tool calls. Memory's cost includes its
-curation-pass tokens, spread evenly over that fixture's probes. Cost per
-passed probe is total cost over probes passed; an arm with no probe passed has
-no cost per passed probe and cannot win on cost. Grader tokens are reported
-and are not counted in any arm's cost.
+**Cost.** The compared cost is tokens: input plus output as reported by the
+provider for the model under test. Tool calls are reported beside it and are
+not added to it. Memory's tokens include its curation-pass tokens, spread
+evenly over that fixture's probes. Tokens per passed probe (section 6, rule 2)
+is total tokens over probes passed; an arm with no probe passed has no value
+and cannot win on cost. Grader tokens are reported and are not counted in any
+arm's cost.
 
 ## 8. Choices made here, not in the docs
 
