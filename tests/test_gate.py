@@ -373,7 +373,9 @@ def test_the_review_source_must_match_the_decision_record(setup):
 def test_at_apply_a_proposal_that_would_be_a_flag_is_rejected(setup):
     store, _, rid = setup
     ctx = GateContext.for_apply(store, "rot", {"run": "r", "seq": 1, "by": "owner", "statements": {}})
-    res = gate.check(store, supersede(store, rid), ctx)
+    p = supersede(store, rid)
+    p["evidence"][0]["sha256"] = span_digest(APPROVED_ROW)   # as reviewed
+    res = gate.check(store, p, ctx)
     assert res.outcome == REJECT and "would be a flag now" in " ".join(res.reasons)
 
 

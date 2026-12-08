@@ -35,10 +35,12 @@ from .proposals import (
     append_rejection, decided, decision_files, digest, file_digest, load_decisions, load_run, record_digest,
     run_dir, write_json,
 )
-from .recordfile import RecordFileError, read_text, render_record_file, split_record_file, write_text_lf
+from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .textsafe import visible
 
-RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn")
+RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
+RESOLUTION_HELP = ("original, retract:never_true, retract:withdrawn, confirm or supersede, each but original "
+                   "optionally @ID of the flag's target or a record it cites")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 # Fields the kernel adds to an item that are not part of a proposal's own
 # shape; stripped before an item goes back through the gate.
@@ -60,36 +62,70 @@ def _ts(store) -> str:
 # ------------------------------------------------------------ review
 
 
-def _resolution(store, flag: dict, how: str, text) -> dict:
-    """The proposal a person's resolution of a flag becomes. It never
-    inherits a flag's citations of records: those are memory content and are
-    never evidence for a change (invariant 6)."""
-    if how == "original":
+def flag_records(flag: dict) -> list:
+    """The records a flag is about: its target, then the records it cites."""
+    out = [flag.get("target")]
+    for c in flag.get("cites") or []:
+        if isinstance(c, dict) and c.get("id") not in out:
+            out.append(c.get("id"))
+    return [i for i in out if isinstance(i, str)]
+
+
+def parse_resolution(how) -> tuple:
+    """(action, retract kind or None, target id or None) for a resolution."""
+    if not isinstance(how, str):
+        raise _err("a resolution is one of " + RESOLUTION_HELP)
+    head, at, target = how.partition("@")
+    if head not in RESOLUTIONS or (head == "original" and at) or (at and not target):
+        raise _err("a resolution is one of " + RESOLUTION_HELP)
+    action, _, kind = head.partition(":")
+    return action, kind or None, target or None
+
+
+def _resolution(store, flag: dict, how: str, text, successor=None) -> dict:
+    """The proposal a person's resolution of a flag becomes. A person is not
+    limited to what the curator proposed: they may retract, supersede or
+    confirm the flag's target or any record it cites, and the result passes
+    the full gate at apply as a change resting on their statement. It never
+    inherits a flag's citations of records: those are memory content and
+    are never evidence for a change (invariant 6)."""
+    action, kind, target = parse_resolution(how)
+    if action == "original":
         original = flag.get("original")
         if not isinstance(original, dict):
-            raise _err("flag %s has no original proposal to resolve to; resolve it with retract:never_true "
-                       "or retract:withdrawn, or acknowledge it" % flag["id"])
+            raise _err("flag %s has no original proposal to resolve to; resolve it with retract, supersede "
+                       "or confirm, or acknowledge it" % flag["id"])
         item = {k: v for k, v in copy.deepcopy(original).items() if k not in _KERNEL_ONLY}
         item["id"] = flag["id"]
     else:
-        kind = how.split(":", 1)[1]
-        reason = (text or "A person resolved flag %s." % flag["id"])[:300]
-        item = {"id": flag["id"], "action": "retract", "target": flag["target"],
-                "base_sha256": record_digest(store, flag["target"]) or flag.get("base_sha256"),
-                "kind": kind, "reason": reason, "evidence": []}
+        target = target or flag["target"]
+        if target not in flag_records(flag):
+            raise _err("a resolution names the flag's target or a record it cites, not %s" % target)
+        base = record_digest(store, target)
+        if base is None:
+            raise _err("no record %s" % target)
+        item = {"id": flag["id"], "action": action, "target": target, "base_sha256": base, "evidence": []}
+        if action == "retract":
+            item.update(kind=kind, reason=(text or "A person resolved flag %s." % flag["id"])[:300])
+        elif action == "supersede":
+            if not isinstance(successor, str) or not successor.strip() or len(successor) > 1000:
+                raise _err("a supersede resolution needs the successor's claim (--successor %s=CLAIM)" % flag["id"])
+            item["successor"] = {"claim": successor, "mode": "value"}
+    if successor is not None and item.get("action") != "supersede":
+        raise _err("a successor claim goes with a supersede resolution")
     item["resolved_from"] = flag["id"]
     item["held_for_person"] = True
     return item
 
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
-           confirm_as_person=False) -> dict:
+           confirm_as_person=False, successors=None) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
     "review_sha256", "path"}: the digest `apply --confirm` takes."""
     from .person import require_person
 
     accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
-    resolve, statements = dict(resolve or {}), dict(statements or {})
+    resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
     with store._lock():
         store._require_receipted_config()
         data = load_run(store, run)
@@ -113,16 +149,19 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             if items[iid]["action"] != "flag":
                 raise _err("%s is not a flag; accept or reject it" % iid)
         for iid, how in resolve.items():
-            if how not in RESOLUTIONS:
-                raise _err("a resolution is one of %s" % ", ".join(RESOLUTIONS))
+            parse_resolution(how)
+        for iid in successors:
+            if iid not in resolve:
+                raise _err("a successor claim goes with a supersede resolution (%s)" % iid)
         for iid, text in statements.items():
             if iid not in accept and iid not in resolve:
                 raise _err("a statement goes with an item you accept or resolve (%s)" % iid)
             if not isinstance(text, str) or not text.strip() or len(text) > 500:
                 raise _err("a statement is text of 1 to 500 characters")
-        if credential_findings(statements, ""):
+        if credential_findings([statements, successors], ""):
             raise _err("a statement holds credential-shaped content; nothing was recorded")
-        resolved = {iid: _resolution(store, items[iid], how, statements.get(iid)) for iid, how in resolve.items()}
+        resolved = {iid: _resolution(store, items[iid], how, statements.get(iid), successors.get(iid))
+                    for iid, how in resolve.items()}
 
         require_person(confirm_as_person, run, "Recording review decisions on run %s" % run)
 
@@ -139,7 +178,10 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 item["review_source"] = {"ref": "review:%s/%d#%s" % (run, seq, iid),
                                          "authority": "principal_statement", "observed_at": now,
                                          "quote": said[iid]["text"]}
-            accepted.append({"id": iid, "digest": digest(item), "item": item})
+            entry = {"id": iid, "digest": digest(item), "item": item}
+            if iid in resolve:
+                entry["resolution"] = resolve[iid]
+            accepted.append(entry)
         record = {"run": run, "seq": seq, "by": by, "at": now, "accepted": accepted, "rejected": reject,
                   "acknowledged": acknowledge, "statements": said}
         path = run_dir(store, run) / "decisions" / ("%d.json" % seq)
@@ -150,13 +192,26 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         for iid in reject:
             paths.append(append_rejection(store, run, items[iid]))
         sha = file_digest(path)
+        created = []
         try:
+            # Flag-only mode is recorded the moment a review brings the rate
+            # under the floor, so nothing decided later can undo it; only a
+            # person's reset clears it.
+            from .curate import measure
+
+            state = measure(store)
+            if state["below_floor"] and not state["sticky"]:
+                paths.append(store._write_receipt({"kind": "flag-only-on", "run": run, "rate": state["rate"],
+                                                   "floor": state["floor"]}, created=created))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
                           "review-sha256: %s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha))
-        except Exception:
+        except BaseException:
             store._unstage(paths)
             os.remove(path)
+            for p in created:
+                if p.exists():
+                    os.remove(p)
             from .store import _git
             _git(store.root, "checkout", "--", "rejections.jsonl", check=False)
             raise
@@ -182,21 +237,30 @@ def _last_verified(item: dict, statement, at: str):
     if statement is not None:
         return {"at": at, "source_ref": statement["ref"], "authority": "principal_statement", "basis": "live"}
     for e in item.get("evidence") or []:
-        if e.get("authority") in auth.TOP_CLASSES and "unverified" not in e:
+        if e.get("authority") in auth.TOP_CLASSES:
             return {"at": at, "source_ref": e["ref"], "authority": e["authority"], "basis": "live"}
     return None
 
 
 def _as_source(e: dict) -> dict:
-    """An evidence item as a record source. The class is restamped by the
-    kernel when the record is written."""
+    """An evidence item as a record source. Only evidence the gate re-read at
+    apply with the digest a person reviewed reaches here; anything without a
+    digest is refused, never written. The class is restamped by the kernel
+    when the record is written."""
+    if "unverified" in e or not isinstance(e.get("sha256"), str) or not _HEX.match(e["sha256"]):
+        raise Refused("evidence %s has no reviewed digest; it is never written as a source" % e.get("ref"))
     src = {k: e[k] for k in ("ref", "select", "quote", "sha256", "observed_at") if k in e}
-    if e.get("authority") == "untrusted" or "unverified" in e:
-        src["authority"] = "untrusted" if auth.is_external_ref(e["ref"]) or e.get("authority") == "untrusted" \
-            else "agent_report"
-    if "unverified" in e:
-        src.pop("sha256", None)
+    if e.get("authority") == "untrusted":
+        src["authority"] = "untrusted"
     return src
+
+
+def _statement_source(statement: dict) -> dict:
+    """A person's review statement as a source: its quote is its span."""
+    from .spans import span_digest
+
+    return {"ref": statement["ref"], "authority": "principal_statement", "observed_at": statement["observed_at"],
+            "quote": statement["quote"], "sha256": span_digest(statement["quote"])}
 
 
 def _check_record(store, record: dict, body: str, active=True) -> dict:
@@ -254,8 +318,6 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     elif action == "amend":
         sources = [dict(s) for s in record.get("sources") or []]
         for e in item.get("evidence") or []:
-            if "unverified" in e:
-                continue
             src = _as_source(e)
             same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
             if any(sources[i].get("select") == src.get("select") for i in same):
@@ -266,8 +328,11 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
                 sources.append(src)
         out.append((path, render_record_file(_check_record(store, dict(record, sources=sources), body), body)))
     elif action in ("supersede", "repoint"):
+        problem = gt.successor_dates_problem(record, item, today)
+        if problem:
+            raise Refused(problem)
+        end, _ = gt.successor_dates(record, item, today)
         succ_id, succ_text = _successor(store, item, record, statement, run, today, at)
-        end = item.get("valid_to") or today.isoformat()
         retired = _retire(store, record, body, {"status": "superseded", "superseded_by": succ_id, "valid_to": end})
         out += [(path, None), (history, render_record_file(retired, body)),
                 (store.root / "records" / (succ_id + ".md"), succ_text)]
@@ -278,7 +343,7 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
                           {"status": "superseded", "superseded_by": item["survivor"], "valid_to": end})
         out += [(path, None), (history, render_record_file(retired, body))]
     elif action == "retract":
-        evidence = [_as_source(e) for e in item.get("evidence") or [] if "unverified" not in e]
+        evidence = [_as_source(e) for e in item.get("evidence") or []]
         if statement is not None:
             evidence.append({"ref": statement["ref"], "authority": "principal_statement",
                              "observed_at": statement["observed_at"], "quote": statement["quote"]})
@@ -310,6 +375,9 @@ def _successor(store, item, record, statement, run, today, at) -> tuple:
     if rid in store._taken_ids():
         raise Refused("id %s is already used in this store" % rid)
     sources = [_as_source(e) for e in item.get("evidence") or []]
+    if not sources and statement is not None:
+        # A person's own supersede (a flag's resolution) rests on their statement.
+        sources = [_statement_source(statement)]
     if not sources:
         raise Refused("a successor needs at least one source")
     review = {k: record["review"][k] for k in ("volatility", "consequence") if k in (record.get("review") or {})}
@@ -320,7 +388,7 @@ def _successor(store, item, record, statement, run, today, at) -> tuple:
     new = {
         "schema_version": 1, "id": rid, "type": record.get("type", "semantic"), "mode": succ["mode"],
         "subject": record["subject"], "claim": claim, "stance": "asserted", "scope": record.get("scope"),
-        "status": "active", "valid_from": item.get("valid_from") or item.get("valid_to") or today.isoformat(),
+        "status": "active", "valid_from": gt.successor_dates(record, item, today)[1],
         "recorded_at": at, "supersedes": [record["id"]], "sources": sources, "review": review,
         "created_by": {"runtime": store.runtime, "run_id": run, "principal": store.config["principal"]},
     }
@@ -374,12 +442,20 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         theirs = {k: v for k, v in base["original"].items() if k not in drop}
         if mine == theirs:
             return None
-    retract_keys = {"id", "action", "target", "base_sha256", "kind", "reason", "evidence", "resolved_from",
-                    "held_for_person", "review_source"}
-    if (item.get("action") == "retract" and item.get("evidence") == [] and item.get("target") == base.get("target")
-            and item.get("kind") in ("never_true", "withdrawn") and set(item) <= retract_keys):
-        return None
-    return "the payload differs from the flag it resolves"
+    # A person's own change: retract, supersede or confirm on a record the
+    # flag is about, resting on their statement and nothing else.
+    keys = {"id", "action", "target", "base_sha256", "evidence", "resolved_from", "held_for_person",
+            "review_source"}
+    action = item.get("action")
+    extra = {"retract": {"kind", "reason"}, "supersede": {"successor"}, "confirm": set()}.get(action)
+    succ = item.get("successor")
+    if (extra is None or item.get("evidence") != [] or item.get("target") not in flag_records(base)
+            or not set(item) <= keys | extra
+            or (action == "retract" and item.get("kind") not in ("never_true", "withdrawn"))
+            or (action == "supersede" and (not isinstance(succ, dict) or set(succ) - {"claim", "mode"}
+                                           or succ.get("mode") != "value"))):
+        return "the payload differs from the flag it resolves"
+    return None
 
 
 def _applied_already(store, run, sha) -> bool:
@@ -410,7 +486,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
         result = ApplyResult(run)
-        before = {}
+        before, created = {}, []
         try:
             for entry in decision.get("accepted") or []:
                 iid = entry.get("id") if isinstance(entry, dict) else None
@@ -442,7 +518,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                         os.remove(p)
                     else:
                         p.parent.mkdir(parents=True, exist_ok=True)
-                        write_text_lf(p, text)
+                        replace_file(p, text.encode("utf-8"))
                 result.applied.append(iid)
             paths = list(before)
             receipt = store._write_receipt({
@@ -452,23 +528,24 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 "refused": [{"id": r["id"], "count": len(r["reasons"])} for r in result.refused],
                 "files": {p.relative_to(store.root).as_posix(): (file_digest(p) if p.exists() else None)
                           for p in paths},
-            })
+            }, created=created)
             result.receipt = receipt
             store._commit(paths + [receipt], "tendmem apply: run %s review %d\n\napplied: %s\nstale: %d\n"
                           "refused: %d\nreview-sha256: %s"
                           % (run, seq, ", ".join(result.applied) or "none", len(result.stale),
                              len(result.refused), confirm))
         except BaseException:
-            store._unstage(list(before) + ([result.receipt] if result.receipt else []))
+            store._unstage(list(before) + created)
             for p, old in before.items():
                 if old is None:
                     if p.exists():
                         os.remove(p)
                 else:
                     p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_bytes(old)
-            if result.receipt is not None and result.receipt.exists():
-                os.remove(result.receipt)
+                    replace_file(p, old)
+            for p in created:
+                if p.exists():
+                    os.remove(p)
             raise
         result.written = list(before)
         return result

@@ -330,6 +330,7 @@ def test_apply_merge_supersedes_one_record_by_the_survivor(mstore, src, at_termi
     a = mstore.capture(selected_input()).id
     b = mstore.capture(basic_input(id="dup-of-a", subject="x/dup")).id
     p = {"action": "merge", "target": b, "survivor": a, "base_sha256": record_digest(mstore, b),
+         "survivor_sha256": record_digest(mstore, a),
          "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]}
     run = curate.curate(mstore, "rot", proposals=[p]).run
     [mid] = item_ids(mstore, run, "merge")

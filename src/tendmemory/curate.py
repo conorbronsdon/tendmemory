@@ -180,10 +180,26 @@ def select(store, curator: str, budget_tokens=None) -> dict:
             "tokens": used, "budget": dict(budget, tokens=tokens)}
 
 
-def plan(store, curator: str, budget_tokens=None) -> dict:
+def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
+    """A pass budget above the configured cap loosens it, which needs a
+    person, as any loosening does."""
+    from .person import require_person
+
+    if budget_tokens is None:
+        return
+    if isinstance(budget_tokens, bool) or not isinstance(budget_tokens, int) or budget_tokens < 0:
+        raise _store_error("--budget is a whole number of tokens")
+    cap = cfg.curation(store.config)["tokens"]
+    if budget_tokens > cap:
+        require_person(confirm_as_person, "budget",
+                       "A pass budget of %d tokens, above curation.tokens (%d)" % (budget_tokens, cap))
+
+
+def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> dict:
     """What a runtime's model needs for a pass: the prompt, its digest, and
     the kernel's selection with what the kernel read. Read-only."""
     _check_curator(store, curator)
+    check_budget(store, budget_tokens, confirm_as_person)
     chosen = select(store, curator, budget_tokens)
     return {"curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
             "selection": chosen["selected"], "not_reached": chosen["not_reached"],
@@ -271,9 +287,11 @@ def _new_run(store, curator: str) -> str:
             return run
 
 
-def curate(store, curator: str, proposals=None, model=None, budget_tokens=None) -> CurateResult:
+def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
+           confirm_as_person=False) -> CurateResult:
     """One pass. Writes proposals/<run>/ and a pass receipt, and commits."""
     _check_curator(store, curator)
+    check_budget(store, budget_tokens, confirm_as_person)
     if proposals is not None and (not isinstance(proposals, list) or curator == "lint"):
         raise _store_error("proposals are a JSON list" if curator != "lint"
                            else "the lint curator is the kernel's own and takes no proposals")
@@ -335,17 +353,35 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None) 
                   "reads": chosen["reads"], "proposed": len(kernel) + len(proposals or []),
                   "kept": len(items), "flags": sum(1 for i in items if i["action"] == "flag"),
                   "rejected": len(rejected), "already_open": skipped}
-        receipt = store._write_receipt({
+        receipt = _receipt(store, {
             "kind": "pass", "run": run, "curator": curator, "prompt": "curators/%s.md" % curator,
             "prompt_sha256": prompt_digest(curator), "runtime": store.runtime,
             "model": ({"name": model, "reported_by": "runtime", "verified": False} if model else None),
             "counts": counts, "flag_only": state["flag_only"],
             "files": {p.relative_to(store.root).as_posix(): file_digest(p) for p in files},
-        })
+        }, files, rdir)
         _commit(store, files + [receipt], "tendmem curate: %s run %s\n\nproposals: %d\nflags: %d\nrejected: %d"
                 % (curator, run, len(items), counts["flags"], len(rejected)), rdir)
         return CurateResult(run, items, rejected, receipt, chosen["renewable"], chosen["not_reached"],
                             state["flag_only"])
+
+
+def _receipt(store, payload, files, made_dir=None):
+    """Write a receipt; if that fails, take back the files the pass wrote."""
+    import os
+    import shutil
+
+    try:
+        return store._write_receipt(payload)
+    except BaseException:
+        for p in files:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        if made_dir is not None:
+            shutil.rmtree(made_dir, ignore_errors=True)
+        raise
 
 
 def _commit(store, paths, message, made_dir=None) -> None:
@@ -387,10 +423,10 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
         rdir = store.root / "proposals" / run
         write_json(rdir / "proposals.json", {"run": run, "curator": curator, "items": [item], "rejected": []})
         files = [rdir / "proposals.json"]
-        receipt = store._write_receipt({
+        receipt = _receipt(store, {
             "kind": "proposal", "run": run, "curator": curator, "runtime": store.runtime,
             "files": {p.relative_to(store.root).as_posix(): file_digest(p) for p in files},
-        })
+        }, files, rdir)
         _commit(store, files + [receipt], "tendmem %s: run %s\n\ntarget: %s" % (curator, run, item["target"]), rdir)
         return CurateResult(run, [item], [], receipt)
 
@@ -410,25 +446,31 @@ def _receipts(store):
     return sorted(out, key=lambda d: d["seq"])
 
 
-def pass_stats(store) -> list:
-    """Per curator pass since the last flag-only reset: items kept, and how
-    many a review accepted or acknowledged. Unreviewed passes are left out."""
+def _since_reset(store) -> list:
     receipts = _receipts(store)
     resets = [r["seq"] for r in receipts if r.get("kind") == "flag-only-reset"]
     after = resets[-1] if resets else 0
+    return [r for r in receipts if r["seq"] > after]
+
+
+def pass_stats(store) -> list:
+    """Per curator pass since the last flag-only reset: the proposals it kept
+    that change something (flags are left out: acknowledging or resolving a
+    flag earns the curator nothing), and how many a review accepted.
+    Passes with no such proposal decided yet are left out."""
     out = []
-    for r in receipts:
-        if r.get("kind") != "pass" or r["seq"] <= after or not isinstance(r.get("run"), str):
+    for r in _since_reset(store):
+        if r.get("kind") != "pass" or not isinstance(r.get("run"), str):
             continue
         try:
             data = load_run(store, r["run"])
             done = decided(store, r["run"])
         except ValueError:
             continue
-        items = [i for i in data["items"] if isinstance(i, dict)]
-        if not items or not done:
+        items = [i for i in data["items"] if isinstance(i, dict) and i.get("action") != "flag"]
+        if not items or not any(i.get("id") in done for i in items):
             continue
-        accepted = sum(1 for i in items if done.get(i.get("id")) in ("accepted", "acknowledged"))
+        accepted = sum(1 for i in items if done.get(i.get("id")) == "accepted")
         confirms = sum(1 for i in items if done.get(i.get("id")) == "accepted" and i.get("action") == "confirm")
         out.append({"run": r["run"], "curator": r.get("curator"), "items": len(items), "accepted": accepted,
                     "confirms": confirms})
@@ -437,15 +479,20 @@ def pass_stats(store) -> list:
 
 def measure(store) -> dict:
     """The accepted-proposal rate over the last three reviewed passes. Below
-    the floor, the curator drops to flag-only mode until a person resets it."""
+    the floor, the curator drops to flag-only mode. The mode is sticky: once
+    a pass ran in it or a review recorded it, only a person's reset clears
+    it, whatever is decided afterwards."""
     floor = cfg.curation(store.config)["accept_floor"]
     stats = pass_stats(store)
     last = stats[-3:]
     total = sum(s["items"] for s in last)
     rate = (sum(s["accepted"] for s in last) / total) if total else None
     accepted = sum(s["accepted"] for s in stats)
-    return {"passes": last, "rate": rate, "floor": floor,
-            "flag_only": len(last) == 3 and rate is not None and rate < floor,
+    below = len(last) == 3 and rate is not None and rate < floor
+    sticky = any(r.get("kind") == "flag-only-on" or (r.get("kind") == "pass" and r.get("flag_only") is True)
+                 for r in _since_reset(store))
+    return {"passes": last, "rate": rate, "floor": floor, "below_floor": below, "sticky": sticky,
+            "flag_only": below or sticky,
             "confirm_ratio": (sum(s["confirms"] for s in stats) / accepted) if accepted else None}
 
 

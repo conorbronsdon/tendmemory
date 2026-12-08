@@ -519,7 +519,9 @@ a capture to supply.
     cheaper one. Tokens are estimated as a quarter of the JSON length of
     what the pass hands a model. Proposals over the cap are kept in the
     run's rejected list with the reason. Raising a cap or lowering the floor
-    loosens protection and needs a person, like any loosening.
+    loosens protection and needs a person, like any loosening. So does a
+    one-pass `--budget` above `curation.tokens` (`curate` and `curate
+    --plan` take `--confirm-as-person` for it).
 42. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
@@ -531,7 +533,9 @@ a capture to supply.
 43. **`contradiction`.** Runs only with `extra-curators` on and
     `curators.contradiction` on; turning the curator on turns the module on
     with a note, and the module cannot go off while a curator is on.
-    Anything but a flag citing exactly two eligible records is rejected.
+    Anything but a flag citing exactly two active records, each bound by
+    its digest, is rejected at curate; a flag with no citations, or
+    evidence and no citations, is refused.
     `pattern` and `lineage` are refused as not provided by this version.
 44. **Gate.** Every proposal is checked at curate and again in full at
     apply: shape and known fields, credential shapes, an active
@@ -541,10 +545,16 @@ a capture to supply.
     span matching content held in the store's git objects is memory
     content and is rejected (check 2). So is a file holding `why` or
     `history` output (it carries the not-evidence notice), even in part
-    (DESIGN test 28). Evidence the kernel cannot read or select is kept,
-    marked unverified, and does not count; a quote or digest that differs
-    from the span now is rejected at curate and returns the item as stale
-    at apply (check 3). The kernel stamps class, digest and time; the
+    (DESIGN test 28). Evidence the kernel cannot read or select at curate
+    is kept, marked unverified, and turns the whole item into a flag: no
+    change reaches review resting on a source the kernel could not check.
+    A quote or digest that differs from the span now is rejected at curate.
+    At apply every evidence item must carry the digest that was reviewed;
+    one with none is refused, and one whose source is gone, unreadable, no
+    longer selects, or selects a different span returns the item as stale
+    with the new read, and the item goes back to review (check 3). A
+    successor or an amended record takes only sources whose reviewed
+    digest matched. The kernel stamps class, digest and time; the
     curator's are ignored.
 45. **Checks 4 and 5 apply to every belief change.** With `authority` on, a
     supersede, repoint or retract resting on evidence that does not outrank
@@ -570,11 +580,15 @@ a capture to supply.
     each accepted item exactly as shown with its digest, the rejected and
     acknowledged ids, and statements. `apply --confirm` takes that file's
     SHA-256. Apply refuses an item whose digest does not match, whose
-    payload is not what the run proposed (or a resolution of that flag to
-    its original or to a retraction), and a decision record already
-    applied. It runs under the store lock, so two applies cannot
+    payload is not what the run proposed (or a person's resolution of that
+    flag), and a decision record already applied. It runs under the store lock, so two applies cannot
     interleave, rolls back every write if the commit fails, and writes an
-    `apply` receipt even when nothing applied. An item it returns stale or
+    `apply` receipt even when nothing applied. Receipts, and the record
+    files apply writes, go to a temporary file in the same directory,
+    fsynced, then `os.replace` (`recordfile.replace_file`, the same name
+    and signature as the export-restore lane's helper); a receipt's path is
+    on the rollback list before any bytes reach the disk, so a failed write
+    leaves neither a partial receipt nor a stray file. An item it returns stale or
     refuses goes back to review (a flag it resolved is open again); a stale
     item still quotes the old span, so the way forward is a new proposal.
     Apply trusts any decision record whose digest the caller names: the
@@ -585,23 +599,36 @@ a capture to supply.
     statement as a `principal_statement` source, `review:RUN/SEQ#ITEM`,
     added by the review step and checked at apply against the decision
     record. A flag's resolution never inherits the records it cites as
-    evidence.
+    evidence. A person resolving a flag is not limited to what the curator
+    proposed: `--resolve ITEM=original`, or `retract:never_true`,
+    `retract:withdrawn`, `confirm` or `supersede` (with `--successor
+    ITEM=CLAIM`), each optionally `@ID` of the flag's target or a record it
+    cites. A resolution rests on the person's statement, binds the named
+    record's digest at review, and passes the full gate at apply as a
+    person-originated change; a supersede's successor takes the statement
+    as its one source, with the statement's span digest.
 49. **Review dates (DESIGN section 4).** `renew` moves `next_review` only.
     An applied confirm writes `last_verified` with `basis: live` from the
     qualifying source and moves `next_review` to today plus the interval.
     A supersede's successor gets its own `recorded_at`, `valid_from` (the
-    proposal's, else the old record's end), and `next_review`, and
+    proposal's, else its stated end, else today), and `next_review`, and
     `last_verified` only when a top-class source or a person's statement
     backs it; it never copies the old record's. The superseded record keeps
     every field, gains `status`, `valid_to` and `superseded_by`, and moves
-    to `history/`. Merge supersedes one record by the survivor without a
-    successor.
+    to `history/`. Its `valid_to` is the proposal's, else its own, else the
+    successor's `valid_from`. The gate, and apply again, refuse a successor
+    that starts before the old record's `valid_from` or before its end:
+    two records of one subject and scope are never valid at one instant.
+    Merge supersedes one record by the survivor without a successor. The
+    survivor must be inside the pass's selection and bound by
+    `survivor_sha256`, which apply checks again.
 50. **Retract.** `tendmem retract` writes a one-item run (receipt kind
     `proposal`); review and apply follow. The retired record has no
     `valid_to` or `superseded_by`; `retraction.evidence` holds what the
     kernel read plus the reviewer's statement. Capture, and any successor,
-    refuses a claim equal to a retracted record's, ignoring case and runs of
-    whitespace (DESIGN test 2).
+    refuses a claim equal to a retracted record's after `textsafe.fold`:
+    zero-width and bidirectional format characters removed (textsafe's own
+    class), NFKC, case folded, whitespace collapsed (DESIGN test 2).
 51. **What apply writes in this version.** confirm, amend (adds sources or
     repairs a selector on the same locator; never the claim), supersede,
     repoint, merge, retract, down_weight. The gate refuses `add` as not
@@ -621,12 +648,16 @@ a capture to supply.
     evidence counts as `agent_report` at most (choice 19) and anything else
     as `untrusted`. With `authority` off every flag reads
     `claim pending review`. The flag's own text never reaches a frame.
-54. **Flag-only mode.** Over the last three curator passes a review has
-    decided since the last reset, accepted plus acknowledged items divided
-    by items kept. Below `accept_floor`, every non-flag proposal is turned
-    into a flag. `budget --reset-flag-only --confirm-as-person` resets it
-    with a receipt. `budget` also shows the share of accepted proposals
-    that were confirms.
+54. **Flag-only mode.** Over the last three curator passes since the last
+    reset that have a decided proposal that changes something, accepted
+    items divided by such items kept. Flags are left out: acknowledging or
+    resolving one earns the curator nothing. Below `accept_floor`, every
+    non-flag proposal is turned into a flag. The mode is sticky: the review
+    that brings the rate under the floor writes a `flag-only-on` receipt,
+    and every pass run in the mode records it, so nothing decided later
+    clears it. Only `budget --reset-flag-only --confirm-as-person` does,
+    with a `flag-only-reset` receipt. `budget` also shows the share of
+    accepted proposals that were confirms.
 
 ## Not in this slice
 

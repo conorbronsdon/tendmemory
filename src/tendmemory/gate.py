@@ -52,7 +52,8 @@ BELIEF_CHANGES = ("supersede", "retract", "repoint", "add")
 APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "flag")
 
 KEYS = {"id", "action", "target", "base_sha256", "reasoning", "evidence", "confidence", "review_tier",
-        "valid_to", "valid_from", "successor", "survivor", "kind", "reason", "factor", "cites"}
+        "valid_to", "valid_from", "successor", "survivor", "survivor_sha256", "kind", "reason", "factor",
+        "cites"}
 EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
 SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
 MAX_EVIDENCE = 10
@@ -310,8 +311,11 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("unknown action")
     if action not in APPLIED:
         raise _Reject("%s is not applied by this version" % action)
-    if ctx.curator == "contradiction" and action != "flag":
+    if ctx.curator == "contradiction" and ctx.phase == "curate" and action != "flag":
+        # At apply, a person's resolution of its flag is the change.
         raise _Reject("the contradiction curator only flags")
+    if ctx.curator == "contradiction" and ctx.phase == "curate" and "cites" not in proposal:
+        raise _Reject("a contradiction cites exactly two active records, each with its digest")
     if "cites" in proposal and action != "flag":
         raise _Reject("only a flag may cite records; records are never evidence for a change")
 
@@ -331,6 +335,8 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
 
     if ctx.selection is not None:
         named = [rid] + [c.get("id") for c in proposal.get("cites") or [] if isinstance(c, dict)]
+        if action == "merge":
+            named.append(proposal.get("survivor"))
         outside = [n for n in named if n not in ctx.selection]
         if outside:
             raise _Reject("names a record not selected in this pass: %s" % ", ".join(map(str, outside)))
@@ -384,7 +390,9 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     store_flag = action == "flag" and bool(item.get("cites"))
     held = False
     if not raw and not store_flag:
-        if action == "retract":
+        # A retract is held for the person whose request is its evidence. At
+        # apply, a person's resolution of a flag rests on their statement.
+        if action == "retract" or (statement is not None and action in ("confirm", "supersede")):
             held = True
         else:
             raise _Reject("no evidence (check 1)")
@@ -400,8 +408,10 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
 
     reasons = []
     downgrade = None
-    if raw and not entries and action != "flag" and statement is None:
-        downgrade = "no evidence item could be read and checked by the kernel (check 3): %s" % "; ".join(uncounted)
+    if uncounted and action != "flag":
+        # Every evidence item must be one the kernel read and digested: a
+        # change never reaches review resting on a source nobody can check.
+        downgrade = "evidence the kernel could not read and check (check 3): %s" % "; ".join(uncounted)
     authority_on = bool(store.config["modules"].get("authority"))
     if downgrade is None and authority_on and action in BELIEF_CHANGES and not (held and statement is None):
         target_class = auth.effective_class(target, store._parent, True)
@@ -436,6 +446,28 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     return GateResult(PASS, reasons, item)
 
 
+def successor_dates(target: dict, item: dict, today) -> tuple:
+    """(predecessor valid_to, successor valid_from) for a supersede. The
+    successor starts at the proposal's valid_from, else the stated end, else
+    today; the predecessor ends at the stated end, else its own valid_to,
+    else where the successor begins."""
+    start = item.get("valid_from") or item.get("valid_to") or today.isoformat()
+    end = item.get("valid_to") or target.get("valid_to") or start
+    return end, start
+
+
+def successor_dates_problem(target: dict, item: dict, today):
+    """Why the two validity windows would be wrong, or None: a successor may
+    not start before its predecessor did, nor while it is still valid."""
+    end, start = successor_dates(target, item, today)
+    own = target.get("valid_from")
+    if _is_date(own) and start < own:
+        return "the successor's valid_from (%s) is before the record's valid_from (%s)" % (start, own)
+    if start < end:
+        return "the successor would overlap the record: it begins %s, the record ends %s" % (start, end)
+    return None
+
+
 def _sel_key(selector):
     import json
 
@@ -450,10 +482,11 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         "supersede": {"successor", "valid_to", "valid_from"},
         "repoint": {"successor", "valid_to", "valid_from"},
         "retract": {"kind", "reason"},
-        "merge": {"survivor"},
+        "merge": {"survivor", "survivor_sha256"},
         "down_weight": {"factor", "reason"},
     }.get(action, set())
-    given = {k for k in ("successor", "valid_to", "valid_from", "survivor", "kind", "reason", "factor")
+    given = {k for k in ("successor", "valid_to", "valid_from", "survivor", "survivor_sha256", "kind", "reason",
+                         "factor")
              if k in proposal}
     if given - allowed:
         raise _Reject("%s takes no %s" % (action, ", ".join(sorted(given - allowed))))
@@ -484,6 +517,9 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         start = target.get("valid_from")
         if "valid_to" in item and _is_date(start) and item["valid_to"] < start:
             raise _Reject("valid_to is before the record's valid_from")
+        problem = successor_dates_problem(target, item, today)
+        if problem:
+            raise _Reject(problem)
     elif action == "retract":
         if proposal.get("kind") not in ("never_true", "withdrawn"):
             raise _Reject("a retract's kind is never_true or withdrawn")
@@ -494,7 +530,13 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         if survivor == item["target"]:
             raise _Reject("a record cannot merge into itself")
         _target(store, survivor)
+        digest = proposal.get("survivor_sha256")
+        if not isinstance(digest, str) or not _SHA.match(digest):
+            raise _Reject("survivor_sha256 is required: the digest of the survivor's file as the curator read it")
+        if record_digest(store, survivor) != digest:
+            raise _Reject("the survivor changed since the proposal was written (survivor_sha256 differs)")
         item["survivor"] = survivor
+        item["survivor_sha256"] = digest
     elif action == "down_weight":
         factor = proposal.get("factor")
         if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 0 < factor < 1:
@@ -531,6 +573,17 @@ def _history_class(text: str) -> bool:
     return " ".join(NOT_EVIDENCE.split()) in flat
 
 
+def _unread(norm, n, reason, ctx):
+    """Evidence the kernel cannot read and select now. At curate it is kept,
+    marked, and does not count; at apply the reviewed span is gone, so the
+    item goes back to review."""
+    if ctx.phase == "apply":
+        raise _Stale("evidence %d: the reviewed span cannot be read now: %s" % (n, reason),
+                     [{"ref": norm["ref"], "sha256": None, "reason": reason}])
+    norm["unverified"] = reason
+    return norm, None, "evidence %d: %s" % (n, reason)
+
+
 def _evidence(store, e, n, claim, own, ctx):
     """(normalized item, ranking entry or None, why it does not count)."""
     if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not isinstance(e.get("ref"), str) or not e["ref"]:
@@ -542,6 +595,10 @@ def _evidence(store, e, n, claim, own, ctx):
     selector = e.get("select")
     if selector is not None and not isinstance(selector, dict):
         raise _Reject("evidence %d: a selector is an object" % n)
+    given = e.get("sha256")
+    if ctx.phase == "apply" and (not isinstance(given, str) or not _SHA.match(given)):
+        # Apply binds every evidence span to the digest a person reviewed.
+        raise _Reject("evidence %d carries no reviewed digest" % n)
     if ref.startswith("review:"):
         # Decision records are store content. Only the review step adds a
         # reviewer's statement, and never as a curator's evidence.
@@ -555,18 +612,15 @@ def _evidence(store, e, n, claim, own, ctx):
     if quote is not None:
         norm["quote"] = quote
     if status == "unknown":
-        norm["unverified"] = reason
-        return norm, None, "evidence %d: %s" % (n, reason)
+        return _unread(norm, n, reason, ctx)
     if selector is None:
-        norm["unverified"] = "no selector, so the kernel has no span to compare"
-        return norm, None, "evidence %d has no selector" % n
+        return _unread(norm, n, "no selector, so the kernel has no span to compare", ctx)
     problem = sel.validate(selector)
     if problem:
         raise _Reject("evidence %d: the selector cannot run: %s" % (n, problem))
     read = store.source_root().read(ref)
     if not read.ok:
-        norm["unverified"] = read.reason
-        return norm, None, "evidence %d: %s" % (n, read.reason)
+        return _unread(norm, n, read.reason, ctx)
     if _history_class(read.text):
         # DESIGN test 28: `why` and `history` output describes what the
         # store holds. Copied into a file, it is still memory content, and
@@ -574,8 +628,7 @@ def _evidence(store, e, n, claim, own, ctx):
         raise _Reject("evidence %d is history-class output from `why` or `history` (check 2)" % n)
     selection = sel.select(read.text, selector, ref)
     if not selection.ok:
-        norm["unverified"] = selection.reason
-        return norm, None, "evidence %d: %s" % (n, selection.reason)
+        return _unread(norm, n, selection.reason, ctx)
     span = selection.span
     now_digest = span_digest(span)
     new_read = [{"ref": ref, "sha256": now_digest}]
@@ -583,7 +636,6 @@ def _evidence(store, e, n, claim, own, ctx):
         if ctx.phase == "apply":
             raise _Stale("evidence %d: the selected span changed after review" % n, new_read)
         raise _Reject("evidence %d: the quote differs from the selected span now (check 3)" % n)
-    given = e.get("sha256")
     if given is not None and given != now_digest:
         if ctx.phase == "apply":
             raise _Stale("evidence %d: the selected span changed after review" % n, new_read)

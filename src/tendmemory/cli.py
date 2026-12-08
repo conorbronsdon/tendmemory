@@ -349,7 +349,7 @@ def cmd_curate(args) -> int:
 
     store = _store(args)
     if args.plan:
-        _json_out(cur.plan(store, args.curator, budget_tokens=args.budget))
+        _json_out(cur.plan(store, args.curator, budget_tokens=args.budget, confirm_as_person=args.confirm_as_person))
         return 0
     proposals = None
     if args.proposals:
@@ -359,7 +359,8 @@ def cmd_curate(args) -> int:
             except (UnicodeDecodeError, ValueError):
                 print("refused: --proposals is a JSON list of proposals", file=sys.stderr)
                 return EXIT_REFUSED
-    result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget)
+    result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
+                        confirm_as_person=args.confirm_as_person)
     if args.json:
         _json_out({"run": result.run, "items": result.items, "rejected": result.rejected,
                    "renewable": result.renewable, "not_reached": result.not_reached,
@@ -393,7 +394,8 @@ def _resolutions(values) -> dict:
     for v in values or []:
         iid, sep, how = v.partition("=")
         if not sep:
-            raise ValueError("--resolve is ITEM=original, ITEM=retract:never_true or ITEM=retract:withdrawn")
+            raise ValueError("--resolve is ITEM=HOW, HOW one of original, retract:never_true, retract:withdrawn, "
+                             "confirm or supersede, optionally @ID")
         out[iid.strip()] = how.strip()
     return out
 
@@ -405,13 +407,13 @@ def cmd_review(args) -> int:
     if args.accept or args.reject or args.acknowledge or args.resolve:
         out = review.decide(store, args.run, accept=args.accept, reject=args.reject, acknowledge=args.acknowledge,
                             resolve=_resolutions(args.resolve), statements=_statements(args.statement),
-                            confirm_as_person=args.confirm_as_person)
+                            successors=_statements(args.successor), confirm_as_person=args.confirm_as_person)
         print("recorded review %d of run %s" % (out["seq"], args.run))
         print("review-sha256 %s" % out["review_sha256"])
         print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
         return 0
-    if args.statement:
-        print("refused: --statement goes with --accept or --resolve", file=sys.stderr)
+    if args.statement or args.successor:
+        print("refused: --statement and --successor go with --accept or --resolve", file=sys.stderr)
         return EXIT_REFUSED
     shown = review.show(store, args.run, fmt=args.format)
     if args.format == "json":
@@ -606,7 +608,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
     s.add_argument("--proposals", help="a JSON file of proposals from the runtime's model, taken through the gate")
     s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
-    s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens)")
+    s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
+                   "needs --confirm-as-person)")
+    s.add_argument("--confirm-as-person", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_curate)
 
@@ -617,7 +621,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reject", action="append", default=[], metavar="ITEM")
     s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
     s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
-                   help="resolve a flag: original, retract:never_true or retract:withdrawn")
+                   help="resolve a flag: original, retract:never_true, retract:withdrawn, confirm or supersede, "
+                   "optionally @ID of the flag's target or a record it cites")
+    s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
+                   help="the successor's claim for a supersede resolution")
     s.add_argument("--statement", action="append", default=[], metavar="ITEM=TEXT",
                    help="your statement for an item you accept or resolve")
     s.add_argument("--confirm-as-person", action="store_true")

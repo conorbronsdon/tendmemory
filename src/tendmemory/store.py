@@ -627,12 +627,18 @@ class Store:
         )
         return last["config"], warning
 
-    def _write_receipt(self, payload: dict) -> Path:
+    def _write_receipt(self, payload: dict, created: list | None = None) -> Path:
+        """Write a receipt atomically. A caller that may roll back passes
+        `created`: the path goes on it before any bytes reach the disk."""
+        from .recordfile import replace_file
+
         seq = len(self._receipt_paths()) + 1
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
-        write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        if created is not None:
+            created.append(path)
+        replace_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
@@ -843,10 +849,13 @@ class Store:
 
     def retracted_claim(self, claim):
         """Id of a retracted record in history/ that held this claim, or None.
-        Compared without regard to case or runs of whitespace."""
+        Compared after textsafe.fold: NFKC, case folded, zero-width and
+        bidirectional characters removed, whitespace collapsed."""
+        from .textsafe import fold
+
         if not isinstance(claim, str):
             return None
-        want = " ".join(claim.split()).casefold()
+        want = fold(claim)
         for _, p in self.iter_record_files(("history",)):
             try:
                 record, _ = split_record_file(read_text(p))
@@ -854,7 +863,7 @@ class Store:
                 continue
             if (isinstance(record, dict) and record.get("status") == "retracted"
                     and isinstance(record.get("claim"), str)
-                    and " ".join(record["claim"].split()).casefold() == want):
+                    and fold(record["claim"]) == want):
                 return record.get("id") if isinstance(record.get("id"), str) else p.stem
         return None
 
