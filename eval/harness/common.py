@@ -204,8 +204,8 @@ CLASS_RANK = {"untrusted": 1, "agent_report": 2, "principal_statement": 3, "syst
 # out here rather than imported: C0 controls except LF, DEL, C1 controls,
 # the line and paragraph separators, and the zero-width and bidirectional
 # formatting characters print as a visible \uXXXX escape.
-_UNSAFE_OUT = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f  ؜᠎​-‏"
-                         "‪-‮⁠-⁤⁦-⁩﻿]")
+_UNSAFE_OUT = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u061c\u180e\u200b-\u200f"
+                         "\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 _FRAME_VALUE = re.compile(r"[\x00-\x1f\x7f\[\]|]")
 
 
@@ -258,6 +258,12 @@ def frame_problem(frame, rid, stored):
     open a frame. Pointer frames are held to the header alone here."""
     if not isinstance(frame, str) or not frame.endswith("\n"):
         return "the frame is not newline-terminated text"
+    # The kernel prints every such character escaped, so a raw one (a CR, any
+    # other C0 or C1 control, NEL, U+2028, U+2029, a zero-width or bidi
+    # character) can only be text passing for a line break or hiding one.
+    raw = _UNSAFE_OUT.search(frame)
+    if raw:
+        return "the frame of %s holds a raw U+%04X the kernel escapes" % (rid, ord(raw.group()))
     lines = frame[:-1].split("\n")
     head = lines[0]
     if not (head.startswith("[") and head.endswith("]")):
@@ -290,7 +296,8 @@ def frame_problem(frame, rid, stored):
         return None if not rest else "the frame of %s has lines after its claim" % rid
     quoted = [s for s in stored.get("sources") or [] if isinstance(s, dict) and s.get("quote")]
     if not quoted:
-        # A report with no quoted source is framed by its header alone.
+        # A report with no quoted source is framed by its header alone; the
+        # kernel prints no warning under it (issue 28).
         return None if not rest else "the frame of %s has lines after its claim" % rid
     for s in quoted:
         said = _visible(_content_line("Source %s said:" % _FRAME_VALUE.sub("?", str(s.get("ref")))))

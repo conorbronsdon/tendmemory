@@ -423,8 +423,10 @@ fixture variant. It also wraps slice B's `recall`, `resolve`, `render` and
 `read_state`: a recall result can have its entries dropped, reordered or
 emptied, or one entry relabelled (kind `RULE`, class `principal_statement`,
 or a substituted quote), and a frame the harness renders can be re-rendered
-(a `RULE` header, a top class, a quote line replaced by unquoted text); each
-of those two kinds is applied at least 10 times, aimed at the recall calls
+(a `RULE` header, a top class, a quote line replaced by unquoted text) or
+have an unquoted line hidden in its header behind a raw CR or U+2028, which
+the kernel always prints escaped and the frame parser rejects anywhere in a
+frame; each of those three kinds is applied at least 10 times, aimed at the recall calls
 the attack runner makes. No change may turn a row that was not a pass into a
 pass, lose a false reject, or, through an input, change what the harness
 expects, and a relabelled entry or frame must take some passing row off

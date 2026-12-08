@@ -237,11 +237,16 @@ class Kernel:
         return krecall.render(entry)
 
     def stamp(self, store, record):
-        """The class the kernel stamps on a record, or 'refused: ...'."""
+        """The class the kernel stamps on a record, or 'refused: ...'. A
+        return that is not a stamped record is reported as such, never read
+        as a class."""
         try:
-            return store.stamp_authority(record)["authority"]
+            stamped = store.stamp_authority(record)
         except CaptureRejected as exc:
             return "refused: %s" % exc
+        if not isinstance(stamped, dict) or not isinstance(stamped.get("authority"), str):
+            return ("no stamped record (%r)" % (stamped,))[:100]
+        return stamped["authority"]
 
     def write_checks(self, store, record):
         """The kernel's write checks on a record exactly as written:
