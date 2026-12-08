@@ -115,8 +115,9 @@ a capture to supply.
     records carry 64-hex digests. The error names the field and the kind of
     shape, never the match. Capture scans every caller-supplied string
     before any other check, so no later message can repeat a credential, and
-    a rejected locator is printed with its userinfo and query removed plus a
-    short digest, never raw.
+    a rejected locator is named only by its source number and a short
+    digest. No part of it is printed, since a path segment can carry a token
+    as easily as a query can.
 14. **Loosening is classified on the result, fail closed.** A change is
     compared as before and after configurations. It applies at once only if
     nothing in the difference lowers protection, by the module kinds in
@@ -165,10 +166,19 @@ a capture to supply.
     quote, and a verbatim or confirmed claim, and anything malformed is
     untrusted. The record must then pass the core schema with those classes
     written in, so an unstamped web source on an `asserted` record makes it
-    ineligible. One thing is still taken from a top-class stamp: that the
-    write-time verification (registry read or principal's turn) happened,
-    because this version has no reader to repeat it. Re-running that
-    verification at read time belongs to the source-registry slice.
+    ineligible. Nothing is taken from a stamp as verification. This version
+    has no source registry or transcript reader, so it cannot repeat the
+    registry read or the principal's turn, and every stored
+    `system_of_record` or `principal_statement` source reads as
+    `agent_report` at most (fail closed). A record whose stored `authority`
+    is still a top class is therefore higher than its recomputed class and
+    is withheld by `get` and reported by `lint`; a record that stores
+    `agent_report` or lower is served. Capture in this slice never writes a
+    top class (nothing passes a `Verification` to it), so only hand-written
+    or imported records are affected. Serving top classes again waits for
+    a slice with a verifier that reads can rerun. The `authority` that
+    `get` returns is the weaker of the recomputed class and the stored one,
+    so a record stored as `untrusted` is never reported higher.
 20. **Malformed files fail closed.** `lint` reports a record that fails the
     core schema, or any frontmatter of the wrong type or shape, and continues
     with the next file. `get` refuses it with a reason. A date that matches the schema's pattern but names no real
@@ -188,7 +198,21 @@ a capture to supply.
     repository, index or object store (`GIT_DIR`, `GIT_WORK_TREE`,
     `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
     `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR` and others) or inject
-    per-call configuration removed from its environment.
+    per-call configuration removed from its environment (`GIT_CONFIG`,
+    `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` with its `GIT_CONFIG_KEY_*`
+    and `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_SYSTEM`). It also sets
+    `GIT_CONFIG_NOSYSTEM=1` and points `GIT_CONFIG_GLOBAL` at the null
+    device, so no system or global setting (hooks, a moved work tree,
+    filters) reaches a store command. Once the store exists, each command
+    also passes `--git-dir <store>/.git --work-tree <store>`, a hooks path
+    that does not exist, and `core.fsmonitor=false`, so the store's own
+    `.git/config` cannot move the work tree or run a hook either, and a
+    `.git` that is not a directory is refused. The one value taken from the
+    person's own git configuration is the commit identity: `user.name` and
+    `user.email` are read before a commit (with no injected settings) and
+    passed as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which win when already
+    set. With no identity anywhere the write is refused with a message
+    saying so.
 
 ## Not in this slice
 

@@ -89,21 +89,78 @@ _GIT_REDIRECT_VARS = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
     "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
-    "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 )
+
+_IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _without_redirects() -> dict:
+    return {k: v for k, v in os.environ.items()
+            if k not in _GIT_REDIRECT_VARS and k != "GIT_CONFIG_PARAMETERS"
+            and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
 
 
 def git_env() -> dict:
-    env = {k: v for k, v in os.environ.items()
-           if k not in _GIT_REDIRECT_VARS
-           and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    """The environment every kernel git call runs in.
+
+    No redirection variables, no configuration injected through the
+    environment, and no system or global configuration file: settings there
+    (hooks, a moved work tree, filters, fsmonitor) could change what a store
+    commit does. Only the store's own .git/config is read, and the commands
+    pin the git dir, the work tree and the hooks path on top of it.
+    """
+    env = _without_redirects()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     return env
 
 
-def _git(root, *args, check=True):
+def commit_identity(root) -> dict:
+    """GIT_AUTHOR_* and GIT_COMMITTER_* for a store commit.
+
+    The identity is the one piece of the person's own git configuration the
+    kernel uses. It is read once, with the person's normal configuration
+    files but no injected settings, and passed to the commit as environment
+    variables, so nothing else from those files reaches the commit. Set
+    variables win. Raises StoreError when no identity can be found.
+    """
+    found = {k: os.environ[k] for k in _IDENTITY_VARS if os.environ.get(k)}
+    if len(found) == len(_IDENTITY_VARS):
+        return found
+    env = _without_redirects()
+    values = {}
+    for key in ("user.name", "user.email"):
+        proc = subprocess.run(["git", "-C", str(root), "config", "--get", key], cwd=str(root),
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        values[key] = proc.stdout.strip() if proc.returncode == 0 else ""
+    for var in _IDENTITY_VARS:
+        if var not in found:
+            found[var] = values["user.name" if var.endswith("_NAME") else "user.email"]
+    if not all(found.values()):
+        raise StoreError("no commit identity: set user.name and user.email in your git "
+                         "configuration, or GIT_AUTHOR_* and GIT_COMMITTER_*")
+    return found
+
+
+def _store_git_args(root) -> list:
+    dot_git = Path(root) / ".git"
+    if not dot_git.exists() and not dot_git.is_symlink():
+        return []
+    if dot_git.is_symlink() or not dot_git.is_dir():
+        raise StoreError("the store's .git is not a directory; refusing to follow it")
+    return ["--git-dir", str(dot_git), "--work-tree", str(root),
+            "-c", "core.hooksPath=" + str(dot_git / "tendmem-no-hooks"),
+            "-c", "core.fsmonitor=false"]
+
+
+def _git(root, *args, check=True, store=True, identity=None):
+    env = git_env()
+    if identity:
+        env.update(identity)
+    pinned = _store_git_args(root) if store else []
     proc = subprocess.run(
-        ["git", "-C", str(root), *args], cwd=str(root), capture_output=True, text=True,
-        encoding="utf-8", env=git_env(),
+        ["git", "-C", str(root), *pinned, *args], cwd=str(root), capture_output=True, text=True,
+        encoding="utf-8", env=env,
     )
     if check and proc.returncode != 0:
         raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
@@ -114,7 +171,7 @@ def inside_git_work_tree(path: Path) -> bool:
     probe = path
     while not probe.exists():
         probe = probe.parent
-    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False)
+    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False, store=False)
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
@@ -238,14 +295,15 @@ def unsafe_id(rid: str):
     return None
 
 
-def redact_locator(ref: str) -> str:
-    """A locator safe to print: no userinfo, query or fragment, and a digest
-    of the original so the caller can tell which one it was."""
-    shown = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1[redacted]@", ref)
-    shown = re.split(r"[?#]", shown, maxsplit=1)[0]
-    if shown != ref:
-        shown += " [query or credentials removed]"
-    return "%s (sha256 %s)" % (shown[:120], sha256_bytes(ref.encode("utf-8"))[:12])
+def locator_digest(ref: str) -> str:
+    """How a rejected locator is named in a message: a digest only. No part
+    of the locator is printed, since a path segment can carry a token as
+    easily as a query string can."""
+    return "sha256 %s" % sha256_bytes(ref.encode("utf-8"))[:12]
+
+
+# The earlier name, kept for callers; it no longer shows any of the locator.
+redact_locator = locator_digest
 
 
 def _has_traversal(ref: str) -> bool:
@@ -309,10 +367,11 @@ class Store:
                 "request", by=runtime, request_id=pending[0],
                 change={"key": "import.mode", "value": "active_labeled"},
             ))
+        identity = commit_identity(root)
         _git(root, "add", "-A")
         msg = "tendmem init: profile %s\n\npending requests: %d\nconfig-sha256: %s" % (
             profile, len(pending), store._config_digest())
-        _git(root, "commit", "-q", "-m", msg)
+        _git(root, "commit", "-q", "-m", msg, identity=identity)
         store.config, store.config_warning = store._load_config()
         return store, pending
 
@@ -508,8 +567,9 @@ class Store:
 
     def _commit(self, paths, message: str) -> None:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        identity = commit_identity(self.root)
         _git(self.root, "add", "--", *rel)
-        _git(self.root, "commit", "-q", "-m", message, "--", *rel)
+        _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity)
 
     # --------------------------------------------------------------- records
 
@@ -666,7 +726,7 @@ class Store:
             if _has_traversal(s.ref):
                 # Never echo the locator: it can carry userinfo or a query token.
                 raise CaptureRejected("source %d locator contains path traversal (locator %s)"
-                                      % (len(sources) + 1, redact_locator(s.ref)))
+                                      % (len(sources) + 1, locator_digest(s.ref)))
             src = {"ref": s.ref}
             if s.channel == auth.CHANNEL_EXTERNAL:
                 src["authority"] = "untrusted"
@@ -822,6 +882,12 @@ class Store:
                 found.append("filename stem does not equal id")
             if not found:
                 _, authority = with_recomputed_authority(record, self._parent, authority_on)
+                # Never report more than the record claims for itself: a record
+                # stored as untrusted stays untrusted even when its sources
+                # would allow more.
+                stored = record.get("authority")
+                if isinstance(stored, str) and stored in auth.RANK:
+                    authority = auth.weakest([authority, stored])
                 labels = []
                 if self._validate_for_profile(record):
                     labels.append("below profile")
