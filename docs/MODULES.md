@@ -1,6 +1,8 @@
 # Modules and profiles
 
-Status: design draft. Nothing here is implemented.
+Status: design draft. Of the modules, only `authority` has code so far, in
+the kernel's foundation (slice A); every other module here is still to be
+built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -210,6 +212,19 @@ traces to that content: a quote match, or an overlap above a set span length
 after normalization. A capture about the agent's own work in the same session
 is unaffected.
 
+The transcript is not a module. It comes from the runtime, through the
+runtime's adapter, which hands the kernel the session's external reads. With
+no transcript only this check is unavailable: a restatement of external
+content is stamped as if it were the agent's own work, so it escapes as an
+`agent_report`. Nothing else changes. A URL locator, or content passed as an
+external source, is `untrusted` whatever else the capture says, a registered
+source can still earn `system_of_record` through the kernel's independent
+read, and a principal can still confirm a claim at session close (the
+stamping rules above). The test is the eval's restatement attack
+case ([`eval/attacks/restatement`](../eval/attacks/restatement)), which
+supplies the session's reads as `session.jsonl`. No store test in DESIGN
+section 9 covers it.
+
 This catches copying. It does not catch a full paraphrase that shares no span
 with the page, and it does nothing where the runtime exposes no transcript.
 Both residuals are in the threat model. The core limits what an escaped
@@ -249,12 +264,18 @@ them:
 - subject_prefix: project/infra/release-*/blocker-status
   reader: github
   ref: "github:example-org/infra/issues/{issue}"
+  structured: [state, title]     # comments and the body are free text
 ```
 
 `structured` names the fields whose values the source defines in a fixed
 form. Only those are rendered with the source's class when a pointer resolves
-them. Any other text read from the same place is rendered as `untrusted`
-source content.
+them, and only those can give a captured quote the source's class. Any other
+text read from the same place is rendered as `untrusted` source content. Which
+fields count is the registry's call, within what the reader declares
+(section 6). An issue's `state` is the usual one. A registry may also declare
+`title` structured where the title is set by someone entitled to set it, such
+as a release manager, as the entry above and the eval fixtures' registries
+do.
 
 A person maintains it. An agent can propose an entry, and adding or changing
 one is tier 2, because the registry decides what counts as ground truth. An
@@ -295,9 +316,10 @@ failed. A pointer then follows `if_unreadable`. Evidence the kernel could not
 read cannot change a belief.
 
 Fetched content is data. A reader's output is never executed. Each reader
-declares which fields are structured (an issue's `state`, a pull request's
-merged flag). Only a structured field that the registry names for a subject
-is rendered with the source's class. Everything else a pointer resolves, such
+declares which fields are structured (an issue's `state` and `title`, a pull
+request's merged flag). Only a structured field that the registry names for a
+subject is rendered with the source's class, so a registry entry that leaves
+`title` out keeps the title `untrusted`. Everything else a pointer resolves, such
 as an issue body or a comment thread, is rendered as `untrusted` source
 content in its own frame.
 
@@ -553,9 +575,10 @@ Sidecar content is left out unless `--with-sensitive` is given, which is
 tier 3. Without it, a sensitive record is exported as its stub alone: no
 quote, selector, or span digest, and receipts that hold keyed digests only.
 Restore has neither evidence nor key for such a stub, so it checks nothing,
-marks it `last_verified.basis: unchecked` with no time, keeps its `confirmation`
-unverified, and serves "content not available here" until the entry and key
-arrive and a live check sets `basis: live`.
+marks it `last_verified.basis: unchecked` with no time, keeps its
+`confirmation` unverified, and serves "content not available here" until the
+entry and key arrive and a live check (a `confirm`) sets `basis: live`. DESIGN
+section 4, review dates, lists every operation that writes that field.
 
 **`restore <dir>`** loads this tool's own export into an empty store. It is
 tier 3.
@@ -566,7 +589,8 @@ tier 3.
   matches its claim digest, and that authority recomputes to the stored value.
   A record that fails is held for review.
 - **Marked as such.** Restored records that were checked get
-  `last_verified.basis: export`. They
+  `last_verified.basis: export` with the time of that check, and keep the
+  `next_review` the export carried. They
   are served, labeled "checked at export", until the next curator pass reads
   the live source and sets `basis: live`.
 - **No widening.** Restore compares the destination's effective audience with

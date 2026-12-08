@@ -11,14 +11,16 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
-**Status: design phase, with the first two slices of the kernel.** The
-`tendmem` command can create a store, capture and validate records,
-including pointers with deterministic selectors over local files, and recall
-them with a read-time source check and its read states. It also has `why`,
-`history`, `check`, `impact`, and review-date renewal. Curation, review and
-apply, and everything else in the design are still to be built
+**Status: in progress.** The kernel's first two slices exist: the `tendmem`
+command can create a store, capture and validate records, including pointers
+with deterministic selectors over local files, and recall them with a
+read-time source check and its read states. It also has `why`, `history`,
+`check`, `impact`, and review-date renewal. The correction-eval and attack
+fixtures exist too, with a validator, but not the harness that runs them.
+Curators, review and apply, adapters and everything else in the design are
+still to be built
 ([implementation notes](docs/IMPLEMENTATION.md)). This repository holds the
-design, a record schema, example records, and that code. Read the
+design, a record schema, example records, the eval fixtures, and that code. Read the
 [design doc](docs/DESIGN.md) and open an issue where you think it is wrong.
 
 ## The problem
@@ -209,6 +211,7 @@ results are.
 | [`docs/record-schema.json`](docs/record-schema.json) | JSON Schema for a memory record, per profile |
 | [`docs/sidecar-schema.json`](docs/sidecar-schema.json) | JSON Schema for the text of a sensitive record |
 | [`examples/`](examples/) | Ten example records and one sidecar entry, listed in [`examples/README.md`](examples/README.md) |
+| [`eval/`](eval/README.md) | The correction-eval fixtures, six attack cases, the decision rules, and a validator for them. The harness that runs them is not built yet. |
 
 ## Background
 

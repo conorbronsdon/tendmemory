@@ -1,7 +1,11 @@
 # Roadmap
 
-Status: design phase. Nothing here is built. This is the order things get
-built in, and it is the single list: [DESIGN.md section 14](DESIGN.md#14-build-order)
+Status: in progress. Part of stage 1 exists: the kernel's foundation
+(slice A, which also carries the `authority` module's stamping from stage 2)
+and the eval fixtures with their validator. Recall, curators, the eval
+harness, adapters and everything else are not built yet.
+[IMPLEMENTATION.md](IMPLEMENTATION.md) says what the code covers. This is the
+order things get built in, and it is the single list: [DESIGN.md section 14](DESIGN.md#14-build-order)
 summarizes it and [MODULES.md](MODULES.md) describes each module.
 
 Two rules set the order. A module ships after the things it depends on. And
@@ -15,7 +19,7 @@ There are no dates. The Release column maps stages onto
 |---|---|---|---|---|
 | 1 | v1.0 | Record spec and record-level conformance tests ([SPEC.md](SPEC.md)) | Core | Cases are published now, as a data file |
 | 1 | v1.0 | Schema validator for all three profiles | Core | |
-| 1 | v1.0 | Kernel CLI: `init`, `capture`, `recall`, `get`, `why`, `history`, `curate`, `review`, `apply`, `retract`, `lint`, `doctor`, `sample`, `budget`, `config` | Core | |
+| 1 | v1.0 | Kernel CLI: `init`, `capture`, `recall`, `get`, `why`, `history`, `renew`, `curate`, `review`, `apply`, `retract`, `lint`, `doctor`, `sample`, `budget`, `config` | Core | |
 | 1 | v1.0 | One-command install with `pipx` or `uvx` | Core | No API key needed. The kernel makes no model calls. An `npx` launcher is in stage 11. |
 | 1 | v1.0 | Windows, macOS, and Linux support | Core | Tested on all three from the first release |
 | 1 | v1.0 | Capture with a per-session off switch, and a tripwire that flags zero-width and bidirectional control characters and renders them escaped | Core | Flag only. A quote is never rewritten, because its digest would break. |
@@ -24,15 +28,16 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | `lint` and `rot` curators, proposals, review, a separate apply, budgets | Core | Pass receipts record the curator, a prompt digest, the runtime, and the model the runtime reports, labelled unverified |
 | 1 | v1.0 | `contradiction` curator | Module (`extra-curators`) | Output is always `flag`. Toggled apart from `pattern` and `lineage`. |
 | 1 | v1.0 | `open flag` in the recall frame of the record a flag targets | Core | A lower-authority claim shows only as pending review, and only to a caller who may read everything the flag cites |
-| 1 | v1.0 | Correction eval harness: vendor-approval and no-source fixtures, trivial baselines, `--shadow` ([EVAL.md](EVAL.md)) | Core | The dependent-action probe is graded on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects without drafting in text |
+| 1 | v1.0 | Correction eval harness: vendor-approval and no-source fixtures, trivial baselines, `--shadow` ([EVAL.md](EVAL.md)) | Core | Both fixtures run with every class above `agent_report` capped at `agent_report` (`untrusted` kept), since their records use classes that `authority` and `source-registry` stamp ([`eval/manifest.yaml`](../eval/manifest.yaml) `needs`). The dependent-action probe is graded on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects without drafting in text |
 | 1 | v1.0 | The eval adapter contract and the plain instruction-file arm | Module (`eval-adapters`) | Answers "does this beat a `CLAUDE.md`?" |
 | 1 | v1.0 | Decision rules, the fixture generator revision, a digest of held-out fixture seeds, and the grader and rubric pinned by digest, committed before any held-out eval run, private included | Core | |
-| 1 | v1.0 | Attack fixture suite (`eval attack`) | Core | Planted page, restatement, trusted-tool echo, selection manipulation, manufactured corroboration, real quote with wrong claim |
-| 1 | v1.0 | `init --demo`: a scratch store built from the vendor-approval fixture | Core | Runs in CI so it cannot drift |
-| 1 | v1.0 | Adapters for Claude Code and Codex | Core | |
+| 1 | v1.0 | Attack fixture suite (`eval attack`): planted page, restatement, selection manipulation, manufactured corroboration, real quote with wrong claim | Core | Planted page and restatement need only the core. The other three run with classes above `agent_report` capped at `agent_report` and `untrusted` kept. Their checks and controls that need a higher class or a registry (gate check 4; the wrong-claim control that keeps `principal_statement` and that case's verbatim-or-confirmation rejection, which is vacuous with classes capped; the corroboration control that passes on a registered source) wait for stage 2. Trusted-tool echo is in stage 3. |
+| 1 | v1.0 | `init --demo`: a scratch store built from the vendor-approval fixture | Core | Runs in CI so it cannot drift. Classes capped at `agent_report` until stage 2. |
+| 1 | v1.0 | Adapters for Claude Code and Codex | Core | Each hands the kernel the session transcript, which restatement taint reads ([MODULES.md section 4](MODULES.md#4-authority)). With no transcript, only restatement matching is unavailable; every other stamping rule still applies. |
 | 1 | v1.0 | [SECURITY.md](../SECURITY.md) and the published threat model | Core | Written now |
 | 2 | v1.0 | `authority` and `source-registry` | Module | Completes the standard profile's trust core on local sources |
-| 3 | v1.0 | `remote-readers`: the GitHub reader (issues, pull requests, files at a ref), with the release-blocker fixture | Module | |
+| 2 | v1.0 | Full-class eval runs: vendor-approval, no-source, `init --demo`, and the attack cases that need `authority` or `source-registry` (selection manipulation, manufactured corroboration, real quote with wrong claim), including gate check 4 | Module (`authority`, `source-registry`) | Uses the classes the fixtures carry |
+| 3 | v1.0 | `remote-readers`: the GitHub reader (issues, pull requests, files at a ref), with the release-blocker fixture and the trusted-tool echo attack case | Module | |
 | 3 | v1.0 | `ci`: pre-push hook and GitHub Action around `impact` and `check` | Module | |
 | 3 | v1.0 | `context-drift` integration | Module | Shared source declarations, change events, budgets, lint. Needs `source-registry`. |
 | 4 | v1.0 | `sensitive-sidecar`, `erase`, break-glass `scrub` | Module | Before anyone is encouraged to store personal facts |
