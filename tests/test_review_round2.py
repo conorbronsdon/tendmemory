@@ -1,6 +1,6 @@
 """Regression tests for the second adversarial review of slice A. All but
 three failed before the fixes; those three (environment config injection,
-the record-authority parent with a mapping, and the missing identity) pin
+a parent source stamped with a number, and the missing identity) pin
 behaviour the fixes must keep."""
 import json
 import subprocess
