@@ -17,8 +17,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import string
+import stat
 import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -91,23 +95,106 @@ _GIT_REDIRECT_VARS = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
     "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
-    "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 )
+
+_IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _without_redirects() -> dict:
+    return {k: v for k, v in os.environ.items()
+            if k not in _GIT_REDIRECT_VARS and k != "GIT_CONFIG_PARAMETERS"
+            and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
 
 
 def git_env() -> dict:
-    env = {k: v for k, v in os.environ.items()
-           if k not in _GIT_REDIRECT_VARS
-           and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    """The environment every kernel git call runs in.
+
+    No redirection variables, no configuration injected through the
+    environment, and no system or global configuration file: settings there
+    (hooks, a moved work tree, filters, fsmonitor) could change what a store
+    commit does. Only the store's own .git/config is read, and the commands
+    pin the git dir, the work tree and the hooks path on top of it.
+    """
+    env = _without_redirects()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     return env
 
 
-def _git(root, *args, check=True, extra_env=None):
+def commit_identity(root) -> dict:
+    """GIT_AUTHOR_* and GIT_COMMITTER_* for a store commit.
+
+    The identity is the one piece of the person's own git configuration the
+    kernel uses. It is resolved with git's own precedence: for the author,
+    GIT_AUTHOR_NAME, then author.name, then user.name (and GIT_AUTHOR_EMAIL,
+    author.email, user.email, then EMAIL); the committer the same way with
+    committer.*. Configuration is read from the person's normal files, with
+    only the repository redirection variables removed, and the result is
+    passed to the commit as environment variables, so nothing else from those
+    files reaches the commit. Git's last resort, a name and address made up
+    from the machine, is not used: with no identity the write is refused.
+    Works before the store exists (reads from the nearest existing parent).
+    """
+    probe = Path(root)
+    while not probe.exists():
+        probe = probe.parent
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_VARS}
+
+    def conf(key):
+        proc = subprocess.run(["git", "-C", str(probe), "config", "--get", key], cwd=str(probe),
+                              capture_output=True, text=True, encoding="utf-8", env=env)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    cache = {}
+
+    def lookup(key):
+        if key not in cache:
+            cache[key] = conf(key)
+        return cache[key]
+
+    found = {}
+    for role in ("AUTHOR", "COMMITTER"):
+        lower = role.lower()
+        found["GIT_%s_NAME" % role] = (os.environ.get("GIT_%s_NAME" % role)
+                                       or lookup(lower + ".name") or lookup("user.name"))
+        found["GIT_%s_EMAIL" % role] = (os.environ.get("GIT_%s_EMAIL" % role)
+                                        or lookup(lower + ".email") or lookup("user.email")
+                                        or os.environ.get("EMAIL", ""))
+    missing = sorted(k for k, v in found.items() if not v)
+    if missing:
+        raise StoreError("no commit identity (%s): set user.name and user.email in your git "
+                         "configuration, or GIT_AUTHOR_* and GIT_COMMITTER_*" % ", ".join(missing))
+    return found
+
+
+def _is_junction(path) -> bool:
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _store_git_args(root) -> list:
+    dot_git = Path(root) / ".git"
+    if not dot_git.exists() and not dot_git.is_symlink():
+        return []
+    if dot_git.is_symlink() or not dot_git.is_dir():
+        raise StoreError("the store's .git is not a directory; refusing to follow it")
+    return ["--git-dir", str(dot_git), "--work-tree", str(root),
+            # The null device is never a directory, so no hook can exist under it.
+            "-c", "core.hooksPath=" + os.devnull,
+            "-c", "core.fsmonitor=false"]
+
+
+def _git(root, *args, check=True, store=True, identity=None, extra_env=None):
     env = git_env()
+    if identity:
+        env.update(identity)
     if extra_env:
         env.update(extra_env)
+    pinned = _store_git_args(root) if store else []
     proc = subprocess.run(
-        ["git", "-C", str(root), *args], cwd=str(root), capture_output=True, text=True,
+        ["git", "-C", str(root), *pinned, *args], cwd=str(root), capture_output=True, text=True,
         encoding="utf-8", env=env,
     )
     if check and proc.returncode != 0:
@@ -119,7 +206,7 @@ def inside_git_work_tree(path: Path) -> bool:
     probe = path
     while not probe.exists():
         probe = probe.parent
-    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False)
+    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False, store=False)
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
@@ -259,14 +346,15 @@ def unsafe_id(rid: str):
     return None
 
 
-def redact_locator(ref: str) -> str:
-    """A locator safe to print: no userinfo, query or fragment, and a digest
-    of the original so the caller can tell which one it was."""
-    shown = re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1[redacted]@", ref)
-    shown = re.split(r"[?#]", shown, maxsplit=1)[0]
-    if shown != ref:
-        shown += " [query or credentials removed]"
-    return "%s (sha256 %s)" % (shown[:120], sha256_bytes(ref.encode("utf-8"))[:12])
+def locator_digest(ref: str) -> str:
+    """How a rejected locator is named in a message: a digest only. No part
+    of the locator is printed, since a path segment can carry a token as
+    easily as a query string can."""
+    return "sha256 %s" % sha256_bytes(ref.encode("utf-8"))[:12]
+
+
+# The earlier name, kept for callers; it no longer shows any of the locator.
+redact_locator = locator_digest
 
 
 def _has_traversal(ref: str) -> bool:
@@ -307,7 +395,72 @@ class Store:
             config = cfg.default_config(profile, scope_level, scope_name, principal, writers, source_root)
         except cfg.ConfigError as exc:
             raise StoreError(str(exc)) from None
-        root.mkdir(parents=True, exist_ok=True)
+        # Resolve everything that can fail for want of a setting before any
+        # file exists, so a refusal leaves nothing behind.
+        identity = commit_identity(root)
+        root.parent.mkdir(parents=True, exist_ok=True)
+        # Everything is built in a fresh directory beside the target, then
+        # moved into place. A failure removes only that directory, so init
+        # never deletes anything it did not create itself.
+        staging = Path(tempfile.mkdtemp(dir=str(root.parent), prefix=".tendmem-init-"))
+        made = (os.lstat(staging), os.path.normcase(os.path.realpath(staging)))
+        try:
+            _, pending = cls._init_files(staging, config, profile, import_mode, clock, runtime,
+                                         identity)
+            if root.exists() or root.is_symlink():
+                # Fails, and deletes nothing, if anything appeared in it meanwhile.
+                os.rmdir(root)
+            # rename, not replace: it never overwrites a directory with content.
+            os.rename(staging, root)
+        except BaseException as exc:
+            left = cls._remove_staging(staging, made)
+            if left:
+                raise StoreError("init failed (%s); its staging directory was left at %s: %s"
+                                 % (exc, staging, left)) from exc
+            if isinstance(exc, OSError):
+                raise StoreError("init could not put the store in place at %s: %s"
+                                 % (root, exc.strerror or exc)) from exc
+            raise
+        return cls(root, clock=clock, runtime=runtime), pending
+
+    @staticmethod
+    def _remove_staging(staging: Path, made) -> str | None:
+        """Delete init's staging directory, only if it is still the one init
+        created, reached through the same real path. Returns None when it is
+        gone, otherwise why it was left."""
+        try:
+            now = os.lstat(staging)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return "could not inspect it (%s)" % exc
+        if stat.S_ISLNK(now.st_mode) or _is_junction(staging):
+            return "it is now a link, so it was not followed"
+        first, real = made
+        if (now.st_dev, now.st_ino) != (first.st_dev, first.st_ino):
+            return "it is no longer the directory init created"
+        if os.path.normcase(os.path.realpath(staging)) != real:
+            return "a parent directory now leads somewhere else, so it was not followed"
+        problems = []
+
+        def unlock(func, path, _exc):
+            # git writes read-only object files, which Windows will not delete.
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                func(path)
+            except OSError as err:
+                problems.append("%s (%s)" % (path, err.strerror or err))
+
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(staging, onexc=unlock)
+        else:
+            shutil.rmtree(staging, onerror=unlock)
+        if staging.exists() or problems:
+            return "could not remove everything: %s" % "; ".join(problems[:5] or ["unknown"])
+        return None
+
+    @classmethod
+    def _init_files(cls, root, config, profile, import_mode, clock, runtime, identity):
         for d in LAYOUT:
             (root / d).mkdir(parents=True, exist_ok=True)
             write_text_lf(root / d / PLACEHOLDER, "")
@@ -334,7 +487,7 @@ class Store:
         _git(root, "add", "-A")
         msg = "tendmem init: profile %s\n\npending requests: %d\nconfig-sha256: %s" % (
             profile, len(pending), store._config_digest())
-        _git(root, "commit", "-q", "-m", msg, extra_env=store._commit_dates())
+        _git(root, "commit", "-q", "-m", msg, identity=identity, extra_env=store._commit_dates())
         store.config, store.config_warning = store._load_config()
         return store, pending
 
@@ -536,8 +689,10 @@ class Store:
 
     def _commit(self, paths, message: str) -> None:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
-        _git(self.root, "commit", "-q", "-m", message, "--", *rel, extra_env=self._commit_dates())
+        _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
+             extra_env=self._commit_dates())
 
     # --------------------------------------------------------------- records
 
@@ -698,7 +853,7 @@ class Store:
             if _has_traversal(s.ref):
                 # Never echo the locator: it can carry userinfo or a query token.
                 raise CaptureRejected("source %d locator contains path traversal (locator %s)"
-                                      % (len(sources) + 1, redact_locator(s.ref)))
+                                      % (len(sources) + 1, locator_digest(s.ref)))
             src = {"ref": s.ref}
             if s.channel == auth.CHANNEL_EXTERNAL:
                 src["authority"] = "untrusted"
@@ -940,6 +1095,12 @@ class Store:
         if found:
             return Eligibility(record, body, found)
         _, authority = with_recomputed_authority(record, self._parent, authority_on)
+        # Never report more than the record claims for itself: a record
+        # stored as untrusted stays untrusted even when its sources would
+        # allow more. Returned authority is min(stored, recomputed).
+        stored = record.get("authority")
+        if isinstance(stored, str) and stored in auth.RANK:
+            authority = auth.weakest([authority, stored])
         labels = []
         if self._validate_for_profile(record):
             labels.append("below profile")

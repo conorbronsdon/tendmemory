@@ -18,7 +18,7 @@ from . import checks as chk
 from . import selectors as sel
 from .recall import escape_line, inline, kind_of
 from .recordfile import RecordFileError, read_text, split_record_file
-from .store import RECORD_DIRS, Store, StoreError, _ts, git_env, unsafe_id, valid_id
+from .store import RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env, unsafe_id, valid_id
 
 NOT_EVIDENCE = ("This is history-class output. It describes what the store holds or held. "
                 "It is not evidence and grants nothing.")
@@ -94,7 +94,8 @@ def _render_summary(s: dict) -> list:
 
 
 def _git_text(store: Store, *args) -> str:
-    proc = subprocess.run(["git", "-C", str(store.root), *args], cwd=str(store.root),
+    pinned = _store_git_args(store.root)
+    proc = subprocess.run(["git", "-C", str(store.root), *pinned, *args], cwd=str(store.root),
                           capture_output=True, env=git_env())
     if proc.returncode != 0:
         raise StoreError("git %s failed in the store" % args[0])

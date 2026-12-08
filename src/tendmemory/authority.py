@@ -113,27 +113,24 @@ def read_class(source, claim, authority_module: bool, confirmed: bool = False) -
     unstamped or stamped locator with a URL scheme is untrusted, a stored
     untrusted stamp stays untrusted, a top class needs the authority module,
     its quote, and a claim verbatim in the quote or confirmed. A stored stamp
-    can lower the result and never raises it. The one thing taken from the
-    stamp is that the top-class verification happened at write time, because
-    this version has no source registry or transcript reader to repeat it.
+    can lower the result and never raises it. Nothing is taken from the stamp
+    as verification: this version has no source registry or transcript reader
+    to repeat the top-class checks, so a stored system_of_record or
+    principal_statement stamp reads as agent_report at most (fails closed).
     Anything malformed is untrusted.
     """
     if not isinstance(source, dict):
         return "untrusted"
     stored = source.get("authority", "agent_report")
-    if stored not in RANK:
+    if not isinstance(stored, str) or stored not in RANK:
         return "untrusted"
     ref = source.get("ref", "")
     quote = source.get("quote")
     if not isinstance(ref, str) or (quote is not None and not isinstance(quote, str)):
         return "untrusted"
     channel = CHANNEL_EXTERNAL if stored == "untrusted" else CHANNEL_AGENT
-    verified = Verification(
-        registry_match=stored == "system_of_record",
-        principal_quote=stored == "principal_statement",
-    )
-    kernel = stamp_source(ref, channel, quote, claim if isinstance(claim, str) else "", verified,
-                          authority_module, confirmed)
+    kernel = stamp_source(ref, channel, quote, claim if isinstance(claim, str) else "",
+                          NOTHING_VERIFIED, authority_module, confirmed)
     return weakest([stored, kernel])
 
 
@@ -149,7 +146,7 @@ def effective_class(record: dict, lookup, authority_module: bool, _seen=frozense
     classes = [recompute(record, lookup, authority_module, _seen)]
     stored = record.get("authority")
     if stored is not None:
-        classes.append(stored if stored in RANK else "untrusted")
+        classes.append(stored if isinstance(stored, str) and stored in RANK else "untrusted")
     return weakest(classes)
 
 
@@ -184,7 +181,7 @@ def check_stored(stored: str | None, recomputed: str) -> None:
     """SPEC section 2, writer rule 1: reject a stored value that is higher."""
     if stored is None:
         return
-    if stored not in RANK:
+    if not isinstance(stored, str) or stored not in RANK:
         raise AuthorityError("unknown authority class: %r" % (stored,))
     if RANK[stored] > RANK[recomputed]:
         raise AuthorityError(
