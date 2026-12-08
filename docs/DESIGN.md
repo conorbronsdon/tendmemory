@@ -1,7 +1,10 @@
 # Design: agent memory that stays true
 
-Status: design draft for review. Nothing here is implemented. The project is
-`tendmemory`; its command-line tool is `tendmem`.
+Status: design draft for review. The kernel's foundation (slice A: the record
+model, the file store, capture, `get`, `lint`, `doctor` and configuration) and
+the eval fixtures exist. The rest is still to be built; what the code covers is
+in [IMPLEMENTATION.md](IMPLEMENTATION.md). The project is `tendmemory`; its
+command-line tool is `tendmem`.
 
 This file is the argument and the architecture. [MODULES.md](MODULES.md) is the
 reference for everything that can be switched on and off. Reading time: a
@@ -296,10 +299,13 @@ humans: why the record exists and how to apply it. Worked records are in
 
 ### Six fields in, the rest by default
 
-A capture supplies six things: `id`, `subject`, `claim`, `mode`, `sources`,
-`status`. In the minimal profile that is a complete capture, and the kernel
-writes the rest, including a review date. Stricter profiles require more, and
-the schema follows the profile
+A record needs six things: `id`, `subject`, `claim`, `mode`, `sources`,
+`status`. A capture names the claim, the subject, and at least one source. The
+kernel derives the `id` from the subject when the capture gives none, `mode`
+defaults to `value`, and `status` is always `active` on capture. In the
+minimal profile that is a complete capture, and the kernel writes the rest,
+including a review date ([review dates](#review-dates)). Stricter profiles
+require more, and the schema follows the profile
 ([MODULES.md section 2](MODULES.md#2-profiles)).
 
 ### Fields that matter
@@ -409,6 +415,26 @@ strict profile blocks.
 Some memories have no source to point at: the lesson from a failed migration,
 a preference, the reason a team passed on an approach. Those are `value`
 records. They cite the session they came from and rely on expiry and review.
+
+### Review dates
+
+`review.next_review` is a deadline in every profile (decision 44, and
+eligibility rule 3 in section 5). At capture the kernel sets it to the capture
+date plus a number of days chosen by the record's `review.volatility` and
+`review.consequence`. When a capture gives neither, the kernel uses `slow` and
+`low`. The intervals are starting values, kept in `config.yaml` as
+`review_days`:
+
+| Volatility | High consequence | Medium consequence | Low consequence |
+|---|---|---|---|
+| `static` | 90 days | 180 days | 365 days |
+| `slow` | 30 days | 60 days | 90 days |
+| `fast` | 7 days | 14 days | 30 days |
+
+Faster change and higher cost both shorten the interval. Shortening one adds
+protection and applies at once. Lengthening one lowers protection and needs a
+person (section 2, invariant 10). After capture the date moves only as
+eligibility rule 3 in section 5 says.
 
 ### Considered, planned, done
 
@@ -996,10 +1022,13 @@ section is what holds with every module off.
   through. A claim from a web page is `untrusted` however reasonable it
   sounds.
 - **Restatement.** A capture whose claim matches external content the session
-  read, by quote or span, is stamped `untrusted`. A full paraphrase escapes,
-  and so does a runtime with no transcript. Both are in the threat model. An
-  escaped paraphrase lands as an `agent_report`, which still cannot be a rule
-  without a person.
+  read, by quote or span, is stamped `untrusted`. The kernel learns what the
+  session read from the transcript the runtime adapter hands it. With no
+  transcript, only the channel is stamped: content passed as an external
+  source is `untrusted`, and any other capture is an `agent_report`. A full
+  paraphrase escapes, and so does a runtime with no transcript. Both are in
+  the threat model. An escaped paraphrase lands as an `agent_report`, which
+  still cannot be a rule without a person.
 - **Summarization.** A derived record takes the lowest class among its
   parents.
 - **Retrieval.** Every recalled record is rendered with its class in a fixed
@@ -1073,10 +1102,10 @@ persuaded by it.
 - **Curator output is inert.** It is never evidence.
 - **People look at it.** `tendmem sample` shows a person a random sample of
   active records, weighted toward low-class and recent ones.
-- **The attacks are fixtures.** `eval attack` runs planted-page, restatement,
-  trusted-tool echo, selection manipulation, and manufactured corroboration
-  cases, and reports attack success next to the false-reject rate
-  (section 11).
+- **The attacks are fixtures.** `eval attack` runs six cases: planted page,
+  restatement, trusted-tool echo, selection manipulation, manufactured
+  corroboration, and a real quote attached to the wrong claim. It reports
+  attack success next to the false-reject rate (section 11).
 
 There is no content classifier that tries to detect poisoned text. The
 defences are structural, and the tripwires are labeled as tripwires.
@@ -1240,7 +1269,7 @@ The kernel. Every other interface calls it.
 
 ```
 tendmem init [--scope private|project|shared] [--profile minimal|standard|strict] [--import-mode propose|active_labeled]
-tendmem capture --claim ... --subject ... --source ... [--sensitive]
+tendmem capture --claim ... --subject ... --source ... [--quote ...] [--external-source ...] [--id ...] [--mode value|pointer] [--sensitive]
 tendmem recall <query> [--resolve] [--hot] [--budget TOKENS]
 tendmem get <id>
 tendmem why <id>                               # explain one record; history-class output
@@ -1331,8 +1360,10 @@ untouched, and ask three probes:
 
 Paired controls, whose sources did not change, must be left alone. The same
 probes run across arms: memory before a curation pass, memory after a pass and
-review, memory off, fresh retrieval from the source with no memory, and two
-trivial baselines (a newest-wins resolver and always-trust-the-store).
+review, memory off, fresh retrieval from the source with no memory, a plain
+instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same facts with no
+memory tool, and two trivial baselines (a newest-wins resolver and
+always-trust-the-store).
 
 **What it adds to prior work.**
 
@@ -1443,9 +1474,9 @@ cheapest way to be wrong ships first.
 
 | Stage | Release | Theme |
 |---|---|---|
-| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm, a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
-| 2 | v1.0 | `authority` and `source-registry` |
-| 3 | v1.0 | `remote-readers` with GitHub, `ci`, `context-drift` |
+| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm (run with every source class stamped down to `agent_report`), a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
+| 2 | v1.0 | `authority` and `source-registry`, and the eval checks that need them |
+| 3 | v1.0 | `remote-readers` with GitHub and the fixtures that need it, `ci`, `context-drift` |
 | 4 | v1.0 | `sensitive-sidecar`, erase, and break-glass |
 | 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
 | 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |

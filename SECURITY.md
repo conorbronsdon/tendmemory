@@ -1,7 +1,12 @@
 # Security
 
-**Status: design phase.** There is no code to attack yet. This file states the
-security stance the design commits to, so it can be argued with now.
+**Status: in progress.** The kernel's foundation (slice A: the record model,
+the file store, capture, `get`, `lint`, `doctor` and configuration) exists and
+can be attacked. Recall, curators, the sidecar, the MCP server and the
+adapters are not built yet, so most of what this file describes is still a
+design commitment. This file states the security stance the design commits
+to, so it can be argued with now. What the code covers is in
+[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
 ## Reporting
 
@@ -45,8 +50,8 @@ constrained" and avoids "enforced" for that reason.
   commands set the hooks path to a location under .git/HEAD, which is a
   file, so no hook file runs, whether it sits in .git/hooks or in a hooks
   path the store's own config names. The kernel refuses to write while the
-  store's git config, or a file it includes, declares hooks (`hook.<name>.*`),
-  and `doctor` reports them. Filters configured in the store's own git
+  store's git config (.git/config or .git/config.worktree), or a file either
+  includes, declares hooks (`hook.<name>.*`), and `doctor` reports them. Filters configured in the store's own git
   config or .gitattributes still run when records are added, so never open
   a store directory you did not create.
 - **Not protected against concurrent local tampering.** Another local

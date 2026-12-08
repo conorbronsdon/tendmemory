@@ -50,7 +50,7 @@ pointer:
 review:
   volatility: fast
   consequence: high
-  next_review: "2026-08-14"
+  next_review: "2026-05-21"
   last_verified:
     at: "2026-05-14T16:00:00Z"
     source_ref: "ops/approvals.md"

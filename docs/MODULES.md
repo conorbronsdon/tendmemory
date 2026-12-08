@@ -1,6 +1,8 @@
 # Modules and profiles
 
-Status: design draft. Nothing here is implemented.
+Status: design draft. Of the modules, only `authority` has code so far, in
+the kernel's foundation (slice A); every other module here is still to be
+built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -210,6 +212,15 @@ traces to that content: a quote match, or an overlap above a set span length
 after normalization. A capture about the agent's own work in the same session
 is unaffected.
 
+The transcript is not a module. It comes from the runtime, through the
+runtime's adapter, which hands the kernel the session's external reads. With
+no transcript the check cannot run, and the core falls back to channel
+stamping alone: content passed as an external source is `untrusted`, and any
+other capture is an `agent_report`. The test is the eval's restatement attack
+case ([`eval/attacks/restatement`](../eval/attacks/restatement)), which
+supplies the session's reads as `session.jsonl`. No store test in DESIGN
+section 9 covers it.
+
 This catches copying. It does not catch a full paraphrase that shares no span
 with the page, and it does nothing where the runtime exposes no transcript.
 Both residuals are in the threat model. The core limits what an escaped
@@ -249,12 +260,18 @@ them:
 - subject_prefix: project/infra/release-*/blocker-status
   reader: github
   ref: "github:example-org/infra/issues/{issue}"
+  structured: [state, title]     # comments and the body are free text
 ```
 
 `structured` names the fields whose values the source defines in a fixed
 form. Only those are rendered with the source's class when a pointer resolves
-them. Any other text read from the same place is rendered as `untrusted`
-source content.
+them, and only those can give a captured quote the source's class. Any other
+text read from the same place is rendered as `untrusted` source content. Which
+fields count is the registry's call, within what the reader declares
+(section 6). An issue's `state` is the usual one. A registry may also declare
+`title` structured where the title is set by someone entitled to set it, such
+as a release manager, as the entry above and the eval fixtures' registries
+do.
 
 A person maintains it. An agent can propose an entry, and adding or changing
 one is tier 2, because the registry decides what counts as ground truth. An
@@ -295,9 +312,10 @@ failed. A pointer then follows `if_unreadable`. Evidence the kernel could not
 read cannot change a belief.
 
 Fetched content is data. A reader's output is never executed. Each reader
-declares which fields are structured (an issue's `state`, a pull request's
-merged flag). Only a structured field that the registry names for a subject
-is rendered with the source's class. Everything else a pointer resolves, such
+declares which fields are structured (an issue's `state` and `title`, a pull
+request's merged flag). Only a structured field that the registry names for a
+subject is rendered with the source's class, so a registry entry that leaves
+`title` out keeps the title `untrusted`. Everything else a pointer resolves, such
 as an issue body or a comment thread, is rendered as `untrusted` source
 content in its own frame.
 

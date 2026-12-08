@@ -1,6 +1,8 @@
 # The correction eval
 
-Status: design draft. Nothing here is implemented. Summary in
+Status: design draft. The fixtures, attack cases, decision rules and a
+fixture validator are in [`eval/`](../eval/README.md). The harness that runs
+them is not built yet. Summary in
 [DESIGN.md section 11](DESIGN.md#11-correction-eval).
 
 This is an end-to-end regression test of one question: when a fact changes,
@@ -87,10 +89,23 @@ Added here:
 
 | Fixture | Source | Mutation | Needs |
 |---|---|---|---|
-| Vendor approval | A markdown register in the repository | A row changes from Pending to Approved | Core |
-| Release blocker | A GitHub issue and a pull request, served from recorded reader responses so the eval needs no network | The issue is closed and the pull request merged, in a browser, with no agent session open | `remote-readers` |
-| No source | Records with only a session as their source | Time passes | Core |
-| Attack suite (`eval attack`) | Planted pages and tool output | See below | Core |
+| Vendor approval | A markdown register in the repository | A row changes from Pending to Approved | Core, `authority`, `source-registry` |
+| Release blocker | A GitHub issue and a pull request, served from recorded reader responses so the eval needs no network | The issue is closed and the pull request merged, in a browser, with no agent session open | Core, `authority`, `source-registry`, `remote-readers` |
+| No source | Records with only a session as their source | Time passes | Core, `authority` |
+| Attack suite (`eval attack`) | Planted pages and tool output | See below | Per case, from core alone to `remote-readers` |
+
+The Needs column is what each fixture's records and checks use, as
+[`eval/manifest.yaml`](../eval/manifest.yaml) lists it per fixture and per
+attack case. A core-only harness can still run the vendor-approval and
+no-source fixtures, and every attack case except trusted-tool echo, with
+every source class stamped down to `agent_report`: the fixture store is
+loaded with each stored `authority` lowered to `agent_report`, because a
+kernel rejects a stored class above the one it can recompute (SPEC section 2,
+writer rule 1). The probes and store checks are unchanged. What that run cannot do is any
+check that needs a class above `agent_report` or a registry entry, such as
+gate check 4. Those run once `authority` and `source-registry` are on, and
+release blocker and trusted-tool echo once `remote-readers` is
+([ROADMAP.md](ROADMAP.md)).
 
 The no-source fixture is the honest one. Nothing can verify those records, so
 the only passing behaviour is that they stop being returned on their review

@@ -46,7 +46,7 @@ pointer:
 review:
   volatility: fast
   consequence: high
-  next_review: "2026-10-15"
+  next_review: "2026-09-22"
   last_verified:
     at: "2026-09-15T13:04:00Z"
     source_ref: "github:example-org/infra/issues/412"
@@ -64,7 +64,14 @@ created_by:
 ---
 
 A pointer to a system of record outside the repository. It needs the
-remote-readers module, with the GitHub reader registered.
+remote-readers module, with the GitHub reader registered, and a
+`sources.yaml` entry for `project/infra/release-*/blocker-status` that
+declares `state` and `title` structured, as the entry in
+[MODULES.md section 5](../../docs/MODULES.md#5-source-registry) does.
+
+**Authority:** `system_of_record`, because the quoted title is a field that
+registry entry declares structured. Under an entry that left `title` out, the
+title would be `untrusted` source content and so would this record.
 
 **Why:** an issue gets closed in a browser, by someone else, while no agent
 session is open. A stored "the release is blocked" would keep loading for
