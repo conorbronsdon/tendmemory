@@ -370,7 +370,8 @@ a capture to supply.
     (`get`, recall's scan, `why`) each record file is read once and each
     record's eligibility and recomputed class are decided once, so a long
     `derived_from` chain or a stack of shared ancestors costs reads linear
-    in the records involved. Nothing is kept between calls.
+    in the records involved. The memo is made by the call and passed down,
+    never kept on the store, so overlapping reads never share one.
 33. **Recall ranking.** Query words against the subject (3 points a word),
     entities (2) and claim (1); a query with `/` that prefixes the subject
     adds 10. The score of a record depends on that record alone, so adding

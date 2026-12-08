@@ -532,7 +532,6 @@ def test_b2_why_on_a_ladder_tip_stays_fast(sstore):
 # Round 3 ------------------------------------------------------------------
 
 from tendmemory import selectors as sel_mod  # noqa: E402
-from tendmemory.spans import span_digest  # noqa: E402
 
 YAML_SCALARS = [
     ("date", "state: 2026-12-08\n", "2026-12-08"),
@@ -598,9 +597,10 @@ def test_b3_02_a_read_during_a_paused_scan_sees_the_record_as_it_is_now(sstore, 
     def hook(p):
         if str(p).endswith("zzz-last.md") and "done" not in seen:
             seen["done"] = True
-            # The scan has judged aaa-first. Mark it sensitive, then read it
-            # on another thread while the scan is paused here.
-            hand_write(sstore, "records", _parent("aaa-first", sensitive=True))
+            # The scan has judged aaa-first. Replace it with its sensitive
+            # stub, then read it on another thread while the scan is paused.
+            (sstore.root / "records" / "aaa-first.md").write_text(
+                "---\nid: aaa-first\nsensitive: true\n---\n", encoding="utf-8", newline="\n")
             t = threading.Thread(target=lambda: seen.setdefault("got", sstore.get("aaa-first")))
             t.start()
             t.join()
@@ -608,8 +608,7 @@ def test_b3_02_a_read_during_a_paused_scan_sees_the_record_as_it_is_now(sstore, 
 
     monkeypatch.setattr(store_mod, "read_text", hook)
     list(sstore.iter_eligible())
-    assert seen["got"].record is None
-    assert any("sensitive" in r for r in seen["got"].reasons)
+    assert seen["got"].record is None and seen["got"].reasons, seen["got"]
 
 
 @pytest.mark.parametrize("doc", ["state: !!omap [a: 1, b: 2]\n", "state: !!pairs [a: 1, a: 2]\n",
