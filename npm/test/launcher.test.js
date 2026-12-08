@@ -371,7 +371,11 @@ function npxRun(args) {
   assert.equal(pack.status, 0, pack.stderr);
   const tarball = path.join(work, pack.stdout.trim().split('\n').pop());
   const ctx = setup();
-  const env = envWithPath([path.dirname(process.execPath), ctx.bin], {
+  // npm exec runs the bin through `sh` on POSIX, so /bin has to be on PATH.
+  // The fake uvx comes first, so a real uvx elsewhere cannot win.
+  const dirs = [ctx.bin, path.dirname(process.execPath)];
+  if (!WIN) dirs.push('/bin');
+  const env = envWithPath(dirs, {
     FAKE_RECORD: ctx.record,
     FAKE_EXIT: '7',
     npm_config_cache: path.join(work, 'cache'),
