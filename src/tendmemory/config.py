@@ -85,14 +85,14 @@ def preset_modules(profile: str) -> dict:
 
 
 def default_config(profile="standard", scope_level="private", scope_name="owner",
-                   principal="owner", writers="one") -> dict:
+                   principal="owner", writers="one", source_root=None) -> dict:
     if profile not in PROFILES:
         raise ConfigError("unknown profile: %s" % profile)
     if scope_level not in SCOPE_LEVELS:
         raise ConfigError("unknown scope level: %s" % scope_level)
     if writers not in WRITERS:
         raise ConfigError("writers must be one of %s" % ", ".join(WRITERS))
-    return {
+    config = {
         "spec_version": SPEC_VERSION,
         "profile": profile,
         "scope": {"level": scope_level, "name": scope_name},
@@ -103,6 +103,11 @@ def default_config(profile="standard", scope_level="private", scope_name="owner"
         "review_days": copy.deepcopy(DEFAULT_REVIEW_DAYS),
         "pending": [],
     }
+    if source_root is not None:
+        if not isinstance(source_root, str) or not source_root.strip():
+            raise ConfigError("source_root must be a path")
+        config["source_root"] = source_root
+    return config
 
 
 def shape_problems(config) -> list:
@@ -132,6 +137,9 @@ def shape_problems(config) -> list:
         problems.append("review_days must give whole days for every volatility and consequence")
     if not isinstance(config.get("pending", []), list):
         problems.append("pending must be a list")
+    root = config.get("source_root")
+    if root is not None and not (isinstance(root, str) and root.strip()):
+        problems.append("source_root must be a path")
     return problems
 
 
@@ -141,7 +149,9 @@ def safest(config) -> dict:
     The strict preset (every safety module on, every risk module off),
     import.mode propose, captures through the inbox, and the shorter of each
     review interval. Only the scope and principal names are kept from the
-    file, because they name the store rather than protect it.
+    file, because they name the store rather than protect it. No source_root
+    is kept: an unapproved one could point read-time checks at any tree, so
+    every source reads as unverifiable until a person accepts the file.
     """
     out = default_config("strict", writers="several")
     if not isinstance(config, dict):
@@ -252,6 +262,11 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if days < 1:
             raise ConfigError("review_days values are at least 1")
         new["review_days"][parts[1]][parts[2]] = days
+    elif key == "source_root":
+        if value is None or str(value).strip().lower() in ("", "none", "null"):
+            new.pop("source_root", None)
+        else:
+            new["source_root"] = str(value)
     else:
         raise ConfigError("not a settable key: %s" % key)
     problems = check_dependencies(new["modules"])
@@ -283,11 +298,15 @@ def loosening_reasons(old: dict, new: dict) -> list:
         for con in CONSEQUENCE:
             if new["review_days"][vol][con] > old["review_days"][vol][con]:
                 reasons.append("lengthens review_days.%s.%s" % (vol, con))
-    known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days"}
+    known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
+             "source_root"}
     for k in set(old) | set(new):
         if k not in known and old.get(k) != new.get(k):
             reasons.append("changes %s, which has no protection ranking" % k)
-    for k in ("spec_version", "scope", "principal"):
+    # source_root decides which tree read-time checks and renewal read, so a
+    # change to it can turn a record verified or renew its review date. Any
+    # change to it needs a person.
+    for k in ("spec_version", "scope", "principal", "source_root"):
         if old.get(k) != new.get(k):
             reasons.append("changes %s" % k)
     return reasons

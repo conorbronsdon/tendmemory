@@ -324,8 +324,9 @@ def test_impossible_dates_are_rejected(standard):
     assert got.record is None and any("does not exist" in r for r in got.reasons)
 
 
-def test_pointer_capture_is_refused(standard):
-    with pytest.raises(CaptureRejected, match="value records"):
+def test_pointer_capture_needs_a_pointer_block(standard):
+    # Slice A refused every pointer. Slice B accepts them, with a pointer block.
+    with pytest.raises(CaptureRejected, match="pointer block"):
         standard.capture(basic_input(mode="pointer"))
 
 

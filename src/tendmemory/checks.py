@@ -1,0 +1,187 @@
+"""Read-time source checks and read states (docs/DESIGN.md section 5, Recall).
+
+Four states, all words, never a score:
+
+| State            | Meaning at this read |
+|------------------|----------------------|
+| `verified`       | every checkable source's selected span matched its stored digest |
+| `source changed` | a span differed, or a selector no longer matched exactly once |
+| `unverifiable`   | this read could not compare: no checkable source, a failed read, or no budget left for a record that has an earlier check |
+| `never checked`  | the budget skipped it and nothing has ever compared it |
+
+A source is checkable when its locator is local, it has a selector, and it
+stores a span digest. The state describes this read only. The last
+completed check (its outcome and date) is a separate field, kept in
+`.derived/checks.json` and keyed to the record's stored digests, so an
+amended record never inherits an old `verified`, and a failed or skipped
+read never overwrites the last completed check.
+
+Nothing here changes a record. The read path labels and queues; it never acts.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import reader
+from . import selectors as sel
+from .recordfile import read_text, write_text_lf
+from .spans import span_digest
+
+VERIFIED = "verified"
+CHANGED = "source changed"
+UNVERIFIABLE = "unverifiable"
+NEVER = "never checked"
+STATES = (VERIFIED, CHANGED, UNVERIFIABLE, NEVER)
+
+DEFAULT_READ_BUDGET = 10   # source reads per recall (DESIGN section 12)
+
+
+def checkable_sources(record) -> list:
+    """(index, source) for each source the core can compare with its origin."""
+    out = []
+    sources = record.get("sources") if isinstance(record, dict) else None
+    for i, s in enumerate(sources if isinstance(sources, list) else []):
+        if (isinstance(s, dict) and reader.is_local_ref(s.get("ref"))
+                and isinstance(s.get("select"), dict) and isinstance(s.get("sha256"), str)):
+            out.append((i, s))
+    return out
+
+
+def digests_key(record) -> list:
+    return [s["sha256"] for _, s in checkable_sources(record)]
+
+
+@dataclass
+class Budget:
+    remaining: int
+
+    def take(self, n: int) -> bool:
+        if n > self.remaining:
+            return False
+        self.remaining -= n
+        return True
+
+
+@dataclass
+class SourceOutcome:
+    index: int
+    ref: str
+    outcome: str          # verified, source changed, failed
+    reason: str | None = None
+
+
+@dataclass
+class ReadState:
+    state: str
+    last_check: dict | None = None    # {"outcome", "at"} of the last completed check
+    sources: list = field(default_factory=list)
+    reason: str | None = None
+
+    def as_json(self) -> dict:
+        return {"state": self.state, "last_check": self.last_check, "reason": self.reason,
+                "sources": [vars(s) for s in self.sources]}
+
+
+def compare(source: dict, read: reader.Read) -> SourceOutcome:
+    """One source against text that was (or failed to be) read."""
+    if not read.ok:
+        return SourceOutcome(-1, source.get("ref"), "failed", read.reason)
+    selection = sel.select(read.text, source["select"], source.get("ref", ""))
+    if selection.status == sel.INVALID:
+        return SourceOutcome(-1, source.get("ref"), "failed", "selector cannot run: %s" % selection.reason)
+    if selection.status == sel.NO_MATCH:
+        return SourceOutcome(-1, source.get("ref"), CHANGED, selection.reason)
+    if span_digest(selection.span) == source["sha256"]:
+        return SourceOutcome(-1, source.get("ref"), VERIFIED)
+    return SourceOutcome(-1, source.get("ref"), CHANGED, "the selected span differs from the stored digest")
+
+
+def combine(outcomes) -> str:
+    """Record state from per-source outcomes. A change outranks a failure."""
+    kinds = {o.outcome for o in outcomes}
+    if CHANGED in kinds:
+        return CHANGED
+    if "failed" in kinds:
+        return UNVERIFIABLE
+    return VERIFIED
+
+
+class ChecksFile:
+    """`.derived/checks.json`: the last completed check per record.
+
+    {"version": 1, "records": {id: {"digests": [...], "outcome": ..., "at": ...}}}
+    A corrupt or unreadable file counts as empty. Writes are atomic.
+    """
+
+    def __init__(self, store_root: Path):
+        self.path = Path(store_root) / ".derived" / "checks.json"
+        self.queue_path = Path(store_root) / ".derived" / "queue" / "source-changed.json"
+        self.data = self._load(self.path, {"version": 1, "records": {}})
+        if not isinstance(self.data.get("records"), dict):
+            self.data = {"version": 1, "records": {}}
+        self.queue = self._load(self.queue_path, {})
+
+    @staticmethod
+    def _load(path, empty):
+        try:
+            data = json.loads(read_text(path))
+        except (OSError, ValueError):
+            return empty
+        return data if isinstance(data, dict) else empty
+
+    def last(self, rid: str, digests: list):
+        entry = self.data["records"].get(rid)
+        if not isinstance(entry, dict) or entry.get("digests") != digests:
+            return None
+        if entry.get("outcome") not in (VERIFIED, CHANGED) or not isinstance(entry.get("at"), str):
+            return None
+        return {"outcome": entry["outcome"], "at": entry["at"]}
+
+    def record(self, rid: str, digests: list, outcome: str, at: str) -> None:
+        self.data["records"][rid] = {"digests": digests, "outcome": outcome, "at": at}
+        if outcome == CHANGED:
+            self.queue[rid] = at
+        else:
+            self.queue.pop(rid, None)
+
+    def save(self) -> None:
+        for path, data in ((self.path, self.data), (self.queue_path, self.queue)):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".tmp")
+                write_text_lf(tmp, json.dumps(data, indent=2, sort_keys=True) + "\n")
+                os.replace(tmp, path)
+            except OSError:
+                pass  # derived data; the label at read time is the control
+
+
+def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: ChecksFile,
+               at: str) -> ReadState:
+    """The read state of one record at this read, spending the read budget.
+
+    Records a completed check (every checkable source compared) in checks.
+    """
+    rid = record.get("id")
+    cs = checkable_sources(record)
+    digests = [s["sha256"] for _, s in cs]
+    last = checks.last(rid, digests) if cs else None
+    if not cs:
+        return ReadState(UNVERIFIABLE, None, [], "no source the kernel can read and compare")
+    if not budget.take(len(cs)):
+        if last:
+            return ReadState(UNVERIFIABLE, last, [], "the read budget was spent before this record")
+        return ReadState(NEVER, None, [], "the read budget was spent before this record")
+    outcomes = []
+    for i, s in cs:
+        o = compare(s, root.read(s["ref"]))
+        o.index = i
+        outcomes.append(o)
+    state = combine(outcomes)
+    if all(o.outcome in (VERIFIED, CHANGED) for o in outcomes):
+        checks.record(rid, digests, state, at)
+        last = {"outcome": state, "at": at}
+    reason = "; ".join("%s: %s" % (o.ref, o.reason) for o in outcomes if o.reason) or None
+    return ReadState(state, last, outcomes, reason)
