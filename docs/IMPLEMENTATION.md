@@ -835,8 +835,9 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     receipt's sequence number counts only the files in `receipts/` that
     parse as a JSON object, so a file an older version cut short takes no
     number. When putting a record back fails too, or the receipt cannot be
-    removed, the renewal raises an error, chained from the first failure,
-    that names every file left uncommitted. `doctor` reports, as an error,
+    removed, or `git reset` fails to unstage what the renewal staged, the
+    renewal raises an error, chained from the first failure, that names
+    every file left uncommitted or still staged. `doctor` reports, as an error,
     every file under `records/`, `review/`, `history/` or `receipts/` that
     differs from the last commit, whatever left it.
 
@@ -850,6 +851,10 @@ N+4 (lane iss). **A schema error never echoes the rejected value.**
     schema declares it as a property name; any other key is input, and is
     counted or shown as `<key>`. This holds whichever way the text came in:
     inline, a file or stdin. Repeated identical messages are printed once.
+    A record file whose frontmatter is not valid YAML is reported by the
+    kind of parser error and its line and column in the file
+    (`ScannerError at line 3, column 8`), never the parser's message, which
+    quotes the source line.
 
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then

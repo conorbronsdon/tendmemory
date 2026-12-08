@@ -754,9 +754,10 @@ class Store:
             raise
         self.config, self.config_warning = self._load_config()
 
-    def _unstage(self, paths) -> None:
+    def _unstage(self, paths) -> bool:
+        """Take paths out of the index. False when git reset failed."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
-        _git(self.root, "reset", "-q", "--", *rel, check=False)
+        return _git(self.root, "reset", "-q", "--", *rel, check=False).returncode == 0
 
     def _require_receipted_config(self):
         if self.config_warning:
@@ -1568,8 +1569,11 @@ class Store:
         its bytes from before through the same atomic replace, and remove the
         receipt. When any of that fails, raise a StoreError, from the first
         failure, naming every file left uncommitted; doctor lists them too."""
+        staged_left = []
         if staged:
-            self._unstage(list(written) + ([receipt] if receipt else []))
+            paths = list(written) + ([receipt] if receipt else [])
+            if not self._unstage(paths):
+                staged_left = paths
         left = []
         for p in written:
             try:
@@ -1583,13 +1587,21 @@ class Store:
                 pass
             except OSError:
                 left.append(receipt)
+        def rel(ps):
+            return ", ".join(Path(p).relative_to(self.root).as_posix() for p in ps)
+
+        parts = []
         if left:
+            parts.append("%s %s uncommitted, holding what the renewal wrote"
+                         % (rel(left), "is" if len(left) == 1 else "are"))
+        if staged_left:
+            parts.append("git reset failed, so %s %s still staged"
+                         % (rel(staged_left), "is" if len(staged_left) == 1 else "are"))
+        if parts:
             raise StoreError(
-                "renew failed (%s), and putting it back failed too: %s %s uncommitted, holding "
-                "what the renewal wrote. `git checkout -- PATH` restores a record; `tendmem "
-                "doctor` lists them" % (exc, ", ".join(Path(p).relative_to(self.root).as_posix()
-                                                     for p in left),
-                                         "is" if len(left) == 1 else "are")) from exc
+                "renew failed (%s), and putting it back failed too: %s. `git reset` and "
+                "`git checkout -- PATH` restore a record; `tendmem doctor` lists them"
+                % (exc, "; ".join(parts))) from exc
 
     # ------------------------------------------- restore state on read paths
 

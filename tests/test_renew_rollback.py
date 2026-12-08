@@ -163,3 +163,30 @@ def test_doctor_is_quiet_on_a_clean_store(sstore, clock):
     first, second = _two_due(sstore, clock)
     sstore.renew([first, second])
     assert not any("uncommitted" in e for e in sstore.doctor().errors)
+
+
+def test_a_failed_unstage_names_the_staged_files(sstore, clock, monkeypatch):
+    first, second = _two_due(sstore, clock)
+    real_git = store_mod._git
+
+    def commit(self, paths, message, dates=None):
+        git(self.root, "add", "--", *[str(p) for p in paths])
+        raise StoreError("git commit failed")
+
+    def fake_git(root, *args, **kw):
+        if args and args[0] == "reset":
+            import subprocess
+            return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: index.lock exists")
+        return real_git(root, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_commit", commit)
+        m.setattr(store_mod, "_git", fake_git)
+        with pytest.raises(StoreError) as exc:
+            sstore.renew([first, second])
+    msg = str(exc.value)
+    assert "records/%s.md" % first in msg and "records/%s.md" % second in msg, msg
+    assert "staged" in msg, msg
+    errors = sstore.doctor().errors
+    assert any("records/%s.md" % first in e for e in errors), errors
+    assert any(e.startswith("receipts/") for e in errors), errors

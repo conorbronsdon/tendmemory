@@ -126,3 +126,28 @@ def test_no_sidecar_message_carries_the_rejected_value():
     errors = sidecar_errors({"claim": NOTE, SECRET: [SECRET]})
     assert errors
     assert not any(SECRET in e for e in errors), errors
+
+
+# A record file whose frontmatter is not valid YAML: the parser's message
+# quotes the source line, and that line can hold a private claim.
+BROKEN_YAML = [
+    "claim: " + SECRET + " one: two: three\n",            # mapping values not allowed
+    "claim: '" + SECRET + " never closed\n",              # scanner error
+    "claim: [" + SECRET + "\nsubject: x\n",               # parser error
+    "claim: *" + SECRET + "\n",                           # undefined alias
+    "claim: !!python/name:" + SECRET + " x\n",            # constructor error
+    "claim:\n\t- " + SECRET + "\n",                       # tab
+]
+
+
+@pytest.mark.parametrize("frontmatter", BROKEN_YAML, ids=range(len(BROKEN_YAML)))
+def test_a_frontmatter_yaml_error_never_quotes_the_source(frontmatter):
+    from tendmemory.recordfile import RecordFileError, file_errors, split_record_file
+
+    text = "---\nid: fast-test-command\n" + frontmatter + "---\nbody\n"
+    with pytest.raises(RecordFileError) as exc:
+        split_record_file(text)
+    msg = str(exc.value)
+    assert SECRET not in msg, msg
+    assert "line" in msg and "column" in msg, msg
+    assert not any(SECRET in e for e in file_errors(text))
