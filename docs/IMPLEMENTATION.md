@@ -842,15 +842,22 @@ N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
     locator names is among them, destroys the key there and any copy in
     another reachable store, and checks it is gone. Without a locator (lost,
     or a clone that never had one) erase searches every reachable store: a
-    usable keyring, `TENDMEM_KEY_DIR`, and the default key directory. A key
-    found there is destroyed and checked (`key_destroyed: verified`). If
-    none is found while the encrypted entry is here, erase refuses and lists
-    the places it checked, unless `--key-unverified` is passed
-    (`key_destroyed: unverified`, with a warning that another copy of the
-    entry and key stays readable). With no entry and no key here it goes on
-    (`key_destroyed: not_present_here`) and warns that every other clone or
-    backup holding the sidecar must run erase too. The CLI prints a plain
-    "erased" only when every key was destroyed and checked here.
+    usable keyring, `TENDMEM_KEY_DIR`, and the default key directory. The
+    receipt's `sidecar` field gives each record's outcome: `key: destroyed`
+    when a key was found here, destroyed, and checked; `key: unverified`
+    when the encrypted entry is here but no key is found anywhere reachable,
+    with or without a locator, which needs `--key-unverified` (otherwise
+    erase refuses and lists the places it checked); and
+    `key: not_present_here` when neither entry nor key is here. The last two
+    carry a warning: another copy of the entry and key stays readable, or
+    every other clone or backup must run erase too. Only a `destroyed`
+    outcome is ever described as destroyed, in the receipt or the CLI, and
+    the CLI prints a plain "erased" only when every key was destroyed here.
+    A record already erased in git (another clone erased it, and this one
+    pulled the stub) whose entry, locator or key is still on this machine
+    gets a local cleanup: the same person check, the same key rules, the
+    local entry, locator and key removed, and no commit or receipt, since
+    git already holds both; the CLI says it was a local cleanup.
     This answers DESIGN open question 5 for this version: the key directory
     is the fallback, and a backup that captures it is on the residue list.
 N+3 (lane s4). **The keyed claim digest** is computed over the claim after

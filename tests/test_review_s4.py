@@ -173,7 +173,7 @@ def test_lost_locator_key_found_in_a_reachable_store_is_destroyed_and_verified(s
     drop_locator(standard, rid)
     result = standard.erase(rid, confirm_as_person=True)
     assert not key_file.exists() and not entry_exists(standard, rid)
-    assert receipt_of(result)["destroyed"][rid]["key_destroyed"] == "verified"
+    assert receipt_of(result)["sidecar"][rid]["key"] == "destroyed"
 
 
 def test_lost_locator_key_in_the_default_key_dir_is_found(standard, person, monkeypatch, tmp_path):
@@ -184,7 +184,7 @@ def test_lost_locator_key_in_the_default_key_dir_is_found(standard, person, monk
     drop_locator(standard, rid)
     result = standard.erase(rid, confirm_as_person=True)
     assert not (made / ("rec-%s.key" % rid)).exists()
-    assert receipt_of(result)["destroyed"][rid]["key_destroyed"] == "verified"
+    assert receipt_of(result)["sidecar"][rid]["key"] == "destroyed"
 
 
 def test_lost_locator_key_not_found_with_the_entry_here_is_refused(standard, person, monkeypatch, tmp_path):
@@ -209,11 +209,11 @@ def test_lost_locator_key_not_found_proceeds_with_key_unverified(standard, perso
     capsys.readouterr()
     assert main(["--store", str(standard.root), "erase", rid, "--key-unverified", "--confirm-as-person"]) == 0
     out = capsys.readouterr().out
-    assert "erased %s\n" % rid not in out and "not verified" in out and "stays readable" in out
+    assert "erased %s\n" % rid not in out and "destroy" not in out and "stays readable" in out
     stub, _ = split_record_file(read_text(standard.root / "history" / (rid + ".md")))
     assert stub["status"] == "erased" and not entry_exists(standard, rid)
     receipt = json.loads(read_text(sorted((standard.root / "receipts").glob("*-erase.json"))[-1]))
-    assert receipt["destroyed"][rid]["key_destroyed"] == "unverified"
+    assert receipt["sidecar"][rid]["key"] == "unverified"
 
 
 def test_no_entry_and_no_key_here_proceeds_and_says_other_copies_need_erase(standard, person, monkeypatch,
@@ -228,9 +228,9 @@ def test_no_entry_and_no_key_here_proceeds_and_says_other_copies_need_erase(stan
     capsys.readouterr()
     assert main(["--store", str(standard.root), "erase", rid, "--confirm-as-person"]) == 0
     out = capsys.readouterr().out
-    assert "erased %s\n" % rid not in out and "other clone" in out
+    assert "erased %s\n" % rid not in out and "destroy" not in out and "other clone" in out
     receipt = json.loads(read_text(sorted((standard.root / "receipts").glob("*-erase.json"))[-1]))
-    assert receipt["destroyed"][rid]["key_destroyed"] == "not_present_here"
+    assert receipt["sidecar"][rid]["key"] == "not_present_here"
 
 
 # --------------------------------- round 2, 2: strict profile with readers in the payload
@@ -260,3 +260,107 @@ def test_sealing_in_strict_needs_readers_in_the_entry(tmp_path, clock):
     with pytest.raises(CaptureRejected, match="needs readers"):
         sidecar_capture.seal(strict, record, body)
     assert not (strict.root / ".sidecar" / "s-abcdefghij12.enc").exists()
+
+
+# ------------------------------- round 3, 1 and 2: unverified whenever the entry is here
+
+
+def expected_receipt_bytes(store, rid, clock, key, warning):
+    """The whole receipt, byte for byte, for a one-record erase."""
+    import hashlib
+
+    from tendmemory.erase import NO_HISTORY_REWRITE, RESIDUE
+    from tendmemory.store import _ts
+
+    history = store.root / "history" / (rid + ".md")
+    payload = {
+        "at": _ts(clock.state["now"]), "block_recapture": False,
+        "by": str(store.config.get("principal") or "owner"), "cascade": [],
+        "files": {"history/%s.md" % rid: hashlib.sha256(history.read_bytes()).hexdigest()},
+        "id": rid, "key_warnings": [warning], "kind": "erase", "no_history_rewrite": NO_HISTORY_REWRITE,
+        "purged": [], "residue": list(RESIDUE), "seq": len(list((store.root / "receipts").glob("*.json"))),
+        "sidecar": {rid: {"entry_deleted": True, "key": key}},
+    }
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def test_a_reachable_locator_with_its_key_missing_needs_key_unverified(standard, person, clock):
+    from tendmemory.erase import key_warnings
+
+    rid = standard.capture(sensitive_input()).id
+    key_file = sidecar.key_store(standard.root).primary.path / ("rec-%s.key" % rid)
+    key_file.unlink()  # the locator's store is reachable; the key is not in it
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="--key-unverified"):
+        standard.erase(rid, confirm_as_person=True)
+    assert entry_exists(standard, rid) and git(standard.root, "rev-parse", "HEAD") == head
+    result = standard.erase(rid, confirm_as_person=True, key_unverified=True)
+    data = result.receipt.read_bytes()
+    assert data == expected_receipt_bytes(standard, rid, clock, "unverified",
+                                          key_warnings({rid: "unverified"})[0])
+    assert b"destroy" not in data
+
+
+def test_a_receipt_with_no_entry_and_no_key_here_says_nothing_was_destroyed(standard, person, clock,
+                                                                            monkeypatch, tmp_path):
+    from tendmemory.erase import key_warnings
+
+    rid = standard.capture(sensitive_input()).id
+    (standard.root / ".sidecar" / (rid + ".enc")).unlink()
+    drop_locator(standard, rid)
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "elsewhere"))
+    result = standard.erase(rid, confirm_as_person=True)
+    data = result.receipt.read_bytes()
+    expected = expected_receipt_bytes(standard, rid, clock, "not_present_here",
+                                      key_warnings({rid: "not_present_here"})[0])
+    assert data == expected.replace(b'"entry_deleted": true', b'"entry_deleted": false')
+    assert b"destroy" not in data
+
+
+def test_a_verified_receipt_says_destroyed(standard, person, clock):
+    rid = standard.capture(sensitive_input()).id
+    result = standard.erase(rid, confirm_as_person=True)
+    data = result.receipt.read_bytes()
+    assert data == expected_receipt_bytes(standard, rid, clock, "destroyed", None).replace(
+        b'"key_warnings": [\n    null\n  ]', b'"key_warnings": []')
+
+
+# ------------------------------------------ round 3, 3: two clones, local cleanup
+
+
+def test_an_erase_pulled_from_another_clone_cleans_up_the_local_key_and_entry(standard, person, clock,
+                                                                              monkeypatch, tmp_path):
+    import shutil
+
+    from tendmemory.store import Store
+
+    rid = standard.capture(sensitive_input()).id
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(standard.root, "remote", "add", "origin", str(origin))
+    git(standard.root, "push", "-q", "origin", "HEAD:refs/heads/main")
+    clone_root = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", "-b", "main", str(origin), str(clone_root))
+    # The clone has its own copy of the entry and of the key, in its own key directory.
+    (clone_root / ".sidecar").mkdir()
+    shutil.copy2(standard.root / ".sidecar" / (rid + ".enc"), clone_root / ".sidecar" / (rid + ".enc"))
+    first_keys = sidecar.key_store(standard.root).primary.path
+    clone_keys = tmp_path / "clone-keys"
+    clone_keys.mkdir()
+    shutil.copy2(first_keys / ("rec-%s.key" % rid), clone_keys / ("rec-%s.key" % rid))
+    # The first clone erases and pushes the tombstone.
+    standard.erase(rid, confirm_as_person=True)
+    git(standard.root, "push", "-q", "origin", "HEAD:refs/heads/main")
+    # The second clone pulls it; its local key and entry are still there.
+    git(clone_root, "pull", "-q", "origin", "main")
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(clone_keys))
+    clone = Store(clone_root, clock=clock)
+    head = git(clone_root, "rev-parse", "HEAD")
+    result = clone.erase(rid, confirm_as_person=True)
+    assert result.local_cleanup and result.key_status == {rid: "destroyed"}
+    assert not (clone_keys / ("rec-%s.key" % rid)).exists()
+    assert not (clone_root / ".sidecar" / (rid + ".enc")).exists()
+    assert git(clone_root, "rev-parse", "HEAD") == head  # no new commit
+    assert git(clone_root, "status", "--porcelain").strip() == ""
+    with pytest.raises(StoreError, match="already erased"):
+        clone.erase(rid, confirm_as_person=True)

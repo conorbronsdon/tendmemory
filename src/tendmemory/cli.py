@@ -285,14 +285,22 @@ def cmd_erase(args) -> int:
     result = _store(args).erase(args.id, confirm_as_person=args.confirm_as_person,
                                 block_recapture=args.block_recapture, key_unverified=args.key_unverified)
     names = "%s%s" % (result.id, " and %s" % ", ".join(result.cascade) if result.cascade else "")
-    if result.verified:
+    if result.local_cleanup:
+        # Already erased in git; only this machine's copy was removed.
+        print("%s was already erased in git; removed this machine's copy (no commit)" % names)
+        for tid, outcome in sorted(result.key_status.items()):
+            print("  %s: key %s" % (tid, {"destroyed": "destroyed here and checked",
+                                         "unverified": "not found here",
+                                         "not_present_here": "not on this machine"}[outcome]))
+    elif result.verified:
         print("erased %s" % names)
     else:
-        # Never an unqualified "erased" unless every key was destroyed here.
-        print("marked %s erased; key destruction not verified on this machine" % names)
-        for warning in result.warnings:
-            print("warning: " + warning)
-    print("receipt: %s" % result.receipt.name)
+        # A plain "erased" only when every key was destroyed and checked here.
+        print("marked %s erased in git; not every key was found and removed on this machine" % names)
+    for warning in result.warnings:
+        print("warning: " + warning)
+    if result.receipt is not None:
+        print("receipt: %s" % result.receipt.name)
     print("not reached by this erase:")
     for item in result.residue:
         print("  - " + item)
