@@ -342,3 +342,73 @@ def test_b1_07_checks_json_is_disposable(sstore, src, damage):
     assert entry["read_state"] == chk.NEVER and entry["last_check"] is None
     # A read with budget rebuilds it.
     assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
+
+
+# 8. A pointer carries no value ---------------------------------------------
+
+from tendmemory.store import CaptureRejected  # noqa: E402
+from tendmemory.recall import render  # noqa: E402
+
+APPROVED = REGISTER.replace("| Acme Hosting | Pending | 2026-10-05 |", "| Acme Hosting | Approved | 2026-11-18 |")
+
+
+def _acme_pointer(claim, **pointer_over):
+    pointer = {"ref": "ops/approvals.md", "select": {"kind": "table_row", "key": "Acme Hosting"}}
+    pointer.update(pointer_over)
+    return selected_input(mode="pointer", subject="vendor/acme-hosting/approval-pointer", claim=claim,
+                          pointer=pointer)
+
+
+@pytest.mark.parametrize("claim", ["Acme is approved.", "ACME   IS\tAPPROVED", "Acme was approved on 2026-11-18."])
+def test_b1_08_capture_refuses_a_pointer_that_restates_its_value(sstore, src, claim):
+    commit_files(src, {"ops/approvals.md": APPROVED})
+    with pytest.raises(CaptureRejected, match="restates"):
+        sstore.capture(_acme_pointer(claim))
+
+
+def test_b1_08_capture_accepts_a_pointer_that_names_where_the_value_is(sstore, src):
+    commit_files(src, {"ops/approvals.md": APPROVED})
+    assert sstore.capture(_acme_pointer("The approvals register holds the Acme Hosting approval status."))
+
+
+@pytest.mark.parametrize("pointer,doc,claim", [
+    ({"ref": "cfg/release.json", "select": {"kind": "json_path", "path": "$.release.state"}},
+     '{"release": {"state": "frozen"}}', "The release is frozen."),
+    ({"ref": "cfg/release.json", "select": {"kind": "json_path", "path": "$.release"}},
+     '{"release": {"state": "frozen", "n": 412}}', "Release 412 is the current one."),
+    ({"ref": "cfg/version.txt", "select": {"kind": "regex", "pattern": r"^version = (\S+)$"}},
+     "version = 2.4.1\n", "The current version is 2.4.1."),
+])
+def test_b1_08_json_path_and_regex_values_are_compared_too(sstore, src, pointer, doc, claim):
+    commit_files(src, {pointer["ref"]: doc})
+    with pytest.raises(CaptureRejected, match="restates"):
+        sstore.capture(selected_input(mode="pointer", subject="cfg/release/pointer", claim=claim, pointer=pointer))
+
+
+def test_b1_08_lint_reports_a_pointer_that_restates_its_value(sstore, src):
+    rid = sstore.capture(_acme_pointer("The approvals register holds the Acme Hosting approval status.")).id
+    _, path = sstore._record_path(rid)
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record["claim"] = "Acme Hosting is pending."
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    report = sstore.lint()
+    assert any("restates" in e for e in report.errors)
+
+
+def test_b1_08_recall_prints_a_pointer_claim_only_as_a_label_after_the_source(sstore, src):
+    rid = sstore.capture(_acme_pointer("The approvals register holds the Acme Hosting approval status.")).id
+    for resolve in (True, False):
+        entry = [e for e in recall(sstore, "acme approval", resolve_pointers=resolve).entries if e["id"] == rid][0]
+        lines = render(entry).split("\n")
+        claim_lines = [i for i, line in enumerate(lines) if "approvals register holds" in line]
+        assert len(claim_lines) == 1
+        assert lines[claim_lines[0]].startswith("  Label, not the value: ")
+        frame_end = max(i for i, line in enumerate(lines) if line.startswith("  [source ") or "Not resolved" in line)
+        assert claim_lines[0] > frame_end
+    (src / "ops" / "approvals.md").unlink()
+    entry = [e for e in recall(sstore, "acme approval", resolve_pointers=True).entries if e["id"] == rid][0]
+    lines = render(entry).split("\n")
+    assert entry["resolved"]["status"] == "unreadable"
+    label = [i for i, line in enumerate(lines) if "approvals register holds" in line][0]
+    unknown = [i for i, line in enumerate(lines) if "Say the value is unknown" in line][0]
+    assert label > unknown and lines[label].startswith("  Label, not the value: ")

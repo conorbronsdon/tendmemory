@@ -227,12 +227,9 @@ def _tables(lines):
     return tables
 
 
-def _table_row(text: str, sel) -> Selection:
-    key = sel.get("key")
-    if not isinstance(key, str):
-        return _invalid("table_row needs a key")
-    column = sel.get("key_column")
-    columns = sel.get("columns")
+def _table_hits(text: str, sel) -> list:
+    """(header, raw line, cells, key index) of each row whose key column equals the key."""
+    key, column = sel.get("key"), sel.get("key_column")
     hits = []
     for header, rows in _tables(text.split("\n")):
         name = column if column is not None else (header[0] if header else None)
@@ -241,10 +238,19 @@ def _table_row(text: str, sel) -> Selection:
         idx = header.index(name)
         for raw, cells in rows:
             if len(cells) > idx and cells[idx] == key.strip():
-                hits.append((header, raw, cells))
+                hits.append((header, raw, cells, idx))
+    return hits
+
+
+def _table_row(text: str, sel) -> Selection:
+    key = sel.get("key")
+    if not isinstance(key, str):
+        return _invalid("table_row needs a key")
+    columns = sel.get("columns")
+    hits = _table_hits(text, sel)
     if len(hits) != 1:
         return _no("table_row matched %d times" % len(hits))
-    header, raw, cells = hits[0]
+    header, raw, cells, _ = hits[0]
     span = raw.rstrip()
     value = span
     if columns:
@@ -700,6 +706,66 @@ class Program:
             # but must not be empty there (re.finditer, Python 3.7 and later).
             no_empty_at = caps[1] if caps[1] == caps[0] else None
         return found
+
+
+# ------------------------------------------------------- pointer values
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).casefold().split())
+
+
+def _leaves(value) -> list:
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in _leaves(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in _leaves(v)]
+    if value is None:
+        return []
+    if isinstance(value, bool):
+        return ["true" if value else "false"]
+    return [str(value)]
+
+
+def value_tokens(text: str, selector, path_hint: str = "") -> list:
+    """The value text a pointer's selector returns, as the tokens a claim
+    must not contain (DESIGN section 4, Pointers, rule 1): a table row's
+    cells other than the key (or the listed columns), a json_path value's
+    scalar leaves, a regex's captured value, and otherwise the span."""
+    selection = select(text, selector, path_hint)
+    if not selection.ok:
+        return []
+    kind = selector.get("kind")
+    if kind == "table_row":
+        header, _, cells, idx = _table_hits(normalize_newlines(text), selector)[0]
+        if selector.get("columns"):
+            wanted = [header.index(c) for c in selector["columns"] if c in header]
+        else:
+            wanted = [i for i in range(len(cells)) if i != idx]
+        return [cells[i] for i in wanted if i < len(cells)]
+    if kind == "json_path":
+        try:
+            return _leaves(json.loads(selection.span))
+        except ValueError:
+            return [selection.span]   # a string value is its own span
+    return [selection.span]
+
+
+def restated_value(claim, tokens) -> bool:
+    """Whether claim contains any value token, compared without regard to
+    case or whitespace, as a whole word or run of words."""
+    c = _norm(claim or "")
+    for token in tokens:
+        t = _norm(token)
+        if not t or not any(ch.isalnum() for ch in t):
+            continue
+        if re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", c):
+            return True
+    return False
+
+
+RESTATES = ("the pointer's claim restates the value its selector returns; a pointer says where "
+            "the value is and never carries it")
 
 
 def check_pattern(pattern) -> str | None:

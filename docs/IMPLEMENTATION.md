@@ -266,11 +266,16 @@ a capture to supply.
     forward slashes, no `name:` prefix, no `..` segment and no backslash.
     Everything else (URLs, `github:`, `session:`, absolute paths) has no
     reader in this version. A read refuses a file that resolves outside the
-    source root, through a symlink or otherwise, or inside the store, and
-    reads at most 2 MiB. Files are strict UTF-8, with a byte-order mark
+    source root, through a symlink or otherwise, inside a memory store, or in
+    an excluded directory (`.git`), and reads at most 2 MiB. Reads at a
+    commit (`check`, `impact`) apply the same path rules, compared without
+    regard to case, and take the blob size from `git cat-file -s` so an
+    oversized blob is refused before it is read. Files are strict UTF-8, with a byte-order mark
     allowed. Anything else is a failed read that names the byte offset.
-26. **Span conventions.** The span each kind covers is the one the eval
-    fixtures pin in `eval/manifest.yaml`: `table_row` is the raw row line
+26. **Span conventions.** There is one selector implementation,
+    `selectors.py`; `eval/tools/check_fixtures.py` imports it, and the
+    `span_conventions` in `eval/manifest.yaml` state what it does, choice 27
+    included. `table_row` is the raw row line
     with trailing whitespace trimmed, and `columns` narrows only what a
     pointer returns (`Status: Approved    Date: 2026-05-12`), never the
     digested span. `json_path` gives a string as itself and any other value
@@ -279,8 +284,9 @@ a capture to supply.
     lines trimmed at both ends. `regex` is the first capture group, `lines`
     is `from` to `to` inclusive, `whole` is the file. Line endings are
     normalized to LF before selecting, so CRLF files select the same span.
-    `tests/test_selectors.py` recomputes every fixture span digest when the
-    fixtures are in the checkout.
+    `tests/test_selectors.py` recomputes every fixture span digest, and
+    `tests/test_review_b1.py` pins three digests computed by hand from the
+    convention text, so the kernel is not only checking itself.
 27. **Where conventions were silent.** Headings are ATX headings (one to six
     `#`) outside fenced code blocks; a selector heading may name its level
     (`"## Status"`). Tables need a separator row, and the default key column
@@ -294,7 +300,12 @@ a capture to supply.
     semantics that otherwise agree with `re` on the supported subset: literals, `.`,
     classes, `\d \w \s` and their negations, groups and `(?:...)`,
     alternation, greedy and lazy `* + ? {m,n}` with counts up to 100, and
-    `^ $` as line anchors. It differs from `re` in two places, so that a
+    `^ $` as line anchors. A repeated part that can match the empty string
+    (`(a?)*`, `(a*)+`) is refused: `re` and a linear-time matcher pick
+    different captures for it. Matching after an empty match follows
+    `re.finditer`, which counts for the exactly-once rule.
+    `tests/test_regex_differential.py` compares match count, spans and every
+    group with `re` over 1,500 generated patterns. It differs from `re` in two places, so that a
     match never runs past its line or depends on the script digits are in:
     a negated class such as `[^x]` never matches a newline, and `\d` is
     ASCII `0-9` only. Backreferences, lookaround, flags, other `(?`
@@ -312,15 +323,16 @@ a capture to supply.
     sources fit what is left; a record the budget skips is `unverifiable` if
     it has an earlier completed check and `never checked` if not.
 30. **`.derived/checks.json`.** Holds the last completed check per record
-    (outcome and time) with the stored digests it compared, so an amended
-    record never inherits an old `verified`. A check is completed only when
-    every checkable source was compared; a failed or skipped read never
-    overwrites it. Recall, `why`, `check` and renewal write it. A record found
+    (outcome and time), bound to the locator, selector and stored digest of
+    every checkable source, so an amended or retargeted record never
+    inherits an old `verified`. A check is completed only when every
+    checkable source was read and compared; a failed or skipped read never
+    writes or overwrites it. Recall, `why`, `check` and renewal write it. A record found
     `source changed` is queued in `.derived/queue/source-changed.json`, the
     input the next curator pass starts from, and leaves the queue at its
-    next `verified` check. Both files are untracked; a corrupt file counts as
-    empty. Unlike the rest of `.derived/`, the last-check history cannot be
-    rebuilt from records, which only loses the separate last-check field.
+    next `verified` check. Both files are untracked and disposable: a
+    missing, corrupt or older-version file counts as empty, so records read
+    as `never checked` until the next completed check.
 31. **Renewal is its own verb.** DESIGN says the read path never acts and
     `check` changes no record, so the tier 0 `confirm` that moves
     `review.next_review` is `tendmem renew [ID...]`, a locked write with a
@@ -330,14 +342,15 @@ a capture to supply.
     digest, a selector that stops matching once, or a changed span leaves
     the date alone, so a record with one session source and one file source
     is never renewed by the kernel. The new date is today plus `review_days`,
-    applied only when later than the current one, and `last_verified` gets
-    `basis: live` with no `authority` (the schema allows only the top two
-    there). Renewal applies to a record already past its date too. Only the
-    review fields change; text and authority are untouched. The other way a
+    applied only when later than the current one. Renewal is not a
+    confirmation: it moves `review.next_review` only and never writes
+    `last_verified`. Renewal applies to a record already past its date too.
+    Text and authority are untouched. The other way a
     date moves is `renew ID --until DATE --confirm-as-person`, with the same
     person check as confirming a config change.
 32. **One eligibility function.** `Store.eligible()` runs the predicate in
-    `eligibility.py`, the file rules and the file-name rule. `get` and
+    `eligibility.py`, the file rules and the file-name rule, and runs every
+    `derived_from` parent through the same full check, recursively. `get` and
     `recall` call it, and recall scans `records/`, `review/` and `history/`
     and lets the predicate decide, so a retired file put in `records/` by
     hand still never leaks. The class every read path reports is the lower
@@ -345,22 +358,29 @@ a capture to supply.
     show more than the record claims for itself.
 33. **Recall ranking.** Query words against the subject (3 points a word),
     entities (2) and claim (1); a query with `/` that prefixes the subject
-    adds 10. There is no `tags` field in the schema, so entities stand in
-    for tags. The score of a record depends on that record alone, so adding
+    adds 10. The score of a record depends on that record alone, so adding
     records, untrusted ones included, cannot reorder the others. Ties break
     on down-weight, then id. Untrusted records (recomputed class) come after
     all others under their own section line. Output is cut by rank at the
     token budget (default 2,000, estimated as characters over four) and says
     how many matching records were omitted.
 34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
-    claim. KIND is `RULE`, `FACT`, `EVENT`, `POINTER`, `REPORTED` or
+    claim. A pointer's claim is a label: it comes after the source frame as
+    `Label, not the value: ...`, never where an answer would be, and
+    `--json` marks it with `"claim_role": "label"`. KIND is `RULE`, `FACT`, `EVENT`, `POINTER`, `REPORTED` or
     `REPORTED, UNTRUSTED SOURCE` (which drops the redundant class). Extras
     are the last check when the state is not `verified` (or `no check yet`),
     `confirmed DATE`, `read before answering|acting` for pointers, and labels
     (`below profile`, `checked at export`). A content line that starts with
     `[` or `\` is prefixed with `\`, and locators and reasons inside frame
     lines have brackets, pipes and control characters replaced, so stored
-    text cannot pass for a frame. `--json` carries the same fields; the read
+    text cannot pass for a frame. Everything the kernel prints, in every
+    renderer and through the CLI's output streams, has C0 and C1 controls,
+    DEL, U+2028, U+2029 and zero-width and bidirectional characters escaped
+    as visible `\uXXXX`. Capture flags zero-width and bidirectional
+    characters in a claim or quote, recall labels the record `invisible
+    characters`, and the stored text and digests are unchanged (DESIGN
+    test 34). `--json` carries the same fields; the read
     state is a word and the last check is a separate object.
 35. **Resolved text.** `recall --resolve` reads each pointer's target now and
     renders the value in its own indented `[source REF | untrusted | read
@@ -370,14 +390,23 @@ a capture to supply.
     `untrusted`, whatever the pointer's class. An unreadable target shows
     the reason and the `if_unreadable` instruction, never a value. A `whole`
     selector whose text does not fit the remaining token budget is
-    unreadable. Without `--resolve`, a pointer frame gives the instruction.
+    unreadable. Each resolution is a source read and draws on the same
+    per-recall read budget as the read-state checks; one the budget cannot
+    pay for is unreadable with that reason. `why` reads within its budget
+    the same way. Without `--resolve`, a pointer frame gives the instruction.
 36. **Capture of selected sources and pointers.** `--select JSON` after a
     `--source` makes the kernel read the file, apply the selector, require
     exactly one match, and store the span digest it computed; a caller digest
     is never taken. A quote given with a selector must equal the span. A
     pointer to a local file must resolve exactly once at capture. A pointer
     to a target with no reader (`github:`) is accepted with a warning, and
-    recall returns the instruction and no value. Lint reports selectors that
+    recall returns the instruction and no value. Capture refuses, and lint
+    reports as an error, a pointer whose claim restates the value its
+    selector returns (DESIGN section 4, Pointers, rule 1): compared without
+    regard to case or whitespace, as whole words, against a table row's
+    cells other than the key (or its listed columns), a `json_path` value's
+    scalar leaves, a regex's captured value, and otherwise the span. A
+    target the kernel cannot read is not compared. Lint reports selectors that
     cannot run (error), selectors that no longer match once (warning), and
     every `lines` selector as brittle (warning).
 37. **`check` and `impact`.** Both read the source repository with git
@@ -390,7 +419,8 @@ a capture to supply.
     changed file; it is affected only when a selected span differs between
     the two commits. A file missing at one end is a failed read: the record
     is affected and reported unreadable, with state `unverifiable`.
-    `check --since` records a completed check for affected records only;
+    `check --since` records a completed check for affected records only,
+    and only when every source of the record was read at head;
     `check` with no ref re-reads every active record in the working tree.
     Both write `checks.json` only when reading the configured source root,
     so `--repo` elsewhere reports without recording. `impact` exits 0 when
@@ -399,8 +429,10 @@ a capture to supply.
     configuration error: no source root, not a git work tree, a bad ref.
     `--ci` output holds ids, read states, counts and unreadable ids, with no
     locator or record text.
-38. **History.** `history` needs an id, `--valid-at` or `--believed-at`, and
-    has no `--as-of` (decision 36). An id alone gives the record and its
+38. **History.** `history` takes an optional id and the date flags
+    `--valid-at` and `--believed-at`, which run across the whole store (an id
+    with a flag narrows the result to that record); it needs at least one of
+    the three, and has no `--as-of` (decision 36). An id alone gives the record and its
     supersession chain. `--valid-at` returns records whose validity window
     holds the date, leaving out retracted and erased records. `--believed-at`
     reads the store's git history: the active records at the last commit on
@@ -425,8 +457,7 @@ readers, the `imported, not yet reviewed` and open-flag labels (nothing
 writes imports or flags yet), the gate check that rejects `why` and
 `history` output as evidence (DESIGN test 28's second half; the output is
 marked for it), curator ordering of the source-changed queue (test 23's
-"first in the next pass"; the queue is written), the pointer rule that a
-claim must not restate the value, and maintenance moving records into
+"first in the next pass"; the queue is written), and maintenance moving records into
 `review/`. Also deferred: restatement taint (MODULES section 4
 puts it in the core, and it needs a transcript reader), the per-session
 capture cap, the imperative-language tripwire, relative-date checks,

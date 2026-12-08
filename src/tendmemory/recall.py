@@ -145,6 +145,8 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
         "last_check": state.last_check,
         "labels": list(found.labels),
         "claim": record.get("claim"),
+        # A pointer's claim is a label, never the value (DESIGN section 4).
+        "claim_role": "label" if record.get("mode") == "pointer" else "claim",
     }
     texts = [record.get("claim")] + [s.get("quote") for s in record.get("sources") or [] if isinstance(s, dict)]
     if any(invisible_characters(t) for t in texts):
@@ -182,7 +184,8 @@ def render(entry: dict) -> str:
         head.append("read before %s" % ("acting" if entry["pointer"]["read_before"] == "act" else "answering"))
     head += entry.get("labels") or []
     lines = ["[" + " | ".join(head) + "]"]
-    lines += _content(entry["claim"] or "")
+    if not entry.get("pointer"):
+        lines += _content(entry["claim"] or "")
     if entry.get("reported_sources"):
         for s in entry["reported_sources"]:
             lines.append(escape_line("Source %s said:" % inline(s["ref"])))
@@ -205,6 +208,9 @@ def render(entry: dict) -> str:
                     lines.append("  Say the value is unknown. Do not answer from memory.")
         elif entry["mode"] == "pointer":
             lines.append("  Not resolved in this recall; run recall --resolve or read the source.")
+        # A pointer's claim is a label for the record, printed after the
+        # source frame, never where an answer would be.
+        lines.append("  Label, not the value: " + inline(" ".join((entry["claim"] or "").split())))
     return visible("\n".join(lines) + "\n")
 
 

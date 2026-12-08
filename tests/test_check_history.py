@@ -75,8 +75,8 @@ def test_03_tier0_confirm_moves_the_date_and_a_failed_read_does_not(sstore, src,
     assert sstore.renew([rid])["renewed"] == [rid]
     renewed = sstore.load(rid)[1]["review"]
     assert renewed["next_review"] == (clock().date() + timedelta(days=90)).isoformat()
-    assert renewed["last_verified"] == {"at": "2027-03-17T12:00:00Z", "source_ref": "ops/approvals.md",
-                                        "basis": "live"}
+    assert "last_verified" not in renewed  # renewal is not a confirmation
+    assert set(renewed) == {"volatility", "consequence", "next_review"}
     assert sstore.get(rid).record is not None
     assert "tendmem renew: 1 records" in git(sstore.root, "log", "-1", "--format=%B")
     assert git(sstore.root, "status", "--porcelain") == ""

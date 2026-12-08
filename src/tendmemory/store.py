@@ -970,7 +970,7 @@ class Store:
                                 % (what, ", ".join("%s at %d" % (cp, at) for at, cp in found[:5])))
         pointer = None
         if inp.pointer is not None:
-            pointer, note = self._capture_pointer(inp.pointer, root)
+            pointer, note = self._capture_pointer(inp.pointer, root, inp.claim)
             if note:
                 warnings.append(note)
         untrusted = any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources)
@@ -1049,7 +1049,7 @@ class Store:
             raise CaptureRejected("%s: the selector must match exactly once: %s" % (what, selection.reason))
         return selection.span
 
-    def _capture_pointer(self, given, root: SourceRoot):
+    def _capture_pointer(self, given, root: SourceRoot, claim=None):
         if not isinstance(given, dict):
             raise CaptureRejected("the pointer block must be a mapping")
         pointer = {k: given[k] for k in ("ref", "select", "read", "read_before", "if_unreadable") if k in given}
@@ -1067,6 +1067,9 @@ class Store:
             return pointer, ("pointer target %s has no reader in this version; recall returns the "
                              "instruction and no value" % redact_locator(ref))
         self._capture_span("pointer", ref, selector, root)
+        read = root.read(ref)
+        if read.ok and selectors.restated_value(claim, selectors.value_tokens(read.text, selector, ref)):
+            raise CaptureRejected(selectors.RESTATES)
         return pointer, None
 
     def capture(self, inp: CaptureInput) -> CaptureResult:
@@ -1270,7 +1273,7 @@ class Store:
         record's text and authority are untouched. Returns {"renewed": [ids],
         "kept": [(id, reason)]}.
         """
-        from .checks import ChecksFile, VERIFIED, checkable_sources, compare
+        from .checks import ChecksFile, VERIFIED, checkable_sources, compare, source_key
 
         with self._lock():
             self._require_receipted_config()
@@ -1313,10 +1316,11 @@ class Store:
                 if review.get("next_review") and review["next_review"] >= new_date:
                     kept.append((rid, "next_review is already %s" % review["next_review"]))
                     continue
+                # A renewal moves next_review only. last_verified records a
+                # confirmation, which renewal is not.
                 review["next_review"] = new_date
-                review["last_verified"] = {"at": _ts(now), "source_ref": sources[0]["ref"], "basis": "live"}
                 record = dict(record, review=review)
-                checks.record(rid, [s["sha256"] for _, s in checkable], VERIFIED, _ts(now))
+                checks.record(rid, source_key(record), VERIFIED, _ts(now))
                 write_text_lf(path, render_record_file(record, body))
                 renewed.append(rid)
                 written.append(path)
@@ -1508,6 +1512,9 @@ class Store:
             if not selection.ok:
                 report.warnings.append("%s: %s selector no longer matches exactly once: %s"
                                        % (rel, what, selection.reason))
+            elif what == "pointer" and record.get("mode") == "pointer" and selectors.restated_value(
+                    record.get("claim"), selectors.value_tokens(read.text, selector, ref)):
+                report.errors.append("%s: %s" % (rel, selectors.RESTATES))
 
     def doctor(self) -> Report:
         report = Report()
