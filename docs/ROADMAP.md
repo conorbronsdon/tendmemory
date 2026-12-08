@@ -35,8 +35,8 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | `init --demo`: a scratch store built from the vendor-approval fixture | Core | Runs in CI so it cannot drift. Classes capped at `agent_report` until stage 2. |
 | 1 | v1.0 | Adapters for Claude Code and Codex | Core | Each hands the kernel the session transcript, which restatement taint reads ([MODULES.md section 4](MODULES.md#4-authority)). With no transcript, only restatement matching is unavailable; every other stamping rule still applies. |
 | 1 | v1.0 | [SECURITY.md](../SECURITY.md) and the published threat model | Core | Written now |
-| 2 | v1.0 | `authority` and `source-registry` | Module | Completes the standard profile's trust core on local sources |
-| 2 | v1.0 | Full-class eval runs: vendor-approval, no-source, `init --demo`, and the attack cases that need `authority` or `source-registry` (selection manipulation, manufactured corroboration, real quote with wrong claim), including gate check 4 | Module (`authority`, `source-registry`) | Uses the classes the fixtures carry |
+| 2 | v1.0 | `authority` and `source-registry` | Module | Completes the standard profile's trust core on local sources. Built for local sources. |
+| 2 | v1.0 | Full-class eval runs: vendor-approval, no-source, `init --demo`, and the attack cases that need `authority` or `source-registry` (selection manipulation, manufactured corroboration, real quote with wrong claim), including gate check 4 | Module (`authority`, `source-registry`) | Uses the classes the fixtures carry. Built on the kernel side, as tests over the fixtures, gate check 4 included; `init --demo` and the harness arms are not. |
 | 3 | v1.0 | `remote-readers`: the GitHub reader (issues, pull requests, files at a ref), with the release-blocker fixture and the trusted-tool echo attack case | Module | |
 | 3 | v1.0 | `ci`: pre-push hook and GitHub Action around `impact` and `check` | Module | |
 | 3 | v1.0 | `context-drift` integration | Module | Shared source declarations, change events, budgets, lint. Needs `source-registry`. |

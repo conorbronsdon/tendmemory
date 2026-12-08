@@ -92,8 +92,22 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _transcript(path):
+    """The session transcript an adapter hands over, as JSONL turns."""
+    if path is None:
+        return None
+    from .restatement import parse_jsonl
+
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return parse_jsonl(fh.read())
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError("the transcript cannot be read: %s" % type(exc).__name__) from None
+
+
 def cmd_capture(args) -> int:
     store = _store(args)
+    transcript = _transcript(args.transcript)
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
         mode=args.mode, status=args.status, type=args.type, stance=args.stance,
@@ -101,7 +115,7 @@ def cmd_capture(args) -> int:
         invalidated_if=[_invalidation(t) for t in args.invalidated_if or []],
         volatility=args.volatility, consequence=args.consequence,
         readers=args.reader, entities=args.entity or [],
-        body=args.body or "", run_id=args.run_id, pointer=_pointer(args),
+        body=args.body or "", run_id=args.run_id, pointer=_pointer(args), transcript=transcript,
     )
     try:
         result = store.capture(inp)
@@ -280,6 +294,43 @@ def cmd_get(args) -> int:
     return 0
 
 
+def cmd_registry(args) -> int:
+    store = _store(args)
+    if args.registry_cmd == "approve":
+        return _print_change(store.registry_approve())
+    state = store.registry()
+    on = bool(store.config["modules"].get("authority") and store.config["modules"].get("source-registry"))
+    if args.json:
+        _json_out({"module_on": on, "present": state.present, "approved": state.approved,
+                   "digest": state.digest, "approved_digest": state.approved_digest,
+                   "problems": list(state.problems),
+                   "entries": [{"subject_prefix": e.subject_prefix, "ref": e.ref, "select": e.select,
+                                "structured": list(e.structured), "reader": e.reader, "inert": e.inert}
+                               for e in state.entries]})
+        return 0
+    if not on:
+        print("the source-registry module is off; nothing is a system of record")
+    print(state.describe())
+    for e in state.entries:
+        print("- %s -> %s%s, structured: %s%s" % (
+            e.subject_prefix, e.ref, " " + json.dumps(e.select, sort_keys=True) if e.select else "",
+            ", ".join(e.structured) or "none", " (inert: %s)" % e.inert if e.inert else ""))
+    return 0
+
+
+def cmd_attest(args) -> int:
+    store = _store(args)
+    preview = store.attest_preview(args.id)
+    print("Claim: %s" % preview["claim"])
+    for q in preview["quotes"]:
+        print("Quote from %s: %s" % (q["ref"], q["quote"]))
+    result = store.attest(args.id, args.confirm_as_person)
+    print("attested %s: %d session %s attested%s" % (
+        result["id"], result["statements"], "quote" if result["statements"] == 1 else "quotes",
+        ", claim confirmed" if result["confirmed"] else ""))
+    return 0
+
+
 def _print_report(report, name) -> int:
     for e in report.errors:
         print("error: " + e)
@@ -404,7 +455,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--entity", action="append")
     s.add_argument("--body", help="markdown body for people")
     s.add_argument("--run-id")
+    s.add_argument("--transcript", metavar="FILE",
+                   help="the session transcript as JSONL, from the runtime's adapter; read for "
+                        "restatement taint only, which can only lower a class")
     s.set_defaults(func=cmd_capture)
+
+    s = sub.add_parser("attest", help="a person attests a record's session quotes and confirms its claim")
+    s.add_argument("id")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_attest)
+
+    s = sub.add_parser("registry", help="show the source registry, or ask a person to approve sources.yaml")
+    s.add_argument("registry_cmd", nargs="?", choices=("show", "approve"), default="show")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_registry)
 
     s = sub.add_parser("get", help="read one eligible record by id")
     s.add_argument("id")

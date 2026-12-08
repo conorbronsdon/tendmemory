@@ -267,6 +267,10 @@ class CaptureInput:
     body: str = ""
     run_id: str | None = None
     pointer: dict | None = None
+    # The session transcript the runtime's adapter hands over, as a list of
+    # turns. Read only for restatement taint (restatement.py); never stored,
+    # and it can only lower a class.
+    transcript: list | None = None
 
 
 @dataclass
@@ -350,6 +354,14 @@ def policy_findings(record: dict, profile: str) -> tuple:
 
 _WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} \
     | {"lpt%d" % i for i in range(1, 10)}
+
+
+def _why_unverified(cls: str) -> str:
+    if cls == "system_of_record":
+        return ("system_of_record needs an approved registry entry for its subject, locator and selector, "
+                "the span unchanged at this read, and the claim in a structured field or confirmed")
+    return ("principal_statement needs a session quote a person attested with `tendmem attest`, and the "
+            "claim verbatim in it or confirmed")
 
 
 def valid_id(rid) -> bool:
@@ -850,7 +862,7 @@ class Store:
         exponentially. Each read entry point (get, iter_eligible, a direct
         eligible call) makes its own and passes it down; it is never kept on
         the store, so concurrent or overlapping reads never share one."""
-        return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}}
+        return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}, "verify": {}}
 
     @staticmethod
     def _read_record_text(path, memo=None) -> str:
@@ -903,14 +915,18 @@ class Store:
         """
         record = copy.deepcopy(record)
         verifications = verifications or {}
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         classes = []
         for i, source in enumerate(record.get("sources") or []):
             channel = auth.CHANNEL_EXTERNAL if source.get("authority") == "untrusted" else auth.CHANNEL_AGENT
+            # The same verifier every read runs: a registered source read now,
+            # or a quote the person attested. Only a kernel-bound confirmation
+            # counts, never the bare field (stage 2, verify.py).
+            verified = verifications.get(i) or (
+                authority_on.verify(record, i, source) if authority_on else auth.NOTHING_VERIFIED)
             source["authority"] = auth.stamp_source(
                 source.get("ref", ""), channel, source.get("quote"), record.get("claim", ""),
-                verifications.get(i, auth.NOTHING_VERIFIED), authority_on,
-                confirmed="confirmation" in record,
+                verified, bool(authority_on), confirmed=False,
             )
             classes.append(source["authority"])
         parents, amemo = [], {}
@@ -942,6 +958,9 @@ class Store:
         """Scan every caller-supplied string before any other check, so that
         no later error message can repeat a credential."""
         raw = dict(vars(inp))
+        # The transcript is read for taint and never stored, so third-party
+        # text in it is no reason to refuse the capture.
+        raw.pop("transcript", None)
         raw["sources"] = [dict(vars(x)) if hasattr(x, "__dict__") else x for x in (inp.sources or [])]
         body = raw.pop("body", "") or ""
         self._reject_credentials(raw, body if isinstance(body, str) else "")
@@ -999,6 +1018,19 @@ class Store:
                 # would no longer match its span digest); frames escape them.
                 warnings.append("%s holds invisible characters (zero-width or bidirectional): %s"
                                 % (what, ", ".join("%s at %d" % (cp, at) for at, cp in found[:5])))
+        if inp.transcript is not None:
+            from .restatement import TranscriptError, external_texts, tainted
+
+            try:
+                externals = external_texts(inp.transcript)
+            except TranscriptError as exc:
+                # A transcript the kernel cannot read cannot be checked.
+                raise CaptureRejected("the transcript cannot be read: %s" % exc) from None
+            if tainted(inp.claim, [s.get("quote") for s in sources], externals):
+                for src in sources:
+                    src["authority"] = "untrusted"
+                warnings.append("stamped untrusted: the claim or a quote traces to external content "
+                                "this session read (restatement taint)")
         pointer = None
         if inp.pointer is not None:
             pointer, note = self._capture_pointer(inp.pointer, root, inp.claim)
@@ -1223,9 +1255,17 @@ class Store:
             memo["eligible"][key] = self._eligible(rid, path, _seen, memo)
         return memo["eligible"][key]
 
+    def _authority(self, memo=None):
+        """The authority context for one call: truthy when the module is on,
+        with the verifier that re-reads registered sources and finds the
+        person's attestations (verify.py). Shared by every read and write."""
+        from .verify import context
+
+        return context(self, memo["verify"] if memo is not None and "verify" in memo else None)
+
     def _eligible(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
         today = self.today()
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority(memo)
         try:
             text = self._read_record_text(path, memo)
             record, body = split_record_file(text)
@@ -1308,7 +1348,7 @@ class Store:
             return None, None, "the record is not active"
         if record.get("sensitive"):
             return None, None, "a sensitive stub has no source the kernel can read here"
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         if core_reasons(record, self._parent, authority_on):
             return None, None, "the record fails the core schema"
         return record, body, None
@@ -1448,6 +1488,130 @@ class Store:
 
     # ------------------------------------------------------------------ lint
 
+    # ------------------------------------------------------ source registry
+
+    def registry(self):
+        """The source registry as this read finds it (registry.State).
+        Its entries are used only when sources.yaml matches the digest a
+        person approved in the receipted configuration."""
+        from . import registry as reg
+
+        path = self.root / reg.REGISTRY_FILE
+        approved = self.config.get(cfg.REGISTRY_KEY)
+        if not path.is_file():
+            return reg.State(False, None, approved, (), ())
+        try:
+            data = path.read_bytes()
+            entries, problems = reg.parse(data.decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return reg.State(True, None, approved, (), ("sources.yaml cannot be read as UTF-8",))
+        return reg.State(True, sha256_bytes(data), approved, tuple(entries), tuple(problems))
+
+    def registry_approve(self) -> dict:
+        """Ask for the current sources.yaml to become the registry. The
+        request is a config change to source_registry_sha256, which only a
+        person can confirm (`config confirm --confirm-as-person`)."""
+        state = self.registry()
+        if not state.present:
+            raise StoreError("there is no sources.yaml in the store to approve")
+        if state.problems:
+            raise StoreError("sources.yaml cannot be approved: %s" % "; ".join(state.problems))
+        return self.config_change(cfg.REGISTRY_KEY, state.digest)
+
+    # ------------------------------------------------- principal attestation
+
+    def attest_preview(self, rid: str) -> dict:
+        """What `attest` would show a person: the claim and every quote."""
+        d, path = self._record_path(rid) if valid_id(rid) and not unsafe_id(rid) else (None, None)
+        if path is None or d not in ACTIVE_DIRS:
+            raise StoreError("no active record %s" % rid)
+        record, _ = split_record_file(read_text(path))
+        return {"id": rid, "claim": record.get("claim"),
+                "quotes": [{"ref": s.get("ref"), "quote": s.get("quote")}
+                           for s in record.get("sources") or [] if isinstance(s, dict) and s.get("quote")]}
+
+    def attest(self, rid: str, confirm_as_person: bool) -> dict:
+        """A person attests a record's session quotes as their own words, and
+        confirms its claim when the claim is not verbatim in every quote
+        (docs/MODULES.md section 4: "the principal confirms it at session
+        close"). The person check is the same as confirming a config change.
+
+        Writes one `attest` receipt binding each session quote (locator and
+        quote digest) and, when a confirmation is written, the record id and
+        claim digest. Reads find the class again from that receipt
+        (verify.py). Authority is recomputed before anything is written, and
+        the write is refused if the record would still be stored above it.
+        """
+        from .person import require_person
+        from .verify import ATTEST_KIND, claim_digest, is_session_ref, quote_digest
+
+        with self._lock():
+            self._require_receipted_config()
+            if not self.config["modules"].get("authority"):
+                raise StoreError("principal_statement needs the authority module, which is off")
+            if not valid_id(rid) or unsafe_id(rid):
+                raise StoreError("not a usable record id")
+            d, path = self._record_path(rid)
+            if path is None or d not in ACTIVE_DIRS:
+                raise StoreError("no active record %s" % rid)
+            text = read_text(path)
+            record, body = split_record_file(text)
+            if record.get("status") != "active" or record.get("sensitive"):
+                raise StoreError("%s is not an active, non-sensitive record" % rid)
+            sources = [s for s in record.get("sources") or [] if isinstance(s, dict)]
+            statements = [{"ref": s["ref"], "quote_sha256": quote_digest(s.get("quote"))}
+                          for s in sources if is_session_ref(s.get("ref")) and quote_digest(s.get("quote"))]
+            quotes = [s.get("quote") for s in sources if isinstance(s.get("quote"), str) and s.get("quote")]
+            if not statements and not quotes:
+                raise StoreError("%s has no quote to attest" % rid)
+            if not statements and not any(s.get("select") for s in sources):
+                raise StoreError("%s has no session quote, and no selected source a confirmation could "
+                                 "raise; only a session turn can be the principal's statement" % rid)
+            claim = record.get("claim", "")
+            needs = not all(auth._claim_in_quote(claim, q) for q in quotes)
+            require_person(confirm_as_person, rid, "Attesting %s as the principal's own words" % rid)
+            now = _ts(self.clock())
+            updated = copy.deepcopy(record)
+            payload = {"kind": ATTEST_KIND, "by": self.config["principal"], "id": rid, "statements": statements}
+            if needs:
+                updated["confirmation"] = {"by": self.config["principal"], "at": now}
+                payload["claim_sha256"] = claim_digest(claim)
+                payload["confirmation"] = dict(updated["confirmation"])
+            receipt = self._write_receipt(payload)
+            try:
+                stamped = self.stamp_authority(updated)
+                errors = self._validate_for_profile(stamped) + impossible_dates(stamped)
+                if errors:
+                    raise CaptureRejected("record fails the %s profile: %s"
+                                          % (self.config["profile"], "; ".join(errors)))
+                new_text = render_record_file(stamped, body)
+                if new_text != text:
+                    write_text_lf(path, new_text)
+                self._commit([path, receipt], "tendmem attest: %s\n\nreceipt: %s\nstatements: %d\nconfirmed: %s"
+                             % (rid, receipt.name, len(statements), "yes" if needs else "no"))
+            except BaseException:
+                self._unstage([path, receipt])
+                write_text_lf(path, text)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(receipt)
+                raise
+            return {"id": rid, "statements": len(statements), "confirmed": needs}
+
+    def _registry_lines(self, report: Report, doctor: bool) -> None:
+        modules = self.config["modules"]
+        if not (modules.get("authority") and modules.get("source-registry")):
+            report.info.append("source registry: the source-registry module is off; nothing is a system of record")
+            return
+        state = self.registry()
+        line = state.describe()
+        if state.approved or (not state.present and not state.approved_digest):
+            report.info.append(line)
+        elif state.approved_digest and (state.digest != state.approved_digest or state.problems):
+            # Edited, missing or broken after a person approved it: a tripwire.
+            (report.errors if doctor else report.warnings).append(line)
+        else:
+            report.warnings.append(line)
+
     def _module_lists(self, report: Report) -> None:
         off = cfg.protections_off(self.config)
         risk = cfg.risks_on(self.config)
@@ -1479,12 +1643,13 @@ class Store:
             rel = p.relative_to(self.root).as_posix()
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+        self._registry_lines(report, doctor=False)
         self._module_lists(report)
         return report
 
     def _lint_file(self, d, p, rel, report, active_subjects) -> None:
         profile = self.config["profile"]
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         if not valid_id(p.stem) or unsafe_id(p.stem):
             report.errors.append("%s: the file name is not a usable record id" % rel)
         try:
@@ -1518,12 +1683,13 @@ class Store:
             report.errors.append("%s: active record in history/" % rel)
         if not (record.get("review") or {}).get("next_review"):
             report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
+        now = auth.source_classes(record, authority_on)
         for i, source in enumerate(record.get("sources") or []):
-            cls = source.get("authority", "agent_report")
-            if cls in auth.TOP_CLASSES:
+            cls = source.get("authority", "agent_report") if isinstance(source, dict) else None
+            if cls in auth.TOP_CLASSES and i < len(now) and auth.RANK[now[i]] < auth.RANK[cls]:
                 report.warnings.append(
-                    "%s: source %d is stamped %s, which this version cannot verify "
-                    "(needs source-registry or a transcript reader)" % (rel, i, cls))
+                    "%s: source %d is stamped %s, which this read cannot verify (it reads as %s: "
+                    "%s)" % (rel, i, cls, now[i], _why_unverified(cls)))
         for pid in record.get("derived_from") or []:
             if self._parent(pid) is None:
                 report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
@@ -1598,5 +1764,6 @@ class Store:
         if problem:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
+        self._registry_lines(report, doctor=True)
         self._module_lists(report)
         return report

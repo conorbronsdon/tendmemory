@@ -58,7 +58,7 @@ PRESETS = {
 # Modules whose behaviour this version of the kernel provides. Every other
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
-PROVIDED = ("authority",)
+PROVIDED = ("authority", "source-registry")
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")
@@ -140,7 +140,20 @@ def shape_problems(config) -> list:
     root = config.get("source_root")
     if root is not None and not (isinstance(root, str) and root.strip()):
         problems.append("source_root must be a path")
+    digest = config.get(REGISTRY_KEY)
+    if digest is not None and not _is_digest(digest):
+        problems.append("%s must be a sha256 hex digest" % REGISTRY_KEY)
     return problems
+
+
+# The digest of the store's sources.yaml a person approved (docs/MODULES.md
+# section 5: the registry decides what counts as ground truth, so adding or
+# changing an entry needs a person). Any change to it needs a person.
+REGISTRY_KEY = "source_registry_sha256"
+
+
+def _is_digest(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
 def safest(config) -> dict:
@@ -262,6 +275,13 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if days < 1:
             raise ConfigError("review_days values are at least 1")
         new["review_days"][parts[1]][parts[2]] = days
+    elif key == REGISTRY_KEY:
+        if value is None or str(value).strip().lower() in ("", "none", "null"):
+            new.pop(REGISTRY_KEY, None)
+        elif _is_digest(str(value).strip()):
+            new[REGISTRY_KEY] = str(value).strip()
+        else:
+            raise ConfigError("%s must be a sha256 hex digest" % REGISTRY_KEY)
     elif key == "source_root":
         if value is None or str(value).strip().lower() in ("", "none", "null"):
             new.pop("source_root", None)
@@ -299,14 +319,16 @@ def loosening_reasons(old: dict, new: dict) -> list:
             if new["review_days"][vol][con] > old["review_days"][vol][con]:
                 reasons.append("lengthens review_days.%s.%s" % (vol, con))
     known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
-             "source_root"}
+             "source_root", REGISTRY_KEY}
     for k in set(old) | set(new):
         if k not in known and old.get(k) != new.get(k):
             reasons.append("changes %s, which has no protection ranking" % k)
     # source_root decides which tree read-time checks and renewal read, so a
     # change to it can turn a record verified or renew its review date. Any
     # change to it needs a person.
-    for k in ("spec_version", "scope", "principal", "source_root"):
+    # The registry digest decides which locations can make a source a system
+    # of record, so any change to it needs a person too.
+    for k in ("spec_version", "scope", "principal", "source_root", REGISTRY_KEY):
         if old.get(k) != new.get(k):
             reasons.append("changes %s" % k)
     return reasons

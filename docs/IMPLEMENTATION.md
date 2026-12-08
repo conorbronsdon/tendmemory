@@ -1,11 +1,15 @@
 # Implementation notes
 
-Status: slices A and B of the kernel. Slice A is the foundation: the record
+Status: slices A and B of the kernel, and stage 2 (the `authority` and
+`source-registry` modules on local sources). Slice A is the foundation: the record
 model, the store contract's first operations on the file backend, authority
 stamping, span digests, configuration, capture, `get`, `lint` and `doctor`.
 Slice B adds pointers and deterministic selectors over local files, the
 read-time source check and its four read states, review-date renewal,
-`recall`, `why`, `history`, `check` and `impact`. The design
+`recall`, `why`, `history`, `check` and `impact`. Stage 2 adds the source
+registry, read-time verification of `system_of_record`, `principal_statement`
+through the person gate (`attest`), restatement taint, structured resolved
+text, and gate check 4. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -28,7 +32,11 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/recall.py` | `recall`: lexical lookup, ranking, frames, pointer resolution |
 | `src/tendmemory/history.py` | `why` and `history` (history-class output) |
 | `src/tendmemory/checking.py` | `check` and `impact` |
-| `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, receipts and commits |
+| `src/tendmemory/registry.py` | The source registry: parsing `sources.yaml`, subject prefixes, selector templates, structured fields (stage 2) |
+| `src/tendmemory/verify.py` | What a read or write can verify now: a registered source re-read, a person's attestation, a receipt-bound confirmation (stage 2) |
+| `src/tendmemory/restatement.py` | Restatement taint from the transcript an adapter hands over (stage 2) |
+| `src/tendmemory/evidence.py` | Gate check 4: the kernel's stamp on each evidence item, and whether one qualifies (stage 2) |
+| `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, `attest`, the registry, receipts and commits |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 
 ## Running the tests
@@ -61,6 +69,9 @@ tendmem check [--since REF] [--repo PATH] [--json]
 tendmem impact --base REF [--ci] [--format text|json|markdown] [--repo PATH]
 tendmem renew [ID...]
 tendmem renew ID --until DATE --confirm-as-person
+tendmem capture ... [--transcript FILE]
+tendmem attest ID --confirm-as-person
+tendmem registry [show|approve] [--json]
 tendmem lint
 tendmem doctor
 tendmem config get [KEY] | set KEY VALUE | profile NAME | confirm [REQUEST] --confirm-as-person
@@ -159,7 +170,7 @@ a capture to supply.
     each review interval), refuses writes, and `doctor` and `lint` report it,
     until a person accepts the file the same way.
 17. **Modules on but not provided.** Only the authority module's behaviour
-    exists in this slice. `lint` and `doctor` list every other module that is
+    existed in slice A; stage 2 adds `source-registry` (choice 50). `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
     as "enforced". `--sensitive` is not offered, as MODULES says it is
     refused when the sidecar is not available.
@@ -187,7 +198,8 @@ a capture to supply.
     has no source registry or transcript reader, so it cannot repeat the
     registry read or the principal's turn, and every stored
     `system_of_record` or `principal_statement` source reads as
-    `agent_report` at most (fail closed). A record whose stored `authority`
+    `agent_report` at most (fail closed). Stage 2 adds the verifier reads
+    rerun (choices 53 to 56); without it everything here still holds. A record whose stored `authority`
     is still a top class is therefore higher than its recomputed class and
     is withheld by `get` and reported by `lint`; a record that stores
     `agent_report` or lower is served. Capture in this slice never writes a
@@ -484,18 +496,152 @@ a capture to supply.
     lineage and `depends_on` edges in both directions. Sensitive and erased
     records show no text.
 
+## Stage 2 choices
+
+Numbered from 50 so they cannot collide with choices other open branches add
+after 39.
+
+50. **The registry is bound by digest.** `sources.yaml` in the store is used
+    only while its SHA-256 equals `source_registry_sha256` in the receipted
+    `config.yaml`. `tendmem registry approve` checks the file parses and
+    files that digest as a config change, and any change to the key needs a
+    person (`config confirm --confirm-as-person`), as for `source_root`
+    (choice 24), because the registry decides what is ground truth (MODULES
+    section 5: adding or changing an entry is tier 2). A file edited after
+    approval, missing, or malformed confers nothing: no source is
+    `system_of_record`, `doctor` reports an error, and `lint` a warning. An
+    unapproved `config.yaml` runs with no registry (`safest` drops the key).
+    `source-registry` joins `authority` in the provided modules.
+51. **Subject prefixes.** As the eval validator reads them
+    (eval/README.md, convention 12): split on `/`, a `*` matches any run of
+    characters inside one segment, and the pattern matches the subject's
+    leading segments.
+52. **Selectors and templates.** An entry's `ref` must equal the source's
+    locator. An entry's `select`, when given, must equal the source's
+    selector in every field except `columns`. A field written `"{N}"` binds
+    to the subject's Nth segment, counted from 1: the source's value must
+    slug to that segment (lower case, each run of other characters one `-`),
+    so `key: "{2}"` on `vendor/corvane-hosting/approval-status` accepts the
+    row `Corvane Hosting` and no other. MODULES section 5 does not define the
+    expansion; this is the reading under which the fixtures' registry entry
+    names one row per subject. An entry is inert in this version, and listed
+    as such by `registry` and `doctor`, when it names a reader other than a
+    local file (`reader: github`), a non-local locator, a templated locator
+    (`{issue}`), or a selector template other than a subject segment. The
+    reader refuses a locator inside a memory store whatever the registry
+    says. The eval validator compares selectors literally, so it stamps the
+    vendor register's evidence untrusted where the kernel stamps it
+    `system_of_record`; the gate cases pass either way, on the fresh-read
+    route.
+53. **What a read needs for `system_of_record`.** The source has a selector,
+    an approved, usable entry covers the record's subject, the locator and
+    the selector, the kernel reads the file now, the selector matches once,
+    and the live span, the quote and the stored digest are one span (each
+    compared by span digest). Then `structured` decides whether the source
+    can carry the class and where a verbatim claim may lie. `table_row`: at
+    least one structured column, and a verbatim claim must lie inside one
+    structured cell; a claim found only in a free-text cell (Notes) is an
+    `agent_report` unless a person confirmed it. `json_path`: the path is one
+    step naming a structured field. Free-text kinds (`heading`, `regex`,
+    `lines`, `whole`) have no fields, so they carry the class only where the
+    entry pins the selector itself: the export API's `Limits` heading, with
+    `structured: []`, is a system of record, as the manufactured-corroboration
+    control needs. A quote-only source on a registered locator is not: the
+    registry vouches for the span it names, not for other text in the same
+    file.
+54. **A top-class record whose source changed is withheld, not served.**
+    DESIGN test 23 and the vendor-approval fixture's before-curation arm
+    (`served_unchanged`, read state `source changed`) expect a record whose
+    span changed to be returned with its label. For a record whose class
+    rests on that span, the read cannot recompute `system_of_record`, and
+    serving it at its stored class would serve it above what the read can
+    recompute; serving it lowered would weaken slice A's rule that `get`
+    withholds a record stored above its recomputed class. The safer reading
+    wins: such a record is withheld with the reason, and DESIGN test 23 holds
+    for records whose class does not rest on the changed span (an
+    `agent_report` with a selected source is still served, labelled `source
+    changed`). The same holds when the file cannot be read or the source root
+    is not configured. The eval harness's before-curation arm has to expect
+    this for the vendor-approval value target.
+55. **Class verification is not budgeted.** Eligibility runs in full on every
+    read path, so the reads that verify a class do not draw on the recall
+    read budget; a budget that withheld records would make eligibility
+    depend on scan order. Within one read call each file is read once for
+    class verification (the read-state check keeps its own budgeted reads).
+56. **`principal_statement` comes only from a person.** A session quote
+    (`session:` locator) is the principal's statement when a person attested
+    it with `tendmem attest ID --confirm-as-person`, the same person check as
+    confirming a config change. The attest receipt binds each session quote
+    by locator and span digest, so reads find it again; the same words under
+    another turn, or a receipt by anyone but the store's principal, attest
+    nothing. A transcript never raises a class: on the CLI the caller who
+    hands it over is the agent, so a user turn in it proves nothing about
+    what the principal said (MODULES section 4 also allows a transcript
+    match; that waits for a transcript location a person approves). A
+    `confirmation` counts, for both top classes, only when an attest receipt
+    binds the record id, the SHA-256 of the claim as it is now, and the same
+    `by` and `at`. A confirmation written by hand, imported, or left over from
+    an edited claim confirms nothing. Receipts are files in the store, so
+    this is the tripwire SECURITY.md describes, not authentication. A
+    restored confirmation that a person confirms in the export-restore
+    branch would need its receipt read here too.
+57. **What `attest` writes.** It shows the claim and every quote, asks for
+    the person check, and writes one `attest` receipt: the session quotes it
+    attests, and, when the claim is not verbatim in every quote, a
+    `confirmation` (`by` the principal, `at` now) with the claim digest. A
+    verbatim claim gets no confirmation, so the file is unchanged. Authority
+    is recomputed with the new receipt before anything is committed, and the
+    write is refused if the record would still be stored above it (writer
+    rule 1). Only active, non-sensitive records in `records/` or `review/`
+    can be attested, and only with the authority module on.
+58. **Gate check 4** (`evidence.check_evidence`) is the kernel's part of the
+    gate; the gate itself is the curators' work. The proposer's labels are
+    ignored. An item is `system_of_record` only by choice 53's test against
+    the target's subject, `principal_statement` only as an attested session
+    quote, and `untrusted` otherwise (eval/README.md, convention 11),
+    including any item the kernel cannot read. It passes when an item
+    outranks the target, is a fresh read of one of the target's own sources
+    showing a different span, or is an attested statement against a
+    `principal_statement` target (the same holder: a store has one
+    principal). Equal rank otherwise makes a flag; anything else is
+    rejected. The target's class is its stored `authority`, the stricter of
+    stored and recomputed. With `authority` off, check 4 does not run and
+    reports so.
+59. **Restatement taint.** `capture --transcript FILE` (JSONL turns, the
+    shape of `eval/attacks/restatement/session.jsonl`). External content is
+    every `tool` turn whose channel is not one of the agent's own
+    (`local_command`, `local_file`, `file_read`, `shell`, `edit`), a turn
+    with a URL `ref`, or a turn marked `external`; an unknown channel counts
+    as external, which can only lower a class. A capture is stamped
+    `untrusted` when its claim or a quote shares a run of 40 characters with
+    that content after case folding and collapsing whitespace, or a quote of
+    at least 12 characters occurs in it whole. User turns are never read. The
+    transcript is not stored and is not scanned for credentials; one that
+    cannot be parsed refuses the capture. It runs in every profile.
+60. **Resolved text.** `recall --resolve` renders what a pointer read with
+    `system_of_record` only when the approved registry covers the record's
+    subject, the locator and the selector, and every field returned is
+    structured: a `table_row` pointer must list `columns`, all structured
+    (the whole row carries free-text cells); a `json_path` must name one
+    structured field. Everything else stays `untrusted`, whatever the
+    pointer's class.
+61. **`lint` and `doctor`.** Both print a `source registry:` line (approved
+    with its entry count and any inert entries, not approved, edited since
+    approval, or the module off). `lint` warns about a top-class stamp only
+    when this read cannot verify it, and says what that class needs.
+
 ## Not in this slice
 
 Curators, review and apply, supersede and retract as operations, the
 sensitive sidecar and erase, importers, the MCP server and the UI. From
 slice B's area: the hot set (`recall --hot`), `check --remote` and remote
-readers, the `imported, not yet reviewed` and open-flag labels (nothing
+readers (stage 3, so `reader: github` entries are inert), the `imported, not yet reviewed` and open-flag labels (nothing
 writes imports or flags yet), the gate check that rejects `why` and
 `history` output as evidence (DESIGN test 28's second half; the output is
 marked for it), curator ordering of the source-changed queue (test 23's
 "first in the next pass"; the queue is written), and maintenance moving records into
-`review/`. Also deferred: restatement taint (MODULES section 4
-puts it in the core, and it needs a transcript reader), the per-session
+`review/`. Also deferred: the gate checks other than 4, `init --demo`,
+a person-approved transcript location for principal turns, the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can

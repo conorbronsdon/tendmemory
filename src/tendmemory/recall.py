@@ -28,7 +28,7 @@ from .reader import is_local_ref
 from .store import Store, _ts
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
-RESOLVED_CLASS = "untrusted"  # no source registry: nothing a pointer reads borrows a class
+RESOLVED_CLASS = "untrusted"  # unless the approved registry declares every returned field structured (stage 2)
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -82,9 +82,15 @@ def _quoted(text: str, indent: str = "") -> list:
     return [indent + "> " + line for line in sel.normalize_newlines(text).split("\n")]
 
 
-def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.Budget = None) -> dict:
+def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.Budget = None,
+            subject=None) -> dict:
     """Read a pointer's target now. Returns the resolved frame's data. There
-    is no fallback to anything remembered."""
+    is no fallback to anything remembered.
+
+    The resolved text is untrusted unless everything it holds is a field the
+    approved source registry declares structured for the record's subject
+    (DESIGN section 7, Resolved text carries its own class). It never takes
+    the pointer record's class."""
     ref = pointer.get("ref")
     out = {"ref": ref, "class": RESOLVED_CLASS, "observed_at": at, "status": "unreadable",
            "text": None, "reason": None, "if_unreadable": pointer.get("if_unreadable", "say_unknown")}
@@ -106,6 +112,10 @@ def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.B
         out["reason"] = "the whole file does not fit the recall budget"
         return out
     out.update(status="read", text=selection.value)
+    if subject is not None:
+        from .verify import Verifier
+
+        out["class"] = Verifier(store).resolved_class(subject, ref, pointer.get("select"))
     return out
 
 
@@ -165,7 +175,7 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
                             "if_unreadable": pointer.get("if_unreadable"),
                             "instruction": pointer_instruction(pointer)}
         if resolve_pointers:
-            entry["resolved"] = resolve(store, pointer, token_room, at, budget)
+            entry["resolved"] = resolve(store, pointer, token_room, at, budget, subject=record.get("subject"))
     return entry
 
 

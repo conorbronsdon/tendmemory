@@ -229,7 +229,7 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
         record, _ = split_record_file(read_text(path))
     except (OSError, UnicodeDecodeError, RecordFileError) as exc:
         raise StoreError("%s: unreadable record file: %s" % (rid, type(exc).__name__)) from None
-    authority_on = bool(store.config["modules"].get("authority"))
+    authority_on = store._authority()
     eligibility = store.eligible(rid, path)
     out = {"class": "history", "evidence": False, "notice": NOT_EVIDENCE, "id": rid,
            "banner": banner(record), "directory": d, "status": record.get("status"),

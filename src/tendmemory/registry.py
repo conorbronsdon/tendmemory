@@ -1,0 +1,245 @@
+"""The source registry (docs/MODULES.md section 5).
+
+`sources.yaml` in the store maps subject prefixes to the place that holds the
+truth for them. It decides what counts as ground truth, so a person maintains
+it: the kernel uses it only while its digest equals `source_registry_sha256`
+in the receipted configuration, and setting that key is a change a person
+confirms (docs/IMPLEMENTATION.md, stage 2 choices).
+
+This module is pure: it parses the file and matches a source against it. The
+store reads the source; authority.py stamps the class.
+
+Matching (choices 51 and 52):
+- `subject_prefix` is split on `/`. A `*` matches any run of characters
+  inside one segment, and the pattern matches the subject's leading
+  segments, so a prefix covers the subjects under it.
+- `ref` must equal the source's locator exactly. A ref with a `{...}`
+  template is for remote readers and is inert here.
+- `select`, when the entry gives one, must equal the source's selector in
+  every field but `columns` (which narrows what a pointer returns, never
+  which span is read). A field written `"{N}"` binds to the subject's Nth
+  segment, counted from 1: the source's value must slug to that segment
+  (lower case, each run of other characters a single `-`). `key: "{2}"` on
+  `vendor/corvane-hosting/approval-status` accepts `Corvane Hosting` and
+  nothing else.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import yaml
+
+from . import selectors
+from .reader import is_local_ref
+
+REGISTRY_FILE = "sources.yaml"
+
+_FIELDS = {"subject_prefix", "ref", "select", "structured", "reader"}
+_SEGMENT_TEMPLATE = re.compile(r"^\{([1-9][0-9]?)\}$")
+# Selector kinds whose span has named fields. For these, `structured` names
+# the fields whose values carry the source's class. The other kinds select
+# free text, and only a span the entry pins with its own selector does.
+FIELD_KINDS = ("table_row", "json_path")
+
+
+@dataclass(frozen=True)
+class Entry:
+    subject_prefix: str
+    ref: str
+    select: dict | None
+    structured: tuple
+    reader: str | None
+    inert: str | None = None   # why a local read cannot use this entry, or None
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def prefix_matches(prefix, subject) -> bool:
+    if not isinstance(prefix, str) or not isinstance(subject, str) or not prefix:
+        return False
+    pat, subj = prefix.split("/"), subject.split("/")
+    if len(subj) < len(pat):
+        return False
+    for p, s in zip(pat, subj):
+        if not re.fullmatch(re.escape(p).replace(r"\*", "[^/]*"), s):
+            return False
+    return True
+
+
+def _inert(entry: dict) -> str | None:
+    reader = entry.get("reader")
+    if reader not in (None, "local"):
+        return "the %s reader is not provided by this version" % reader
+    ref = entry["ref"]
+    if "{" in ref or "}" in ref:
+        return "the locator holds a template, which only remote readers expand"
+    if not is_local_ref(ref):
+        return "the locator is not a local file"
+    for key, value in (entry.get("select") or {}).items():
+        if isinstance(value, str) and ("{" in value or "}" in value) and not _SEGMENT_TEMPLATE.match(value):
+            return "the selector holds a template other than a subject segment"
+    return None
+
+
+def parse(text):
+    """(entries, problems). Any problem refuses the whole file: a registry
+    the kernel cannot read in full confers nothing (fail closed)."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return [], ["sources.yaml is not valid YAML"]
+    if data is None:
+        data = []
+    if not isinstance(data, list):
+        return [], ["sources.yaml must be a list of entries"]
+    entries, problems = [], []
+    for n, item in enumerate(data, 1):
+        where = "entry %d" % n
+        if not isinstance(item, dict):
+            problems.append("%s is not a mapping" % where)
+            continue
+        extra = sorted(set(map(str, item)) - _FIELDS)
+        if extra:
+            problems.append("%s has unknown fields: %s" % (where, ", ".join(extra)))
+        prefix, ref = item.get("subject_prefix"), item.get("ref")
+        if not isinstance(prefix, str) or not prefix.strip():
+            problems.append("%s needs a subject_prefix" % where)
+        if not isinstance(ref, str) or not ref.strip():
+            problems.append("%s needs a ref" % where)
+        structured = item.get("structured", [])
+        if not isinstance(structured, list) or not all(isinstance(s, str) and s for s in structured):
+            problems.append("%s: structured must be a list of field names" % where)
+        select = item.get("select")
+        if select is not None:
+            if not isinstance(select, dict):
+                problems.append("%s: the selector must be a mapping" % where)
+            else:
+                problem = selectors.validate(select)
+                if problem:
+                    problems.append("%s: the selector cannot run: %s" % (where, problem))
+        reader = item.get("reader")
+        if reader is not None and not isinstance(reader, str):
+            problems.append("%s: reader must be a name" % where)
+        if problems:
+            continue
+        entries.append(Entry(prefix, ref, select, tuple(structured), reader, _inert(item)))
+    if problems:
+        return [], problems
+    return entries, []
+
+
+def _select_matches(pinned, given, subject: str) -> bool:
+    if pinned is None:
+        return True
+    if not isinstance(given, dict):
+        return False
+    a = {k: v for k, v in pinned.items() if k != "columns"}
+    b = {k: v for k, v in given.items() if k != "columns"}
+    if set(a) != set(b):
+        return False
+    segments = subject.split("/")
+    for key, want in a.items():
+        got = b[key]
+        m = _SEGMENT_TEMPLATE.match(want) if isinstance(want, str) else None
+        if m:
+            n = int(m.group(1))
+            if n > len(segments) or not isinstance(got, str) or slug(got) != segments[n - 1] or not slug(got):
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def entry_for(entries, subject, ref, select):
+    """The first usable entry that covers this subject, names this locator,
+    and pins this selector (or pins none). None when nothing matches."""
+    if not isinstance(subject, str) or not isinstance(ref, str) or not isinstance(select, dict):
+        return None
+    for e in entries:
+        if e.inert or e.ref != ref or not prefix_matches(e.subject_prefix, subject):
+            continue
+        if _select_matches(e.select, select, subject):
+            return e
+    return None
+
+
+def claim_scope(entry: Entry, select: dict, text: str):
+    """(usable, texts) for a source this entry matched, read from `text`.
+
+    usable is False when nothing the selector returns is a structured field,
+    so the source cannot carry the entry's class. texts is the tuple of
+    structured values a verbatim claim may lie in, or None when the whole
+    selected span may hold it."""
+    kind = select.get("kind")
+    if kind == "table_row":
+        found = selectors.table_row_cells(text, select)
+        if found is None:
+            return False, None
+        header, cells = found
+        values = tuple(cells[header.index(f)] for f in entry.structured
+                       if f in header and header.index(f) < len(cells))
+        return (bool(values), values or None)
+    if kind == "json_path":
+        steps = selectors.parse_path(select.get("path"))
+        if steps and len(steps) == 1 and isinstance(steps[0], str) and steps[0] in entry.structured:
+            return True, None
+        return False, None
+    # A free-text span carries the class only where the entry pins it.
+    if entry.select is not None:
+        return True, None
+    return False, None
+
+
+def rendered_fields_structured(entry: Entry, select: dict) -> bool:
+    """Whether everything a pointer with this selector returns is a field
+    the entry declares structured (DESIGN section 7, resolved text)."""
+    kind = select.get("kind")
+    if kind == "table_row":
+        columns = select.get("columns")
+        return bool(columns) and all(c in entry.structured for c in columns)
+    if kind == "json_path":
+        steps = selectors.parse_path(select.get("path"))
+        return bool(steps) and len(steps) == 1 and isinstance(steps[0], str) and steps[0] in entry.structured
+    return entry.select is not None
+
+
+@dataclass(frozen=True)
+class State:
+    """The registry as one read finds it."""
+
+    present: bool
+    digest: str | None          # sha256 of sources.yaml as it is now
+    approved_digest: str | None  # source_registry_sha256 in the receipted config
+    entries: tuple
+    problems: tuple
+
+    @property
+    def approved(self) -> bool:
+        return self.present and self.digest is not None and self.digest == self.approved_digest \
+            and not self.problems
+
+    def usable_entries(self) -> tuple:
+        return self.entries if self.approved else ()
+
+    def describe(self) -> str:
+        if not self.present:
+            if self.approved_digest:
+                return "source registry: sources.yaml is missing, though a digest was approved; nothing is a system of record"
+            return "source registry: no sources.yaml; nothing is a system of record"
+        if self.problems:
+            return "source registry: sources.yaml cannot be used (%s); nothing is a system of record" % (
+                "; ".join(self.problems))
+        if not self.approved_digest:
+            return ("source registry: sources.yaml is not approved by a person; nothing is a system of "
+                    "record until `tendmem registry approve` and `config confirm`")
+        if not self.approved:
+            return ("source registry: sources.yaml does not match the approved digest (edited since a "
+                    "person approved it); nothing is a system of record")
+        inert = [e for e in self.entries if e.inert]
+        text = "source registry: approved, %d %s" % (len(self.entries), "entry" if len(self.entries) == 1 else "entries")
+        if inert:
+            text += "; %d inert in this version (%s)" % (len(inert), "; ".join(sorted({e.inert for e in inert})))
+        return text
