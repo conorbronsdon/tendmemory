@@ -328,3 +328,48 @@ def test_2_a_gone_item_never_settles_another_recheck_on_the_same_record(mstore, 
     # Only the kernel writes one: a curator cannot propose it.
     smuggled = curate.curate(mstore, "contradiction", proposals=[dict(g, id=None)])
     assert smuggled.items == [] and smuggled.rejected
+
+
+def change_claim(store, rid, claim):
+    _, path = store._record_path(rid)
+    record, body = split_record_file(read_text(path))
+    hand_write(store, "records", dict(record, claim=claim), body, commit=True)
+
+
+def test_2_a_gone_report_from_a_pass_that_omitted_a_record_is_refused(mstore, at_terminal):
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    mstore.config_change("curation.records", 2)                 # one forced record per pass
+    change_validity(mstore, a)
+    ref = "%s#%s" % (run, flag["id"])
+    [r] = curate.plan(mstore, "contradiction")["rechecks"]
+    assert len(r["forced"]) == 1
+    with pytest.raises(StoreError, match="every record"):
+        curate.curate(mstore, "contradiction", proposals=[], gone=[ref])
+    assert labelled(mstore, flag["id"])
+
+
+def test_2_codex_repro_gone_report_is_stale_once_a_record_changes(mstore, at_terminal):
+    run, flag, ref, result, g = gone_run(mstore)
+    assert sorted(b["id"] for b in g["bound"]) == sorted(g["records"])
+    a, b = g["records"]
+    change_claim(mstore, b, "Never squash commits, not even on main.")   # before review
+    with pytest.raises(StoreError, match="stale"):
+        review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                      confirm_as_person=True)
+    assert labelled(mstore, flag["id"])
+    # The recheck is forced again (it was never left pending, so not escalated).
+    assert [x["flag"] for x in curate.plan(mstore, "contradiction")["rechecks"]] == [ref]
+
+
+def test_2_a_record_change_between_review_and_apply_keeps_the_label(mstore, at_terminal):
+    run, flag, ref, result, g = gone_run(mstore)
+    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                        confirm_as_person=True)
+    assert not labelled(mstore, flag["id"])                      # accepted, records as read
+    change_claim(mstore, g["records"][1], "Never squash commits, not even on main.")
+    assert labelled(mstore, flag["id"])                          # stale before apply runs
+    res = review.apply(mstore, result.run, out["review_sha256"])
+    assert res.applied == [] and [s["id"] if isinstance(s, dict) else s for s in res.stale] == [g["id"]]
+    assert labelled(mstore, flag["id"])
+    assert [x["flag"] for x in curate.plan(mstore, "contradiction")["rechecks"]] == [ref]

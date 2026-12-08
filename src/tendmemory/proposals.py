@@ -337,7 +337,10 @@ def closed_rechecks(store) -> dict:
         if gone:
             done = decided(store, run)
             for i in gone:
-                if done.get(i.get("id")) == "accepted" and isinstance(i.get("recheck_of"), str):
+                # Accepted by a person, and the records still as the pass
+                # read them (its material digests).
+                settled = done.get(i.get("id")) == "accepted" and isinstance(i.get("recheck_of"), str)
+                if settled and flag_stale(store, i) is None:
                     out.setdefault(i["recheck_of"], run)
     return out
 
@@ -353,7 +356,8 @@ def gone_in_review(store) -> set:
         gone = [i for i in data["items"] if isinstance(i, dict) and i.get("action") == GONE]
         if gone:
             done = decided(store, run)
-            out |= {i["recheck_of"] for i in gone if i.get("id") not in done and isinstance(i.get("recheck_of"), str)}
+            out |= {i["recheck_of"] for i in gone if i.get("id") not in done and isinstance(i.get("recheck_of"), str)
+                    and flag_stale(store, i) is None}
     return out
 
 

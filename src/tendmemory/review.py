@@ -33,7 +33,7 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    GONE, append_rejection, decided, decision_files, digest, file_digest, flag_state, load_decisions, load_run,
+    GONE, append_rejection, decided, decision_files, digest, file_digest, flag_stale, flag_state, load_decisions, load_run,
     record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -146,6 +146,11 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             if items[iid]["action"] == "flag":
                 raise _err("%s is a flag, which writes nothing: resolve it (%s) or acknowledge it"
                            % (iid, ", ".join(RESOLUTIONS)))
+            if items[iid]["action"] == GONE:
+                why = flag_stale(store, items[iid])
+                if why:
+                    raise _err("%s is stale: %s. The curator's report no longer describes the records; "
+                               "the recheck goes back to the curator" % (iid, why))
         for iid in acknowledge + list(resolve):
             if items[iid]["action"] != "flag":
                 raise _err("%s is not a flag; accept or reject it" % iid)
@@ -159,7 +164,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             state, why = flag_state(store, run, items[iid])
             if state == "needs_recheck":
                 raise _err("flag %s needs a recheck: %s. The curator's next pass selects its records and re-raises "
-                           "it, proposes a change, or records that the conflict is gone" % (iid, why))
+                           "it, proposes a change, or reports the conflict gone for a person to accept" % (iid, why))
             if state == "closed":
                 raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, why))
         for iid, text in statements.items():
@@ -542,8 +547,16 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     result.refused.append({"id": iid, "reasons": [problem]})
                     continue
                 if item.get("action") == GONE:
-                    # Accepting it in review closed the flag; it writes nothing.
-                    result.applied.append(iid)
+                    # It writes nothing. A record it bound changed since the
+                    # pass read it: the report is stale and the label stays.
+                    why = flag_stale(store, item)
+                    if why:
+                        result.stale.append({"id": iid, "reasons": ["%s is stale: %s" % (iid, why)],
+                                             "new_read": [{"id": r, "sha256": record_digest(store, r)}
+                                                          for r in item.get("records") or []
+                                                          if isinstance(r, str)]})
+                    else:
+                        result.applied.append(iid)
                     continue
                 flag = next((i for i in data["items"] if isinstance(i, dict) and i.get("id") == iid), {})
                 stale = None

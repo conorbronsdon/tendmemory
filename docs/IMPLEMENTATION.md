@@ -704,11 +704,15 @@ a capture to supply.
     flag. A pass that does neither records it as pending in
     `proposals.json` and the receipt. A
     curator may also report that the conflict is gone (`curate
-    --conflict-gone RUN#ITEM`), but its word settles nothing: the pass adds
-    a `conflict_gone` review item held for a person. While that item waits,
-    the label stays and the forced selection stops. Only a person accepting
-    it in review with a `--statement` closes the flag; rejecting it puts the
-    recheck back (coordinator ruling: an agent must not drop a
+    --conflict-gone RUN#ITEM`), but only from a pass that selected every
+    record the flag binds, and its word settles nothing: the pass adds a
+    `conflict_gone` review item held for a person, binding each record's
+    material digest as the pass read it. While that item waits, the label
+    stays and the forced selection stops. Only a person accepting it in
+    review with a `--statement` closes the flag, and only while those
+    digests still hold: review refuses a stale report, apply returns it as
+    stale, and in either case the label stays and the recheck goes back to
+    forced selection (or escalation). Rejecting it puts the recheck back (coordinator ruling: an agent must not drop a
     contradiction label on its own say-so). After two forced passes left a
     recheck pending, it is `recheck_escalated`: no pass is forced to select
     it again and it uses no curation budget, the label stays, doctor lists

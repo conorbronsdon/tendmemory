@@ -30,6 +30,7 @@ from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
     GONE, ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
+    material_digest,
     needs_recheck, open_flags, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
@@ -331,6 +332,11 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         for ref in gone:
             if ref not in due:
                 raise _store_error("%s is not a flag this pass must recheck (see `curate --plan`)" % (ref,))
+            missing = [rid for r in chosen["rechecks"] if r["flag"] == ref for rid in r["records"]
+                       if rid not in r["forced"]]
+            if missing:
+                raise _store_error("%s: a conflict can be reported gone only by a pass that selected every record "
+                                   "it binds; this pass did not select %s" % (ref, ", ".join(missing)))
         state = measure(store)
         if curator == "rot":
             kernel = _rot_proposals(store, chosen)
@@ -388,6 +394,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 flag_target = ids[0]
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), "action": GONE, "target": flag_target,
                         "recheck_of": ref, "records": list(ids), "origin": "runtime", "held_for_person": True,
+                        "bound": [{"id": rid, "material": material_digest(store, rid)} for rid in ids],
                         "review_tier": 2,
                         "reasoning": "The curator reports that this conflict no longer holds."}
                 items.append(item)
