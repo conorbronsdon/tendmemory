@@ -35,6 +35,7 @@ from . import config as cfg
 from .credentials import credential_findings
 from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
 from . import selectors
+from . import sidecar_capture
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
     RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file,
@@ -339,6 +340,10 @@ class CaptureInput:
     body: str = ""
     run_id: str | None = None
     pointer: dict | None = None
+    # True: sensitive (the sensitive-sidecar module must be on). None: the
+    # kernel decides, defaulting a personal-data shape to sensitive. False:
+    # the caller keeps it in git.
+    sensitive: bool | None = None
 
 
 @dataclass
@@ -1194,8 +1199,11 @@ class Store:
             self._reject_credentials_in_input(inp)
             record, body, build_warnings = self._build(inp)
             self._reject_credentials(record, body)
+            sensitive, notes = sidecar_capture.decide(self, inp, record, body)
+            build_warnings = build_warnings + notes
             if record["id"] is None:
-                record["id"] = self._generate_id(inp.subject)
+                record["id"] = (sidecar_capture.new_id(self._taken_ids()) if sensitive
+                                else self._generate_id(inp.subject))
             if not valid_id(record["id"]):
                 raise CaptureRejected("the id is not a valid record id")
             problem = unsafe_id(record["id"])
@@ -1210,29 +1218,39 @@ class Store:
             if errors or p_errors:
                 raise CaptureRejected("record fails the %s profile: %s"
                                       % (self.config["profile"], "; ".join(errors + p_errors)))
-            holder = self.active_holder(record["subject"], self.scope_key(record))
+            holder = (self.active_holder(record["subject"], self.scope_key(record))
+                      or sidecar_capture.sensitive_holder(self, record["subject"], self.scope_key(record)))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
-            text = render_record_file(record, body)
-            if self.config["writers"] == "several":
-                stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
-                runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
-                path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
-                payload = json.dumps({"kind": "capture", "record": record, "body": body},
-                                     indent=2, ensure_ascii=False) + "\n"
-                self._create(path, payload)
-                msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
-                    path.stem, sha256_bytes(path.read_bytes()))
-            else:
-                path = self.root / "records" / (record["id"] + ".md")
-                self._create(path, text)
-                msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
-                    record["id"], sha256_bytes(path.read_bytes()))
+            sealed = None
+            if sensitive:
+                # The stub goes to git and the text to the encrypted sidecar.
+                record, body, sealed = sidecar_capture.seal(self, record, body)
             try:
-                self._commit([path], msg)
-            except StoreError:
-                self._unstage([path])
-                os.remove(path)
+                text = render_record_file(record, body)
+                if self.config["writers"] == "several":
+                    stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+                    runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
+                    path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
+                    payload = json.dumps({"kind": "capture", "record": record, "body": body},
+                                         indent=2, ensure_ascii=False) + "\n"
+                    self._create(path, payload)
+                    msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
+                        path.stem, sha256_bytes(path.read_bytes()))
+                else:
+                    path = self.root / "records" / (record["id"] + ".md")
+                    self._create(path, text)
+                    msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
+                        record["id"], sha256_bytes(path.read_bytes()))
+                try:
+                    self._commit([path], msg)
+                except StoreError:
+                    self._unstage([path])
+                    os.remove(path)
+                    raise
+            except BaseException:
+                if sealed is not None:
+                    sealed.discard()  # no stub was committed: drop its entry and key
                 raise
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
 
@@ -1335,6 +1353,10 @@ class Store:
         lookup = self._lookup(memo)
         found = eligibility_reasons(record, today, lookup, authority_on,
                                     _memo=memo["reasons"], _auth_memo=memo["authority"])
+        # Check 7: a sensitive stub is returned only with its sidecar entry.
+        opened = sidecar_capture.hydrate(self, record) if record.get("sensitive") else None
+        if opened is not None:
+            found = [r for r in found if r != sidecar_capture.sidecar.UNAVAILABLE]
         if file_errors(text):
             found.append("fails the file rules")
         if record.get("id") != rid:
@@ -1357,6 +1379,9 @@ class Store:
         basis = ((record.get("review") or {}).get("last_verified") or {}).get("basis")
         if basis == "export":
             labels.append("checked at export")
+        if opened is not None:
+            labels.append("sensitive")
+            record, body = opened
         return Eligibility(record, body, [], labels, authority)
 
     def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:
@@ -1719,6 +1744,20 @@ class Store:
             replace_file(Path(out), data)
         return data
 
+    def erase(self, rid: str, confirm_as_person: bool = False, block_recapture: bool = False):
+        """Erase a sensitive record and its descendants (tendmemory.erase).
+        Tier 3: a person, one record, typed confirmation. Returns an EraseResult."""
+        from .erase import erase
+
+        return erase(self, rid, confirm_as_person=confirm_as_person, block_recapture=block_recapture)
+
+    def scrub(self, ids, confirm_as_person: bool = False, rewrite_history: bool = False):
+        """Break-glass history rewrite of the named records' paths
+        (tendmemory.scrub). Never pushes. Returns a ScrubResult."""
+        from .scrub import scrub
+
+        return scrub(self, ids, confirm_as_person=confirm_as_person, rewrite_history=rewrite_history)
+
     def restore(self, bundle, confirm_as_person: bool = False):
         """Restore a bundle (bytes, a file path, or a parsed dict) into this
         store, which must be empty. Tier 3: a person confirms at an
@@ -1773,6 +1812,7 @@ class Store:
             rel = p.relative_to(self.root).as_posix()
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+        sidecar_capture.lint(self, report)
         self._module_lists(report)
         problem = self._read_problem(epoch)
         if problem:
@@ -1921,6 +1961,10 @@ class Store:
         if problem:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
+        sidecar_capture.doctor(self, report)
+        from .remotes import doctor as remotes_doctor
+
+        remotes_doctor(self, report)
         self._module_lists(report)
         late = self._read_problem(epoch)
         if late and late not in report.errors:

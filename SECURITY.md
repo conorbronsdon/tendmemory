@@ -2,8 +2,8 @@
 
 **Status: in progress.** The kernel's foundation (slice A: the record model,
 the file store, capture, `get`, `lint`, `doctor` and configuration) exists and
-can be attacked. Recall, curators, the sidecar, the MCP server and the
-adapters are not built yet, so most of what this file describes is still a
+can be attacked, as do the sensitive sidecar, `erase` and break-glass `scrub`.
+Curators, the MCP server and the adapters are not built yet, so most of what this file describes is still a
 design commitment. This file states the security stance the design commits
 to, so it can be argued with now. What the code covers is in
 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
@@ -63,7 +63,14 @@ constrained" and avoids "enforced" for that reason.
   can satisfy it. It is a speed bump, not authentication.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
-  holds a copy. Each erase receipt lists what it could not reach.
+  holds a copy. Each erase receipt lists what it could not reach. A key
+  directory, the fallback where there is no OS keyring, must be kept out of
+  backups and sync folders: a copy of it and of `.sidecar/` together can
+  open every entry they both hold.
+- **Not a push.** `scrub` rewrites the store's own history and never
+  pushes or force-pushes. Every remote keeps the scrubbed content until the
+  user force-pushes, and other clones and forks keep it regardless. The
+  scrub receipt lists every remote the store has had and what each needs.
 - **Not safe to open a store you did not create.** A store's .git
   directory is trusted as executable configuration. The kernel's git
   commands set the hooks path to a location under .git/HEAD, which is a

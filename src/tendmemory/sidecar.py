@@ -1,0 +1,497 @@
+"""The sensitive-sidecar module (docs/MODULES.md section 7).
+
+A sensitive record is two things:
+
+- a stub in git, under records/, review/ or history/, that carries no text:
+  an opaque id, metadata, source classes and times, and a digest of the
+  claim keyed with the record's own key;
+- an entry at <store>/.sidecar/<id>.enc, untracked, holding every field
+  that can carry text (docs/sidecar-schema.json), encrypted with a key used
+  for that record only.
+
+Keys live outside the store: in the operating system keyring when one is
+usable, otherwise in a key directory outside the store (the documented
+fallback, and what CI uses). Erasing a record destroys its key and deletes
+its entry (tendmemory.erase).
+
+Cryptography comes from the `cryptography` package: AES-256-GCM for the
+entry, HMAC-SHA256 for the keyed claim digest, and HKDF-SHA256 to derive
+one subkey for each from the record's key. No primitive is implemented here.
+"""
+from __future__ import annotations
+
+import copy
+import hmac
+import hashlib
+import json
+import os
+import re
+import secrets
+import string
+import sys
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from .recordfile import replace_file
+
+CIPHER = "aes-256-gcm"
+MAGIC = b"tendmem-sidecar-1\n"
+SERVICE = "tendmemory"
+SIDECAR_DIR = ".sidecar"
+UNAVAILABLE = "sensitive record, content not available here"
+# An invalidation condition with no detail still needs one item in the entry
+# (the sidecar schema requires a detail per item, one item per condition).
+NO_DETAIL = "(no detail)"
+KEY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_ALNUM = string.ascii_lowercase + string.digits
+_ENTRY_INFO = b"tendmemory sidecar entry v1"
+_DIGEST_INFO = b"tendmemory claim digest v1"
+_AAD = b"tendmemory sidecar v1 "
+
+
+class SidecarError(Exception):
+    """A sidecar or key operation was refused or failed. The message never
+    holds record text or key material."""
+
+
+# ------------------------------------------------------------------ crypto
+
+
+def _subkey(key: bytes, info: bytes) -> bytes:
+    if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
+        raise SidecarError("a record key is 32 bytes")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(bytes(key))
+
+
+def normalize_claim(text: str) -> str:
+    """The form a claim is digested in: NFKC, case folded, runs of white
+    space collapsed to one space, trimmed."""
+    return " ".join(unicodedata.normalize("NFKC", text or "").casefold().split())
+
+
+def keyed_digest(key: bytes, claim: str) -> str:
+    mac = hmac.new(_subkey(key, _DIGEST_INFO), normalize_claim(claim).encode("utf-8"), hashlib.sha256)
+    return "hmac-sha256:" + mac.hexdigest()
+
+
+def encrypt(key: bytes, rid: str, entry: dict) -> bytes:
+    nonce = secrets.token_bytes(12)
+    plain = json.dumps(entry, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    sealed = AESGCM(_subkey(key, _ENTRY_INFO)).encrypt(nonce, plain, _AAD + rid.encode("ascii"))
+    return MAGIC + nonce + sealed
+
+
+def decrypt(key: bytes, rid: str, data: bytes) -> dict:
+    if not data.startswith(MAGIC) or len(data) < len(MAGIC) + 12 + 16:
+        raise SidecarError("not a sidecar entry")
+    nonce = data[len(MAGIC):len(MAGIC) + 12]
+    try:
+        plain = AESGCM(_subkey(key, _ENTRY_INFO)).decrypt(nonce, data[len(MAGIC) + 12:],
+                                                          _AAD + rid.encode("ascii"))
+    except InvalidTag:
+        raise SidecarError("the entry does not open with this record's key") from None
+    try:
+        entry = json.loads(plain.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise SidecarError("the entry is not JSON") from None
+    if not isinstance(entry, dict):
+        raise SidecarError("the entry is not a JSON object")
+    return entry
+
+
+# -------------------------------------------------------------------- keys
+
+
+def _check_kid(kid) -> str:
+    if not isinstance(kid, str) or not KEY_ID_RE.match(kid):
+        raise SidecarError("not a usable key id")
+    return kid
+
+
+class DirKeys:
+    """Keys as files in a directory outside the store, one per key id. The
+    user keeps this directory out of backups and sync folders; a backup
+    that holds it can open every entry it also holds."""
+
+    name = "key directory"
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def _file(self, kid) -> Path:
+        return self.path / (_check_kid(kid) + ".key")
+
+    def get(self, kid):
+        try:
+            text = self._file(kid).read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError):
+            raise SidecarError("the key file for a key id cannot be read") from None
+        try:
+            key = bytes.fromhex(text)
+        except ValueError:
+            raise SidecarError("the key file for a key id is not a key") from None
+        if len(key) != 32:
+            raise SidecarError("the key file for a key id is not a key")
+        return key
+
+    def create(self, kid) -> bytes:
+        path = self._file(kid)
+        self.path.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            os.chmod(self.path, 0o700)
+        key = secrets.token_bytes(32)
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            raise SidecarError("a key already exists for this key id; keys are never replaced") from None
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(key.hex() + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        return key
+
+    def destroy(self, kid) -> bool:
+        path = self._file(kid)
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            return False
+        # Overwrite before unlinking. On a journaling or copy-on-write file
+        # system, or an SSD, the old blocks may survive; the receipt's
+        # residue list says so.
+        try:
+            with open(path, "r+b") as fh:
+                fh.write(b"\0" * size)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            pass
+        os.remove(path)
+        return True
+
+
+class KeyringKeys:
+    """Keys in the operating system keyring, through the `keyring` package,
+    under the service name `tendmemory`."""
+
+    name = "OS keyring"
+
+    def __init__(self, module):
+        self.module = module
+
+    def get(self, kid):
+        try:
+            value = self.module.get_password(SERVICE, _check_kid(kid))
+        except Exception:  # noqa: BLE001 - any keyring failure reads as no key
+            return None
+        if not value:
+            return None
+        try:
+            key = bytes.fromhex(value)
+        except ValueError:
+            raise SidecarError("the keyring entry for a key id is not a key") from None
+        return key if len(key) == 32 else None
+
+    def create(self, kid) -> bytes:
+        if self.get(kid) is not None:
+            raise SidecarError("a key already exists for this key id; keys are never replaced")
+        key = secrets.token_bytes(32)
+        try:
+            self.module.set_password(SERVICE, _check_kid(kid), key.hex())
+        except Exception as exc:  # noqa: BLE001
+            raise SidecarError("the keyring refused the key (%s)" % type(exc).__name__) from None
+        if self.get(kid) != key:
+            raise SidecarError("the keyring did not keep the key")
+        return key
+
+    def destroy(self, kid) -> bool:
+        if self.get(kid) is None:
+            return False
+        try:
+            self.module.delete_password(SERVICE, _check_kid(kid))
+        except Exception as exc:  # noqa: BLE001
+            raise SidecarError("the keyring refused to delete a key (%s)" % type(exc).__name__) from None
+        return True
+
+
+@dataclass
+class Keys:
+    """Where new keys go (primary) and every place a key is looked for and
+    destroyed (backends): a key made under one setting is still found, and
+    still destroyed, after the setting changes."""
+
+    primary: object
+    backends: list
+
+    def get(self, kid):
+        for backend in self.backends:
+            key = backend.get(kid)
+            if key is not None:
+                return key
+        return None
+
+    def create(self, kid) -> bytes:
+        if self.get(kid) is not None:
+            raise SidecarError("a key already exists for this key id; keys are never replaced")
+        return self.primary.create(kid)
+
+    def get_or_create(self, kid) -> bytes:
+        key = self.get(kid)
+        return key if key is not None else self.primary.create(kid)
+
+    def destroy(self, kid) -> bool:
+        found = False
+        for backend in self.backends:
+            found = backend.destroy(kid) or found
+        if self.get(kid) is not None:
+            raise SidecarError("a key is still present after it was destroyed")
+        return found
+
+    def describe(self) -> str:
+        return ", ".join(b.name + (" (%s)" % b.path if isinstance(b, DirKeys) else "")
+                         for b in self.backends)
+
+
+def _import_keyring():
+    try:
+        import keyring  # noqa: PLC0415 - optional dependency
+    except Exception:  # noqa: BLE001 - absent or broken: not usable
+        return None
+    return keyring
+
+
+def _usable_keyring():
+    module = _import_keyring()
+    if module is None:
+        return None
+    try:
+        backend = module.get_keyring()
+        priority = float(getattr(backend, "priority", 0))
+    except Exception:  # noqa: BLE001
+        return None
+    kind = type(backend).__module__ + "." + type(backend).__name__
+    if priority <= 0 or ".fail" in kind.lower() or ".null" in kind.lower():
+        return None
+    return module
+
+
+def default_key_dir() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return Path(base) / "tendmemory" / "keys"
+    if sys.platform == "darwin":
+        return Path(os.path.expanduser("~/Library/Application Support/tendmemory/keys"))
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(base) / "tendmemory" / "keys"
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def key_store(store_root) -> Keys:
+    """The key store for a store directory.
+
+    TENDMEM_KEYS picks where new keys go: `keyring`, `dir`, or unset (auto:
+    the keyring when the `keyring` package is installed and has a usable
+    backend, otherwise the key directory). TENDMEM_KEY_DIR names the key
+    directory (default: a per-user data directory). Neither is read from
+    config.yaml, which is committed: no key location goes into git. A key
+    directory inside the store is refused."""
+    choice = (os.environ.get("TENDMEM_KEYS") or "auto").strip().lower()
+    if choice not in ("auto", "keyring", "dir"):
+        raise SidecarError("TENDMEM_KEYS must be keyring, dir or auto")
+    key_dir = Path(os.environ.get("TENDMEM_KEY_DIR") or default_key_dir()).expanduser()
+    key_dir = Path(os.path.abspath(key_dir))
+    root = Path(os.path.abspath(Path(store_root)))
+    resolved = key_dir.resolve() if key_dir.exists() else key_dir
+    if _inside(key_dir, root) or _inside(resolved, root.resolve() if root.exists() else root):
+        raise SidecarError("the key directory must be outside the store: a key beside its entry "
+                           "would travel with every copy of the store")
+    dir_keys = DirKeys(key_dir)
+    module = _usable_keyring() if choice in ("auto", "keyring") else None
+    if choice == "keyring" and module is None:
+        raise SidecarError("TENDMEM_KEYS=keyring, but no usable OS keyring is available (install "
+                           "the `keyring` package, or set TENDMEM_KEYS=dir)")
+    if module is None:
+        return Keys(dir_keys, [dir_keys])
+    ring = KeyringKeys(module)
+    return Keys(ring, [ring, dir_keys])
+
+
+def record_key_id(rid: str) -> str:
+    return "rec-" + rid
+
+
+# ------------------------------------------------------------------ entries
+
+
+def new_id(taken) -> str:
+    while True:
+        rid = "s-" + "".join(secrets.choice(_ALNUM) for _ in range(12))
+        if rid not in taken:
+            return rid
+
+
+def entry_path(root, rid: str) -> Path:
+    return Path(root) / SIDECAR_DIR / (rid + ".enc")
+
+
+def write_entry(root, rid: str, entry: dict, key: bytes) -> Path:
+    path = entry_path(root, rid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    replace_file(path, encrypt(key, rid, entry))
+    return path
+
+
+def delete_entry(root, rid: str) -> bool:
+    path = entry_path(root, rid)
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return False
+    try:
+        with open(path, "r+b") as fh:
+            fh.write(secrets.token_bytes(size))
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        pass
+    os.remove(path)
+    return True
+
+
+def open_entry(root, stub: dict, keys: Keys):
+    """(entry, None) when this machine holds the stub's entry and key and the
+    entry belongs to the stub, else (None, reason)."""
+    from .schema import sidecar_errors
+
+    block = stub.get("sidecar")
+    rid = stub.get("id")
+    if not stub.get("sensitive") or not isinstance(block, dict) or not isinstance(rid, str):
+        return None, "not a sensitive stub with a sidecar block"
+    try:
+        key = keys.get(block.get("key_id"))
+    except SidecarError as exc:
+        return None, str(exc)
+    if key is None:
+        return None, "its key is not on this machine"
+    try:
+        data = entry_path(root, rid).read_bytes()
+    except FileNotFoundError:
+        return None, "its sidecar entry is not on this machine"
+    except OSError:
+        return None, "its sidecar entry cannot be read"
+    try:
+        entry = decrypt(key, rid, data)
+    except SidecarError as exc:
+        return None, str(exc)
+    if sidecar_errors(entry) or entry.get("id") != rid:
+        return None, "its sidecar entry fails the sidecar schema"
+    if not hmac.compare_digest(keyed_digest(key, entry["claim"]), str(block.get("digest"))):
+        return None, "its sidecar entry does not belong to this stub"
+    return entry, None
+
+
+# ------------------------------------------------------------- split, merge
+
+_SOURCE_TEXT = ("ref", "select", "quote", "sha256")
+
+
+def split(record: dict, body: str, key: bytes) -> tuple:
+    """(stub, entry) for a full record. The stub keeps no field that can
+    carry text; the entry holds them, in docs/sidecar-schema.json's shape."""
+    rid = record["id"]
+    stub = copy.deepcopy(record)
+    entry = {"schema_version": 1, "id": rid}
+    entry["subject"] = stub.pop("subject")
+    entry["claim"] = stub.pop("claim")
+    if stub.get("entities"):
+        entry["entities"] = stub.pop("entities")
+    stub.pop("entities", None)
+    if body:
+        entry["body"] = body
+    sources = []
+    for source in stub.get("sources") or []:
+        sources.append({k: source[k] for k in _SOURCE_TEXT if k in source})
+        for k in _SOURCE_TEXT:
+            source.pop(k, None)
+    entry["sources"] = sources
+    conditions = stub.get("invalidated_if") or []
+    if any("detail" in c or "ref" in c for c in conditions):
+        items = []
+        for c in conditions:
+            item = {"detail": c.pop("detail", NO_DETAIL)}
+            if "ref" in c:
+                item["ref"] = c.pop("ref")
+            items.append(item)
+        entry["invalidated_if"] = items
+    pointer = stub.get("pointer")
+    if isinstance(pointer, dict):
+        entry["pointer"] = {k: pointer.pop(k) for k in ("ref", "select", "read") if k in pointer}
+    stub["sensitive"] = True
+    stub["sidecar"] = {"digest": keyed_digest(key, entry["claim"]), "key_id": record_key_id(rid),
+                       "cipher": CIPHER}
+    return stub, entry
+
+
+def merge(stub: dict, entry: dict) -> dict:
+    """The record as `get` shows it: the stub with the entry's text put back."""
+    record = copy.deepcopy(stub)
+    record["subject"] = entry["subject"]
+    record["claim"] = entry["claim"]
+    if entry.get("entities"):
+        record["entities"] = list(entry["entities"])
+    for source, text in zip(record.get("sources") or [], entry.get("sources") or []):
+        if isinstance(source, dict):
+            source.update(text)
+    for cond, text in zip(record.get("invalidated_if") or [], entry.get("invalidated_if") or []):
+        if isinstance(cond, dict):
+            if text.get("detail") != NO_DETAIL:
+                cond["detail"] = text["detail"]
+            if "ref" in text:
+                cond["ref"] = text["ref"]
+    if isinstance(record.get("pointer"), dict) and isinstance(entry.get("pointer"), dict):
+        record["pointer"].update(entry["pointer"])
+    return record
+
+
+# ------------------------------------------------------- personal data shapes
+
+PERSONAL_SHAPES = (
+    ("email address", re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")),
+    ("phone number", re.compile(
+        r"(?<![\w.])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)\s?|\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}(?![\w.])")),
+    ("phone number", re.compile(r"(?<![\w.-])\d{3}-\d{4}(?![\w-]|\.\d)")),
+)
+
+
+def personal_data_shapes(text) -> list:
+    """Names of the personal-data shapes in text (DESIGN open question 4:
+    this version recognises email addresses and phone numbers)."""
+    found = []
+    for name, pattern in PERSONAL_SHAPES:
+        if isinstance(text, str) and pattern.search(text) and name not in found:
+            found.append(name)
+    return found
+
+
+def capture_text(record: dict, body: str) -> list:
+    """Every caller-supplied string a personal-data shape is looked for in."""
+    out = [record.get("claim"), record.get("subject"), body]
+    out += [s.get("quote") for s in record.get("sources") or [] if isinstance(s, dict)]
+    out += list(record.get("entities") or [])
+    out += [c.get("detail") for c in record.get("invalidated_if") or [] if isinstance(c, dict)]
+    return [t for t in out if isinstance(t, str)]

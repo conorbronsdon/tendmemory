@@ -1,8 +1,8 @@
 # Modules and profiles
 
-Status: design draft. Of the modules, only `authority` has code so far, in
-the kernel's foundation (slice A); every other module here is still to be
-built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
+Status: design draft. Of the modules, `authority` has code in the kernel's
+foundation (slice A) and `sensitive-sidecar` has code with erase and
+break-glass scrub (stage 4); every other module here is still to be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -365,7 +365,10 @@ rejects a stub that carries any field from the right-hand column.
 - **Encrypted per record.** Each entry is encrypted with a key used for that
   record only. Keys live in the operating system keyring, or in a key
   directory outside the store that the user keeps out of backups. A copy of
-  `.sidecar/` in a backup or a sync folder is ciphertext.
+  `.sidecar/` in a backup or a sync folder is ciphertext. The keyring is used
+  when one is available; on a machine without one (a CI runner, say) the key
+  directory is the fallback. Neither location is written into the store's
+  configuration, because that file is committed.
 
 **One rule outside the sidecar.** A sensitive record appears only as its
 opaque id and as digests keyed with its own key. That holds for proposal

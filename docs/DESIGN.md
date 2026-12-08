@@ -1013,17 +1013,21 @@ a normal workflow.
 3. The person confirms the list with a typed confirmation.
 4. The kernel rewrites the store's history so those paths exist in no commit,
    expires reflogs, prunes unreachable objects, and rebuilds `.derived/`.
-5. For each remote, the kernel force-updates it or records why it could not.
+5. The kernel never pushes or force-pushes, to any remote. It rewrites the
+   local store only. Pushing a rewritten history is the user's act, so for
+   each remote the receipt says what it still holds and what replacing its
+   history would take.
 6. The kernel writes a scrub receipt.
 
 **Former remotes are on the receipt.** `remotes.jsonl` is an append-only
 ledger: every remote added through the tool, with the dates it was added and
 removed, and `doctor` compares it with the repository's configured remotes and
 adds any it finds. A scrub receipt lists every remote in the ledger, current
-or former, with one of three outcomes: force-updated to the new head,
-unreachable, or removed before the scrub and not updated. The last two are
-residue. Removing a remote before scrubbing does not make its copy disappear
-from the record.
+or former, with one of two outcomes: not updated, with the force-push that
+would replace its history, or removed before the scrub and not updated. Both
+are residue until the user acts: a remote that was not pushed to still holds
+every scrubbed path, and a fetch from it brings them back. Removing a remote
+before scrubbing does not make its copy disappear from the record.
 
 **The guarantee is narrow.** After a scrub, the named paths are absent from
 this repository's history. The tool does not search for paraphrases, does not
@@ -1573,6 +1577,7 @@ from experience.
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
 | 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
 | 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
+| 48 | `scrub` never pushes or force-pushes. It rewrites the local store, deletes remote-tracking refs, and its receipt lists every remote in the ledger with what it still holds and the push that would replace it. | A force-push rewrites history for everyone who shares the remote and cannot be taken back, so it is the user's act, made knowingly. A receipt that says "not updated" is honest about what the scrub reached. | The kernel force-updating each remote itself (the earlier step 5 of break-glass). Refusing to scrub while a remote exists (the user removes the remote and it vanishes from the record). |
 
 ## 16. Open questions
 

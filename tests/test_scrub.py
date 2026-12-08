@@ -1,0 +1,178 @@
+"""Store test 21 (DESIGN section 9): break-glass scrub on a git store, and
+the remotes.jsonl ledger. scrub never pushes."""
+import json
+import subprocess
+
+import pytest
+
+from tendmemory import remotes
+from tendmemory.cli import main
+from tendmemory.person import PersonRequired
+from tendmemory.recordfile import read_text
+from tendmemory.store import Store, StoreError
+
+from conftest import basic_input, git
+from test_erase import person  # noqa: F401 - fixture
+
+PHONE_CLAIM = "Dana's mobile number is 360-555-0142."
+
+
+def objects(repo) -> bytes:
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-all-objects", "--batch"],
+                          capture_output=True, check=True).stdout
+
+
+def blobs_at(repo, path):
+    out = set()
+    for sha in git(repo, "rev-list", "--all").split():
+        line = git(repo, "ls-tree", sha, "--", path).strip()
+        if line:
+            out.add(line.split()[2])
+    return out
+
+
+@pytest.fixture
+def leaked(standard, tmp_path):
+    """A store where a phone number reached git in an ordinary record, a
+    proposal run and an inbox draft name it, and it has been pushed."""
+    x = standard.capture(basic_input(claim=PHONE_CLAIM, subject="team/contacts/dana-phone", sensitive=False)).id
+    y = standard.capture(basic_input(subject="project/infra/tests/other")).id
+    z = standard.capture(basic_input(subject="team/contacts/dana-note",
+                                     claim="Dana prefers email; see record %s." % x)).id
+    run = standard.root / "proposals" / "20261207T120000Z-rot-abc123"
+    run.mkdir()
+    (run / "proposals.json").write_text(json.dumps({"run": run.name, "items": [
+        {"id": "rot-001", "action": "retract", "target": x, "reason": PHONE_CLAIM}]}), encoding="utf-8")
+    (standard.root / "inbox" / "20261207T120000Z-abcdef-cli.json").write_text(
+        json.dumps({"kind": "capture", "record": {"id": "draft", "claim": PHONE_CLAIM, "derived_from": [x]}}),
+        encoding="utf-8")
+    git(standard.root, "add", "-A")
+    git(standard.root, "commit", "-q", "-m", "test: curator output")
+    git(standard.root, "tag", "-a", "v1", "-m", "a tag")
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    remotes.add(standard, "origin", str(origin))
+    git(standard.root, "push", "-q", "origin", "HEAD:refs/heads/main", "--tags")
+    git(standard.root, "fetch", "-q", "origin")
+    old = tmp_path / "old.git"
+    git(tmp_path, "init", "-q", "--bare", str(old))
+    remotes.add(standard, "old", str(old))
+    remotes.remove(standard, "old")
+    side = tmp_path / "side.git"
+    git(tmp_path, "init", "-q", "--bare", str(side))
+    git(standard.root, "remote", "add", "side", str(side))  # added outside the tool
+    return {"x": x, "y": y, "z": z, "origin": origin, "run": run.name}
+
+
+def test_21_scrub_removes_the_paths_from_every_commit_and_lists_every_remote(standard, leaked, person):
+    x, y = leaked["x"], leaked["y"]
+    old_blobs = blobs_at(standard.root, "records/%s.md" % x)
+    y_bytes = (standard.root / "records" / (y + ".md")).read_bytes()
+    count = int(git(standard.root, "rev-list", "--count", "HEAD"))
+    assert PHONE_CLAIM.encode() in objects(standard.root)
+
+    result = standard.scrub([x], confirm_as_person=True, rewrite_history=True)
+
+    assert result.paths == sorted(["records/%s.md" % x, "proposals/%s" % leaked["run"],
+                                   "inbox/20261207T120000Z-abcdef-cli.json"])
+    assert leaked["z"] in result.related  # mentions the id: listed, not scrubbed
+    for path in result.paths:
+        assert git(standard.root, "log", "--all", "--format=%H", "--", path).strip() == ""
+        assert not (standard.root / path).exists()
+    for sha in old_blobs:
+        assert subprocess.run(["git", "-C", str(standard.root), "cat-file", "-e", sha]).returncode != 0
+    assert PHONE_CLAIM.encode() not in objects(standard.root)
+    assert "360-555-0142" not in "".join(read_text(p) for p in (standard.root / "receipts").glob("*.json"))
+    # One commit for one: the rewrite keeps every commit, then adds the receipt's.
+    assert int(git(standard.root, "rev-list", "--count", "HEAD")) == count + 1
+    assert git(standard.root, "log", "-1", "--format=%s").startswith("tendmem scrub:")
+    # The tag follows its rewritten commit; remote-tracking refs are gone.
+    assert git(standard.root, "rev-parse", "v1^{commit}").strip() != ""
+    assert "refs/remotes/origin/main" in result.refs_deleted
+    assert git(standard.root, "for-each-ref", "refs/remotes").strip() == ""
+    # Every remote in the ledger, removed ones included, with its outcome.
+    receipt = json.loads(read_text(result.receipt))
+    by_name = {r["name"]: r for r in receipt["remotes"]}
+    assert set(by_name) == {"origin", "old", "side"}
+    assert by_name["origin"]["outcome"] == "not_updated" and "git push --force" in by_name["origin"]["needs"]
+    assert by_name["side"]["outcome"] == "not_updated"
+    assert by_name["old"]["outcome"] == "removed_before_scrub" and by_name["old"]["removed_at"]
+    assert receipt["pushed"] is False and "never pushes" in receipt["push_note"]
+    assert receipt["residue"] and any("other clones" in r for r in receipt["residue"])
+    # Nothing was pushed: the remote still holds the old history.
+    assert PHONE_CLAIM.encode() in objects(leaked["origin"])
+    # Must not change: the other records, and the store still runs on its receipted config.
+    assert (standard.root / "records" / (y + ".md")).read_bytes() == y_bytes
+    reopened = Store(standard.root)
+    assert reopened.config_warning is None
+    assert reopened.get(y).record is not None
+    assert git(standard.root, "status", "--porcelain").strip() == ""
+    assert reopened.doctor().errors == []
+
+
+def test_scrub_needs_the_rewrite_history_flag(standard, leaked, person):
+    with pytest.raises(StoreError, match="--rewrite-history"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=False)
+    assert PHONE_CLAIM.encode() in objects(standard.root)
+
+
+def test_scrub_needs_a_person(standard, leaked, monkeypatch):
+    from tendmemory import person as p
+
+    monkeypatch.setattr(p, "is_interactive", lambda: False)
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(PersonRequired):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_scrub_refuses_with_uncommitted_changes(standard, leaked, person):
+    path = standard.root / "records" / (leaked["y"] + ".md")
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(StoreError, match="uncommitted"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+
+
+def test_scrub_of_an_id_with_no_path_is_refused(standard, person):
+    with pytest.raises(StoreError, match="nothing to scrub"):
+        standard.scrub(["no-such-record"], confirm_as_person=True, rewrite_history=True)
+
+
+def test_cli_scrub_without_the_flag_is_refused(standard, leaked):
+    assert main(["--store", str(standard.root), "scrub", leaked["x"], "--confirm-as-person"]) != 0
+
+
+def test_cli_scrub_prints_what_remotes_need(standard, leaked, person, capsys):
+    capsys.readouterr()
+    assert main(["--store", str(standard.root), "scrub", leaked["x"], "--rewrite-history",
+                 "--confirm-as-person"]) == 0
+    out = capsys.readouterr().out
+    assert "nothing was pushed" in out and "origin (not_updated)" in out
+
+
+# ------------------------------------------------------------------ ledger
+
+
+def test_ledger_strips_userinfo_and_is_append_only(standard, tmp_path):
+    assert remotes.sanitize_url("https://user:pw@example.com/a.git?x=1#f") == "https://example.com/a.git"
+    with pytest.raises(StoreError, match="credential"):
+        remotes.add(standard, "bad", "https://user:secretpass@example.com/a.git")
+    repo = tmp_path / "r.git"
+    git(tmp_path, "init", "-q", "--bare", str(repo))
+    remotes.add(standard, "origin", str(repo))
+    first = read_text(standard.root / "remotes.jsonl")
+    remotes.remove(standard, "origin")
+    second = read_text(standard.root / "remotes.jsonl")
+    assert second.startswith(first) and len(second.splitlines()) == 2
+    state = remotes.ledger_state(standard)
+    assert state[0]["name"] == "origin" and state[0]["removed_at"]
+
+
+def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):
+    repo = tmp_path / "r.git"
+    git(tmp_path, "init", "-q", "--bare", str(repo))
+    git(standard.root, "remote", "add", "elsewhere", str(repo))
+    report = standard.doctor()
+    assert any("recorded added elsewhere" in i for i in report.info)
+    assert [e["name"] for e in remotes.ledger_state(standard)] == ["elsewhere"]
+    assert git(standard.root, "status", "--porcelain").strip() == ""

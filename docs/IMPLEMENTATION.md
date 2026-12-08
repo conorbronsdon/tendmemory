@@ -6,7 +6,9 @@ stamping, span digests, configuration, capture, `get`, `lint` and `doctor`.
 Slice B adds pointers and deterministic selectors over local files, the
 read-time source check and its four read states, review-date renewal,
 `recall`, `why`, `history`, `check` and `impact`. `export` and `restore`
-come from the `import-restore` module. The design
+come from the `import-restore` module. Stage 4 adds the `sensitive-sidecar`
+module: sensitive capture, `erase`, break-glass `scrub` and the
+`remotes.jsonl` ledger. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -34,6 +36,11 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
+| `src/tendmemory/sidecar.py` | The sensitive-sidecar module's keys (OS keyring or key directory), the encrypted entry, the keyed claim digest, and the stub split |
+| `src/tendmemory/sidecar_capture.py` | Where the store meets the sidecar: sensitive capture, reading a stub's text back, the module's `lint` and `doctor` checks |
+| `src/tendmemory/erase.py` | `erase`: destroy entries and keys through lineage, erased stubs, cleaning what names an erased record, the receipt |
+| `src/tendmemory/scrub.py` | Break-glass `scrub`: the path list, the history rewrite, the receipt. Never pushes. |
+| `src/tendmemory/remotes.py` | The append-only `remotes.jsonl` ledger and `tendmem remote` |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 
 ## Running the tests
@@ -73,7 +80,19 @@ tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
 tendmem restore-recover --confirm-as-person
+tendmem capture ... --sensitive | --not-sensitive
+tendmem erase ID [--block-recapture] --confirm-as-person
+tendmem scrub ID... --rewrite-history --confirm-as-person
+tendmem remote add NAME URL | remove NAME | list
 ```
+
+Sidecar keys go to the OS keyring when the optional `keyring` package
+(`pip install tendmemory[keyring]`) has a usable backend, and otherwise to a
+key directory. `TENDMEM_KEYS=keyring|dir` forces one, and `TENDMEM_KEY_DIR`
+names the directory (default: `%LOCALAPPDATA%/tendmemory/keys` on Windows,
+`~/Library/Application Support/tendmemory/keys` on macOS,
+`$XDG_DATA_HOME/tendmemory/keys` elsewhere). The tests and CI use a key
+directory.
 
 The library calls are `Store.export(out=None)`, which returns the bundle's
 bytes, and `Store.restore(bundle, confirm_as_person=True)`, which takes
@@ -182,8 +201,8 @@ a capture to supply.
 17. **Modules on but not provided.** Only the authority module's behaviour
     exists in this slice. `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
-    as "enforced". `--sensitive` is not offered, as MODULES says it is
-    refused when the sidecar is not available. `import-restore` is still
+    as "enforced". `sensitive-sidecar` is provided since stage 4 (choices
+    N+1 to N+15, lane s4). `import-restore` is still
     listed as not provided: export and restore exist, importers do not.
 18. **`get` is a default read.** It runs the eligibility check: active,
     inside the validity window, no `date_reached` or `next_review` arrived,
@@ -559,8 +578,8 @@ These are the export and restore half of the `import-restore` module
     fsync, and a link or rename, so a bundle is never left half written.
 43. **Sensitive records.** A sensitive stub is rendered again from its
     validated fields, never copied as bytes, so a YAML comment or other text
-    in the file cannot leave the store. It has no evidence entry. The
-    sidecar module is not in this version, so there is no `--with-sensitive`.
+    in the file cannot leave the store. It has no evidence entry. There is
+    no `--with-sensitive` in this version, so no sidecar entry is exported.
     Restore writes a stub with `last_verified: {basis: unchecked}`; a read
     withholds it as before. Restore refuses a record that is not sensitive
     but derives from a sensitive one.
@@ -790,11 +809,136 @@ These are the export and restore half of the `import-restore` module
     `corvane-staging-trial-exception`) and keep them. Inbox drafts and
     `rejections.jsonl` do not travel this way. `eval/tools/fixture_bundle.py`
     writes the same bundles to files for a person to inspect or restore.
+N+1 (lane s4). **Sidecar cryptography.** The `cryptography` package is a
+    dependency. Each sensitive record has its own random 32-byte key. HKDF
+    with SHA-256 derives two subkeys from it: one for AES-256-GCM over the
+    entry (a fresh 12-byte nonce per write, and the record id as associated
+    data, so an entry moved onto another stub does not open), and one for
+    the HMAC-SHA256 claim digest on the stub. An entry file is a fixed
+    header, the nonce and the sealed JSON. No primitive is written here.
+N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
+    `keyring` package (`tendmemory[keyring]`) is installed and has a backend
+    with a positive priority, otherwise in a key directory, one file per key.
+    `TENDMEM_KEYS=keyring|dir` forces the choice and `TENDMEM_KEY_DIR` names
+    the directory. Neither is read from `config.yaml`, which is committed, so
+    no key location enters git, and a key directory inside the store is
+    refused. A key is named `rec-<id>`. Keys are looked for, and destroyed,
+    in every place, so a key made under one setting is still found and
+    still destroyed after the setting changes. A key file is overwritten
+    before it is deleted; the erase receipt says that does not reach copies
+    a journaling or copy-on-write file system or an SSD keeps. CI and the
+    tests use a temporary key directory and never the machine's keyring.
+    This answers DESIGN open question 5 for this version: the key directory
+    is the fallback, and a backup that captures it is on the residue list.
+N+3 (lane s4). **The keyed claim digest** is computed over the claim after
+    NFKC normalisation, case folding and collapsing white space, so the
+    recapture check is not beaten by spacing or case. The stub's digest is
+    checked when an entry is opened: an entry that does not match its stub
+    is not shown.
+N+4 (lane s4). **The stub split.** Subject, claim, entities, the body,
+    each source's locator, selector, quote and digest, each invalidation's
+    detail and locator, and the pointer's target, selector and note go to
+    the entry. The sidecar schema needs a detail for every invalidation, so
+    a condition with none (a `date_reached`, say) gets `(no detail)` in the
+    entry, which is never shown. A capture's `run_id` is caller input and is
+    not written on a stub; the runtime and principal names must match the
+    identifier pattern or the capture is refused. Schema errors on a
+    sensitive capture name the field only, never the value.
+N+5 (lane s4). **Deciding sensitivity at capture** (open question 4). The
+    tripwire recognises email addresses and phone numbers in the claim,
+    subject, quotes, body, entities and invalidation details. With the
+    module on, a match makes the capture sensitive and a warning says so;
+    `--not-sensitive` keeps it in git with a warning that only scrub can
+    remove it later. With the module off, a match is a warning and
+    `--sensitive` is refused. A sensitive record always gets an opaque
+    `s-` id of 12 random characters; a chosen `--id` is refused. With
+    several writers the inbox draft holds the stub only.
+N+6 (lane s4). **One subject per scope across sensitive records.** Capture
+    also compares the subject with every active sensitive record whose
+    entry this machine can open. An entry it cannot open cannot be
+    compared.
+N+7 (lane s4). **Reading a sensitive record.** With the module on, every
+    default read (`get`, `recall`, pointer resolution) opens the entry
+    through one hook in `Store._eligible` and returns the record with its
+    text, labelled `sensitive`; the other checks run on the stub. Without
+    the module, the entry or the key, the record is "content not available
+    here". A record derived from a sensitive record is still withheld by
+    default reads in this version: the eligibility predicate treats a
+    sensitive parent as ineligible.
+N+8 (lane s4). **Erase.** One id per call, tier 3: `--confirm-as-person`,
+    an interactive terminal and the record id typed back, after the person
+    is shown the cascade and the residue list (`require_person` gained a
+    `consequence` argument for the prompt). The cascade is every record
+    that derives from it through `derived_from`, in any directory. A
+    descendant that is not sensitive stops the erase before anything is
+    destroyed: it may hold derived text in git, and the message says to
+    scrub it first. Entries and keys are destroyed first, then each stub is
+    rewritten in `history/` with `status: erased`, an `erasure` block (the
+    store's principal, the time) and no `sidecar` block, then the receipt
+    and one commit (`tendmem erase: <id>`). If the commit fails the text is
+    already gone, and running erase again finishes. Erase does not require
+    the module to be on: it only removes. The receipt holds ids, file
+    digests, what was destroyed, what was cleaned and the residue list, never
+    text or key material.
+N+9 (lane s4). **Blocking recapture.** `--block-recapture` writes
+    `erasure.recapture_digest` on each erased stub, keyed with a store key
+    named `store-recapture-` plus the first 20 hex digits of the store's
+    first commit (init commits no record, so no scrub rewrites it). Every
+    capture, sensitive or not, is refused when its claim matches. On a
+    machine without the store key the capture goes ahead with a warning that
+    it could not be compared. The cost is on the receipt and shown before
+    the confirmation.
+N+10 (lane s4). **What erase cleans outside the sidecar.** In
+    `proposals/**.json`, `rejections.jsonl` and `.local/reads/*.jsonl`, an
+    object that names an erased id keeps its ids, actions, kinds, times and
+    numbers, and every other value, plain digests included, becomes
+    `[erased]`. An inbox draft that names an erased id anywhere is removed.
+    In `.derived/` the ids' check results and queue entries are dropped and
+    the hot set and index files are deleted, to be rebuilt. This cleans the
+    working tree; git history is not rewritten, so test 6 holds only if the
+    writers of those files never commit a quote or a plain digest for a
+    sensitive record (MODULES section 7, one rule outside the sidecar).
+N+11 (lane s4). **Scrub finds paths by id.** The record's file under
+    `records/`, `history/` and `review/` when any commit holds it, every
+    inbox file and every `proposals/<run>/` directory whose content at any
+    commit names the id as a whole word (`git grep` over every commit). It
+    lists, and never adds, current records that mention the id or share a
+    target's subject. It needs `--rewrite-history` and the phrase
+    `rewrite-history` typed by a person, and refuses with uncommitted
+    changes or linked worktrees.
+N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
+    is rewritten one for one with git plumbing: same message, author and
+    dates, the named paths removed from its tree, and an emptied directory
+    dropped. A commit left empty is kept, so receipts keep the commits that
+    added them. A signature on a rewritten commit or tag is dropped.
+    Branches, tags and other refs move to the rewritten commits;
+    remote-tracking refs are deleted, since the remotes still hold the old
+    history. Then `ORIG_HEAD` and the other special heads are removed,
+    reflogs expired and `git gc --prune=now` run. Scrub checks that no
+    commit holds a named path and that every removed object is gone, unless
+    a path that was not named holds identical content, which the receipt
+    lists.
+N+13 (lane s4). **Scrub never pushes** (DESIGN decision 48). The receipt
+    lists every remote in `remotes.jsonl`, current or former, with
+    `not_updated` and the force-push that would replace its history, or
+    `removed_before_scrub`, plus `pushed: false` and the residue list.
+N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
+    per line (`added` or `removed`, name, URL, time, and `tendmem`, `doctor`
+    or `scrub` as the source). URLs lose any user name, password, query and
+    fragment, and a URL that still holds a credential shape is recorded as
+    its digest. `tendmem remote add` refuses a URL with a user name or a
+    credential. `doctor` appends what git's remotes show and the ledger
+    lacks, and commits it; scrub does the same before its receipt.
+N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
+    written by `Store._write_receipt` and committed by `Store._commit`, the
+    same path as config receipts, with subjects `tendmem erase:` and
+    `tendmem scrub:`; ledger commits are `tendmem remote:` and carry no
+    receipt.
 
 ## Not in this slice
 
-Curators, review and apply, supersede and retract as operations, the
-sensitive sidecar and erase, importers (export and restore are here), the MCP server and the UI. From
+Curators, review and apply, supersede and retract as operations, importers
+(export and restore are here), `export --with-sensitive`, the MCP server and the UI. From
 slice B's area: the hot set (`recall --hot`), `check --remote` and remote
 readers, the `imported, not yet reviewed` and open-flag labels (nothing
 writes imports or flags yet), the gate check that rejects `why` and
@@ -804,6 +948,6 @@ marked for it), curator ordering of the source-changed queue (test 23's
 `review/`. Also deferred: restatement taint (MODULES section 4
 puts it in the core, and it needs a transcript reader), the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
-near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
+near-duplicate subject warnings, `rejections.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can
 both land in `inbox/`; apply will have to catch it).

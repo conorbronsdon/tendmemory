@@ -58,7 +58,7 @@ PRESETS = {
 # Modules whose behaviour this version of the kernel provides. Every other
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
-PROVIDED = ("authority",)
+PROVIDED = ("authority", "sensitive-sidecar")
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")

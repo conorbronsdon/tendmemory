@@ -102,6 +102,7 @@ def cmd_capture(args) -> int:
         volatility=args.volatility, consequence=args.consequence,
         readers=args.reader, entities=args.entity or [],
         body=args.body or "", run_id=args.run_id, pointer=_pointer(args),
+        sensitive=args.sensitive,
     )
     try:
         result = store.capture(inp)
@@ -277,6 +278,48 @@ def cmd_get(args) -> int:
         if result.labels:
             sys.stdout.write("[labels: %s]\n" % ", ".join(result.labels))
         sys.stdout.write(render_record_file(result.record, result.body))
+    return 0
+
+
+def cmd_erase(args) -> int:
+    result = _store(args).erase(args.id, confirm_as_person=args.confirm_as_person,
+                                block_recapture=args.block_recapture)
+    print("erased %s%s" % (result.id, " and %s" % ", ".join(result.cascade) if result.cascade else ""))
+    print("receipt: %s" % result.receipt.name)
+    print("not reached by this erase:")
+    for item in result.residue:
+        print("  - " + item)
+    return 0
+
+
+def cmd_scrub(args) -> int:
+    result = _store(args).scrub(args.ids, confirm_as_person=args.confirm_as_person,
+                                rewrite_history=args.rewrite_history)
+    print("scrubbed %d paths from every commit; %d commits rewritten" % (len(result.paths), result.rewritten))
+    print("receipt: %s" % result.receipt.name)
+    print("nothing was pushed. Each remote still holds the old history:")
+    for remote in result.remotes:
+        print("  - %s (%s): %s" % (remote["name"], remote["outcome"], remote["needs"]))
+    print("not reached:")
+    for item in result.residue:
+        print("  - " + item)
+    return 0
+
+
+def cmd_remote(args) -> int:
+    from . import remotes
+
+    store = _store(args)
+    if args.action == "add":
+        remotes.add(store, args.name, args.url)
+        print("added remote %s and recorded it in remotes.jsonl" % args.name)
+    elif args.action == "remove":
+        remotes.remove(store, args.name)
+        print("removed remote %s; remotes.jsonl keeps it as a former remote" % args.name)
+    else:
+        for entry in remotes.ledger_state(store):
+            print("%s %s added %s%s" % (entry["name"], entry["url"], entry["added_at"],
+                                        ", removed %s" % entry["removed_at"] if entry["removed_at"] else ""))
     return 0
 
 
@@ -461,6 +504,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--entity", action="append")
     s.add_argument("--body", help="markdown body for people")
     s.add_argument("--run-id")
+    s.add_argument("--sensitive", dest="sensitive", action="store_true", default=None,
+                   help="keep the text in the encrypted sidecar, out of git, so it can be erased")
+    s.add_argument("--not-sensitive", dest="sensitive", action="store_false",
+                   help="keep the text in git even if it holds a personal-data shape")
     s.set_defaults(func=cmd_capture)
 
     s = sub.add_parser("get", help="read one eligible record by id")
@@ -508,6 +555,31 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--until", metavar="DATE", help="a person sets this review date for one record")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_renew)
+
+    s = sub.add_parser("erase", help="destroy a sensitive record's text and key (a person confirms)")
+    s.add_argument("id")
+    s.add_argument("--block-recapture", action="store_true",
+                   help="keep a store-keyed digest so the same claim cannot be captured again")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_erase)
+
+    s = sub.add_parser("scrub", help="break-glass: rewrite git history so the named records' paths "
+                                     "exist in no commit (a person confirms; never pushes)")
+    s.add_argument("ids", nargs="+")
+    s.add_argument("--rewrite-history", action="store_true",
+                   help="required: says you know every commit id from the first affected commit changes")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_scrub)
+
+    s = sub.add_parser("remote", help="add or remove a git remote of the store, kept in remotes.jsonl")
+    rsub = s.add_subparsers(dest="action", required=True)
+    r = rsub.add_parser("add")
+    r.add_argument("name")
+    r.add_argument("url")
+    r = rsub.add_parser("remove")
+    r.add_argument("name")
+    rsub.add_parser("list")
+    s.set_defaults(func=cmd_remote)
 
     s = sub.add_parser("lint", help="check every record against the schema and file rules")
     s.set_defaults(func=cmd_lint)
