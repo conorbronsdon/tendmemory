@@ -1,0 +1,545 @@
+"""Review and a separate apply (DESIGN section 5, Review and Apply; section 4,
+review dates; section 6, supersede and retract).
+
+Review: a person decides the items of a run. Every decision needs the person
+check that confirming a config change uses (`require_person`): in every
+preset a person reviews every change to what the store believes, and with
+`model-reviewers` not built, nothing else can. The review writes a decision
+record holding, per accepted item, the item exactly as shown and its digest.
+Where the item needs a person's statement (a retract with no other evidence,
+a confirm, a flag's resolution) the review step adds the reviewer's own
+`principal_statement` source to the item, with who and when, and keeps the
+statement in the decision record keyed by item id.
+
+Apply: a separate command, bound to the digest of one decision record. It
+refuses an item whose payload differs from what was reviewed, takes the
+store lock, and runs the gate again in full: every evidence span re-read,
+authority recomputed, every target re-hashed. A span that changed since
+review returns the item as stale with the new read. Only then does it write,
+commit with ids and counts, and emit a receipt, even when nothing applied.
+"""
+from __future__ import annotations
+
+import copy
+import difflib
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from . import authority as auth
+from . import gate as gt
+from .credentials import credential_findings
+from .proposals import (
+    append_rejection, decided, decision_files, digest, file_digest, load_decisions, load_run, record_digest,
+    run_dir, write_json,
+)
+from .recordfile import RecordFileError, read_text, render_record_file, split_record_file, write_text_lf
+from .textsafe import visible
+
+RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn")
+_HEX = re.compile(r"^[0-9a-f]{64}$")
+# Fields the kernel adds to an item that are not part of a proposal's own
+# shape; stripped before an item goes back through the gate.
+_KERNEL_ONLY = ("gate", "origin", "held_for_person", "review_tier")
+
+
+def _err(msg):
+    from .store import StoreError
+
+    return StoreError(msg)
+
+
+def _ts(store) -> str:
+    from .store import _ts as ts
+
+    return ts(store.clock())
+
+
+# ------------------------------------------------------------ review
+
+
+def _resolution(store, flag: dict, how: str, text) -> dict:
+    """The proposal a person's resolution of a flag becomes. It never
+    inherits a flag's citations of records: those are memory content and are
+    never evidence for a change (invariant 6)."""
+    if how == "original":
+        original = flag.get("original")
+        if not isinstance(original, dict):
+            raise _err("flag %s has no original proposal to resolve to; resolve it with retract:never_true "
+                       "or retract:withdrawn, or acknowledge it" % flag["id"])
+        item = {k: v for k, v in copy.deepcopy(original).items() if k not in _KERNEL_ONLY}
+        item["id"] = flag["id"]
+    else:
+        kind = how.split(":", 1)[1]
+        reason = (text or "A person resolved flag %s." % flag["id"])[:300]
+        item = {"id": flag["id"], "action": "retract", "target": flag["target"],
+                "base_sha256": record_digest(store, flag["target"]) or flag.get("base_sha256"),
+                "kind": kind, "reason": reason, "evidence": []}
+    item["resolved_from"] = flag["id"]
+    item["held_for_person"] = True
+    return item
+
+
+def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
+           confirm_as_person=False) -> dict:
+    """Record a person's decisions on items of a run. Returns {"seq",
+    "review_sha256", "path"}: the digest `apply --confirm` takes."""
+    from .person import require_person
+
+    accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
+    resolve, statements = dict(resolve or {}), dict(statements or {})
+    with store._lock():
+        store._require_receipted_config()
+        data = load_run(store, run)
+        items = {i["id"]: i for i in data["items"] if isinstance(i, dict) and isinstance(i.get("id"), str)}
+        named = accept + reject + acknowledge + list(resolve)
+        if not named:
+            raise _err("name at least one item to accept, reject, acknowledge or resolve")
+        if len(set(named)) != len(named):
+            raise _err("an item can be decided only one way")
+        done = decided(store, run)
+        for iid in named:
+            if iid not in items:
+                raise _err("run %s has no item %s" % (run, iid))
+            if iid in done:
+                raise _err("%s was already decided (%s)" % (iid, done[iid]))
+        for iid in accept:
+            if items[iid]["action"] == "flag":
+                raise _err("%s is a flag, which writes nothing: resolve it (%s) or acknowledge it"
+                           % (iid, ", ".join(RESOLUTIONS)))
+        for iid in acknowledge + list(resolve):
+            if items[iid]["action"] != "flag":
+                raise _err("%s is not a flag; accept or reject it" % iid)
+        for iid, how in resolve.items():
+            if how not in RESOLUTIONS:
+                raise _err("a resolution is one of %s" % ", ".join(RESOLUTIONS))
+        for iid, text in statements.items():
+            if iid not in accept and iid not in resolve:
+                raise _err("a statement goes with an item you accept or resolve (%s)" % iid)
+            if not isinstance(text, str) or not text.strip() or len(text) > 500:
+                raise _err("a statement is text of 1 to 500 characters")
+        if credential_findings(statements, ""):
+            raise _err("a statement holds credential-shaped content; nothing was recorded")
+        resolved = {iid: _resolution(store, items[iid], how, statements.get(iid)) for iid, how in resolve.items()}
+
+        require_person(confirm_as_person, run, "Recording review decisions on run %s" % run)
+
+        by, now = store.config["principal"], _ts(store)
+        seq = len(decision_files(store, run)) + 1
+        accepted, said = [], {}
+        for iid in accept + list(resolve):
+            item = resolved[iid] if iid in resolved else copy.deepcopy(items[iid])
+            needs = bool(item.get("held_for_person"))
+            if iid in statements or needs:
+                text = statements.get(iid) or "Accepted in review by %s." % by
+                said[iid] = {"by": by, "at": now, "text": text}
+            if needs:
+                item["review_source"] = {"ref": "review:%s/%d#%s" % (run, seq, iid),
+                                         "authority": "principal_statement", "observed_at": now,
+                                         "quote": said[iid]["text"]}
+            accepted.append({"id": iid, "digest": digest(item), "item": item})
+        record = {"run": run, "seq": seq, "by": by, "at": now, "accepted": accepted, "rejected": reject,
+                  "acknowledged": acknowledge, "statements": said}
+        path = run_dir(store, run) / "decisions" / ("%d.json" % seq)
+        if path.exists():
+            raise _err("decision record %s exists already" % path.name)
+        write_json(path, record)
+        paths = [path]
+        for iid in reject:
+            paths.append(append_rejection(store, run, items[iid]))
+        sha = file_digest(path)
+        try:
+            store._commit(sorted(set(paths), key=str),
+                          "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
+                          "review-sha256: %s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha))
+        except Exception:
+            store._unstage(paths)
+            os.remove(path)
+            from .store import _git
+            _git(store.root, "checkout", "--", "rejections.jsonl", check=False)
+            raise
+        return {"seq": seq, "review_sha256": sha, "path": path}
+
+
+# ------------------------------------------------------------ planning writes
+
+
+class Refused(Exception):
+    pass
+
+
+def _interval(store, record) -> int:
+    review = record.get("review") if isinstance(record.get("review"), dict) else {}
+    return store.config["review_days"][review.get("volatility", "slow")][review.get("consequence", "low")]
+
+
+def _last_verified(item: dict, statement, at: str):
+    """A qualifying source: the reviewer's statement, or evidence the kernel
+    stamped system_of_record or principal_statement on its own read now.
+    None when there is neither: last_verified is then not written."""
+    if statement is not None:
+        return {"at": at, "source_ref": statement["ref"], "authority": "principal_statement", "basis": "live"}
+    for e in item.get("evidence") or []:
+        if e.get("authority") in auth.TOP_CLASSES and "unverified" not in e:
+            return {"at": at, "source_ref": e["ref"], "authority": e["authority"], "basis": "live"}
+    return None
+
+
+def _as_source(e: dict) -> dict:
+    """An evidence item as a record source. The class is restamped by the
+    kernel when the record is written."""
+    src = {k: e[k] for k in ("ref", "select", "quote", "sha256", "observed_at") if k in e}
+    if e.get("authority") == "untrusted" or "unverified" in e:
+        src["authority"] = "untrusted" if auth.is_external_ref(e["ref"]) or e.get("authority") == "untrusted" \
+            else "agent_report"
+    if "unverified" in e:
+        src.pop("sha256", None)
+    return src
+
+
+def _check_record(store, record: dict, body: str, active=True) -> dict:
+    from .store import CaptureRejected, impossible_dates, policy_findings
+
+    if credential_findings(record, body):
+        raise Refused("the result would hold credential-shaped content")
+    if active:
+        try:
+            record = store.stamp_authority(record)
+        except CaptureRejected as exc:
+            raise Refused(str(exc)) from None
+    errors = store._validate_for_profile(record) + impossible_dates(record)
+    if active:
+        errors += policy_findings(record, store.config["profile"])[0]
+    if errors:
+        raise Refused("the result fails the %s profile: %s" % (store.config["profile"], "; ".join(errors)))
+    return record
+
+
+def _retire(store, record, body, changes) -> tuple:
+    retired = dict(record, **changes)
+    for k, v in list(changes.items()):
+        if v is None:
+            retired.pop(k, None)
+    _check_record(store, retired, body, active=False)
+    return retired
+
+
+def plan_writes(store, item: dict, shown: dict, run: str) -> list:
+    """[(path, new text or None)] that applying one gated item would write.
+    Raises Refused when the result could not be written."""
+    from .store import RECORD_DIRS
+
+    rid = item["target"]
+    d, path = store._record_path(rid)
+    record, body = split_record_file(read_text(path))
+    now = store.clock()
+    today, at = now.date(), _ts(store)
+    statement = shown.get("review_source")
+    action = item["action"]
+    history = store.root / "history" / (rid + ".md")
+    out = []
+    if action == "confirm":
+        lv = _last_verified(item, statement, at)
+        if lv is None:
+            raise Refused("a confirm needs a qualifying source or a person's statement")
+        review = dict(record["review"], next_review=(today + timedelta(days=_interval(store, record))).isoformat(),
+                      last_verified=lv)
+        out.append((path, render_record_file(_check_record(store, dict(record, review=review), body), body)))
+    elif action == "down_weight":
+        retrieval = dict(record.get("retrieval") or {})
+        retrieval["down_weight"] = {"factor": item["factor"], "reason": item["reason"], "at": at}
+        out.append((path, render_record_file(_check_record(store, dict(record, retrieval=retrieval), body), body)))
+    elif action == "amend":
+        sources = [dict(s) for s in record.get("sources") or []]
+        for e in item.get("evidence") or []:
+            if "unverified" in e:
+                continue
+            src = _as_source(e)
+            same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
+            if any(sources[i].get("select") == src.get("select") for i in same):
+                continue
+            if same:
+                sources[same[0]] = src     # a repaired selector on the same locator
+            else:
+                sources.append(src)
+        out.append((path, render_record_file(_check_record(store, dict(record, sources=sources), body), body)))
+    elif action in ("supersede", "repoint"):
+        succ_id, succ_text = _successor(store, item, record, statement, run, today, at)
+        end = item.get("valid_to") or today.isoformat()
+        retired = _retire(store, record, body, {"status": "superseded", "superseded_by": succ_id, "valid_to": end})
+        out += [(path, None), (history, render_record_file(retired, body)),
+                (store.root / "records" / (succ_id + ".md"), succ_text)]
+    elif action == "merge":
+        start = record.get("valid_from")
+        end = today.isoformat() if not start or start <= today.isoformat() else start
+        retired = _retire(store, record, body,
+                          {"status": "superseded", "superseded_by": item["survivor"], "valid_to": end})
+        out += [(path, None), (history, render_record_file(retired, body))]
+    elif action == "retract":
+        evidence = [_as_source(e) for e in item.get("evidence") or [] if "unverified" not in e]
+        if statement is not None:
+            evidence.append({"ref": statement["ref"], "authority": "principal_statement",
+                             "observed_at": statement["observed_at"], "quote": statement["quote"]})
+        if not evidence:
+            raise Refused("a retraction needs evidence or a person's statement")
+        retired = _retire(store, record, body, {
+            "status": "retracted", "valid_to": None, "superseded_by": None,
+            "retraction": {"at": at, "kind": item["kind"], "reason": item["reason"], "evidence": evidence}})
+        out += [(path, None), (history, render_record_file(retired, body))]
+    else:
+        raise Refused("%s writes nothing" % action)
+    for p, text in out:
+        if text is not None and p != path and p.exists():
+            raise Refused("%s exists already; ids are never reused" % p.relative_to(store.root).as_posix())
+    return out
+
+
+def _successor(store, item, record, statement, run, today, at) -> tuple:
+    from .store import CaptureRejected
+
+    succ = item["successor"]
+    holder = store.active_holder(record["subject"], store.scope_key(record))
+    if holder not in (None, record["id"]):
+        raise Refused("another active record (%s) holds the subject" % holder)
+    claim = succ["claim"]
+    if store.retracted_claim(claim):
+        raise Refused("a retracted record held this claim; it is not captured again")
+    rid = succ.get("id") or store._generate_id(record["subject"])
+    if rid in store._taken_ids():
+        raise Refused("id %s is already used in this store" % rid)
+    sources = [_as_source(e) for e in item.get("evidence") or []]
+    if not sources:
+        raise Refused("a successor needs at least one source")
+    review = {k: record["review"][k] for k in ("volatility", "consequence") if k in (record.get("review") or {})}
+    review["next_review"] = (today + timedelta(days=_interval(store, record))).isoformat()
+    lv = _last_verified(item, statement, at)
+    if lv is not None:
+        review["last_verified"] = lv
+    new = {
+        "schema_version": 1, "id": rid, "type": record.get("type", "semantic"), "mode": succ["mode"],
+        "subject": record["subject"], "claim": claim, "stance": "asserted", "scope": record.get("scope"),
+        "status": "active", "valid_from": item.get("valid_from") or item.get("valid_to") or today.isoformat(),
+        "recorded_at": at, "supersedes": [record["id"]], "sources": sources, "review": review,
+        "created_by": {"runtime": store.runtime, "run_id": run, "principal": store.config["principal"]},
+    }
+    for k in ("event_stage", "invalidated_if", "entities", "access"):
+        if k in record:
+            new[k] = copy.deepcopy(record[k])
+    if new["scope"] is None:
+        new.pop("scope")
+    if any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources):
+        new["stance"] = "reported"
+    if succ["mode"] == "pointer":
+        try:
+            new["pointer"], _ = store._capture_pointer(succ["pointer"], store.source_root(), claim)
+        except CaptureRejected as exc:
+            raise Refused("the successor's pointer: %s" % exc) from None
+    body = succ.get("body") or ""
+    return rid, render_record_file(_check_record(store, new, body), body)
+
+
+# ------------------------------------------------------------ apply
+
+
+@dataclass
+class ApplyResult:
+    run: str
+    applied: list = field(default_factory=list)
+    stale: list = field(default_factory=list)
+    refused: list = field(default_factory=list)
+    receipt: object = None
+    written: list = field(default_factory=list)
+
+
+def _strip(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k not in _KERNEL_ONLY}
+
+
+def _derivation_problem(data: dict, item: dict, iid: str):
+    """Why an accepted item is not what the run proposed, or None."""
+    run_items = {i.get("id"): i for i in data["items"] if isinstance(i, dict)}
+    base = run_items.get(iid)
+    if base is None or item.get("id") != iid:
+        return "the run has no item %s" % iid
+    if "resolved_from" not in item:
+        mine = {k: v for k, v in item.items() if k != "review_source"}
+        return None if mine == base else "the payload differs from the proposal in the run"
+    if item["resolved_from"] != iid or base.get("action") != "flag":
+        return "the resolution does not name its flag"
+    drop = ("review_source", "resolved_from", "held_for_person", "id", "review_tier")
+    mine = {k: v for k, v in item.items() if k not in drop}
+    if isinstance(base.get("original"), dict):
+        theirs = {k: v for k, v in base["original"].items() if k not in drop}
+        if mine == theirs:
+            return None
+    retract_keys = {"id", "action", "target", "base_sha256", "kind", "reason", "evidence", "resolved_from",
+                    "held_for_person", "review_source"}
+    if (item.get("action") == "retract" and item.get("evidence") == [] and item.get("target") == base.get("target")
+            and item.get("kind") in ("never_true", "withdrawn") and set(item) <= retract_keys):
+        return None
+    return "the payload differs from the flag it resolves"
+
+
+def _applied_already(store, run, sha) -> bool:
+    for p in store._receipt_paths():
+        if not p.name.endswith("-apply.json"):
+            continue
+        try:
+            data = json.loads(read_text(p))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("run") == run and data.get("review_sha256") == sha:
+            return True
+    return False
+
+
+def apply(store, run: str, confirm: str) -> ApplyResult:
+    if not isinstance(confirm, str) or not _HEX.match(confirm):
+        raise _err("--confirm takes the review digest that `tendmem review` printed")
+    with store._lock():
+        store._require_receipted_config()
+        data = load_run(store, run)
+        match = [(seq, path, d) for seq, path, d in load_decisions(store, run) if file_digest(path) == confirm]
+        if not match:
+            raise _err("no review of run %s has that digest; nothing was applied" % run)
+        seq, dpath, decision = match[0]
+        if _applied_already(store, run, confirm):
+            raise _err("review %d of run %s was already applied" % (seq, run))
+        ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
+            "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
+        result = ApplyResult(run)
+        before = {}
+        try:
+            for entry in decision.get("accepted") or []:
+                iid = entry.get("id") if isinstance(entry, dict) else None
+                item = entry.get("item") if isinstance(entry, dict) else None
+                if not isinstance(item, dict) or digest(item) != entry.get("digest"):
+                    result.refused.append({"id": iid, "reasons": ["the payload differs from the reviewed one "
+                                                                  "(item digest)"]})
+                    continue
+                problem = _derivation_problem(data, item, iid)
+                if problem:
+                    result.refused.append({"id": iid, "reasons": [problem]})
+                    continue
+                gated = gt.check(store, _strip(item), ctx)
+                if gated.outcome == gt.STALE:
+                    result.stale.append({"id": iid, "reasons": gated.reasons, "new_read": gated.new_read})
+                    continue
+                if gated.outcome != gt.PASS:
+                    result.refused.append({"id": iid, "reasons": gated.reasons})
+                    continue
+                try:
+                    writes = plan_writes(store, gated.item, item, run)
+                except (Refused, RecordFileError, OSError) as exc:
+                    result.refused.append({"id": iid, "reasons": [str(exc)]})
+                    continue
+                for p, text in writes:
+                    if p not in before:
+                        before[p] = p.read_bytes() if p.exists() else None
+                    if text is None:
+                        os.remove(p)
+                    else:
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        write_text_lf(p, text)
+                result.applied.append(iid)
+            paths = list(before)
+            receipt = store._write_receipt({
+                "kind": "apply", "run": run, "seq": seq, "review_sha256": confirm, "by": store.runtime,
+                "approver": decision.get("by"), "applied": result.applied,
+                "stale": [{"id": s["id"], "new_read": s["new_read"]} for s in result.stale],
+                "refused": [{"id": r["id"], "count": len(r["reasons"])} for r in result.refused],
+                "files": {p.relative_to(store.root).as_posix(): (file_digest(p) if p.exists() else None)
+                          for p in paths},
+            })
+            result.receipt = receipt
+            store._commit(paths + [receipt], "tendmem apply: run %s review %d\n\napplied: %s\nstale: %d\n"
+                          "refused: %d\nreview-sha256: %s"
+                          % (run, seq, ", ".join(result.applied) or "none", len(result.stale),
+                             len(result.refused), confirm))
+        except BaseException:
+            store._unstage(list(before) + ([result.receipt] if result.receipt else []))
+            for p, old in before.items():
+                if old is None:
+                    if p.exists():
+                        os.remove(p)
+                else:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(old)
+            if result.receipt is not None and result.receipt.exists():
+                os.remove(result.receipt)
+            raise
+        result.written = list(before)
+        return result
+
+
+# ------------------------------------------------------------ show
+
+
+def show(store, run: str, fmt: str = "text"):
+    data = load_run(store, run)
+    done = decided(store, run)
+    if fmt == "json":
+        return {"run": run, "curator": data.get("curator"), "items": data["items"],
+                "rejected": data.get("rejected") or [], "decided": done}
+    out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
+           % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
+    for item in data["items"]:
+        out += _render_item(store, item, done.get(item.get("id")), fmt == "diff", run)
+    for r in data.get("rejected") or []:
+        out.append("[gate rejected | %s %s | %s | target %s]" % (r.get("origin"), r.get("index"), r.get("action"),
+                                                               r.get("target")))
+        out += ["  " + reason for reason in r.get("reasons") or []]
+    return visible("\n".join(out) + "\n")
+
+
+def _render_item(store, item, decision, as_diff, run) -> list:
+    head = ["item %s" % item.get("id"), item.get("action"), "target %s" % item.get("target"),
+            "tier %s" % item.get("review_tier")]
+    if item.get("downgraded_from"):
+        head.append("was a %s" % item["downgraded_from"])
+    if item.get("held_for_person"):
+        head.append("needs a person's statement")
+    if item.get("confidence"):
+        head.append("confidence %s (the curator's own estimate)" % item["confidence"])
+    head.append("decided: %s" % decision if decision else "open")
+    lines = ["", "[" + " | ".join(str(h).replace("|", "/") for h in head) + "]"]
+    if item.get("reasoning"):
+        lines.append("  The curator wrote (not evidence): " + " ".join(item["reasoning"].split()))
+    for reason in item.get("gate") or []:
+        lines.append("  Gate: " + reason)
+    for n, e in enumerate(item.get("evidence") or [], 1):
+        what = e.get("unverified") and "not read: %s" % e["unverified"] or "%s, read %s" % (
+            e.get("authority"), e.get("observed_at"))
+        lines.append("  evidence %d: %s | %s" % (n, e.get("ref"), what))
+        span = e.get("quote")
+        if span:
+            lines += ["    > " + line for line in span.split("\n")]
+    for c in item.get("cites") or []:
+        lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
+    succ = item.get("successor") or (item.get("original") or {}).get("successor")
+    if succ and not as_diff:
+        lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
+    if as_diff and item.get("action") not in ("flag",):
+        lines += _diff(store, item, run)
+    elif as_diff and isinstance(item.get("original"), dict):
+        lines.append("  if resolved as original:")
+        lines += _diff(store, dict(item["original"], target=item["target"]), run)
+    return lines
+
+
+def _diff(store, item, run) -> list:
+    try:
+        writes = plan_writes(store, item, item, run)
+    except (Refused, RecordFileError, OSError, KeyError, TypeError) as exc:
+        return ["  (no diff: %s)" % exc]
+    lines = []
+    for p, text in writes:
+        rel = p.relative_to(store.root).as_posix()
+        old = read_text(p) if p.exists() else ""
+        new = text or ""
+        lines += ["  " + line.rstrip("\n") for line in difflib.unified_diff(
+            old.splitlines(True), new.splitlines(True), "a/" + rel if old else "/dev/null",
+            "b/" + rel if text is not None else "/dev/null")]
+    return lines

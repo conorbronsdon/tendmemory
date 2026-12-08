@@ -458,3 +458,23 @@ def reset_flag_only(store, confirm_as_person: bool) -> None:
         receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"],
                                         "rate": measure(store)["rate"]})
         _commit(store, [receipt], "tendmem budget: reset flag-only mode")
+
+
+# ------------------------------------------------------------ retract
+
+
+def retract(store, rid: str, kind: str, reason=None, evidence=None) -> CurateResult:
+    """`tendmem retract`: "forget this" as a proposal in its own run. A person
+    reviews it and a separate apply writes it (DESIGN section 6). With no
+    evidence it is held for the person whose request or knowledge is its
+    evidence, which the review step adds as their statement."""
+    if kind not in ("withdrawn", "never_true"):
+        raise _store_error("a retract is --withdrawn or --never-true")
+    base = record_digest(store, rid)
+    if base is None:
+        raise _store_error("no record %s" % rid)
+    default = ("Withdrawn at the principal's request." if kind == "withdrawn"
+               else "Never true, as the evidence shows.")
+    proposal = {"action": "retract", "target": rid, "base_sha256": base, "kind": kind,
+                "reason": reason or default, "evidence": list(evidence or [])}
+    return write_request_run(store, "retract", proposal)

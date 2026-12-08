@@ -841,6 +841,23 @@ class Store:
                 return rid if isinstance(rid, str) else p.stem
         return None
 
+    def retracted_claim(self, claim):
+        """Id of a retracted record in history/ that held this claim, or None.
+        Compared without regard to case or runs of whitespace."""
+        if not isinstance(claim, str):
+            return None
+        want = " ".join(claim.split()).casefold()
+        for _, p in self.iter_record_files(("history",)):
+            try:
+                record, _ = split_record_file(read_text(p))
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                continue
+            if (isinstance(record, dict) and record.get("status") == "retracted"
+                    and isinstance(record.get("claim"), str)
+                    and " ".join(record["claim"].split()).casefold() == want):
+                return record.get("id") if isinstance(record.get("id"), str) else p.stem
+        return None
+
     @staticmethod
     def new_read_memo() -> dict:
         """One read call's memo: each record file is read once and each
@@ -1129,6 +1146,12 @@ class Store:
             holder = self.active_holder(record["subject"], self.scope_key(record))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
+            retracted = self.retracted_claim(record["claim"])
+            if retracted is not None:
+                # DESIGN test 2: the retraction is what stops an old
+                # transcript putting the same claim back.
+                raise CaptureRejected("a retracted record (%s) held this claim; it is not captured again. "
+                                      "Nothing was written." % retracted)
             text = render_record_file(record, body)
             if self.config["writers"] == "several":
                 stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
