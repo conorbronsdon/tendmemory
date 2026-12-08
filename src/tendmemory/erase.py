@@ -149,6 +149,47 @@ def _local_material(store, keys, tid, stub) -> bool:
             or keys.get(_key_id(stub, tid), strict=True) is not None)
 
 
+def _committed_erasure(store, targets) -> None:
+    """Refuse a local cleanup unless HEAD itself records each target as
+    erased: its stub in history/ at HEAD has status erased, the working tree
+    matches that blob, and an erase receipt at HEAD names it. A tombstone
+    only in the working tree, or one committed with no erase receipt, does
+    not count."""
+    from .store import StoreError, _git
+
+    erased_by_receipt = set()
+    listing = _git(store.root, "ls-tree", "-r", "--name-only", "HEAD", "--", "receipts/").stdout.splitlines()
+    for rel in listing:
+        if not rel.endswith("-erase.json"):
+            continue
+        proc = _git(store.root, "show", "HEAD:" + rel, check=False)
+        try:
+            payload = json.loads(proc.stdout)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get("kind") == "erase":
+            erased_by_receipt.add(payload.get("id"))
+            erased_by_receipt.update(c for c in payload.get("cascade") or [] if isinstance(c, str))
+    for tid in targets:
+        rel = "history/%s.md" % tid
+        proc = _git(store.root, "show", "HEAD:" + rel, check=False)
+        committed = None
+        if proc.returncode == 0:
+            try:
+                committed, _ = split_record_file(proc.stdout)
+            except RecordFileError:
+                committed = None
+        if not isinstance(committed, dict) or committed.get("status") != "erased":
+            raise StoreError("%s is erased only in the working tree: HEAD does not hold its erased stub. "
+                             "Nothing was removed" % tid)
+        if _git(store.root, "status", "--porcelain", "--", rel, "records/%s.md" % tid).stdout.strip():
+            raise StoreError("the erased stub of %s differs from HEAD in the working tree; nothing was "
+                             "removed" % tid)
+        if tid not in erased_by_receipt:
+            raise StoreError("HEAD holds no erase receipt for %s, so its erased stub was not written by an "
+                             "erase; nothing was removed" % tid)
+
+
 def _local_cleanup(store, rid, records, keys, confirm_as_person, key_unverified) -> EraseResult:
     """The record is already erased in git (another clone erased it and this
     one pulled the tombstone), but this machine still holds its entry or key.
@@ -159,6 +200,7 @@ def _local_cleanup(store, rid, records, keys, confirm_as_person, key_unverified)
 
     targets = [t for t in [rid] + descendants(records, rid)
                if records[t][2].get("status") == "erased" and _local_material(store, keys, t, records[t][2])]
+    _committed_erasure(store, targets)
     _check_keys(store, keys, targets, {t: records[t][2] for t in targets}, key_unverified)
     require_person(confirm_as_person, rid, "Removing this machine's copy of erased %s" % rid,
                    "%s is already erased in git. This removes the encrypted entry and key this machine "

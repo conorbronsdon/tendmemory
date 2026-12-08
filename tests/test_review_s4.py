@@ -364,3 +364,62 @@ def test_an_erase_pulled_from_another_clone_cleans_up_the_local_key_and_entry(st
     assert git(clone_root, "status", "--porcelain").strip() == ""
     with pytest.raises(StoreError, match="already erased"):
         clone.erase(rid, confirm_as_person=True)
+
+
+# ------------------------------- round 4: local cleanup trusts only what HEAD holds
+
+
+def forge_tombstone(store, rid, commit):
+    """An erased stub for rid written by hand: no erase ran, no receipt."""
+    from tendmemory.recordfile import render_record_file
+
+    src = store.root / "records" / (rid + ".md")
+    stub, _ = split_record_file(read_text(src))
+    stub["status"] = "erased"
+    stub.pop("sidecar", None)
+    stub["erasure"] = {"at": "2026-12-07T12:00:00Z", "by": "owner"}
+    (store.root / "history" / (rid + ".md")).write_text(render_record_file(stub, ""), encoding="utf-8",
+                                                         newline="\n")
+    src.unlink()
+    if commit:
+        git(store.root, "add", "-A")
+        git(store.root, "commit", "-q", "-m", "test: hand-written tombstone")
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["uncommitted", "committed-without-receipt"])
+def test_local_cleanup_refuses_a_tombstone_head_does_not_back(standard, person, commit):
+    rid = standard.capture(sensitive_input()).id
+    key_file = sidecar.key_store(standard.root).primary.path / ("rec-%s.key" % rid)
+    forge_tombstone(standard, rid, commit)
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="HEAD"):
+        standard.erase(rid, confirm_as_person=True)
+    assert entry_exists(standard, rid) and key_file.exists()
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_local_cleanup_refuses_when_the_stub_differs_from_head(standard, person):
+    import shutil
+
+    rid = standard.capture(sensitive_input()).id
+    enc = standard.root / ".sidecar" / (rid + ".enc")
+    key_file = sidecar.key_store(standard.root).primary.path / ("rec-%s.key" % rid)
+    saved = {p: p.read_bytes() for p in (enc, key_file)}
+    standard.erase(rid, confirm_as_person=True)
+    # This machine still holds a copy of the entry and key; HEAD has the real erase and its receipt.
+    for p, data in saved.items():
+        p.write_bytes(data)
+    stub_path = standard.root / "history" / (rid + ".md")
+    committed = stub_path.read_bytes()
+    stub_path.write_bytes(committed.replace(b"status: erased", b"status: erased\n# edited", 1))
+    assert git(standard.root, "status", "--porcelain").strip()
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="differs from HEAD"):
+        standard.erase(rid, confirm_as_person=True)
+    assert enc.exists() and key_file.exists()
+    # Put the stub back as HEAD holds it and the cleanup goes through, with no commit.
+    stub_path.write_bytes(committed)
+    result = standard.erase(rid, confirm_as_person=True)
+    assert result.local_cleanup and result.key_status == {rid: "destroyed"}
+    assert not enc.exists() and not key_file.exists()
+    assert git(standard.root, "rev-parse", "HEAD") == head

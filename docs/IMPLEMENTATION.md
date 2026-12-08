@@ -857,7 +857,12 @@ N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
     pulled the stub) whose entry, locator or key is still on this machine
     gets a local cleanup: the same person check, the same key rules, the
     local entry, locator and key removed, and no commit or receipt, since
-    git already holds both; the CLI says it was a local cleanup.
+    git already holds both; the CLI says it was a local cleanup. Before
+    anything is removed, the cleanup reads each target from HEAD, not the
+    working tree: the stub in `history/` at HEAD must say `erased`, the
+    working tree must match HEAD for that record, and an erase receipt at
+    HEAD must name it. A tombstone that exists only in the working tree, or
+    one committed with no erase receipt, is refused and nothing is removed.
     This answers DESIGN open question 5 for this version: the key directory
     is the fallback, and a backup that captures it is on the residue list.
 N+3 (lane s4). **The keyed claim digest** is computed over the claim after
