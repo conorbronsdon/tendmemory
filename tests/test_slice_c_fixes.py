@@ -507,3 +507,24 @@ def test_4_resolving_flags_does_not_raise_the_rate(mstore, src, at_terminal):
         [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
         review.decide(mstore, run, resolve={fid: "original"}, confirm_as_person=True)
     assert curate.measure(mstore)["rate"] == 0
+
+
+def test_4_later_accepts_that_lift_the_rate_do_not_clear_flag_only(mstore, src, at_terminal):
+    a = mstore.capture(selected_input()).id
+    b = mstore.capture(basic_input(id="other-one", subject="x/other")).id
+    runs = []
+    for n in range(3):
+        write_files(src, {"notes.md": "note %d\n" % n})
+        ps = [{"action": "down_weight", "target": t, "base_sha256": record_digest(mstore, t), "factor": 0.5,
+               "reason": "Rarely used %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
+              for t in (a, b)]
+        run = curate.curate(mstore, "rot", proposals=ps).run
+        review.decide(mstore, run, reject=["rot-001"], confirm_as_person=True)
+        runs.append(run)
+    state = curate.measure(mstore)
+    assert state["rate"] == 0 and state["flag_only"] is True
+    for run in runs:
+        review.decide(mstore, run, accept=["rot-002"], confirm_as_person=True)
+    state = curate.measure(mstore)
+    assert state["rate"] == 0.5 and state["below_floor"] is False
+    assert state["flag_only"] is True
