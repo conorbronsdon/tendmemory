@@ -1,9 +1,18 @@
 # Roadmap
 
-Status: in progress. Part of stage 1 exists: the kernel's foundation
-(slice A, which also carries the `authority` module's stamping from stage 2)
-and the eval fixtures with their validator. Recall, curators, the eval
-harness, adapters and everything else are not built yet.
+Status: in progress, toward 0.1. Merged so far: the kernel's foundation
+(slice A: the record model, the file store, capture, and configuration, with
+the `authority` module's stamping from stage 2); pointers, selectors, read
+states, recall, `why`, `history`, `check`, and `impact` (slice B); the
+correction and attack eval fixtures with their validator; the correction-eval
+harness and attack-suite runner (#12); the `npx` launcher package and the
+documentation site build (#14); and one-file export and restore (#16). In
+review: `authority` and `source-registry` on local sources (#18, stage 2);
+the curators, the proposal gate, review, apply, retract, and `open flag`
+(#21); and wiring the eval harness to slice B's recall, pointers, and read
+states (#22). The launcher and site (0.4) and export and restore (0.3) landed
+ahead of their releases; they ship as part of those releases. Adapters and
+everything else are not built yet.
 [IMPLEMENTATION.md](IMPLEMENTATION.md) says what the code covers. This is the
 order things get built in, by release, and it is the single list: [DESIGN.md section 14](DESIGN.md#14-build-order)
 summarizes it and [MODULES.md](MODULES.md) describes each module.
@@ -65,6 +74,7 @@ marked stable at the 1.0 release.
 | 8 | 0.2 | `migrate`: move a store between spec minor versions, as a proposal batch | Core | Ships no later than the first 0.x release that changes the spec, because outside users hold stores from 0.1 on and each format change needs a path. Never changes a claim, source, or authority. |
 | 8 | 0.4 | Scale budgets: a generated 10,000-record store in CI, with recall, `check --since`, and `lint` held to published time budgets | Core | Sets budgets from measurement instead of guesses |
 | 8 | 0.4 | Adapters for more runtimes that read a command or instruction file | Core | Thin command files over the CLI, like the stage 6 adapters |
+| 8 | 0.4 | Adapter for a context-store workspace (for example an agent-context-os workspace): on first run it offers the workspace's state files and decision log as `source-registry` entries, as a proposal a person accepts | Core, needs `source-registry` | Registers and points at them; never copies them into memory or writes to them ([MODULES.md section 5](MODULES.md#5-source-registry)). From [issue #7](https://github.com/conorbronsdon/tendmemory/issues/7). |
 | 8 | 0.4 | `pre-commit` framework hook around `impact` | Module (`ci`) | Same exit codes as the stage 3 hook |
 | 8 | 0.4 | Documentation site on tendmemory.com, built from `docs/` in CI | Project | Schema `$id`s resolve to the published schemas |
 | 8 | 0.4 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
@@ -183,7 +193,7 @@ Stage 7 (`subject-registry`, `access-inheritance`, `dependencies`,
 `hybrid-index`), which completes the scope once planned as v1.0, plus the
 stage 8 items that need no identity model: `abstain-notices`, the
 session-start check, suggested selectors, the `npx` launcher, scale budgets,
-more runtime adapters, the `pre-commit` hook, the documentation site, the
+more runtime adapters and a context-store adapter, the `pre-commit` hook, the documentation site, the
 `pattern` and `lineage` curators, the raw-transcript arm, the LongMemEval
 number for this system alone, more remote readers, and the Python and
 TypeScript SDKs. The SDKs promise compatibility only from 1.0. On files,
@@ -196,7 +206,9 @@ notes will say.
   on. With `hybrid-index` on, tests 8 and 26 also hold over the
   index. `hybrid-index` is off by default, and only its optional embedding
   signal needs a model.
-- Each new runtime adapter loads the hot set through the kernel.
+- Each new runtime adapter loads the hot set through the kernel. The
+  context-store adapter offers registry entries only as a proposal, and
+  writes nothing to the workspace.
 - The Python SDK passes `conformance/check.py` and, through its own API, the
   same file-backend store tests as the kernel (1 to 35 except 19 and 22,
   which need `db-backend`; from 0.5 it also runs them on `db-backend`). The
@@ -287,7 +299,8 @@ Targets for the open GitHub issues as of 2026-12-08.
 | [#19](https://github.com/conorbronsdon/tendmemory/issues/19) `renew` writes records in place | 0.1 | A stage 1 verb; every record write path uses the atomic replace, with a fault-injection test for each. |
 | [#20](https://github.com/conorbronsdon/tendmemory/issues/20) recall ignores retrieval hints in ties | 0.1 | Blocks the stage 2 selection-manipulation run, whose fixture pins the order. |
 | [#2](https://github.com/conorbronsdon/tendmemory/issues/2) `npx` launcher | 0.4 | The launcher package is in [`npm/`](../npm/) already; publishing it is the maintainer's call ([`npm/RELEASING.md`](../npm/RELEASING.md)). |
-| [#7](https://github.com/conorbronsdon/tendmemory/issues/7) eval scenarios from a real store | Split | Lossy consolidation and sources in a sibling repository: candidate fixtures from 0.1, and the store is a candidate for the 0.1 `--shadow` run. Several machines: with open question 11, 0.1. An import over the hot-set budget: 0.3, with the importers. Per-record model-route approval: 0.5, with `db-backend`. The context-store adapter that MODULES.md section 5 mentions has no stage yet. |
+| [#7](https://github.com/conorbronsdon/tendmemory/issues/7) eval scenarios from a real store | Split | Lossy consolidation and sources in a sibling repository: candidate fixtures from 0.1, and the store is a candidate for the 0.1 `--shadow` run. Several machines: with open question 11, 0.1. An import over the hot-set budget: 0.3, with the importers. Per-record model-route approval: 0.5, with `db-backend`. The context-store adapter that MODULES.md section 5 mentions: 0.4, see the next row. |
+| [#7](https://github.com/conorbronsdon/tendmemory/issues/7) context-store adapter | 0.4 | A stage table row with the other 0.4 adapters. |
 
 ## Decisions, 2026-12-08 (2)
 
