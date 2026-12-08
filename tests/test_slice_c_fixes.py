@@ -230,8 +230,8 @@ def test_3_a_resolution_still_passes_the_full_gate_at_apply(sstore, at_terminal)
                         statements={fid: "Drop the never-squash rule."}, confirm_as_person=True)
     sstore.renew_by_person(b, "2027-06-01", confirm_as_person=True)       # b changes after review
     result = review.apply(sstore, run, out["review_sha256"])
-    # The flag bound b's digest, so it is stale before the gate runs (choice 56).
-    assert result.applied == [] and "changed since the flag" in " ".join(result.stale[0]["reasons"])
+    # A review date is not material (choice 56); the gate refuses the item on its base digest.
+    assert result.applied == [] and "base_sha256" in " ".join(result.refused[0]["reasons"])
 
 
 # ------------------------------------------------------------ 4. budgets and flag-only mode

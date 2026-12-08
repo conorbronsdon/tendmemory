@@ -33,7 +33,7 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    append_rejection, decided, decision_files, digest, file_digest, flag_stale, load_decisions, load_run,
+    append_rejection, decided, decision_files, digest, file_digest, flag_stale, flag_state, load_decisions, load_run,
     record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -156,9 +156,12 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 raise _err("a successor claim goes with a supersede resolution (%s)" % iid)
         confirm_successors = list(confirm_successors or [])
         for iid, how in resolve.items():
-            stale = flag_stale(store, items[iid])
-            if stale:
-                raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, stale))
+            state, why = flag_state(store, run, items[iid])
+            if state == "needs_recheck":
+                raise _err("flag %s needs a recheck: %s. The curator's next pass selects its records and re-raises "
+                           "it, proposes a change, or records that the conflict is gone" % (iid, why))
+            if state == "closed":
+                raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, why))
         for iid, text in statements.items():
             if iid not in accept and iid not in resolve:
                 raise _err("a statement goes with an item you accept or resolve (%s)" % iid)

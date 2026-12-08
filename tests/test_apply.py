@@ -385,7 +385,7 @@ def test_04_a_stale_item_goes_back_to_review_and_can_be_applied_then(mstore, src
     assert mstore.get(rid).id == rid
 
 
-def test_a_flag_whose_target_changes_after_review_goes_back_for_a_new_pass(sstore, src, at_terminal):
+def test_a_review_date_change_after_review_refuses_the_resolution_and_reopens_the_flag(sstore, src, at_terminal):
     from tendmemory.proposals import open_flags
 
     rid = sstore.capture(selected_input()).id
@@ -395,6 +395,7 @@ def test_a_flag_whose_target_changes_after_review_goes_back_for_a_new_pass(sstor
     out = review.decide(sstore, run, resolve={fid: "original"}, statements={fid: NEW_CLAIM}, confirm_as_person=True)
     sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
     result = review.apply(sstore, run, out["review_sha256"])
-    assert result.stale and result.stale[0]["id"] == fid and not result.applied
-    # Stale (choice 56): it labels nothing, and a new pass can raise it again.
-    assert fid not in [item["id"] for _, item in open_flags(sstore).get(rid, [])]
+    # next_review is not material (choice 56): the flag is not stale, the
+    # gate refuses the item on its base digest, and the flag is open again.
+    assert result.refused and result.refused[0]["id"] == fid and not result.applied
+    assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]

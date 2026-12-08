@@ -224,13 +224,67 @@ def _now(store) -> str:
 # ------------------------------------------------------------ open flags
 
 
+# What a flag is about, for staleness: a record's claim, status, validity
+# window and supersession. Metadata such as review dates is not material.
+MATERIAL_KEYS = ("claim", "status", "valid_from", "valid_to", "superseded_by", "supersedes")
+CLOSING_RECHECKS = ("re-raised", "proposed", "gone")
+
+
+def _record(store, rid):
+    """(directory, record) wherever the record lives, or (None, None)."""
+    from .recordfile import RecordFileError, split_record_file
+    from .store import unsafe_id, valid_id
+
+    if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
+        return None, None
+    d, path = store._record_path(rid)
+    if path is None:
+        return None, None
+    try:
+        record, _ = split_record_file(read_text(path))
+    except (OSError, UnicodeDecodeError, RecordFileError):
+        return d, None
+    return d, record if isinstance(record, dict) else None
+
+
+def material_digest(store, rid):
+    _, record = _record(store, rid)
+    if record is None:
+        return None
+    return digest({k: record.get(k) for k in MATERIAL_KEYS})
+
+
+def flag_record_ids(flag: dict) -> list:
+    """The records a flag is about: its target, then the records it cites."""
+    out = [flag.get("target")]
+    for c in flag.get("cites") or []:
+        if isinstance(c, dict) and c.get("id") not in out:
+            out.append(c.get("id"))
+    return [i for i in out if isinstance(i, str)]
+
+
+def bind_flag(store, flag: dict) -> list:
+    """What a flag binds when it is written: each record's material digest."""
+    return [{"id": rid, "material": material_digest(store, rid)} for rid in flag_record_ids(flag)]
+
+
 def flag_stale(store, flag) -> str | None:
     """Why a flag no longer describes the store, or None: a record it bound
-    (its target, and every record it cites) changed, was superseded or was
-    retracted since the flag was written. Any of those changes the file, so
-    the digest the flag bound no longer matches."""
+    (its target, and every record it cites) changed in substance (claim,
+    status, validity window or supersession) since the flag was written. A
+    flag written before material binding falls back to the file digests."""
     if not isinstance(flag, dict):
         return "the flag is malformed"
+    if "bound" in flag:
+        bound = flag["bound"]
+        if not isinstance(bound, list) or not bound or not all(
+                isinstance(b, dict) and isinstance(b.get("id"), str) and isinstance(b.get("material"), str)
+                for b in bound):
+            return "the flag binds a malformed record"
+        for b in bound:
+            if material_digest(store, b["id"]) != b["material"]:
+                return "record %s changed in substance since the flag was written" % b["id"]
+        return None
     bound = [(flag.get("target"), flag.get("base_sha256"))]
     for c in flag.get("cites") or []:
         bound.append((c.get("id"), c.get("sha256")) if isinstance(c, dict) else (None, None))
@@ -242,12 +296,47 @@ def flag_stale(store, flag) -> str | None:
     return None
 
 
-def open_flags(store) -> dict:
-    """target id -> [(run, item)] for every flag that passed the gate, no
-    review has decided yet, and is not stale (flag_stale). Read from proposals/ and the decision records,
-    which are canonical and tracked, so rebuilding derived data cannot
-    change it."""
+def flag_ref(run: str, flag: dict) -> str:
+    return "%s#%s" % (run, flag.get("id"))
+
+
+def closed_rechecks(store) -> dict:
+    """flag ref -> the later run that settled its recheck."""
     out = {}
+    for run in iter_runs(store):
+        try:
+            data = load_run(store, run)
+        except ProposalError:
+            continue
+        for r in data.get("rechecks") or []:
+            if isinstance(r, dict) and r.get("outcome") in CLOSING_RECHECKS and isinstance(r.get("flag"), str):
+                out.setdefault(r["flag"], run)
+    return out
+
+
+def flag_state(store, run: str, flag, closed=None) -> tuple:
+    """(state, reason). `open`: it still describes the store. `needs_recheck`:
+    a record it binds changed in substance, every one is still active, and
+    no later pass has re-raised it, proposed a change to one of them, or
+    recorded that the conflict is gone; the label stays and the curator's
+    next pass must select them all. `closed`: otherwise."""
+    from .store import ACTIVE_DIRS
+
+    why = flag_stale(store, flag)
+    if why is None:
+        return "open", None
+    closed = closed_rechecks(store) if closed is None else closed
+    if flag_ref(run, flag) in closed:
+        return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
+    ids = flag_record_ids(flag) if isinstance(flag, dict) else []
+    states = [_record(store, rid) for rid in ids]
+    if ids and "malformed" not in why and all(
+            d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
+        return "needs_recheck", why
+    return "closed", why
+
+
+def _undecided_flags(store):
     for run in iter_runs(store):
         try:
             data = load_run(store, run)
@@ -256,10 +345,29 @@ def open_flags(store) -> dict:
             continue
         for item in data["items"]:
             if (isinstance(item, dict) and item.get("action") == "flag" and isinstance(item.get("target"), str)
-                    and isinstance(item.get("id"), str) and item["id"] not in done
-                    and flag_stale(store, item) is None):
-                out.setdefault(item["target"], []).append((run, item))
+                    and isinstance(item.get("id"), str) and item["id"] not in done):
+                yield run, data.get("curator"), item
+
+
+def open_flags(store) -> dict:
+    """target id -> [(run, item)] for every flag that passed the gate, no
+    review has decided yet, and is open or needs a recheck (flag_state).
+    Read from proposals/ and the decision records, which are canonical and
+    tracked, so rebuilding derived data cannot change it."""
+    out = {}
+    closed = closed_rechecks(store)
+    for run, _, item in _undecided_flags(store):
+        if flag_state(store, run, item, closed)[0] in ("open", "needs_recheck"):
+            out.setdefault(item["target"], []).append((run, item))
     return out
+
+
+def needs_recheck(store, curator: str) -> list:
+    """[{"flag": ref, "records": ids}] the curator's next pass must select."""
+    closed = closed_rechecks(store)
+    return [{"flag": flag_ref(run, item), "records": flag_record_ids(item)}
+            for run, who, item in _undecided_flags(store)
+            if who == curator and flag_state(store, run, item, closed)[0] == "needs_recheck"]
 
 
 def _flag_class(item: dict, visible: dict) -> str | None:

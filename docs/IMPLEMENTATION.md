@@ -651,7 +651,8 @@ a capture to supply.
     evidence counts as `agent_report` at most (choice 19) and anything else
     as `untrusted`. With `authority` off every flag reads
     `claim pending review`. The flag's own text never reaches a frame. A
-    stale flag (choice 56) shows nothing.
+    closed stale flag (choice 56) shows nothing; one that needs a recheck
+    keeps its label.
 54. **Flag-only mode.** Over the last three curator passes since the last
     reset that have a decided proposal that changes something, accepted
     items divided by such items kept. Flags are left out: acknowledging or
@@ -683,24 +684,47 @@ a capture to supply.
     writes `last_verified`: an applied confirm resting on a statement
     moves `next_review` only, which DESIGN test 3 allows a person to do,
     and the decision record and receipt keep who checked it.
-56. **Stale flags.** A flag binds the digest of its target and of every
-    record it cites. If any of them changed, was superseded or was
-    retracted since, the flag is stale: review refuses to resolve it, apply
-    returns a resolution of it as stale with the records' new digests, and
-    it no longer shows as an open flag or blocks a new pass from raising
-    it again. Acknowledging a stale flag is allowed; it writes nothing.
+56. **Stale flags and rechecks.** When a flag is written, the kernel binds
+    the material digest of its target and of every record it cites: claim,
+    status, validity window and supersession (`proposals.MATERIAL_KEYS`).
+    Metadata such as review dates is not material, so moving `next_review`
+    leaves a flag open. A flag whose bound records changed in substance is
+    stale. If any of them is no longer active (superseded, retracted), the
+    flag is closed: review refuses to resolve it, apply returns a
+    resolution of it as stale, and it no longer shows as an open flag. If
+    every one is still active, the flag needs a recheck instead. It keeps
+    its recall label, review refuses to resolve it (a person may still
+    acknowledge it), and the next pass of the curator that raised it
+    selects every record it binds ahead of the budget. That pass must
+    re-raise the flag (a new flag naming all of them), propose a change to
+    one of them, or record that the conflict is gone (`curate
+    --conflict-gone RUN#ITEM`). `proposals.json` and the pass receipt
+    record the outcome; any of the three closes the old flag, and a pass
+    that does none records it as pending, so the label and the forced
+    selection stay. Safer reading on "gone": the curator that raised a
+    flag may record that it no longer holds, as it could raise it, but only
+    in a pass that selected and read every record it binds. Flags written
+    before material binding fall back to the file digests.
 57. **Proposal shape.** Before any field is used, every field must have its
     type (`gate.FIELD_TYPES`), null is refused (leave the field out), text
     fields hold 1 to 2,000 characters, citations are `{id, sha256}` text
     pairs, a successor's `id` and `mode` are checked for type, and a pointer
-    successor's block passes the capture-time pointer check at the gate. A
-    malformed proposal is refused on its own with its reason, and the rest
-    of the pass runs. So is one whose locator the filesystem refuses
+    successor's block passes the capture-time pointer check at the gate.
+    This runs first, before the selection check, any digest or any record
+    lookup, and covers every nested element of `cites`, `evidence` and
+    `successor`. A malformed proposal is refused on its own with its
+    reason, and the rest of the pass runs. So is one whose locator the filesystem refuses
     (Windows raises on a path that is too long). At apply, an item whose
     writes cannot be planned is refused on its own and the rest of the
     review applies. The rule that a successor's claim is verbatim in the
     statement or confirmed is checked at apply in every profile, not only
     through checks 4 and 5.
+58. **Exit status.** `curate` and `apply` exit 0 only when nothing was
+    refused or stale. They exit 3 when some items went through and some did
+    not, and 1 when none went through. For `curate`, refused proposals and
+    rechecks left pending count against it. `--json` output carries
+    `counts` with `refused` and `stale`, plus `kept` and `rechecks_pending`
+    for `curate` and `applied` for `apply`.
 
 ## Not in this slice
 

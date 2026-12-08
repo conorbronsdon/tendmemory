@@ -29,8 +29,8 @@ from . import gate as gt
 from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
-    ITEM_RE, decided, digest, file_digest, iter_runs, load_decisions, load_run, open_flags, record_digest,
-    write_json,
+    ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
+    needs_recheck, open_flags, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
@@ -146,11 +146,29 @@ def select(store, curator: str, budget_tokens=None) -> dict:
         pool = [(rid, found.record, found.body) for rid, found in store.iter_eligible()]
     else:
         pool = list(_active(store))
-    pool.sort(key=lambda r: priority(r[1], r[0] in queue, today))
+    # A flag that needs a recheck puts every record it binds into this
+    # pass, ahead of the budget (choice 56).
+    rechecks = needs_recheck(store, curator)
+    forced = []
+    for r in rechecks:
+        forced += [rid for rid in r["records"] if rid not in forced]
+    active = {rid: (rid, record, body) for rid, record, body in _active(store)} if forced else {}
+    rest = [r for r in pool if r[0] not in forced]
+    rest.sort(key=lambda r: priority(r[1], r[0] in queue, today))
+    pool = [active[rid] for rid in forced if rid in active] + rest
     selected, not_reached, renewable = [], [], []
     reads = used = 0
     stopped = False
     for rid, record, body in pool:
+        if rid in forced:
+            entry = {"id": rid, "base_sha256": record_digest(store, rid), "record": record, "body": body,
+                     "recheck": True}
+            if curator == "rot":
+                entry["reads"] = _read_sources(store, record)
+                reads += len(checkable_sources(record))
+            used += _tokens(entry) if curator != "lint" else 0
+            selected.append(entry)
+            continue
         if stopped or (curator != "lint" and len(selected) >= budget["records"]):
             not_reached.append(rid)
             stopped = True
@@ -177,7 +195,7 @@ def select(store, curator: str, budget_tokens=None) -> dict:
                     r["outcome"] == "verified" for r in entry["reads"]):
                 renewable.append(rid)
     return {"selected": selected, "not_reached": not_reached, "renewable": renewable, "reads": reads,
-            "tokens": used, "budget": dict(budget, tokens=tokens)}
+            "tokens": used, "budget": dict(budget, tokens=tokens), "rechecks": rechecks}
 
 
 def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
@@ -204,7 +222,7 @@ def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> di
     return {"curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
             "selection": chosen["selected"], "not_reached": chosen["not_reached"],
             "renewable": chosen["renewable"], "reads": chosen["reads"], "budget": chosen["budget"],
-            "flag_only": measure(store)["flag_only"]}
+            "flag_only": measure(store)["flag_only"], "rechecks": chosen["rechecks"]}
 
 
 # ------------------------------------------------------------ kernel proposals
@@ -276,6 +294,7 @@ class CurateResult:
     renewable: list = field(default_factory=list)
     not_reached: list = field(default_factory=list)
     flag_only: bool = False
+    rechecks: list = field(default_factory=list)
 
 
 def _new_run(store, curator: str) -> str:
@@ -288,7 +307,7 @@ def _new_run(store, curator: str) -> str:
 
 
 def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
-           confirm_as_person=False) -> CurateResult:
+           confirm_as_person=False, gone=None) -> CurateResult:
     """One pass. Writes proposals/<run>/ and a pass receipt, and commits."""
     _check_curator(store, curator)
     check_budget(store, budget_tokens, confirm_as_person)
@@ -300,6 +319,11 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
     with store._lock():
         store._require_receipted_config()
         chosen = select(store, curator, budget_tokens)
+        gone = list(gone or [])
+        due = {r["flag"]: r["records"] for r in chosen["rechecks"]}
+        for ref in gone:
+            if ref not in due:
+                raise _store_error("%s is not a flag this pass must recheck (see `curate --plan`)" % (ref,))
         state = measure(store)
         if curator == "rot":
             kernel = _rot_proposals(store, chosen)
@@ -337,8 +361,24 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     if isinstance(item.get("original"), dict):
                         item["original"]["id"] = item["id"]
                 item["origin"] = origin
+                if item["action"] == "flag":
+                    item["bound"] = bind_flag(store, item)
                 already.add(_flag_key(item)) if item["action"] == "flag" else None
                 items.append(item)
+        rechecks = []
+        for ref, ids in due.items():
+            # The pass must re-raise the flag, propose a change to one of
+            # its records, or record that the conflict is gone.
+            raised = [i["id"] for i in items if i["action"] == "flag" and set(flag_record_ids(i)) >= set(ids)]
+            proposed = [i["id"] for i in items if i["action"] != "flag" and i["target"] in ids]
+            if raised:
+                rechecks.append({"flag": ref, "outcome": "re-raised", "items": raised})
+            elif proposed:
+                rechecks.append({"flag": ref, "outcome": "proposed", "items": proposed})
+            elif ref in gone:
+                rechecks.append({"flag": ref, "outcome": "gone", "items": []})
+            else:
+                rechecks.append({"flag": ref, "outcome": "pending", "items": []})
         run = _new_run(store, curator)
         rdir = store.root / "proposals" / run
         inputs = {"run": run, "curator": curator, "prompt_sha256": prompt_digest(curator),
@@ -347,12 +387,14 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                   "reads": chosen["reads"], "tokens": chosen["tokens"], "budget": chosen["budget"],
                   "flag_only": state["flag_only"]}
         write_json(rdir / "inputs.json", inputs)
-        write_json(rdir / "proposals.json", {"run": run, "curator": curator, "items": items, "rejected": rejected})
+        write_json(rdir / "proposals.json", {"run": run, "curator": curator, "items": items, "rejected": rejected,
+                                             "rechecks": rechecks})
         files = [rdir / "inputs.json", rdir / "proposals.json"]
         counts = {"selected": len(chosen["selected"]), "not_reached": len(chosen["not_reached"]),
                   "reads": chosen["reads"], "proposed": len(kernel) + len(proposals or []),
                   "kept": len(items), "flags": sum(1 for i in items if i["action"] == "flag"),
-                  "rejected": len(rejected), "already_open": skipped}
+                  "rejected": len(rejected), "already_open": skipped,
+                  "rechecks_pending": sum(1 for r in rechecks if r["outcome"] == "pending")}
         receipt = _receipt(store, {
             "kind": "pass", "run": run, "curator": curator, "prompt": "curators/%s.md" % curator,
             "prompt_sha256": prompt_digest(curator), "runtime": store.runtime,
@@ -363,7 +405,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         _commit(store, files + [receipt], "tendmem curate: %s run %s\n\nproposals: %d\nflags: %d\nrejected: %d"
                 % (curator, run, len(items), counts["flags"], len(rejected)), rdir)
         return CurateResult(run, items, rejected, receipt, chosen["renewable"], chosen["not_reached"],
-                            state["flag_only"])
+                            state["flag_only"], rechecks)
 
 
 def _receipt(store, payload, files, made_dir=None):

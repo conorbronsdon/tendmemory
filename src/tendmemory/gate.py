@@ -326,6 +326,47 @@ def _shape(proposal: dict) -> None:
             raise _Reject("%s must be text of 1 to %d characters" % (k, MAX_FIELD_TEXT))
         if k == "review_tier" and not 0 <= v <= 3:
             raise _Reject("review_tier is 0 to 3, and the kernel sets it")
+    # Every nested element, before anything hashes, compares or looks up a
+    # value in it (selection, digests, record lookups).
+    evidence = proposal.get("evidence") or []
+    if len(evidence) > MAX_EVIDENCE:
+        raise _Reject("evidence is a list of at most %d items" % MAX_EVIDENCE)
+    for n, e in enumerate(evidence, 1):
+        if isinstance(e, dict) and any(v is None for v in e.values()):
+            raise _Reject("evidence %d has a null field; leave it out instead" % n)
+        if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not _short_text(e.get("ref")):
+            raise _Reject("evidence %d is an object with a ref and at most %s" % (n, ", ".join(sorted(EVIDENCE_KEYS))))
+        if any(not isinstance(e[k], str) for k in ("quote", "sha256", "authority", "observed_at") if k in e):
+            raise _Reject("evidence %d: quote, sha256, authority and observed_at are text" % n)
+        if "select" in e and not isinstance(e["select"], dict):
+            raise _Reject("evidence %d: a selector is an object" % n)
+    for c in proposal.get("cites") or []:
+        if not isinstance(c, dict) or set(c) != {"id", "sha256"} or not _short_text(c["id"])                 or not _short_text(c["sha256"]):
+            raise _Reject("each citation is {id, sha256}")
+    succ = proposal.get("successor")
+    if succ is not None:
+        if set(succ) - SUCCESSOR_KEYS:
+            raise _Reject("successor is an object with %s" % ", ".join(sorted(SUCCESSOR_KEYS)))
+        if any(v is None for v in succ.values()):
+            raise _Reject("a successor field is null; leave it out instead")
+        if any(not _short_text(succ[k]) for k in ("id", "claim", "mode") if k in succ):
+            raise _Reject("successor.id, claim and mode are text")
+        if "body" in succ and (not isinstance(succ["body"], str) or len(succ["body"]) > MAX_BODY):
+            raise _Reject("successor.body is text of at most %d characters" % MAX_BODY)
+        pointer = succ.get("pointer")
+        if pointer is not None:
+            if not isinstance(pointer, dict) or any(v is None for v in pointer.values()):
+                raise _Reject("successor.pointer is an object with no null field")
+            if ("ref" in pointer and not _short_text(pointer["ref"])) or (
+                    "select" in pointer and not isinstance(pointer["select"], dict)):
+                raise _Reject("successor.pointer has a text ref and an object selector")
+    src = proposal.get("review_source")
+    if src is not None and any(not isinstance(v, str) for v in src.values()):
+        raise _Reject("the review source is malformed")
+
+
+def _short_text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_FIELD_TEXT
 
 
 def supported_claim(proposal: dict, target: dict) -> tuple:
@@ -361,11 +402,12 @@ def stored_statement_class(store, claim: str, quote: str, confirmed: bool) -> st
 def _check(store, proposal, ctx: GateContext) -> GateResult:
     if not isinstance(proposal, dict):
         raise _Reject("a proposal is a JSON object")
+    # Shape first, before selection, hashing or any lookup (choice 57).
+    _shape(proposal)
     extra = set(proposal) - KEYS - ({"review_source", "held_for_person", "downgraded_from", "original",
                                      "resolved_from", "review_tier"} if ctx.phase == "apply" else set())
     if extra:
         raise _Reject("unknown fields: %s" % ", ".join(sorted(extra)))
-    _shape(proposal)
     if credential_findings(proposal, ""):
         raise _Reject("credential-shaped content; nothing from this proposal is kept")
     action = proposal.get("action")

@@ -18,6 +18,7 @@ from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld, va
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
+EXIT_PARTIAL = 3       # curate and apply: some items went through, some were refused or stale
 EXIT_PERSON = 4
 
 
@@ -360,12 +361,16 @@ def cmd_curate(args) -> int:
                 print("refused: --proposals is a JSON list of proposals", file=sys.stderr)
                 return EXIT_REFUSED
     result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
-                        confirm_as_person=args.confirm_as_person)
+                        confirm_as_person=args.confirm_as_person, gone=args.conflict_gone)
+    pending = [r for r in result.rechecks if r["outcome"] == "pending"]
+    counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
+              "rechecks_pending": len(pending)}
+    code = _status(len(result.items) + len(result.rechecks) - len(pending), len(result.rejected) + len(pending))
     if args.json:
         _json_out({"run": result.run, "items": result.items, "rejected": result.rejected,
                    "renewable": result.renewable, "not_reached": result.not_reached,
-                   "flag_only": result.flag_only})
-        return 0
+                   "flag_only": result.flag_only, "rechecks": result.rechecks, "counts": counts})
+        return code
     print("run %s: %d proposals, %d rejected by the gate" % (result.run, len(result.items), len(result.rejected)))
     for item in result.items:
         print("  %s %s %s" % (item["id"], item["action"], item["target"]))
@@ -375,8 +380,18 @@ def cmd_curate(args) -> int:
         print("not reached in this pass: %d records" % len(result.not_reached))
     if result.flag_only:
         print("flag-only mode: the accepted-proposal rate is below the floor")
+    for r in result.rechecks:
+        print("recheck %s: %s" % (r["flag"], r["outcome"]))
     print("review it with `tendmem review %s`" % result.run)
-    return 0
+    return code
+
+
+def _status(through: int, problems: int) -> int:
+    """0 when nothing was refused or stale; EXIT_PARTIAL when some items went
+    through and some did not; EXIT_REFUSED when none went through."""
+    if not problems:
+        return 0
+    return EXIT_PARTIAL if through else EXIT_REFUSED
 
 
 def _statements(values) -> dict:
@@ -430,6 +445,12 @@ def cmd_apply(args) -> int:
 
     store = _store(args)
     result = review.apply(store, args.run, args.confirm)
+    code = _status(len(result.applied), len(result.stale) + len(result.refused))
+    if args.json:
+        _json_out({"run": result.run, "applied": result.applied, "stale": result.stale, "refused": result.refused,
+                   "counts": {"applied": len(result.applied), "refused": len(result.refused),
+                              "stale": len(result.stale)}})
+        return code
     for iid in result.applied:
         print("applied %s" % iid)
     for s in result.stale:
@@ -437,7 +458,7 @@ def cmd_apply(args) -> int:
     for r in result.refused:
         print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
     print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
-    return 0
+    return code
 
 
 def cmd_retract(args) -> int:
@@ -613,6 +634,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
                    "needs --confirm-as-person)")
     s.add_argument("--confirm-as-person", action="store_true")
+    s.add_argument("--conflict-gone", action="append", default=[], metavar="RUN#ITEM",
+                   help="record that a flag this pass must recheck no longer describes a conflict")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_curate)
 
@@ -639,6 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("apply", help="apply one reviewed decision record, re-running the gate")
     s.add_argument("run")
     s.add_argument("--confirm", required=True, metavar="REVIEW_SHA256")
+    s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_apply)
 
     s = sub.add_parser("retract", help="propose retracting a record (review and apply follow)")
