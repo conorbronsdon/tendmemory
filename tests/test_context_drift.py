@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from conftest import make_repo, selected_input, store_on, REGISTER
+from tendmemory.store import SourceInput
 from tendmemory import drift
 from tendmemory.cli import main
 
@@ -57,6 +58,8 @@ REPORT = {
          "canonical": {"file": "ops/approvals.md", "error": "pattern did not match"}, "copies": []},
         {"name": "fine", "status": "in_sync", "canonical": {"file": "ops/approvals.md"}, "copies": []},
         {"name": "evil", "status": "canonical_moved", "canonical": {"file": "../../etc/passwd"}, "copies": []},
+        {"name": "url", "status": "canonical_moved", "canonical": {"file": "https://forum.example.com/t/1"},
+         "copies": []},
     ],
     "budgets": [{"budget": "claude-md", "file": "CLAUDE.md", "status": "over", "level": "error"}],
     "summary": {"problems": 2},
@@ -110,6 +113,10 @@ def test_events_mark_records_that_cite_a_moved_or_drifted_canonical(tree, tmp_pa
     rid = store.capture(selected_input()).id
     other = store.capture(selected_input(subject="vendor/nimbrel-analytics/approval-status",
                                          claim="Nimbrel is approved.")).id
+    # A record resting on a URL: a report naming that URL as a "file" marks
+    # nothing, because only local file paths are read from the report.
+    store.capture(selected_input(subject="vendor/forum/limit", claim="The limit is 60.",
+                                 sources=[SourceInput(ref="https://forum.example.com/t/1", channel="external")]))
     before = sorted(p.read_bytes() for p in (store.root / "records").glob("*.md"))
     found = drift.events(store, drift.parse_report(REPORT), "2026-12-07T12:00:00Z")
     assert set(found.marked) == {rid, other}

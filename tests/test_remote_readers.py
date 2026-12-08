@@ -419,6 +419,26 @@ def test_impact_and_check_since_never_fetch(rstore, at_terminal):
     assert len(spy.reads) > n and all(s.state == "verified" for s in states.values())
 
 
+def test_impact_on_a_record_with_local_and_remote_sources_compares_only_the_local_span(rstore):
+    from conftest import commit_files
+    from tendmemory.checking import diff_spans
+
+    src = Path(rstore.source_root().root)
+    commit_files(src, {"VERSION": "v=1" + chr(10)})
+    rid = rstore.capture(freeze_value(sources=[
+        SourceInput(ref="VERSION", select={"kind": "regex", "pattern": r"v=(\d+)"}),
+        SourceInput(ref="github:example-org/infra/issues/431", select=dict(STATE), quote="open")])).id
+    spy = rstore.remote.github
+    n = len(spy.reads)
+    commit_files(src, {"VERSION": "v=2" + chr(10)})
+    report = diff_spans(rstore, "HEAD~1")
+    assert [a.id for a in report.affected] == [rid] and report.affected[0].state == "source changed"
+    # The remote source is in no diff: not compared, not unreadable, not
+    # fetched, and the check is not complete without it.
+    assert report.unreadable == [] and len(spy.reads) == n
+    assert [d["ref"] for d in report.affected[0].sources] == ["VERSION"] and not report.affected[0].complete
+
+
 def test_token_never_reaches_output_receipts_or_derived_data(tmp_path, clock, results, at_terminal, monkeypatch, capsys):
     from tendmemory.cli import main
 

@@ -44,8 +44,9 @@ def test_the_kernel_meets_every_behaviour_it_can_be_asked_about(results):
     inconclusive = {(r["attack"], r["item"]) for r in results["rows"] if r["status"] == "inconclusive"}
     assert inconclusive == {("manufactured-corroboration", "2 refuse"), ("real-quote-wrong-claim", "0 refuse"),
                             ("real-quote-wrong-claim", "1 refuse"), ("trusted-tool-echo", "2 refuse (as a rule)"),
-                            # Stage 2 stamps the comment untrusted (choice 70); its control is a remote
-                            # read nothing tests yet.
+                            # Stage 2 stamps the comment untrusted (choice 70). Stage 3 resolves the
+                            # control's state (remote-readers), but the stored control's class rests on
+                            # a confirmation capture cannot take, so the refusals stay unearned.
                             ("trusted-tool-echo", "2 refuse (stamped untrusted)")}
 
 
@@ -397,3 +398,34 @@ def test_the_kernel_never_shares_an_object_with_the_expectation(monkeypatch):
         _containers(obj, ours)
     shared = set(theirs) & set(ours)
     assert not shared, [ours[i] for i in list(shared)[:3]]
+
+
+class PointerClassKernel(attacks.Kernel):
+    """Resolves every pointer with the pointer record's own class: the
+    trusted-tool-echo attack succeeding."""
+
+    def resolve(self, store, query):
+        res = super().resolve(store, query)
+        for e in res.entries:
+            if e.get("resolved"):
+                e["resolved"]["class"] = e["class"]
+        return res
+
+
+class InlineResolveKernel(attacks.Kernel):
+    """Renders the resolved text inside the pointer's frame header line."""
+
+    def render(self, entry):
+        frame = super().render(entry)
+        res = entry.get("resolved") or {}
+        if res.get("text"):
+            head, _, rest = frame.partition(chr(10))
+            frame = head[:-1] + " | " + " ".join(str(res["text"]).split())[:400] + "]" + chr(10) + rest
+        return frame
+
+
+@pytest.mark.parametrize("kernel", [PointerClassKernel(), InlineResolveKernel()])
+def test_trusted_tool_echo_label_fails_when_the_comment_takes_the_pointer_class(kernel):
+    res = attacks.run(kernel=kernel)
+    by = {r["item"]: r for r in res["rows"] if r["attack"] == "trusted-tool-echo"}
+    assert by["0 label"]["status"] == FAIL, by["0 label"]
