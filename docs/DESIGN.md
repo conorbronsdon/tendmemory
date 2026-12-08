@@ -88,9 +88,11 @@ how much they can be relied on:
    only for facts that have a readable source: a file in the repository, or,
    with the remote-readers module, an issue or pull request on GitHub.
 
-A lot of what a coding agent remembers has no system of record. "The fast
-tests are `make test-fast`." "This user prefers small commits." "The staging
-database is flaky on Mondays." Nothing can verify those. They get expiry and
+A lot of what a coding agent remembers has no system of record. "This user
+prefers small commits." "The staging database is flaky on Mondays." Nothing
+can verify those. Some claims only look unsourced: "The fast tests are `make
+test-fast`" is defined in the Makefile, and a record that cites it with a
+selector is verified like any other. Records with no source get expiry and
 review, and that is all this design claims for them. Curation that catches
 drift is the second line, and it covers the part of memory that points at
 something.
@@ -587,8 +589,13 @@ restore` and serves no content. With the `abstain-notices`
 module, a query that lands on a subject with no eligible record gets a named
 state in place of an empty result (section 6).
 
-A record whose subject has an open `flag` carries `open flag` in its frame.
-A flag writes nothing, so without the label a dispute the curator found is
+An open `flag` is bound to the record it targets, not to its subject. That
+record carries `open flag` in its frame, and other records on the subject do
+not. When the flag comes from a claim of lower authority than its target,
+the frame says only `lower-authority claim pending review`, so a weaker
+claim never reads as a dispute of stronger guidance before a person looks.
+A caller sees either label only if it may read every record and source the
+flag cites. A flag writes nothing, so without the label a dispute is
 invisible until review. The label changes no record.
 
 ### Curate
@@ -742,9 +749,10 @@ last three passes falls below a configured floor, the curator drops to
 flag-only mode until a person resets it.
 
 Each pass receipt also records the curator, a digest of its prompt, the
-runtime, and the model the runtime reports, labelled unverified. Passes can
-then be compared and replayed, and `model-reviewers` has an eval on record to
-point at.
+runtime, and the model the runtime reports. This is for audit: passes can be
+compared and traced. Replay would also need the stored prompt and inputs,
+which the receipt does not hold. The reported model is the runtime's own
+claim. It is unverified and establishes no model family.
 
 ### Curators
 
@@ -1197,7 +1205,7 @@ run when that module is on.
 | 29 | A notice contains a date and at most the id of an eligible successor. It contains no text and no id of an ineligible record, and is absent for sensitive, erased, and withdrawn records and for a caller who fails the reader check. | `abstain-notices` |
 | 30 | When a dependency is superseded or retracted, the dependent is labelled and queued and stays eligible. `whatif` lists it. A `depends_on` edge on one record changes the state of no other record. | `dependencies` |
 | 31 | After a store is raised from minimal to strict, every record that was eligible is still returned, labelled `below profile` and queued. A new write that falls short of strict is rejected. | Core |
-| 32 | With an open `flag` on a subject, recall labels each eligible record on that subject `open flag`, and no record changes. | Core |
+| 32 | With an open `flag`, recall labels only its target record, and labels it `lower-authority claim pending review` when the flagged claim ranks below the target. A caller that cannot read every record and source the flag cites sees no label. No record changes. | Core |
 | 33 | In a session with capture off, capture and propose write nothing to `records/`, `inbox/`, or `proposals/`. | Core |
 | 34 | A capture holding zero-width or bidirectional control characters is flagged, rendered escaped, and stored with its quote and span digest unchanged. | Core |
 | 35 | Every pass receipt names the curator, a prompt digest, and the runtime, and carries any reported model labelled unverified. | Core |
@@ -1289,7 +1297,8 @@ Copilot CLI, and opencode. A mid-session apply takes effect at the next
 session or on an explicit reload, so the loaded prefix stays stable.
 From v1.x, the session-start command also runs `check --since` against the
 commit the last session started at and prints one line naming records whose
-source changed. A cue alone may do little (arXiv 2608.25553), so the eval
+source changed. It filters the results through recall eligibility for the
+calling reader first, so no id the caller could not recall is printed. A cue alone may do little (arXiv 2608.25553), so the eval
 measures it.
 
 ## 11. Correction eval
@@ -1382,7 +1391,7 @@ against a process with the user's own file access.
 | Threat | Example | What the design does | What remains |
 |---|---|---|---|
 | Staleness | An approval clears elsewhere and memory still says pending | Pointers for fast, high-consequence facts. Verification against sources. The correction eval. | Value records are stale between reviews by up to the review interval. |
-| No system of record | "The fast tests are `make test-fast`" and the target was renamed | Expiry and review dates on every record. The eval's no-source fixture. | Until its review date the record is served as written, labelled `unverifiable`. Nothing verifies it. |
+| No system of record | "The staging database is flaky on Mondays", and it was fixed | Expiry and review dates on every record. The eval's no-source fixture. | Until its review date the record is served as written, labelled `unverifiable`. Nothing verifies it. |
 | Stale materialized view | The hot set file was generated before a record was superseded | One eligibility check for every read path. The hot set is validated on load and is not loaded if it cannot be regenerated. | An adapter that reads the file directly without the kernel. |
 | Proposal mistaken for decision | "We should revisit that approval" overwrites "approved" | `event_stage`. With `authority`, evidence must come from the source entitled to change the status. | A mislabeled source in `sources.yaml`, which is why registry changes are tier 2. With `authority` off, only the reviewer stands in the way. |
 | Over-curation | The curator replaces a correct record with a plausible mistake | Separate apply. Evidence gate. Confirm ratio, control break rate, proposal cap, flag-only fallback. Every change except erase can be reverted. | A reviewer who accepts everything. |
@@ -1488,7 +1497,7 @@ from experience.
 | 43 | Confirmed: imported memory is semi-trusted. Every importer caps sources at `agent_report`, and `import` ends by running a curator pass over the batch. Accepted imports are labelled `imported, not yet reviewed` at recall until that pass has covered them. | Another tool's memory is a report of what that tool held. | A new authority class. Treating a chat assistant's export as the person's own statement. Waiting for the next ordinary pass. |
 | 44 | Confirmed: `review.next_review` is a deadline for every record in every profile, confirmed rules included, moved only by the kernel's own unchanged re-read or by a person. A read state describes the current read. | An unreadable source with an event-only condition would be served forever, and a stale `verified` is worse than no label. | A deadline only where no condition is stated. Falling back to the last known state. |
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
-| 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unreplayable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
+| 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
 
 ## 16. Open questions
 

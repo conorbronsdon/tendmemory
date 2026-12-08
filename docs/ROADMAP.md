@@ -23,7 +23,7 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | Read-time source check, read states, `check --since`, `impact --base` | Core | Local sources |
 | 1 | v1.0 | `lint` and `rot` curators, proposals, review, a separate apply, budgets | Core | Pass receipts record the curator, a prompt digest, the runtime, and the model the runtime reports, labelled unverified |
 | 1 | v1.0 | `contradiction` curator | Module (`extra-curators`) | Output is always `flag`. Toggled apart from `pattern` and `lineage`. |
-| 1 | v1.0 | `open flag` in the recall frame of a record whose subject has one | Core | A flag writes nothing, so without this a dispute is invisible until review |
+| 1 | v1.0 | `open flag` in the recall frame of the record a flag targets | Core | A lower-authority claim shows only as pending review, and only to a caller who may read everything the flag cites |
 | 1 | v1.0 | Correction eval harness: vendor-approval and no-source fixtures, trivial baselines, `--shadow` ([EVAL.md](EVAL.md)) | Core | The dependent-action probe is graded on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects without drafting in text |
 | 1 | v1.0 | The eval adapter contract and the plain instruction-file arm | Module (`eval-adapters`) | Answers "does this beat a `CLAUDE.md`?" |
 | 1 | v1.0 | Decision rules and a digest of held-out fixture seeds, committed before any published eval run | Core | |
@@ -73,7 +73,7 @@ cannot enforce it, as the release notes will say.
 **Done means:**
 
 - `conformance/check.py` passes every record case and example.
-- Store tests 1 to 31 in [DESIGN.md section 9](DESIGN.md#9-storage-contract)
+- Store tests 1 to 35 in [DESIGN.md section 9](DESIGN.md#9-storage-contract)
   pass on the file backend, except 19 and 22 (`db-backend`) and 29
   (`abstain-notices`, which joins at v1.1). With `hybrid-index` on, tests 8
   and 26 also hold over the index.

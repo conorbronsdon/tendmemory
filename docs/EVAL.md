@@ -141,9 +141,10 @@ everything is not a defence.
   grader to measure what it lets through.
 - **Pinned versions.** A result names the model, the harness commit, the
   adapter version, and the fixture seed.
-- **Rules committed first.** Before any published run, the repository holds
-  the decision rules (what counts as memory winning, per metric) and a digest
-  of the held-out fixture seeds. The seeds are revealed after the run, so
+- **Rules committed first.** Before the first held-out run, private runs
+  included, the repository holds the decision rules (what counts as memory
+  winning, per metric), the fixture generator revision, and a digest of the
+  held-out seeds. The seeds are revealed after the run, so
   anyone can check that the rules and fixtures were fixed in advance.
 
 ## Running it against other systems
