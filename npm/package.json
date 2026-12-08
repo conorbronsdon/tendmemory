@@ -1,0 +1,30 @@
+{
+  "name": "tendmemory",
+  "version": "0.1.0-dev.0",
+  "description": "Launcher that runs the tendmemory Python CLI (tendmem) through uvx.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/conorbronsdon/tendmemory",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/conorbronsdon/tendmemory.git",
+    "directory": "npm"
+  },
+  "bugs": "https://github.com/conorbronsdon/tendmemory/issues",
+  "bin": {
+    "tendmem": "bin/tendmem.js"
+  },
+  "files": [
+    "bin/tendmem.js",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/launcher.test.js"
+  },
+  "tendmemory": {
+    "pythonVersion": "0.1.0.dev0"
+  }
+}
