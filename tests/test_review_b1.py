@@ -222,3 +222,58 @@ def test_b1_04_hand_computed_digests_pin_the_conventions():
     ]
     for text, select, digest in cases:
         assert span_digest(sel.select(text, select).span) == digest, select
+
+
+# 6. Every source read, pointer resolution included, draws on one budget ----
+
+from tendmemory.store import CaptureInput as _CI  # noqa: E402
+
+
+def _pointer(sstore):
+    return sstore.capture(selected_input(
+        mode="pointer", subject="vendor/acme-hosting/approval-pointer",
+        claim="The approvals register holds the Acme Hosting approval status.",
+        pointer={"ref": "ops/approvals.md", "select": {"kind": "table_row", "key": "Acme Hosting"}})).id
+
+
+def test_b1_06_resolve_with_read_budget_zero_reads_nothing(sstore, src, monkeypatch, capsys):
+    rid = _pointer(sstore)
+    reads = []
+    real = reader.SourceRoot.read
+
+    def spy(self, ref):
+        reads.append(ref)
+        return real(self, ref)
+
+    monkeypatch.setattr(reader.SourceRoot, "read", spy)
+    result = recall(sstore, "acme approval", resolve_pointers=True, read_budget=0)
+    entry = [e for e in result.entries if e["id"] == rid][0]
+    assert entry["resolved"]["status"] == "unreadable"
+    assert "read budget" in entry["resolved"]["reason"]
+    assert entry["read_state"] == chk.NEVER
+    assert reads == [] and result.reads_left == 0
+    assert main(["--store", str(sstore.root), "recall", "acme", "approval", "--resolve", "--read-budget", "0"]) == 0
+    assert "read budget" in capsys.readouterr().out and reads == []
+
+
+def test_b1_06_resolution_takes_its_read_after_the_check(sstore, src):
+    rid = _pointer(sstore)
+    # One read: the read-state check of the record's one source takes it.
+    entry = [e for e in recall(sstore, "acme approval", resolve_pointers=True, read_budget=1).entries
+             if e["id"] == rid][0]
+    assert entry["read_state"] == chk.VERIFIED
+    assert entry["resolved"]["status"] == "unreadable"
+    entry = [e for e in recall(sstore, "acme approval", resolve_pointers=True, read_budget=2).entries
+             if e["id"] == rid][0]
+    assert entry["resolved"]["status"] == "read"
+
+
+def test_b1_06_why_reads_within_its_budget(sstore, src, monkeypatch):
+    rid = sstore.capture(selected_input()).id
+    reads = []
+    real = reader.SourceRoot.read
+    monkeypatch.setattr(reader.SourceRoot, "read", lambda self, ref: (reads.append(ref), real(self, ref))[1])
+    w = why(sstore, rid, read_budget=0)
+    assert reads == []
+    assert w["sources"][0]["now"]["status"] == "unreadable"
+    assert "read budget" in w["sources"][0]["now"]["reason"]

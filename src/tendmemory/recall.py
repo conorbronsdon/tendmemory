@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from . import checks as chk
 from . import selectors as sel
 from .textsafe import invisible_characters, visible
+from .reader import is_local_ref
 from .store import Store, _ts
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
@@ -81,12 +82,18 @@ def _quoted(text: str, indent: str = "") -> list:
     return [indent + "> " + line for line in sel.normalize_newlines(text).split("\n")]
 
 
-def resolve(store: Store, pointer: dict, token_room: int, at: str) -> dict:
+def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.Budget = None) -> dict:
     """Read a pointer's target now. Returns the resolved frame's data. There
     is no fallback to anything remembered."""
     ref = pointer.get("ref")
     out = {"ref": ref, "class": RESOLVED_CLASS, "observed_at": at, "status": "unreadable",
            "text": None, "reason": None, "if_unreadable": pointer.get("if_unreadable", "say_unknown")}
+    # Resolution is a source read like any other: it draws on the one
+    # per-recall read budget, after the read-state checks of the records
+    # ranked above it.
+    if is_local_ref(ref) and budget is not None and not budget.take(1):
+        out["reason"] = chk.BUDGET_SPENT
+        return out
     read = store.source_root().read(ref)
     if not read.ok:
         out["reason"] = read.reason
@@ -124,7 +131,7 @@ class RecallResult:
 
 
 def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_pointers: bool,
-                token_room: int, at: str) -> dict:
+                token_room: int, at: str, budget: chk.Budget = None) -> dict:
     record, authority = found.record, found.authority
     kind = kind_of(record, authority)
     entry = {
@@ -156,7 +163,7 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
                             "if_unreadable": pointer.get("if_unreadable"),
                             "instruction": pointer_instruction(pointer)}
         if resolve_pointers:
-            entry["resolved"] = resolve(store, pointer, token_room, at)
+            entry["resolved"] = resolve(store, pointer, token_room, at, budget)
     return entry
 
 
@@ -221,7 +228,7 @@ def recall(store: Store, query: str, resolve_pointers: bool = False,
     used = 0
     for n, (_, _, _, rid, found) in enumerate(candidates):
         state = chk.read_state(found.record, root, budget, checks, at)
-        entry = build_entry(store, rid, found, state, resolve_pointers, token_budget - used, at)
+        entry = build_entry(store, rid, found, state, resolve_pointers, token_budget - used, at, budget)
         cost = _tokens(render(entry))
         if used + cost > token_budget:
             result.omitted = len(candidates) - n

@@ -252,13 +252,21 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
     })
     root = store.source_root()
     at = _ts(store.clock())
+    # One budget for every source read: the read-state check first, then the
+    # current span of each selected source.
+    budget = chk.Budget(max(0, read_budget))
+    checks = chk.ChecksFile(store.root)
+    state = chk.read_state(record, root, budget, checks, at)
+    checks.save()
     sources = []
     for i, s in enumerate(record.get("sources") or []):
         if not isinstance(s, dict):
             continue
         item = {"ref": s.get("ref"), "class": classes[i] if i < len(classes) else "untrusted",
                 "select": s.get("select"), "sha256": s.get("sha256"), "now": None}
-        if isinstance(s.get("select"), dict):
+        if isinstance(s.get("select"), dict) and not budget.take(1):
+            item["now"] = {"status": "unreadable", "observed_at": at, "reason": chk.BUDGET_SPENT}
+        elif isinstance(s.get("select"), dict):
             read = root.read(s.get("ref"))
             selection = sel.select(read.text, s["select"], s.get("ref", "")) if read.ok else None
             if selection is not None and selection.ok:
@@ -268,9 +276,6 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
                                "reason": read.reason if not read.ok else selection.reason}
         sources.append(item)
     out["sources"] = sources
-    checks = chk.ChecksFile(store.root)
-    state = chk.read_state(record, root, chk.Budget(read_budget), checks, at)
-    checks.save()
     out["read_state"] = state.state
     out["last_check"] = state.last_check
     everything = list(_all_records(store))

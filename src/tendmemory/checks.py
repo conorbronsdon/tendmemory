@@ -37,6 +37,7 @@ NEVER = "never checked"
 STATES = (VERIFIED, CHANGED, UNVERIFIABLE, NEVER)
 
 DEFAULT_READ_BUDGET = 10   # source reads per recall (DESIGN section 12)
+BUDGET_SPENT = "not read: the read budget for this call is spent"
 
 
 def checkable_sources(record) -> list:
