@@ -86,17 +86,19 @@ own gates hold and every earlier release's gates still hold, on the same CI
 matrix. Point releases (0.1.1, 0.2.3, and on) ship as items land. The order
 below is the plan, not a promise.
 
-Dependencies still point backwards: `ablation` and `model-reviewers` (v2)
-need `read-receipts` (0.3) and `authority` (0.1); `db-backend` (0.5) needs
-`access-inheritance` (0.4); `shared-scope` (0.5) needs `authority` (0.1), and
-its attributable approvals need `db-backend`, so both ship together in 0.5.
+Dependencies still point backwards: `remote-readers` (0.2) needs
+`source-registry` (0.1); `db-backend` (0.5) needs `access-inheritance` (0.4);
+`shared-scope` (0.5) and `model-reviewers` (v2) need `authority` (0.1);
+`ablation` (v2) needs `read-receipts` (0.3). Attributable approvals in
+`shared-scope` need `db-backend`, so both ship together in 0.5.
 
 Rules for every 0.x release:
 
 - Before 1.0, the file format, the CLI, and defaults may change between
   releases. Each change is listed in the release notes as breaking or not.
-- From 0.2 on, every spec change is a new spec version and `migrate` covers
-  it. If a spec change lands before 0.2, `migrate` lands with it.
+- After 0.1, every spec change is a new spec version, as
+  [SPEC.md section 4](SPEC.md#4-versioning) requires, and `migrate` covers it.
+  `migrate` ships with the first such change, in 0.2 at the latest.
 - New modules are off in every preset.
 - SDKs and integrations built on a 0.x release get no compatibility promise.
   That promise starts at 1.0.
@@ -109,10 +111,10 @@ standard profile's trust core.
 **Done means:**
 
 - `conformance/check.py` passes every record case and example.
-- On the file backend, store tests 1 to 5, 8 to 15, 23 to 28, and 32 to 35
-  in [DESIGN.md section 9](DESIGN.md#9-storage-contract) pass. The rest join
-  with the release that ships what they exercise: 6, 7, 16, and 21 at 0.2,
-  20 at 0.3, 17, 18, 29, 30, and 31 at 0.4, and 19 and 22 at 0.5.
+- On the file backend, store tests 1 to 5, 8 to 15, 23 to 28, and 31 to
+  35 in [DESIGN.md section 9](DESIGN.md#9-storage-contract) pass. The rest
+  join with the release that ships what they exercise: 6, 7, 16, and 21 at
+  0.2, 20 at 0.3, 17, 18, 29, and 30 at 0.4, and 19 and 22 at 0.5.
 - `init --demo` runs end to end. The Claude Code and Codex adapters each load
   the hot set through the kernel.
 - CI on Windows, macOS, and Linux. `pipx` and `uvx` install with no API key.
@@ -190,8 +192,8 @@ notes will say.
 
 **Done means:**
 
-- Store tests 17, 18, 29, 30, and 31 pass on the file backend, 29 with
-  notices on. With `hybrid-index` on, tests 8 and 26 also hold over the
+- Store tests 17, 18, 29, and 30 pass on the file backend, 29 with notices
+  on. With `hybrid-index` on, tests 8 and 26 also hold over the
   index. `hybrid-index` is off by default, and only its optional embedding
   signal needs a model.
 - Each new runtime adapter loads the hot set through the kernel.
@@ -272,7 +274,7 @@ criteria hold.
 
 Stages 9 and 10, after 1.0: comparison against other memory systems,
 `model-reviewers`, `scheduled-passes`, and `ablation`. Each needs evidence
-from real stores, which outside users provide only after 1.0 is in use.
+from real stores.
 
 ## Open issues
 
