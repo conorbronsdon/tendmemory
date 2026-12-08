@@ -397,3 +397,28 @@ def test_why_and_recall_report_at_most_the_stored_class(minimal):
     assert why(minimal, "self-lowered")["authority"] == "untrusted"
     entry = recall(minimal, "a/b").entries[0]
     assert entry["class"] == "untrusted" and entry["section"] == "untrusted"
+
+
+def test_renew_leaves_last_verified_untouched(sstore, clock, at_terminal):
+    """renew, by the kernel or by a person, writes next_review only.
+    last_verified belongs to confirm, apply of a supersede or repoint, and
+    restore (DESIGN section 4)."""
+    from tendmemory.recordfile import render_record_file
+
+    rid = sstore.capture(selected_input()).id
+    _, path = sstore._record_path(rid)
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    confirmed = {"at": "2026-12-01T09:00:00Z", "source_ref": "ops/approvals.md", "basis": "live"}
+    record["review"]["last_verified"] = dict(confirmed)
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    sstore._commit([path], "test: a confirmed record")
+    before = dict(sstore.load(rid)[1]["review"])
+    clock.state["now"] += timedelta(days=200)
+    assert sstore.renew([rid])["renewed"] == [rid]
+    after = sstore.load(rid)[1]["review"]
+    assert after["last_verified"] == confirmed
+    assert {k: v for k, v in after.items() if k != "next_review"} == \
+        {k: v for k, v in before.items() if k != "next_review"}
+    sstore.renew_by_person(rid, "2028-06-01", confirm_as_person=True)
+    after = sstore.load(rid)[1]["review"]
+    assert after["next_review"] == "2028-06-01" and after["last_verified"] == confirmed

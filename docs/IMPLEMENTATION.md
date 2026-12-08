@@ -344,10 +344,12 @@ a capture to supply.
     is never renewed by the kernel. The new date is today plus `review_days`,
     applied only when later than the current one. Renewal is not a
     confirmation: it moves `review.next_review` only and never writes
-    `last_verified`. Renewal applies to a record already past its date too.
+    `last_verified`, which only confirm, apply of a supersede or repoint, and
+    restore write. Renewal applies to a record already past its date too.
     Text and authority are untouched. The other way a
     date moves is `renew ID --until DATE --confirm-as-person`, with the same
-    person check as confirming a config change.
+    person check as confirming a config change; it too writes `next_review`
+    only.
 32. **One eligibility function.** `Store.eligible()` runs the predicate in
     `eligibility.py`, the file rules and the file-name rule, and runs every
     `derived_from` parent through the same full check, recursively. `get` and
