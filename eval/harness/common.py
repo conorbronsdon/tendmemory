@@ -38,7 +38,16 @@ def load_manifest(path=MANIFEST):
 
 
 def rel(path):
-    return os.path.relpath(path, ROOT).replace(os.sep, "/")
+    """A repository-relative path. A file outside the repository (another
+    drive, a temporary directory) is named by its base name only, so no
+    machine path reaches a results file."""
+    try:
+        out = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    except ValueError:  # another drive on Windows
+        out = None
+    if out is None or out.startswith("../"):
+        return "(outside the repository)/" + os.path.basename(path)
+    return out
 
 
 def parse_ts(value: str) -> datetime:
