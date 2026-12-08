@@ -4,7 +4,7 @@ This package lets you run the tendmemory CLI with `npx`:
 
 ```sh
 npx tendmemory --help
-npx tendmemory recall "release blockers"
+npx tendmemory init
 ```
 
 It holds no tendmemory code. It runs the published Python package

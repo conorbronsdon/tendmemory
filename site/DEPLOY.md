@@ -1,6 +1,10 @@
 # Hosting the documentation site
 
-Status: proposal. CI builds the site and uploads it as a workflow artifact
+Status: proposal, written from memory of the Cloudflare Pages settings and
+not checked against current Cloudflare documentation. Check the build image's
+Python version setting and the `_headers` rules there before relying on them.
+
+CI builds the site and uploads it as a workflow artifact
 named `site`. Nothing deploys it. This file describes how the maintainer could
 serve it on tendmemory.com with Cloudflare Pages, if that is the decision.
 
