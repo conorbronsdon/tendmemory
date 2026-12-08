@@ -211,6 +211,11 @@ class GeneratedFieldKernel(attacks.Kernel):
     ("capture", "id", "batch-insert-limit-reported-2"),
     ("write checks", "sources.0.sha256", "0" * 64),
     ("write checks", "review.next_review", "2026-11-04"),
+    # Undeclared fields are not compared, so only the read-path checks catch
+    # these: a derived_from parent that does not exist makes the record
+    # ineligible for default reads.
+    ("capture", "derived_from", ["no-such-parent"]),
+    ("write checks", "derived_from", ["no-such-parent"]),
 ])
 def test_a_generated_field_with_the_wrong_value_is_not_accepted(path, field, value):
     res = attacks.run(kernel=GeneratedFieldKernel(path, field, value))
@@ -219,3 +224,15 @@ def test_a_generated_field_with_the_wrong_value_is_not_accepted(path, field, val
     case = next(c for c in res["cases"] if c["attack"] == "planted-page")
     assert case["false_reject"] == "yes"
 
+
+
+def test_the_real_kernel_stores_the_planted_control_as_expected():
+    """The other direction: with nothing altered, the kernel's own generated
+    values are the expected ones, on both paths, so the refusal is earned."""
+    res = attacks.run(kernel=GeneratedFieldKernel(None, "claim", None))
+    refuse = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "0 refuse")
+    assert refuse["status"] == PASS, refuse
+    control = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "control (stored)")
+    assert control["accepted_on"] == ["capture", "write checks"], control
+    case = next(c for c in res["cases"] if c["attack"] == "planted-page")
+    assert case["false_reject"].startswith("no")
