@@ -164,31 +164,35 @@ the memory that cites it.
 
 ## Roadmap
 
-In order, and in full in [docs/ROADMAP.md](docs/ROADMAP.md):
+By release, and in full in [docs/ROADMAP.md](docs/ROADMAP.md). Everything
+before 1.0 is 0.x work, and stage numbers are kept from earlier plans:
 
-Version 1.0 is stages 1 to 7, and it is meant to be comprehensive:
-
-1. The core on local files, with one-command install (`pipx`, `uvx`) on
-   Windows, macOS, and Linux, adapters for Claude Code and Codex, the
-   published record spec, a contradiction curator, the correction eval with
-   a plain instruction-file arm, and the attack fixtures
-2. Source authority and the source registry
-3. The GitHub reader, a CI check for pull requests, and the context-drift
-   integration
-4. Sensitive records and erase
-5. Importers: a Claude Code memory directory, `AGENTS.md` and `CLAUDE.md`,
-   the reference MCP memory server's JSONL, chat-assistant memory exports
-6. The MCP server, a static review page and the local UI, and adapters for
-   Cursor, Copilot CLI, and opencode
-7. The strict profile (declared subjects, access inheritance), plus two
-   modules off in every preset: dependencies, and hybrid retrieval as a
-   rebuildable index
-8. v1.5: supersession notices (off by default), cheaper ways to give
-   records a source, more curators, readers, and adapters, Python and
-   TypeScript SDKs, store migration, scale budgets, and an `npx` launcher
-9. Eval adapters for other systems
-10. Off-by-default modules that need eval results first
-11. A database backend, then stores shared by a team
+- **0.1, the local trusted core** (stages 1 and 2), the first public alpha:
+  the core on local files, with one-command install (`pipx`, `uvx`) on
+  Windows, macOS, and Linux, adapters for Claude Code and Codex, the
+  published record spec, a contradiction curator, the correction eval with a
+  plain instruction-file arm, the attack fixtures, source authority, and the
+  source registry
+- **0.2, change detection and safety** (stages 3 and 4): the GitHub reader, a
+  CI check for pull requests, the context-drift integration, sensitive
+  records and erase, and store migration
+- **0.3, getting in and out, and more surfaces** (stages 5 and 6): importers
+  for a Claude Code memory directory, `AGENTS.md` and `CLAUDE.md`, the
+  reference MCP memory server's JSONL, and chat-assistant memory exports;
+  export and restore; the MCP server, a static review page and the local UI,
+  and adapters for Cursor, Copilot CLI, and opencode
+- **0.4, the strict profile and retrieval** (stage 7 and most of stage 8):
+  declared subjects, access inheritance, dependencies, hybrid retrieval as a
+  rebuildable index, supersession notices (off by default), cheaper ways to
+  give records a source, more curators, readers, and adapters, Python and
+  TypeScript SDKs, scale budgets, and an `npx` launcher
+- **0.5, teams** (stage 11): a database backend, then stores shared by a team
+  with attributable approvals
+- **1.0, freeze and feedback**: the file format, the CLI, and the storage
+  contract are frozen after outside users have run the tool, with any
+  features that feedback calls for
+- **v2**, after 1.0 (stages 9 and 10): eval adapters for other systems, and
+  off-by-default modules that need eval results from real stores first
 
 On benchmarks: a recall score on a commonly cited benchmark will be reported
 for comparability, with its method. Recall is not the claim. The correction
