@@ -626,9 +626,14 @@ access is inherited.
 
 | Curator | Question | Output |
 |---|---|---|
-| `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`. A person decides which is right. |
+| `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`, citing the two records' ids and digests, which the gate accepts for flags only. A person decides which is right. |
 | `pattern` | What recurring friction across sessions has no record yet? | `add` |
 | `lineage` | Do derived records still match their parents? | `flag`, or regenerate |
+
+`contradiction` ships in v1.0, because two opposite rules under different
+subjects are one of the original failures and one active record per subject
+cannot catch them. `pattern` and `lineage` follow in v2. Each is toggled
+separately.
 
 **cost-ledger.** Each pass receipt records tokens spent, records reviewed, and
 outcomes. `tendmem budget` reports tokens per session spent loading the hot

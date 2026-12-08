@@ -81,9 +81,11 @@ keeping a record alive because it was used a lot.
 
 ## What it does not do
 
-A lot of what a coding agent remembers has no source to check against: which
-command runs the fast tests, how someone likes their commits, which service is
-flaky. Nothing can verify those. They get expiry and review. Verification
+A lot of what a coding agent remembers has no source to check against: how
+someone likes their commits, which service is flaky. Nothing can verify those.
+They get expiry and review. Some claims only look unsourced: which command
+runs the fast tests is defined in the Makefile, and a record that cites it
+with a selector is verified like any other. Verification
 covers the part of memory that points at a file in the repository or, with the
 remote-readers module, at something like a GitHub issue or pull request.
 
@@ -221,4 +223,4 @@ This builds on two earlier projects, alongside context-drift above:
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Please sign off your commits with a Developer Certificate of Origin (`git commit -s`).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer, and no agent signs off on anyone's behalf.
