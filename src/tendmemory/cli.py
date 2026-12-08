@@ -635,7 +635,8 @@ def build_parser() -> argparse.ArgumentParser:
                    "needs --confirm-as-person)")
     s.add_argument("--confirm-as-person", action="store_true")
     s.add_argument("--conflict-gone", action="append", default=[], metavar="RUN#ITEM",
-                   help="record that a flag this pass must recheck no longer describes a conflict")
+                   help="report that a flag this pass must recheck no longer describes a conflict; "
+                        "this adds a review item, and the flag stays until a person accepts it")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_curate)
 

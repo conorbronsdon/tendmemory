@@ -33,7 +33,7 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    append_rejection, decided, decision_files, digest, file_digest, flag_stale, flag_state, load_decisions, load_run,
+    GONE, append_rejection, decided, decision_files, digest, file_digest, flag_state, load_decisions, load_run,
     record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -541,8 +541,17 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 if problem:
                     result.refused.append({"id": iid, "reasons": [problem]})
                     continue
+                if item.get("action") == GONE:
+                    # Accepting it in review closed the flag; it writes nothing.
+                    result.applied.append(iid)
+                    continue
                 flag = next((i for i in data["items"] if isinstance(i, dict) and i.get("id") == iid), {})
-                stale = flag_stale(store, flag) if "resolved_from" in item else None
+                stale = None
+                if "resolved_from" in item:
+                    # An escalated flag is a person's to resolve against the
+                    # records as they are now; the item's own digests bind it.
+                    state, why = flag_state(store, run, flag)
+                    stale = why if state in ("closed", "needs_recheck") else None
                 if stale:
                     # A record the flag bound changed, moved or went since
                     # review: the flag goes back for a new pass.

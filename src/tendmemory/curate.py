@@ -29,7 +29,7 @@ from . import gate as gt
 from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
-    ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
+    GONE, ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
     needs_recheck, open_flags, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
@@ -142,18 +142,25 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     tokens = budget["tokens"] if budget_tokens is None else max(0, int(budget_tokens))
     today = store.today()
     queue = ChecksFile(store.root).queue
+    rechecks = []
     if curator == "contradiction":
         pool = [(rid, found.record, found.body) for rid, found in store.iter_eligible()]
     else:
         pool = list(_active(store))
-    # A flag that needs a recheck puts every record it binds into this
-    # pass, ahead of the budget (choice 56).
-    rechecks = needs_recheck(store, curator)
+    # A flag that needs a recheck puts its records into this pass ahead of
+    # the budget, but within at most half the record cap (at least one), so
+    # rechecks never crowd out ordinary curation (choice 56). After
+    # MAX_FORCED_ATTEMPTS it escalates to a person and is not forced again.
+    limit = max(1, budget["records"] // 2)
     forced = []
-    for r in rechecks:
-        forced += [rid for rid in r["records"] if rid not in forced]
+    for r in needs_recheck(store, curator):
+        forced += [rid for rid in r["records"] if rid not in forced][:max(0, limit - len(forced))]
+        r["forced"] = [rid for rid in r["records"] if rid in forced]
+        if r["forced"]:
+            rechecks.append(r)
+    reserved = {rid for r in rechecks for rid in r["records"]}
     active = {rid: (rid, record, body) for rid, record, body in _active(store)} if forced else {}
-    rest = [r for r in pool if r[0] not in forced]
+    rest = [r for r in pool if r[0] not in reserved]
     rest.sort(key=lambda r: priority(r[1], r[0] in queue, today))
     pool = [active[rid] for rid in forced if rid in active] + rest
     selected, not_reached, renewable = [], [], []
@@ -370,13 +377,21 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
             # The pass must re-raise the flag, propose a change to one of
             # its records, or record that the conflict is gone.
             raised = [i["id"] for i in items if i["action"] == "flag" and set(flag_record_ids(i)) >= set(ids)]
-            proposed = [i["id"] for i in items if i["action"] != "flag" and i["target"] in ids]
+            proposed = [i["id"] for i in items if i["action"] not in ("flag", GONE) and i["target"] in ids]
             if raised:
                 rechecks.append({"flag": ref, "outcome": "re-raised", "items": raised})
             elif proposed:
                 rechecks.append({"flag": ref, "outcome": "proposed", "items": proposed})
             elif ref in gone:
-                rechecks.append({"flag": ref, "outcome": "gone", "items": []})
+                # The curator's word is a review item, never a settlement:
+                # the label stays until a person accepts it (choice 56).
+                flag_target = ids[0]
+                item = {"id": "%s-%03d" % (curator, len(items) + 1), "action": GONE, "target": flag_target,
+                        "recheck_of": ref, "records": list(ids), "origin": "runtime", "held_for_person": True,
+                        "review_tier": 2,
+                        "reasoning": "The curator reports that this conflict no longer holds."}
+                items.append(item)
+                rechecks.append({"flag": ref, "outcome": "gone-for-review", "items": [item["id"]]})
             else:
                 rechecks.append({"flag": ref, "outcome": "pending", "items": []})
         run = _new_run(store, curator)
@@ -509,7 +524,7 @@ def pass_stats(store) -> list:
             done = decided(store, r["run"])
         except ValueError:
             continue
-        items = [i for i in data["items"] if isinstance(i, dict) and i.get("action") != "flag"]
+        items = [i for i in data["items"] if isinstance(i, dict) and i.get("action") not in ("flag", GONE)]
         if not items or not any(i.get("id") in done for i in items):
             continue
         accepted = sum(1 for i in items if done.get(i.get("id")) == "accepted")

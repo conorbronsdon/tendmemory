@@ -695,16 +695,26 @@ a capture to supply.
     every one is still active, the flag needs a recheck instead. It keeps
     its recall label, review refuses to resolve it (a person may still
     acknowledge it), and the next pass of the curator that raised it
-    selects every record it binds ahead of the budget. That pass must
-    re-raise the flag (a new flag naming all of them), propose a change to
-    one of them, or record that the conflict is gone (`curate
-    --conflict-gone RUN#ITEM`). `proposals.json` and the pass receipt
-    record the outcome; any of the three closes the old flag, and a pass
-    that does none records it as pending, so the label and the forced
-    selection stay. Safer reading on "gone": the curator that raised a
-    flag may record that it no longer holds, as it could raise it, but only
-    in a pass that selected and read every record it binds. Flags written
-    before material binding fall back to the file digests.
+    selects its records ahead of the budget, using at most half the record
+    cap (at least one record); the rest of the cap goes to ordinary
+    selection, so rechecks cannot crowd it out; a record of a recheck that
+    does not fit is held out of that pass. That pass must re-raise the
+    flag (a new flag naming all of them) or propose a change to one of
+    them; either settles the recheck automatically and closes the old
+    flag. A pass that does neither records it as pending in
+    `proposals.json` and the receipt. A
+    curator may also report that the conflict is gone (`curate
+    --conflict-gone RUN#ITEM`), but its word settles nothing: the pass adds
+    a `conflict_gone` review item held for a person. While that item waits,
+    the label stays and the forced selection stops. Only a person accepting
+    it in review with a `--statement` closes the flag; rejecting it puts the
+    recheck back (coordinator ruling: an agent must not drop a
+    contradiction label on its own say-so). After two forced passes left a
+    recheck pending, it is `recheck_escalated`: no pass is forced to select
+    it again and it uses no curation budget, the label stays, doctor lists
+    it, and a person resolves or acknowledges it in review against the
+    records as they are now. Flags written before material binding fall
+    back to the file digests.
 57. **Proposal shape.** Before any field is used, every field must have its
     type (`gate.FIELD_TYPES`), null is refused (leave the field out), text
     fields hold 1 to 2,000 characters, citations are `{id, sha256}` text

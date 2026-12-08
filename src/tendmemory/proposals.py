@@ -227,7 +227,27 @@ def _now(store) -> str:
 # What a flag is about, for staleness: a record's claim, status, validity
 # window and supersession. Metadata such as review dates is not material.
 MATERIAL_KEYS = ("claim", "status", "valid_from", "valid_to", "superseded_by", "supersedes")
-CLOSING_RECHECKS = ("re-raised", "proposed", "gone")
+CLOSING_RECHECKS = ("re-raised", "proposed")
+# A curator's report that a conflict is gone. It settles nothing on its
+# own: it is a review item, and only a person accepting it closes the flag.
+GONE = "conflict_gone"
+# Passes that may be forced to recheck one flag. After that many pending
+# attempts it escalates to a person and stops using curation budget.
+MAX_FORCED_ATTEMPTS = 2
+
+
+def recheck_attempts(store) -> dict:
+    """flag ref -> passes that were forced to recheck it and left it pending."""
+    out = {}
+    for run in iter_runs(store):
+        try:
+            data = load_run(store, run)
+        except ProposalError:
+            continue
+        for r in data.get("rechecks") or []:
+            if isinstance(r, dict) and r.get("outcome") == "pending" and isinstance(r.get("flag"), str):
+                out[r["flag"]] = out.get(r["flag"], 0) + 1
+    return out
 
 
 def _record(store, rid):
@@ -301,7 +321,9 @@ def flag_ref(run: str, flag: dict) -> str:
 
 
 def closed_rechecks(store) -> dict:
-    """flag ref -> the later run that settled its recheck."""
+    """flag ref -> the later run that settled its recheck: one that re-raised
+    the flag or proposed a change, or a curator's `conflict_gone` item that
+    a person accepted in review."""
     out = {}
     for run in iter_runs(store):
         try:
@@ -311,15 +333,39 @@ def closed_rechecks(store) -> dict:
         for r in data.get("rechecks") or []:
             if isinstance(r, dict) and r.get("outcome") in CLOSING_RECHECKS and isinstance(r.get("flag"), str):
                 out.setdefault(r["flag"], run)
+        gone = [i for i in data["items"] if isinstance(i, dict) and i.get("action") == GONE]
+        if gone:
+            done = decided(store, run)
+            for i in gone:
+                if done.get(i.get("id")) == "accepted" and isinstance(i.get("recheck_of"), str):
+                    out.setdefault(i["recheck_of"], run)
     return out
 
 
-def flag_state(store, run: str, flag, closed=None) -> tuple:
+def gone_in_review(store) -> set:
+    """Flag refs a curator reported gone that no review has decided yet."""
+    out = set()
+    for run in iter_runs(store):
+        try:
+            data = load_run(store, run)
+        except ProposalError:
+            continue
+        gone = [i for i in data["items"] if isinstance(i, dict) and i.get("action") == GONE]
+        if gone:
+            done = decided(store, run)
+            out |= {i["recheck_of"] for i in gone if i.get("id") not in done and isinstance(i.get("recheck_of"), str)}
+    return out
+
+
+def flag_state(store, run: str, flag, closed=None, attempts=None) -> tuple:
     """(state, reason). `open`: it still describes the store. `needs_recheck`:
     a record it binds changed in substance, every one is still active, and
-    no later pass has re-raised it, proposed a change to one of them, or
-    recorded that the conflict is gone; the label stays and the curator's
-    next pass must select them all. `closed`: otherwise."""
+    nothing has settled it (a pass re-raising it or proposing a change, or a
+    person accepting a curator's `conflict_gone`); the label stays and the
+    curator's next pass is forced to select its records.
+    `recheck_escalated`: the same, after MAX_FORCED_ATTEMPTS forced passes
+    left it pending; the label stays, a person decides it, and no pass is
+    forced to select it any more. `closed`: otherwise."""
     from .store import ACTIVE_DIRS
 
     why = flag_stale(store, flag)
@@ -332,6 +378,9 @@ def flag_state(store, run: str, flag, closed=None) -> tuple:
     states = [_record(store, rid) for rid in ids]
     if ids and "malformed" not in why and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
+        attempts = recheck_attempts(store) if attempts is None else attempts
+        if attempts.get(flag_ref(run, flag), 0) >= MAX_FORCED_ATTEMPTS:
+            return "recheck_escalated", why
         return "needs_recheck", why
     return "closed", why
 
@@ -355,19 +404,30 @@ def open_flags(store) -> dict:
     Read from proposals/ and the decision records, which are canonical and
     tracked, so rebuilding derived data cannot change it."""
     out = {}
-    closed = closed_rechecks(store)
+    closed, attempts = closed_rechecks(store), recheck_attempts(store)
     for run, _, item in _undecided_flags(store):
-        if flag_state(store, run, item, closed)[0] in ("open", "needs_recheck"):
+        if flag_state(store, run, item, closed, attempts)[0] in ("open", "needs_recheck", "recheck_escalated"):
             out.setdefault(item["target"], []).append((run, item))
     return out
 
 
+def escalated_rechecks(store) -> list:
+    """Flag refs whose recheck escalated to a person (doctor lists them)."""
+    closed, attempts = closed_rechecks(store), recheck_attempts(store)
+    return [flag_ref(run, item) for run, _, item in _undecided_flags(store)
+            if flag_state(store, run, item, closed, attempts)[0] == "recheck_escalated"]
+
+
 def needs_recheck(store, curator: str) -> list:
-    """[{"flag": ref, "records": ids}] the curator's next pass must select."""
-    closed = closed_rechecks(store)
-    return [{"flag": flag_ref(run, item), "records": flag_record_ids(item)}
+    """[{"flag": ref, "records": ids}] the curator's next pass must select:
+    every flag that needs a recheck, except one a person is reviewing a
+    `conflict_gone` report on."""
+    closed, held, attempts = closed_rechecks(store), gone_in_review(store), recheck_attempts(store)
+    return [{"flag": flag_ref(run, item), "records": flag_record_ids(item),
+             "attempt": attempts.get(flag_ref(run, item), 0) + 1}
             for run, who, item in _undecided_flags(store)
-            if who == curator and flag_state(store, run, item, closed)[0] == "needs_recheck"]
+            if who == curator and flag_ref(run, item) not in held
+            and flag_state(store, run, item, closed, attempts)[0] == "needs_recheck"]
 
 
 def _flag_class(item: dict, visible: dict) -> str | None:

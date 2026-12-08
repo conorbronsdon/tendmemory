@@ -136,7 +136,7 @@ def test_2_a_material_change_with_both_active_needs_a_recheck_that_selects_the_p
     assert labelled(mstore, flag["id"])                         # recall keeps the label
     plan = curate.plan(mstore, "contradiction", budget_tokens=1)
     assert {e["id"] for e in plan["selection"]} >= {a, b}       # ahead of the budget
-    assert plan["rechecks"] == [{"flag": "%s#%s" % (run, flag["id"]), "records": [a, b]}]
+    assert [(r["flag"], r["records"], r["forced"]) for r in plan["rechecks"]] == [("%s#%s" % (run, flag["id"]), [a, b], [a, b])]
     # A pass that does none of the three leaves it pending, and the label stays.
     result = curate.curate(mstore, "contradiction", proposals=[], budget_tokens=1)
     inputs = json.loads(read_text(mstore.root / "proposals" / result.run / "inputs.json"))
@@ -148,15 +148,39 @@ def test_2_a_material_change_with_both_active_needs_a_recheck_that_selects_the_p
     assert [r["outcome"] for r in load_run(mstore, run2)["rechecks"]] == ["re-raised"]
 
 
-def test_2_a_pass_may_record_that_the_conflict_is_gone(mstore):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    change_validity(mstore, a)
+def gone_run(store):
+    a, b = two_rules(store)
+    run, flag = contradiction(store, a, b)
+    change_validity(store, a)
     ref = "%s#%s" % (run, flag["id"])
     with pytest.raises(StoreError, match="recheck"):
-        curate.curate(mstore, "contradiction", proposals=[], gone=["%s#contradiction-009" % run])
-    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref])
-    assert [r["outcome"] for r in result.rechecks] == ["gone"] and not labelled(mstore, flag["id"])
+        curate.curate(store, "contradiction", proposals=[], gone=["%s#contradiction-009" % run])
+    result = curate.curate(store, "contradiction", proposals=[], gone=[ref])
+    [g] = [i for i in result.items if i["action"] == "conflict_gone"]
+    return run, flag, ref, result, g
+
+
+def test_2_a_curators_gone_leaves_the_label_up_until_a_person_accepts_it(mstore, at_terminal):
+    run, flag, ref, result, g = gone_run(mstore)
+    assert g["recheck_of"] == ref and g["held_for_person"] is True
+    assert [r["outcome"] for r in result.rechecks] == ["gone-for-review"]
+    # The curator's word alone drops nothing: the label stays.
+    assert props.flag_state(mstore, run, flag)[0] == "needs_recheck" and labelled(mstore, flag["id"])
+    # The forced selection stops while a person has it.
+    assert curate.plan(mstore, "contradiction", budget_tokens=1)["rechecks"] == []
+    with pytest.raises(StoreError, match="statement"):
+        review.decide(mstore, result.run, accept=[g["id"]], confirm_as_person=True)
+    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                        confirm_as_person=True)
+    assert props.flag_state(mstore, run, flag)[0] == "closed" and not labelled(mstore, flag["id"])
+    assert review.apply(mstore, result.run, out["review_sha256"]).applied == [g["id"]]
+
+
+def test_2_a_rejected_gone_puts_the_recheck_back(mstore, at_terminal):
+    run, flag, ref, result, g = gone_run(mstore)
+    review.decide(mstore, result.run, reject=[g["id"]], confirm_as_person=True)
+    assert labelled(mstore, flag["id"])
+    assert [r["flag"] for r in curate.plan(mstore, "contradiction", budget_tokens=1)["rechecks"]] == [ref]
 
 
 def test_2_a_proposed_change_satisfies_the_recheck(mstore):
@@ -253,3 +277,54 @@ def test_1_shape_refuses_every_malformed_id_before_any_lookup(mstore, monkeypatc
     for where, bad, p in cases:
         res = gate.check(mstore, p, ctx)
         assert res.outcome == "reject", (where, bad, res)
+
+
+def selected_ids(store, run):
+    return {e["id"] for e in json.loads(read_text(store.root / "proposals" / run / "inputs.json"))["selected"]}
+
+
+def test_2_codex_repro_rechecks_never_starve_ordinary_curation_and_escalate(mstore, at_terminal):
+    a, b = two_rules(mstore)
+    c = mstore.capture(basic_input(id="third-rule", subject="x/third", claim="Tabs, not spaces.")).id
+    run, flag = contradiction(mstore, a, b)
+    mstore.config_change("curation.records", 2)
+    change_validity(mstore, a)
+    ref = "%s#%s" % (run, flag["id"])
+    seen = set()
+    for n in (1, 2):
+        result = curate.curate(mstore, "contradiction", proposals=[])
+        ids = selected_ids(mstore, result.run)
+        assert len(ids) <= 2 and len(ids & {a, b}) <= 1, ids      # at most half the cap is forced
+        assert [r["outcome"] for r in result.rechecks] == ["pending"]
+        seen |= ids
+    assert c in seen                                             # ordinary curation reached it
+    assert props.flag_state(mstore, run, flag)[0] == "recheck_escalated" and labelled(mstore, flag["id"])
+    assert curate.plan(mstore, "contradiction")["rechecks"] == []   # no longer forced
+    assert any(ref in w and "recheck_escalated" in w for w in mstore.doctor().warnings)
+    # A person decides it in review against the records as they are now.
+    out = review.decide(mstore, run, resolve={flag["id"]: "retract:never_true@" + b},
+                        statements={flag["id"]: "Never squash is wrong."}, confirm_as_person=True)
+    assert review.apply(mstore, run, out["review_sha256"]).applied == [flag["id"]]
+
+
+def test_2_a_gone_item_never_settles_another_recheck_on_the_same_record(mstore, at_terminal):
+    a, b = two_rules(mstore)
+    c = mstore.capture(basic_input(id="squash-sometimes", subject="git/merge/sometimes",
+                                   claim="Squash commits only on Fridays.")).id
+    run1, f1 = contradiction(mstore, a, b)
+    run2, f2 = contradiction(mstore, a, c)
+    change_validity(mstore, a)
+    # Report the first recheck the pass settles gone, so its item exists
+    # when the second (sharing a record) is settled.
+    ref1, ref2 = [r["flag"] for r in curate.plan(mstore, "contradiction")["rechecks"]]
+    f2 = f2 if ref2.endswith("#" + f2["id"]) and ref2.startswith(run2) else f1
+    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref1])
+    outcomes = {r["flag"]: r["outcome"] for r in result.rechecks}
+    assert outcomes == {ref1: "gone-for-review", ref2: "pending"}
+    assert labelled(mstore, f2["id"])
+    [g] = [i for i in result.items if i["action"] == "conflict_gone"]
+    labels = [(r, i["id"]) for flags in open_flags(mstore).values() for r, i in flags]
+    assert (result.run, g["id"]) not in labels                  # the report itself is no label
+    # Only the kernel writes one: a curator cannot propose it.
+    smuggled = curate.curate(mstore, "contradiction", proposals=[dict(g, id=None)])
+    assert smuggled.items == [] and smuggled.rejected

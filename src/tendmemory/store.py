@@ -1631,4 +1631,9 @@ class Store:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
         self._module_lists(report)
+        from .proposals import escalated_rechecks
+
+        for ref in escalated_rechecks(self):
+            report.warnings.append("flag %s: recheck_escalated; its records changed and the curator left it "
+                                   "pending twice, so a person decides it in review" % ref)
         return report
