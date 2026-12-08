@@ -33,7 +33,7 @@ invalidated_if:
 review:
   volatility: slow
   consequence: medium
-  next_review: "2026-09-09"
+  next_review: "2026-08-08"
 retrieval:
   importance: 2
   hot: false
@@ -64,11 +64,14 @@ At recall this record is returned as quoted, attributed data, labeled with its
 authority class, and separate from the agent's instructions.
 
 **Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`
-is null because nobody knows when the report stops being accurate. The
-`date_reached` condition does the work instead. From 2026-09-09, if nothing
-has confirmed the report, the record fails the read eligibility check. Default
-reads stop returning it that day without anyone acting, and maintenance moves
-the file to `review/` until a person decides what to do with it.
+is null because nobody knows when the report stops being accurate. The review
+date does the work instead: 60 days for a slow, medium-consequence record
+(DESIGN section 4, review dates). From 2026-08-08, if nothing has confirmed
+the report, the record fails the read eligibility check. Default reads stop
+returning it that day without anyone acting, and maintenance moves the file to
+`review/` until a person decides what to do with it. The `date_reached`
+condition on 2026-09-09 is the outer limit: it still holds if a person moves
+the review date.
 
 **How it gets promoted:** a curator pass reads the vendor's API reference (a
 system of record for this fact), and proposes a new asserted record citing that
