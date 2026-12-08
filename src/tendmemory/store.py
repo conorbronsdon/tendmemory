@@ -17,8 +17,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import string
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -119,26 +121,45 @@ def commit_identity(root) -> dict:
     """GIT_AUTHOR_* and GIT_COMMITTER_* for a store commit.
 
     The identity is the one piece of the person's own git configuration the
-    kernel uses. It is read once, with the person's normal configuration
-    files but no injected settings, and passed to the commit as environment
-    variables, so nothing else from those files reaches the commit. Set
-    variables win. Raises StoreError when no identity can be found.
+    kernel uses. It is resolved with git's own precedence: for the author,
+    GIT_AUTHOR_NAME, then author.name, then user.name (and GIT_AUTHOR_EMAIL,
+    author.email, user.email, then EMAIL); the committer the same way with
+    committer.*. Configuration is read from the person's normal files, with
+    only the repository redirection variables removed, and the result is
+    passed to the commit as environment variables, so nothing else from those
+    files reaches the commit. Git's last resort, a name and address made up
+    from the machine, is not used: with no identity the write is refused.
+    Works before the store exists (reads from the nearest existing parent).
     """
-    found = {k: os.environ[k] for k in _IDENTITY_VARS if os.environ.get(k)}
-    if len(found) == len(_IDENTITY_VARS):
-        return found
-    env = _without_redirects()
-    values = {}
-    for key in ("user.name", "user.email"):
-        proc = subprocess.run(["git", "-C", str(root), "config", "--get", key], cwd=str(root),
+    probe = Path(root)
+    while not probe.exists():
+        probe = probe.parent
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_VARS}
+
+    def conf(key):
+        proc = subprocess.run(["git", "-C", str(probe), "config", "--get", key], cwd=str(probe),
                               capture_output=True, text=True, encoding="utf-8", env=env)
-        values[key] = proc.stdout.strip() if proc.returncode == 0 else ""
-    for var in _IDENTITY_VARS:
-        if var not in found:
-            found[var] = values["user.name" if var.endswith("_NAME") else "user.email"]
-    if not all(found.values()):
-        raise StoreError("no commit identity: set user.name and user.email in your git "
-                         "configuration, or GIT_AUTHOR_* and GIT_COMMITTER_*")
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    cache = {}
+
+    def lookup(key):
+        if key not in cache:
+            cache[key] = conf(key)
+        return cache[key]
+
+    found = {}
+    for role in ("AUTHOR", "COMMITTER"):
+        lower = role.lower()
+        found["GIT_%s_NAME" % role] = (os.environ.get("GIT_%s_NAME" % role)
+                                       or lookup(lower + ".name") or lookup("user.name"))
+        found["GIT_%s_EMAIL" % role] = (os.environ.get("GIT_%s_EMAIL" % role)
+                                        or lookup(lower + ".email") or lookup("user.email")
+                                        or os.environ.get("EMAIL", ""))
+    missing = sorted(k for k, v in found.items() if not v)
+    if missing:
+        raise StoreError("no commit identity (%s): set user.name and user.email in your git "
+                         "configuration, or GIT_AUTHOR_* and GIT_COMMITTER_*" % ", ".join(missing))
     return found
 
 
@@ -343,6 +364,44 @@ class Store:
             config = cfg.default_config(profile, scope_level, scope_name, principal, writers)
         except cfg.ConfigError as exc:
             raise StoreError(str(exc)) from None
+        # Resolve everything that can fail for want of a setting before any
+        # file exists, so a refusal leaves nothing behind.
+        identity = commit_identity(root)
+        existed = root.exists()
+        try:
+            return cls._init_files(root, config, profile, import_mode, clock, runtime, identity)
+        except BaseException:
+            # Leave the directory as it was found, so init can simply be run again.
+            cls._remove_partial(root, existed)
+            raise
+
+    @staticmethod
+    def _remove_partial(root: Path, existed: bool) -> None:
+        def unlock(func, path, _exc):
+            # git writes read-only object files, which Windows will not delete.
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o700)
+                func(path)
+
+        def rmtree(path):
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=unlock)
+            else:
+                shutil.rmtree(path, onerror=unlock)
+        if not root.exists():
+            return
+        if existed:
+            for child in list(root.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    rmtree(child)
+                else:
+                    with contextlib.suppress(OSError):
+                        child.unlink()
+        else:
+            rmtree(root)
+
+    @classmethod
+    def _init_files(cls, root, config, profile, import_mode, clock, runtime, identity):
         root.mkdir(parents=True, exist_ok=True)
         for d in LAYOUT:
             (root / d).mkdir(parents=True, exist_ok=True)
@@ -367,7 +426,6 @@ class Store:
                 "request", by=runtime, request_id=pending[0],
                 change={"key": "import.mode", "value": "active_labeled"},
             ))
-        identity = commit_identity(root)
         _git(root, "add", "-A")
         msg = "tendmem init: profile %s\n\npending requests: %d\nconfig-sha256: %s" % (
             profile, len(pending), store._config_digest())

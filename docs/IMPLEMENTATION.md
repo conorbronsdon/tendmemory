@@ -208,11 +208,17 @@ a capture to supply.
     that does not exist, and `core.fsmonitor=false`, so the store's own
     `.git/config` cannot move the work tree or run a hook either, and a
     `.git` that is not a directory is refused. The one value taken from the
-    person's own git configuration is the commit identity: `user.name` and
-    `user.email` are read before a commit (with no injected settings) and
-    passed as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which win when already
-    set. With no identity anywhere the write is refused with a message
-    saying so.
+    person's own git configuration is the commit identity, resolved with
+    git's precedence: `GIT_AUTHOR_NAME`, then `author.name`, then
+    `user.name` (email: `GIT_AUTHOR_EMAIL`, `author.email`, `user.email`,
+    `EMAIL`), and the committer the same way with `committer.*`. It is
+    passed to the commit as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`. Git's
+    machine-made fallback identity is not used: with no identity the write
+    is refused. `init` resolves the identity before it creates anything,
+    and if it fails later it removes what it created, so it can be run
+    again on the same path. The store's own `.git/config` and
+    `.gitattributes` are still trusted: a filter defined there runs when
+    records are added (SECURITY.md, "What it is not").
 
 ## Not in this slice
 

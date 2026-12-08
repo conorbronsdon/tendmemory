@@ -171,3 +171,78 @@ def test_r2_missing_identity_is_a_clean_refusal(standard, monkeypatch):
     monkeypatch.setenv("EMAIL", "")
     with pytest.raises(StoreError, match="identity"):
         standard.capture(basic_input())
+
+
+# Round 3. Identity follows git's precedence and init is all or nothing -----
+
+_IDENT = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _no_identity_env(monkeypatch, tmp_path, config_text=""):
+    for k in _IDENT:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("EMAIL", "")
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    gcfg = tmp_path / "identity-gitconfig"
+    gcfg.write_text(config_text, encoding="utf-8", newline="\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gcfg))
+
+
+def _head_people(store):
+    out = subprocess.run(["git", "-C", str(store.root), "log", "-1", "--format=%an <%ae>|%cn <%ce>"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    return out.split("|")
+
+
+def test_r3_author_and_committer_only_identity(tmp_path, clock, monkeypatch):
+    _no_identity_env(monkeypatch, tmp_path,
+                     "[author]\n\tname = Ada A\n\temail = ada@example.invalid\n"
+                     "[committer]\n\tname = Cy C\n\temail = cy@example.invalid\n")
+    from tendmemory.store import Store
+    store, _ = Store.init(tmp_path / "s", clock=clock, runtime="t")
+    assert _head_people(store) == ["Ada A <ada@example.invalid>", "Cy C <cy@example.invalid>"]
+
+
+def test_r3_author_settings_win_over_user(tmp_path, clock, monkeypatch):
+    _no_identity_env(monkeypatch, tmp_path,
+                     "[user]\n\tname = Una U\n\temail = una@example.invalid\n"
+                     "[author]\n\tname = Ada A\n")
+    from tendmemory.store import Store
+    store, _ = Store.init(tmp_path / "s", clock=clock, runtime="t")
+    assert _head_people(store) == ["Ada A <una@example.invalid>", "Una U <una@example.invalid>"]
+
+
+def test_r3_no_identity_creates_nothing(tmp_path, clock, monkeypatch):
+    _no_identity_env(monkeypatch, tmp_path)
+    from tendmemory.store import Store
+    target = tmp_path / "s"
+    with pytest.raises(StoreError, match="identity"):
+        Store.init(target, clock=clock, runtime="t")
+    assert not target.exists()
+    target.mkdir()
+    with pytest.raises(StoreError, match="identity"):
+        Store.init(target, clock=clock, runtime="t")
+    assert list(target.iterdir()) == []
+
+
+def test_r3_init_is_retryable_after_a_failure(tmp_path, clock, monkeypatch):
+    from tendmemory import store as store_mod
+    real = store_mod._git
+    calls = {"n": 0}
+
+    def flaky(root, *args, **kw):
+        if args and args[0] == "commit" and calls["n"] == 0:
+            calls["n"] += 1
+            raise StoreError("git commit failed: simulated")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(store_mod, "_git", flaky)
+    target = tmp_path / "s"
+    with pytest.raises(StoreError, match="simulated"):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert not target.exists() or list(target.iterdir()) == []
+    store, _ = store_mod.Store.init(target, clock=clock, runtime="t")
+    assert "tendmem init" in git_log(store)
