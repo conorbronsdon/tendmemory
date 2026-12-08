@@ -40,3 +40,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[test]"
       - run: pytest -q
+      - name: Correction eval, offline with recorded answers
+        run: python eval/harness/run.py
+      - name: Attack suite against the kernel
+        run: python eval/harness/attacks.py

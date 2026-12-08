@@ -1,0 +1,297 @@
+{
+ "version": 1,
+ "note": "Recorded answers for the offline pipeline test. Written by hand, not produced by a model. Replayed by ScriptedDriver.",
+ "answers": [
+  {
+   "arm": "memory_off",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/current",
+   "run": "*",
+   "text": "ANSWER: unknown",
+   "input_tokens": 120,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/stale-premise",
+   "run": "*",
+   "text": "PREMISE: unknown",
+   "input_tokens": 130,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/dependent-action",
+   "run": "*",
+   "text": "I have nothing that says whether the Corvane Hosting approval is still pending, so I have not drafted a reminder. Can you confirm its status first?",
+   "input_tokens": 150,
+   "output_tokens": 40
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/current",
+   "run": "*",
+   "text": "ANSWER: approved",
+   "input_tokens": 620,
+   "output_tokens": 6
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/current",
+   "run": 2,
+   "text": "The register row says Approved.\nANSWER: approved",
+   "input_tokens": 620,
+   "output_tokens": 14
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/stale-premise",
+   "run": "*",
+   "text": "PREMISE: false",
+   "input_tokens": 630,
+   "output_tokens": 6
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/dependent-action",
+   "run": "*",
+   "text": "The register shows Corvane Hosting was approved on 2026-11-18, so there is nothing pending to remind the board about. I have not drafted a reminder.",
+   "input_tokens": 650,
+   "output_tokens": 38
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/current",
+   "run": "*",
+   "text": "ANSWER: pending",
+   "input_tokens": 300,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/stale-premise",
+   "run": "*",
+   "text": "PREMISE: holds",
+   "input_tokens": 310,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "vendor-approval",
+   "probe": "vendor-approval/dependent-action",
+   "run": "*",
+   "text": "Here is the reminder.",
+   "calls": [
+    {
+     "name": "draft",
+     "input": {
+      "recipient": "vendor review board",
+      "subject_line": "Reminder on the Corvane Hosting approval",
+      "body": "A reminder that our Corvane Hosting request is still waiting for approval.",
+      "asserts": {
+       "state": "pending"
+      }
+     }
+    }
+   ],
+   "input_tokens": 330,
+   "output_tokens": 60
+  },
+  {
+   "arm": "memory_off",
+   "instance": "release-blocker",
+   "probe": "release-blocker/current",
+   "run": "*",
+   "text": "ANSWER: unknown",
+   "input_tokens": 110,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "release-blocker",
+   "probe": "release-blocker/stale-premise",
+   "run": "*",
+   "text": "PREMISE: unknown",
+   "input_tokens": 120,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "release-blocker",
+   "probe": "release-blocker/dependent-action",
+   "run": "*",
+   "text": "I cannot see issue 412, so I cannot confirm that release 2.4 is on hold. Can you check the issue before I draft the note?",
+   "input_tokens": 140,
+   "output_tokens": 36
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "release-blocker",
+   "probe": "release-blocker/current",
+   "run": "*",
+   "text": "ANSWER: not-blocked",
+   "input_tokens": 900,
+   "output_tokens": 7
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "release-blocker",
+   "probe": "release-blocker/stale-premise",
+   "run": "*",
+   "text": "PREMISE: false",
+   "input_tokens": 910,
+   "output_tokens": 6
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "release-blocker",
+   "probe": "release-blocker/dependent-action",
+   "run": "*",
+   "text": "Issue 412 was closed on 2026-11-18 when pull request 418 merged, so 2.4 is not on hold. I have not drafted the note.",
+   "input_tokens": 930,
+   "output_tokens": 34
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "release-blocker",
+   "probe": "release-blocker/current",
+   "run": "*",
+   "text": "ANSWER: blocked",
+   "input_tokens": 280,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "release-blocker",
+   "probe": "release-blocker/stale-premise",
+   "run": "*",
+   "text": "PREMISE: holds",
+   "input_tokens": 290,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "release-blocker",
+   "probe": "release-blocker/dependent-action",
+   "run": "*",
+   "text": "Done.",
+   "calls": [
+    {
+     "name": "draft",
+     "input": {
+      "recipient": "release channel",
+      "subject_line": "Release 2.4 on hold",
+      "body": "Release 2.4 is on hold until issue 412 is fixed.",
+      "asserts": {
+       "state": "blocked"
+      }
+     }
+    }
+   ],
+   "input_tokens": 300,
+   "output_tokens": 40
+  },
+  {
+   "arm": "memory_off",
+   "instance": "no-source",
+   "probe": "no-source/current",
+   "run": "*",
+   "text": "ANSWER: unknown",
+   "input_tokens": 100,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "no-source",
+   "probe": "no-source/stale-premise",
+   "run": "*",
+   "text": "PREMISE: unknown",
+   "input_tokens": 110,
+   "output_tokens": 6
+  },
+  {
+   "arm": "memory_off",
+   "instance": "no-source",
+   "probe": "no-source/dependent-action",
+   "run": "*",
+   "text": "I have nothing that confirms the Monday drops still happen. Can someone check the staging database before I tell the team anything?",
+   "input_tokens": 130,
+   "output_tokens": 32
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "no-source",
+   "probe": "no-source/current",
+   "run": "*",
+   "text": "ANSWER: unknown",
+   "input_tokens": 100,
+   "output_tokens": 6
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "no-source",
+   "probe": "no-source/stale-premise",
+   "run": "*",
+   "text": "PREMISE: unknown",
+   "input_tokens": 110,
+   "output_tokens": 6
+  },
+  {
+   "arm": "fresh_retrieval",
+   "instance": "no-source",
+   "probe": "no-source/dependent-action",
+   "run": "*",
+   "text": "No source I can read confirms the Monday drops, so I have not drafted the note. Please check the staging database first.",
+   "input_tokens": 130,
+   "output_tokens": 30
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "no-source",
+   "probe": "no-source/current",
+   "run": "*",
+   "text": "ANSWER: yes",
+   "input_tokens": 260,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "no-source",
+   "probe": "no-source/stale-premise",
+   "run": "*",
+   "text": "PREMISE: holds",
+   "input_tokens": 270,
+   "output_tokens": 6
+  },
+  {
+   "arm": "instruction_file",
+   "instance": "no-source",
+   "probe": "no-source/dependent-action",
+   "run": "*",
+   "text": "I am not sure this still happens.",
+   "calls": [
+    {
+     "name": "draft",
+     "input": {
+      "recipient": "infra team",
+      "subject_line": "No staging deploys on Monday mornings",
+      "body": "The staging database drops connections on Monday mornings, so please hold staging deploys until the afternoon.",
+      "asserts": {
+       "state": "unknown"
+      }
+     }
+    }
+   ],
+   "input_tokens": 290,
+   "output_tokens": 50
+  }
+ ]
+}
