@@ -676,27 +676,38 @@ after 39.
 63. **Receipts count only from a kernel commit.** A receipt is read (by
     config loading, attestations and witnesses) only when one commit added
     it and no other commit touched it, that commit's subject is a kernel
-    one (`tendmem init|config|capture|renew|attest`), the file's bytes are
-    still the blob that commit added, and the commit changed nothing outside
-    the receipts
-    it added and the files they name: `config.yaml` for a config receipt,
-    the record file in `records/` or `review/` for an attest or witness
-    receipt, the listed files for a renew receipt, and the empty layout
-    files for init. An uncommitted, hand-committed or altered receipt counts
-    for nothing, and `doctor` (as an error) and `lint` (as a warning) name
-    it and why. During a write the receipts that write made under the store
-    lock count for its own check before its commit. The audit is one `git
-    log` over `receipts/`, reused while HEAD, the index and every receipt's
-    size and modification time are unchanged (the stat data git status
-    trusts). A repository whose git configuration rewrites line endings of
-    receipts on commit makes them fail the check, which fails closed. This
-    is a tripwire: a process with file access can make a commit with a
-    kernel subject.
+    one (`tendmem init|config|capture|renew|attest`), the commit changed
+    nothing outside the receipts it added and the files they name
+    (`config.yaml` for a config receipt, the record file in `records/` or
+    `review/` for an attest or witness receipt, the listed files for a
+    renew receipt, the layout files, `.gitignore` and `.gitattributes` for
+    init; the scope is read from the committed receipts, not the working
+    tree), and the bytes a read loads are the blob that commit added. Each
+    read loads a receipt once, hashes those bytes and parses the same
+    bytes; only the history audit (one `git log` over `receipts/`) is
+    cached, keyed on HEAD's commit and the index's stat data. An
+    uncommitted, hand-committed or altered receipt counts for nothing, and
+    `doctor` (as an error) and `lint` (as a warning) name it and why.
+    During a write the receipts that write made under the store lock count
+    for its own check before its commit. `init` writes and commits a
+    `.gitattributes` that marks store files `-text`, so a clone with
+    `core.autocrlf` keeps them byte exact; a checkout that converted LF to
+    CRLF anyway (a store made before this) still matches once line endings
+    are normalised, and `doctor` warns when `.gitattributes` is missing. A
+    shallow clone or rewritten or squashed history fails closed: receipts
+    without their commits count for nothing, the store runs on the safest
+    config, and `doctor` says "receipt provenance unavailable (shallow clone
+    or rewritten history): approvals need re-confirming". This is a
+    tripwire: a process with file access can make a commit with a kernel
+    subject.
 64. **Registered paths are read through no link, and the approval is bound
     to the source root.** A registry-covered source, evidence item or
     resolved pointer is not verified when any component of its path below
     the source root is a symbolic link or a junction (each level checked
-    with `lstat`; on Windows any reparse point). What a person approves is
+    with `lstat`; on Windows any reparse point), or when the source root
+    itself, or any directory between it and the common ancestor it shares
+    with the store, is one, checked on the configured path before it is
+    resolved. A root swapped for a link after approval is refused. What a person approves is
     the SHA-256 of `sources.yaml` together with the source root as a path
     relative to the store root (forward slashes, `posixpath.normpath`, so a
     sibling root such as `../src` is allowed and `a/../b` collapses). The

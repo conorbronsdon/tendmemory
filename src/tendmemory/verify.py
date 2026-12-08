@@ -35,7 +35,6 @@ from . import config as cfg
 from . import registry as reg
 from . import selectors
 from .reader import is_local_ref
-from .recordfile import read_text
 from .spans import span_digest
 
 SESSION_PREFIX = "session:"
@@ -127,16 +126,7 @@ class Attestations:
 
 def load_receipts(store) -> list:
     """Receipts that count: only those a kernel commit added (choice 63)."""
-    out = []
-    counted = store.kernel_receipts()[0]
-    for p in store._receipt_paths():
-        if p not in counted:
-            continue
-        try:
-            out.append(json.loads(read_text(p)))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
-    return out
+    return [data for _, data in store.counted_receipts()[0]]
 
 
 class Verifier:

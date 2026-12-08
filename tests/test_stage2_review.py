@@ -420,3 +420,94 @@ def test_only_init_can_mark_a_store_eval_fixture():
     for action in parser._subparsers._group_actions:
         for name, sub in action.choices.items():
             assert "origin" not in sub.format_help(), name
+
+
+# ------------------------------------------- round 4: clones, root links, warm reads
+
+
+def attested(store, monkeypatch, **kw):
+    rid = said(store, **kw)
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0])
+    store.attest(rid, confirm_as_person=True)
+    return rid
+
+
+def test_init_commits_gitattributes_that_keep_store_files_byte_exact(standard):
+    text = (standard.root / ".gitattributes").read_text(encoding="utf-8")
+    for pattern in ("receipts/**", "records/**", "review/**", "config.yaml", "sources.yaml"):
+        assert "%s -text" % pattern in text
+    assert ".gitattributes" in git(standard.root, "ls-files")
+
+
+def test_receipts_still_count_in_a_clone_with_autocrlf(standard, monkeypatch, tmp_path):
+    rid = attested(standard, monkeypatch)
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", "--config", "core.autocrlf=true", str(standard.root), str(clone))
+    copy = Store(clone, clock=standard.clock)
+    assert not copy.config_warning
+    assert copy.get(rid).authority == "principal_statement"
+    assert not [x for x in copy.doctor().errors if x.startswith("receipt ")]
+
+
+def test_an_old_store_checked_out_with_crlf_keeps_its_receipts(standard, monkeypatch, tmp_path):
+    # A store made before .gitattributes: the receipt bytes on disk are CRLF,
+    # the committed blob LF. The comparison normalises line endings.
+    rid = attested(standard, monkeypatch)
+    for p in (standard.root / "receipts").glob("*.json"):
+        p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    copy = Store(standard.root, clock=standard.clock)
+    assert copy.get(rid).authority == "principal_statement"
+
+
+def test_doctor_reports_a_store_without_gitattributes(standard):
+    git(standard.root, "rm", "-q", "--", ".gitattributes")
+    git(standard.root, "commit", "-q", "-m", "drop attributes")
+    assert any(".gitattributes" in x for x in standard.doctor().warnings + standard.doctor().errors)
+
+
+def test_a_shallow_clone_says_receipt_provenance_is_unavailable(standard, monkeypatch, tmp_path):
+    attested(standard, monkeypatch)
+    clone = tmp_path / "shallow"
+    git(tmp_path, "clone", "-q", "--depth", "1", "file://" + standard.root.as_posix(), str(clone))
+    copy = Store(clone, clock=standard.clock)
+    report = copy.doctor()
+    assert any("receipt provenance unavailable (shallow clone or rewritten history): approvals need re-confirming"
+               in x for x in report.errors + report.warnings)
+
+
+def test_a_source_root_replaced_by_a_link_after_approval_gets_no_top_class(tmp_path, clock, at_terminal):
+    base = tmp_path / "base"
+    make_repo(base / "src", {"ops/approvals.md": REGISTER})
+    store, _ = Store.init(base / "store", profile="standard", clock=clock, runtime="test-runtime",
+                          source_root="../src")
+    store = approve_registry(store, at_terminal)
+    rid = store.capture(pending_claim()).id
+    assert store.get(rid).authority == "system_of_record"
+    # The decoy says something else; the root is swapped for a link to it.
+    decoy = make_repo(base / "decoy", {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    (base / "src").rename(base / "src-real")
+    link_dir(decoy, base / "src")
+    got = Store(store.root, clock=clock).get(rid)
+    assert got.record is None or got.authority != "system_of_record"
+    # The verifier refuses the root itself, whatever span the link shows.
+    from tendmemory.verify import Verifier
+
+    assert Verifier(Store(store.root, clock=clock)).linked("ops/approvals.md")
+
+
+def test_a_same_size_same_mtime_receipt_edit_is_not_trusted_in_a_warm_process(standard, monkeypatch):
+    other_quote = QUOTE.replace("documentation", "documentatiom")
+    assert len(other_quote) == len(QUOTE)
+    rid = attested(standard, monkeypatch)
+    rid2 = said(standard, "docs-prs-other", claim=other_quote, quote=other_quote)
+    assert standard.get(rid2).record is None
+    [path] = sorted((standard.root / "receipts").glob("*-attest.json"))
+    st = os.stat(path)
+    data = path.read_bytes()
+    forged = data.replace(span_digest(QUOTE).encode(), span_digest(other_quote).encode())
+    assert forged != data and len(forged) == len(data)
+    path.write_bytes(forged)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert standard.get(rid2).record is None
+    assert path not in standard.kernel_receipts()[0]

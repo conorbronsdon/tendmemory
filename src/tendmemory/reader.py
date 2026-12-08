@@ -71,10 +71,18 @@ def _within(path: Path, root: Path) -> bool:
         return False
 
 
+def _is_link(st) -> bool:
+    """A symbolic link, or on Windows any reparse point (junctions too)."""
+    return stat.S_ISLNK(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 class SourceRoot:
     """The working tree relative locators resolve against."""
 
     def __init__(self, root, store_roots=()):
+        # The root as configured, before resolving: the link check walks it.
+        self.given = Path(os.path.abspath(root)) if root is not None else None
         self.root = Path(root).resolve() if root is not None else None
         self.store_roots = [Path(s).resolve() for s in store_roots]
 
@@ -136,6 +144,9 @@ class SourceRoot:
         Every level is checked with lstat, so a link anywhere is seen."""
         if self.root is None or not isinstance(ref, str):
             return "no source root"
+        problem = self.root_link_problem()
+        if problem:
+            return problem
         path = self.root
         for part in ref.split("/"):
             path = path / part
@@ -143,9 +154,32 @@ class SourceRoot:
                 st = os.lstat(path)
             except OSError:
                 return None   # a missing component: the read itself fails
-            if stat.S_ISLNK(st.st_mode) or (
-                    getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            if _is_link(st):
                 return "a component of the path is a link or junction"
+        return None
+
+    def root_link_problem(self) -> str | None:
+        """Why the source root itself cannot be verified through: the root,
+        or any directory between it and the common ancestor it shares with
+        the store, as configured and before resolving, is a link, junction
+        or reparse point (choice 64). A root swapped for a link after its
+        registry was approved is refused here."""
+        if self.given is None:
+            return "no source root"
+        anchor = self.store_roots[0] if self.store_roots else None
+        try:
+            common = Path(os.path.commonpath([str(self.given), str(anchor)])) if anchor else Path(self.given.anchor)
+        except ValueError:
+            common = Path(self.given.anchor)
+        path = common
+        for part in self.given.relative_to(common).parts:
+            path = path / part
+            try:
+                st = os.lstat(path)
+            except OSError:
+                return None
+            if _is_link(st):
+                return "the source root passes through a link or junction"
         return None
 
     def read(self, ref) -> Read:

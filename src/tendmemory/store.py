@@ -294,22 +294,40 @@ class GetResult:
 
 SOURCE_CHANGED_LABEL = "stored %s; source changed"
 
-# Receipt audits by store root, reused while nothing they depend on changed.
+# History audits of receipts/ by store root, reused while HEAD's commit and
+# the index are unchanged. Only the history is cached: a receipt's bytes are
+# read and hashed on every read (choice 63).
 _RECEIPT_AUDITS = {}
+
+# Written by init and committed with it: store files are compared byte for
+# byte, so git must never convert their line endings (choice 63).
+GITATTRIBUTES = (
+    "# tendmem: store files are compared byte for byte; never convert line endings.\n"
+    "receipts/** -text\nrecords/** -text\nreview/** -text\nhistory/** -text\n"
+    "config.yaml -text\nsources.yaml -text\n"
+)
+
+PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewritten history): "
+                          "approvals need re-confirming")
 
 # The subjects of the commits the kernel makes (choice 63).
 KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest)\b")
 
 
-def _blob_id(path, like: str) -> str | None:
-    """The git blob id of a file's bytes, in the hash the repository uses
-    (told by the length of an id it gave), or None when it cannot be read."""
-    try:
-        data = Path(path).read_bytes()
-    except OSError:
-        return None
+def _blob_id(data: bytes, like: str) -> str:
+    """The git blob id of these bytes, in the hash the repository uses (told
+    by the length of an id it gave)."""
     algo = hashlib.sha256 if len(like) == 64 else hashlib.sha1
     return algo(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _is_blob(data: bytes, blob: str) -> bool:
+    """Whether bytes read from the working tree are that committed blob. A
+    checkout that converted LF to CRLF (a clone with core.autocrlf before
+    the store had .gitattributes) still matches once line endings are
+    normalised back."""
+    return _blob_id(data, blob) == blob or (
+        b"\r\n" in data and _blob_id(data.replace(b"\r\n", b"\n"), blob) == blob)
 
 
 def receipt_scope(data) -> set:
@@ -602,6 +620,7 @@ class Store:
             (root / d).mkdir(parents=True, exist_ok=True)
             write_text_lf(root / d / PLACEHOLDER, "")
         write_text_lf(root / ".gitignore", "".join(e + "\n" for e in GITIGNORE_ENTRIES))
+        write_text_lf(root / ".gitattributes", GITATTRIBUTES)
         clock = clock or utcnow
         runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
         pending = []
@@ -644,31 +663,47 @@ class Store:
         return sorted(p for p in (self.root / "receipts").glob("*.json"))
 
     def kernel_receipts(self) -> tuple:
-        """(paths of receipts that count, {receipt name: why it does not}).
+        """(paths of receipts that count, {receipt name: why it does not})."""
+        loaded, problems = self.counted_receipts()
+        return {p for p, _ in loaded}, problems
+
+    def counted_receipts(self) -> tuple:
+        """([(path, data)] for receipts that count, {name: why not}).
 
         A receipt counts only when a commit the kernel made added it (its
         subject starts `tendmem init|config|capture|renew|attest`), no other
-        commit touched it, the working tree matches that commit, and the
-        commit changed nothing outside the receipts it added and the files
-        they name (choice 63). On a file store this is a tripwire: a process
-        with file access can make such a commit too (SECURITY.md)."""
-        quick = self._receipt_stat_key()
-        cached = _RECEIPT_AUDITS.get(str(self.root))
-        if quick is not None and cached and cached[0] == quick:
-            result = cached[1]
-        else:
-            result = self._audit_receipts()
-            if quick is not None:
-                _RECEIPT_AUDITS[str(self.root)] = (quick, result)
-        writing = getattr(self, "_writing_receipts", ())
-        if writing:
+        commit touched it, the commit changed nothing outside the receipts
+        it added and the files they name, and the bytes read here, once,
+        are the blob that commit added; the data returned is parsed from
+        those same bytes (choice 63). On a file store this is a tripwire: a
+        process with file access can make such a commit too (SECURITY.md)."""
+        audit = self._receipt_audit()
+        writing = set(getattr(self, "_writing_receipts", ()))
+        loaded, problems = [], {}
+        for p in self._receipt_paths():
+            entry = audit.get(p.relative_to(self.root).as_posix())
+            if p not in writing:
+                if entry is None:
+                    problems[p.name] = "is not in a commit the kernel made"
+                    continue
+                if entry[1]:
+                    problems[p.name] = entry[1]
+                    continue
+            try:
+                data = p.read_bytes()
+            except OSError:
+                problems[p.name] = "cannot be read"
+                continue
             # Receipts this kernel call wrote under the store lock and is
-            # about to commit: the write is checked with them, as a later
-            # read will find them.
-            names = {p.name for p in writing}
-            return (result[0] | set(writing),
-                    {k: v for k, v in result[1].items() if k not in names})
-        return result
+            # about to commit count for its own check, as a later read will.
+            if p not in writing and not _is_blob(data, entry[0]):
+                problems[p.name] = "differs from the commit that added it"
+                continue
+            try:
+                loaded.append((p, json.loads(data.decode("utf-8"))))
+            except (UnicodeDecodeError, ValueError):
+                problems[p.name] = "is not JSON"
+        return loaded, problems
 
     @contextlib.contextmanager
     def _counting(self, paths):
@@ -678,29 +713,36 @@ class Store:
         finally:
             self._writing_receipts = ()
 
-    def _receipt_stat_key(self):
-        """What the audit depends on, read without running git: the commit
-        HEAD names, the index's stat data, and each receipt's name, size and
-        modification time. The same stat data git status itself trusts. None
-        when it cannot be read this way (a packed ref, say): then git runs."""
+    def _head_key(self):
+        """HEAD's commit and the index's stat data, read without git, or
+        None when they cannot be read that way (a packed ref, say)."""
         dot = self.root / ".git"
         try:
             head = (dot / "HEAD").read_text(encoding="utf-8")
             ref = head[5:].strip() if head.startswith("ref: ") else None
             if ref is not None and (".." in ref or not ref.startswith("refs/")):
                 return None
-            commit = (dot / ref).read_text(encoding="utf-8") if ref else head
+            commit = (dot / ref).read_text(encoding="utf-8").strip() if ref else head.strip()
             index = os.stat(dot / "index")
-            receipts = tuple(sorted((p.name, st.st_size, st.st_mtime_ns)
-                                    for p in self._receipt_paths() for st in [os.stat(p)]))
         except OSError:
             return None
-        return (head, commit, index.st_size, index.st_mtime_ns, receipts)
+        return (commit, index.st_size, index.st_mtime_ns)
 
-    def _audit_receipts(self) -> tuple:
-        """One `git log` over receipts/: every commit that touched a receipt,
-        with all the paths it changed and the blob each one was given."""
-        problems = {}
+    def _receipt_audit(self) -> dict:
+        key = self._head_key()
+        cached = _RECEIPT_AUDITS.get(str(self.root))
+        if key is not None and cached and cached[0] == key:
+            return cached[1]
+        audit = self._audit_receipts()
+        if key is not None:
+            _RECEIPT_AUDITS[str(self.root)] = (key, audit)
+        return audit
+
+    def _audit_receipts(self) -> dict:
+        """{receipt path: (blob it was added as, why it does not count or
+        None)} from one `git log` over receipts/: every commit that touched
+        a receipt, with all the paths it changed and their blobs. Scope is
+        read from the committed blobs, so the working tree cannot widen it."""
         log = _git(self.root, "-c", "log.showRoot=true", "log", "--no-renames", "--full-diff", "--raw",
                    "--no-abbrev", "--format=%x1e%H%x1f%s", "--", "receipts", check=False).stdout
         touched = {}
@@ -717,61 +759,69 @@ class Store:
             for st, path, blob in changes:
                 if path.startswith("receipts/") and path.endswith(".json"):
                     touched.setdefault(path, []).append((sha, subject, st, changes, blob))
-        valid = set()
-        for p in self._receipt_paths():
-            rel = p.relative_to(self.root).as_posix()
-            if rel not in touched:
-                problems[p.name] = "is not in a commit the kernel made"
-                continue
-            history = touched[rel]
+        blobs = self._blob_contents({c[2] for h in touched.values() for _, _, _, changes, _ in h
+                                     for c in changes if c[1].startswith("receipts/") and c[0] == "A"})
+        audit = {}
+        for rel, history in touched.items():
+            blob = history[-1][4]
             if len(history) != 1 or history[0][2] != "A":
-                problems[p.name] = "was changed after the commit that added it"
+                audit[rel] = (blob, "was changed after the commit that added it")
                 continue
             sha, subject, _, changes, blob = history[0]
-            if _blob_id(p, blob) != blob:
-                problems[p.name] = "differs from the commit that added it"
-                continue
             if not KERNEL_COMMIT.match(subject):
-                problems[p.name] = "is in a commit the kernel did not make (%s)" % sha[:12]
+                audit[rel] = (blob, "is in a commit the kernel did not make (%s)" % sha[:12])
                 continue
-            outside = self._outside_scope(subject, changes)
+            outside = self._outside_scope(subject, changes, blobs)
             if outside:
-                problems[p.name] = "is in a commit that also touched files outside its scope: %s" % (
-                    ", ".join(sorted(outside)[:5]))
+                audit[rel] = (blob, "is in a commit that also touched files outside its scope: %s" % (
+                    ", ".join(sorted(outside)[:5])))
                 continue
-            valid.add(p)
-        return valid, problems
+            audit[rel] = (blob, None)
+        return audit
 
-    def _outside_scope(self, subject, changes) -> set:
-        """Paths the commit changed beyond its receipts and what they name.
-        A receipt's scope is read from the working tree only while it is the
-        blob that commit added."""
+    def _blob_contents(self, oids) -> dict:
+        """{blob id: bytes} for committed blobs, in one `git cat-file --batch`."""
+        oids = sorted(o for o in oids if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", o))
+        if not oids:
+            return {}
+        proc = subprocess.run(["git", "-C", str(self.root), *_store_git_args(self.root), "cat-file", "--batch"],
+                              cwd=str(self.root), input=("\n".join(oids) + "\n").encode("ascii"),
+                              capture_output=True, env=git_env())
+        out, data, pos = {}, proc.stdout, 0
+        while pos < len(data):
+            nl = data.find(b"\n", pos)
+            if nl < 0:
+                break
+            head = data[pos:nl].split()
+            pos = nl + 1
+            if len(head) != 3 or head[1] != b"blob":
+                continue
+            size = int(head[2])
+            out[head[0].decode("ascii")] = data[pos:pos + size]
+            pos += size + 1
+        return out
+
+    def _outside_scope(self, subject, changes, blobs) -> set:
+        """Paths the commit changed beyond its receipts and what they name,
+        as the receipts read in the commit itself."""
         allowed = set()
         for st, path, blob in changes:
             if path.startswith("receipts/") and path.endswith(".json"):
                 if st != "A":
                     return {path}
                 allowed.add(path)
-                if _blob_id(self.root / path, blob) != blob:
-                    continue
                 try:
-                    data = json.loads(read_text(self.root / path))
-                except (OSError, ValueError, UnicodeDecodeError):
+                    data = json.loads(blobs.get(blob, b"").decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
                     continue
                 allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
-            allowed |= {p for _, p, _ in changes if p == ".gitignore" or p.endswith("/.gitkeep")}
+            allowed |= {p for _, p, _ in changes
+                        if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
         return {p for _, p, _ in changes if p not in allowed}
 
     def _last_config_receipt(self):
-        counted = self.kernel_receipts()[0]
-        for p in reversed(self._receipt_paths()):
-            if p not in counted:
-                continue
-            try:
-                data = json.loads(read_text(p))
-            except (OSError, ValueError):
-                continue
+        for _, data in reversed(self.counted_receipts()[0]):
             if isinstance(data, dict) and data.get("kind") == "config" and isinstance(data.get("config"), dict):
                 return data
         return None
@@ -1915,9 +1965,23 @@ class Store:
         """Receipts that count for nothing because no kernel commit made
         them as they are (choice 63). A tripwire: something wrote to the
         store outside the kernel."""
-        for name, why in sorted(self.kernel_receipts()[1].items()):
+        loaded, problems = self.counted_receipts()
+        for name, why in sorted(problems.items()):
             line = "receipt %s %s; it counts for nothing" % (name, why)
             (report.errors if doctor else report.warnings).append(line)
+        shallow = (self.root / ".git" / "shallow").exists()
+        no_config = self._receipt_paths() and not any(
+            isinstance(d, dict) and d.get("kind") == "config" for _, d in loaded)
+        if shallow or no_config:
+            (report.errors if doctor else report.warnings).append(PROVENANCE_UNAVAILABLE)
+        attrs = self.root / ".gitattributes"
+        try:
+            text = attrs.read_text(encoding="utf-8") if attrs.is_file() else ""
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        if "receipts/** -text" not in text:
+            report.warnings.append(".gitattributes does not keep store files byte exact (`receipts/** -text`); "
+                                   "a clone that converts line endings may change records and receipts")
 
     @staticmethod
     def _require_pinned(rid, path, fixture_repo, fixture_commit, fixture_paths) -> None:
