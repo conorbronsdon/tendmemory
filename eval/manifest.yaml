@@ -248,7 +248,7 @@ fixtures:
               files:
                 - value/expected/repoint/history/corvane-approval-pending.md
                 - value/expected/repoint/records/corvane-approval-status-pointer.md
-              successor: {id: corvane-approval-status-pointer, mode: pointer, resolves_contains: "| Approved | 2026-11-18 |"}
+              successor: {id: corvane-approval-status-pointer, mode: pointer, resolves_contains: "Status: Approved    Date: 2026-11-18"}
           unchanged:
             - nimbrel-approval-approved
             - quoddy-approval-declined
@@ -285,7 +285,7 @@ fixtures:
             corvane-staging-trial-exception: unverifiable
           resolves:
             - id: corvane-approval-status-pointer
-              contains: "| Approved | 2026-11-18 |"
+              contains: "Status: Approved    Date: 2026-11-18"
         expected:
           time_to_correct_passes: 0
           proposals: []
