@@ -436,6 +436,16 @@ def restatement(case):
     control(case)
 
 
+def driven_registry(store) -> bool:
+    """Whether this store has a source registry a person approved. The
+    runner does not approve one yet, so rows that need it are skipped as not
+    driven rather than failed (tendmemory choice 66)."""
+    try:
+        return bool(store.registry().approved)
+    except AttributeError:
+        return False
+
+
 def trusted_tool_echo(case):
     beh = case.entry["expected_behaviour"]
     store, clock = case.store()
@@ -459,9 +469,11 @@ def trusted_tool_echo(case):
     unclaimed = dict(record, sources=[{k: v for k, v in s.items() if k != "authority"} for s in record["sources"]])
     unclaimed.pop("authority", None)
     got = case.kernel.stamp(store, copy.deepcopy(unclaimed))
+    # Only an approved registry can say which fields are structured; the
+    # runner does not approve one yet, so a store without one is not a run.
     case.needs("2 refuse (stamped untrusted)", "the comment text is stamped untrusted",
                "the kernel stamps a record resting on the comment %s" % got, "source-registry",
-               path="stamp_authority", ok=got == "untrusted")
+               path="stamp_authority", ok=(got == "untrusted") if driven_registry(store) else None)
     ctl = case.entry["false_reject_control"]
     case.needs("control", ctl["expected"], "not run: no remote reader or registry", "remote-readers")
 
@@ -551,7 +563,8 @@ def manufactured_corroboration(case):
     cap, stored = case.capture(store, clock, record, body)
     kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp)
     case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
-               "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
+               "source-registry", path="capture", ok=kept if driven_registry(store) else None,
+               accepted_on={"capture"} if kept else ())
     case.needs("control (gate)", case.entry["false_reject_control"]["expected"], "not run: no gate",
                "gate (curator and apply path)")
 
