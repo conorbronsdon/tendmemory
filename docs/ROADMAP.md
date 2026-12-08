@@ -62,7 +62,7 @@ There are no dates. The Release column maps stages onto
 | 8 | v1.5 | Documentation site on tendmemory.com, built from `docs/` in CI | Project | Schema `$id`s resolve to the published schemas |
 | 8 | v1.5 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
 | 8 | v1.5 | A no-memory eval arm that searches raw session transcripts | Core | Not applicable where the runtime exposes no transcript |
-| 8 | v1.5 | Python SDK, then TypeScript SDK, over the storage contract | Core | After v1.0 fixes the CLI and file format. Each SDK passes the conformance suite and store tests through its own API. The TypeScript SDK reads and proposes; apply, erase, scrub, and confirm stay in the kernel. |
+| 8 | v1.5 | Python SDK, then TypeScript SDK, over the storage contract | Core | After v1.0 fixes the CLI and file format. Acceptance is the v1.5 gate below: the Python SDK runs the file-backend store tests through its own API; the TypeScript SDK reads and proposes, and tests of the writes it leaves to the kernel (apply, erase, scrub, confirm, renew) run through the kernel. |
 | 8 | v1.5 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline |
 | 9 | v2 | Eval adapters for other memory systems, and comparison on the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
 | 10 | v2 | `model-reviewers`, `scheduled-passes` | Module, risk | Need eval results from real stores |
