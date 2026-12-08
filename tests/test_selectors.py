@@ -113,9 +113,9 @@ def test_regex_agrees_with_re_on_ordinary_patterns():
 
 
 def test_regex_is_linear_on_a_catastrophic_pattern():
-    # Backtracking engines take exponential time on (a*)*b against a run of a.
+    # Backtracking engines take exponential time on (a+)+b against a run of a.
     start = time.perf_counter()
-    s = sel.select("a" * 5000, {"kind": "regex", "pattern": r"((a*)*b)"})
+    s = sel.select("a" * 5000, {"kind": "regex", "pattern": r"((a+)+b)"})
     assert s.status == sel.NO_MATCH
     assert time.perf_counter() - start < 5
 

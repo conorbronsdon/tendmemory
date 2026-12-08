@@ -373,6 +373,22 @@ def _cls_escape(ch):
 _SIMPLE_ESC = {"t": "\t", "n": "\n", "r": "\r", "f": "\f", "v": "\v"}
 
 
+def _nullable(node) -> bool:
+    """Whether node can match the empty string."""
+    kind = node[0]
+    if kind == "char":
+        return False
+    if kind in ("empty", "bol", "eol"):
+        return True
+    if kind == "cat":
+        return all(_nullable(n) for n in node[1])
+    if kind == "alt":
+        return any(_nullable(n) for n in node[1])
+    if kind == "group":
+        return _nullable(node[2])
+    return node[2] == 0 or _nullable(node[1])  # rep
+
+
 class _Parser:
     """Recursive-descent parser for the bounded regex subset. Produces an AST:
     ('char', pred) ('cat', [..]) ('alt', [..]) ('group', n|None, node)
@@ -429,6 +445,12 @@ class _Parser:
                 self.i += 1
             if self._peek() in ("*", "+", "?", "{"):
                 raise RegexError("a repeat cannot repeat")
+            if _nullable(atom) and hi != lo:
+                # Python's re and a linear-time matcher can pick different
+                # captures when a repeated part matches the empty string, so
+                # the subset leaves such patterns out.
+                raise RegexError("a repeated part that can match the empty string is not supported; "
+                                 "make it match at least one character")
             return ("rep", atom, lo, hi, greedy)
         return atom
 
@@ -635,8 +657,10 @@ class Program:
             else:
                 out.append((pc, caps))
 
-    def search(self, text: str, start: int):
-        """Leftmost-first match at or after start: the capture tuple, or None."""
+    def search(self, text: str, start: int, no_empty_at=None):
+        """Leftmost-first match at or after start: the capture tuple, or None.
+        With no_empty_at, an empty match at that position does not count, as
+        re.finditer skips an empty match where the previous one ended."""
         empty = (None,) * (2 * (self.ngroups + 1))
         n = len(text)
         clist, matched = [], None
@@ -647,6 +671,8 @@ class Program:
             for pc, caps in clist:
                 op = self.prog[pc]
                 if op[0] == "match":
+                    if pos == no_empty_at and caps[0] == pos:
+                        continue  # an empty match here is not allowed; try the next thread
                     matched = caps
                     break  # lower-priority threads are cut
                 if pos < n and op[1](text[pos]):
@@ -663,13 +689,16 @@ class Program:
 
     def matches(self, text: str, limit: int = 2) -> list:
         """Non-overlapping matches, up to limit."""
-        found, start = [], 0
+        found, start, no_empty_at = [], 0, None
         while start <= len(text) and len(found) < limit:
-            caps = self.search(text, start)
+            caps = self.search(text, start, no_empty_at)
             if caps is None:
                 break
             found.append(caps)
-            start = caps[1] if caps[1] > caps[0] else caps[1] + 1
+            start = caps[1]
+            # After an empty match, the next one may start at the same place
+            # but must not be empty there (re.finditer, Python 3.7 and later).
+            no_empty_at = caps[1] if caps[1] == caps[0] else None
         return found
 
 
