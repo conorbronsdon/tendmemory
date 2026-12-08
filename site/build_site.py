@@ -103,12 +103,42 @@ def discover_schemas(root: Path) -> tuple[dict[str, list[Path]], list[str]]:
         schema_id = data.get("$id") if isinstance(data, dict) else None
         if not isinstance(schema_id, str) or not schema_id.startswith(SITE_ORIGIN):
             continue
-        rel = schema_id[len(SITE_ORIGIN):]
-        if not rel or rel.endswith("/") or ".." in rel.split("/") or "#" in rel or "?" in rel:
+        rel = safe_id_path(schema_id[len(SITE_ORIGIN):])
+        if rel is None:
             errors.append(f"{path.relative_to(root).as_posix()}: unusable $id {schema_id!r}")
             continue
         by_id.setdefault(rel, []).append(path)
     return by_id, errors
+
+
+# One path segment: letters, digits, dot, underscore, hyphen; not "." or "..".
+ID_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+
+
+def safe_id_path(rel: str) -> str | None:
+    """The output path for the part of a `$id` after the origin, or None if
+    it could name anything outside the output directory.
+
+    Refused: an empty path, a leading or doubled slash, backslashes, drive
+    letters or any colon, "." and ".." segments, query strings, fragments,
+    and any character outside [A-Za-z0-9._-] in a segment.
+    """
+    if not rel or rel.startswith("/") or rel.endswith("/"):
+        return None
+    segments = rel.split("/")
+    if any(not ID_SEGMENT.match(s) or s in {".", ".."} for s in segments):
+        return None
+    if posixpath.normpath(rel) != rel:
+        return None
+    return rel
+
+
+def inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------- markdown
@@ -157,6 +187,11 @@ class SiteExtension(Extension):
         # link elements exist.
         md.treeprocessors.register(HeadingIds(md), "tendmem_heading_ids", 6)
         md.treeprocessors.register(LinkRewriter(md, self.site, self.page), "tendmem_links", 5)
+        # No raw HTML: without these two processors, an HTML block or inline
+        # tag in a doc is rendered as escaped text instead of being passed
+        # through, so a doc cannot inject a script or an event handler.
+        md.preprocessors.deregister("html_block")
+        md.inlinePatterns.deregister("html")
 
 
 def rel_url(from_output: str, to_output: str) -> str:
@@ -164,10 +199,33 @@ def rel_url(from_output: str, to_output: str) -> str:
     return posixpath.relpath(to_output, start)
 
 
+ALLOWED_SCHEMES = {"http", "https", "mailto"}
+SITE_HOSTS = {"tendmemory.com", "www.tendmemory.com"}
+# What a browser treats as the scheme: it ignores control characters and
+# spaces, so "java\tscript:" and " javascript:" both count as javascript.
+SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+def link_scheme(url: str) -> str | None:
+    m = SCHEME.match(re.sub(r"[\x00-\x20\x7f]", "", url))
+    return m.group(1).lower() if m else None
+
+
+def scheme_error(where: str, url: str) -> str | None:
+    scheme = link_scheme(url)
+    if scheme is not None and scheme not in ALLOWED_SCHEMES:
+        return f"{where}: link {url!r} uses the scheme {scheme!r}; only http, https, mailto and relative links are allowed"
+    return None
+
+
 def rewrite_link(site: Site, page: Page, url: str) -> str:
+    error = scheme_error(page.source, url)
+    if error:
+        site.errors.append(error)
+        return "#"
     parts = urlsplit(url)
     if parts.scheme or parts.netloc or url.startswith("//"):
-        return url  # external
+        return url  # external, or this site by absolute URL: checked after the build
     if not parts.path:
         return url  # same-page anchor, checked after the build
     frag = f"#{parts.fragment}" if parts.fragment else ""
@@ -317,7 +375,12 @@ class _Collector(HTMLParser):
 
 
 def check_links(out: Path) -> list[str]:
-    """Check every relative link and anchor in the built HTML."""
+    """Check every link in the built HTML.
+
+    Relative links, and absolute links to tendmemory.com itself, must name a
+    file in the output, and an anchor must name an id in that page. Any link
+    with a scheme other than http, https or mailto is an error.
+    """
     parsed: dict[str, _Collector] = {}
     for f in sorted(out.rglob("*.html")):
         c = _Collector()
@@ -326,23 +389,31 @@ def check_links(out: Path) -> list[str]:
     errors = []
     for src, c in parsed.items():
         for url in c.links:
+            error = scheme_error(src, url)
+            if error:
+                errors.append(error)
+                continue
             parts = urlsplit(url)
             if parts.scheme or parts.netloc or url.startswith("//"):
-                continue
-            if parts.path:
+                if parts.netloc.lower() not in SITE_HOSTS:
+                    continue  # another site: not checked
+                # This site by absolute URL: check it like a relative link.
+                path = posixpath.normpath("/" + unquote(parts.path)).lstrip("/")
+                target = path or "index.html"
+            elif parts.path:
                 target = posixpath.normpath(
                     posixpath.join(posixpath.dirname(src), unquote(parts.path))
                 )
                 if target == ".." or target.startswith("../"):
                     errors.append(f"{src}: link {url!r} leaves the site")
                     continue
-                if (out / target).is_dir():
-                    target = posixpath.join(target, "index.html")
-                if not (out / target).is_file():
-                    errors.append(f"{src}: link {url!r} has no target {target}")
-                    continue
             else:
                 target = src
+            if (out / target).is_dir():
+                target = posixpath.join(target, "index.html")
+            if not (out / target).is_file():
+                errors.append(f"{src}: link {url!r} has no target {target}")
+                continue
             frag = unquote(parts.fragment)
             if frag:
                 if target not in parsed:
@@ -360,6 +431,10 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
     site.pages = discover_pages(root)
     by_id, site.errors = discover_schemas(root)
 
+    # The output directory is deleted first, so refuse one that holds the
+    # repository or is a git checkout of its own.
+    if inside(root, out) or (out / ".git").exists():
+        raise BuildError([f"refusing to use {out} as the output directory"])
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -371,6 +446,9 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
             site.errors.append(f"$id {SITE_ORIGIN}{rel} is declared by files that differ: {names}")
             continue
         dest = out / rel
+        if not inside(dest, out):
+            site.errors.append(f"$id {SITE_ORIGIN}{rel} resolves outside the output directory")
+            continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(paths[0], dest)
         for p in paths:
