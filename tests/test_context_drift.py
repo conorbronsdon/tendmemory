@@ -1,0 +1,168 @@
+"""Stage 3: the context-drift integration (docs/MODULES.md section 18).
+
+context-drift is an external one-file checker. These tests use recorded
+`check --json` and `budget --json` reports and a stub checker that prints
+them, so nothing outside this repository runs.
+"""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from conftest import make_repo, selected_input, store_on, REGISTER
+from tendmemory import drift
+from tendmemory.cli import main
+
+MANIFEST = """\
+facts:
+  - name: user-count
+    type: integer
+    canonical:
+      file: docs/metrics.md
+      pattern: 'Active users:\\s*([\\d,]+)'
+    copies:
+      - file: README.md
+        pattern: '([\\d,]+) users trust'
+  - name: episode-count
+    canonical:
+      file: data/stats.json
+      json: stats.episodes
+  - name: feed-length
+    canonical:
+      file: data/stats.json
+      json: episodes.#
+  - name: lookahead
+    canonical:
+      file: docs/metrics.md
+      pattern: 'Active (?=users)(\\w+)'
+  - name: seat-price
+    canonical:
+      repo: marketing-site
+      file: pricing.html
+      pattern: 'seat="(\\d+)"'
+  - name: twice
+    canonical:
+      file: docs/metrics.md
+      pattern: '(\\d)'
+"""
+
+REPORT = {
+    "version": "0.3.1",
+    "facts": [
+        {"name": "user-count", "status": "drifted", "canonical": {"file": "docs/metrics.md", "value": "1,234"},
+         "copies": [{"file": "README.md", "cross_repo": False, "status": "drifted"}]},
+        {"name": "vendor-register", "status": "canonical_moved",
+         "canonical": {"file": "ops/approvals.md", "error": "pattern did not match"}, "copies": []},
+        {"name": "fine", "status": "in_sync", "canonical": {"file": "ops/approvals.md"}, "copies": []},
+        {"name": "evil", "status": "canonical_moved", "canonical": {"file": "../../etc/passwd"}, "copies": []},
+    ],
+    "budgets": [{"budget": "claude-md", "file": "CLAUDE.md", "status": "over", "level": "error"}],
+    "summary": {"problems": 2},
+    "exit_code": 1,
+}
+
+
+@pytest.fixture
+def tree(tmp_path, clock):
+    src = make_repo(tmp_path / "src", {
+        "ops/approvals.md": REGISTER,
+        "docs/metrics.md": "Active users: 1,234\n",
+        "data/stats.json": json.dumps({"stats": {"episodes": 80}, "episodes": [1, 2]}),
+        ".ssot.yaml": MANIFEST,
+    })
+    store = store_on(tmp_path, clock, src)
+    return src, store
+
+
+def test_canonicals_become_registry_candidates_and_gaps_are_reported(tree):
+    src, _ = tree
+    found = drift.candidates(drift.load_manifest(src / ".ssot.yaml"), src)
+    assert found.entries == [
+        {"subject_prefix": "ssot/user-count", "ref": "docs/metrics.md",
+         "select": {"kind": "regex", "pattern": "Active users:\\s*([\\d,]+)"}, "structured": []},
+        {"subject_prefix": "ssot/episode-count", "ref": "data/stats.json",
+         "select": {"kind": "json_path", "path": "$.stats.episodes"}, "structured": []},
+    ]
+    reasons = {s["fact"]: s["reason"] for s in found.skipped}
+    assert set(reasons) == {"feed-length", "lookahead", "seat-price", "twice"}
+    assert "single value" in reasons["feed-length"] and "another repository" in reasons["seat-price"]
+    assert "cannot run" in reasons["lookahead"] and "exactly once" in reasons["twice"]
+    # Each candidate parses as a registry entry the kernel accepts.
+    from tendmemory import registry
+
+    entries, problems = registry.parse(found.yaml())
+    assert not problems and all(e.inert is None for e in entries)
+
+
+def test_cli_sources_prints_and_never_writes_the_registry(tree, capsys):
+    src, store = tree
+    assert main(["--store", str(store.root), "drift", "sources", "--manifest", str(src / ".ssot.yaml")]) == 0
+    out = capsys.readouterr()
+    assert yaml.safe_load(out.out)[0]["subject_prefix"] == "ssot/user-count"
+    assert "skipped feed-length" in out.err
+    assert not (store.root / "sources.yaml").exists()
+
+
+def test_events_mark_records_that_cite_a_moved_or_drifted_canonical(tree, tmp_path):
+    src, store = tree
+    rid = store.capture(selected_input()).id
+    other = store.capture(selected_input(subject="vendor/nimbrel-analytics/approval-status",
+                                         claim="Nimbrel is approved.")).id
+    before = sorted(p.read_bytes() for p in (store.root / "records").glob("*.md"))
+    found = drift.events(store, drift.parse_report(REPORT), "2026-12-07T12:00:00Z")
+    assert set(found.marked) == {rid, other}
+    assert found.marked[rid] == [{"fact": "vendor-register", "status": "canonical_moved", "file": "ops/approvals.md"}]
+    assert found.exit_code == 1
+    queue = json.loads((store.root / drift.QUEUE).read_text(encoding="utf-8"))
+    assert queue[rid]["marks"][0]["fact"] == "vendor-register"
+    # No record changes.
+    assert sorted(p.read_bytes() for p in (store.root / "records").glob("*.md")) == before
+    report = tmp_path / "r.json"
+    report.write_text(json.dumps(dict(REPORT, facts=REPORT["facts"][2:3])), encoding="utf-8")
+    assert main(["--store", str(store.root), "drift", "events", "--report", str(report)]) == 0
+
+
+def test_report_input_is_checked(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1]", encoding="utf-8")
+    with pytest.raises(drift.DriftError):
+        drift.read_report(bad)
+    bad.write_bytes(b"\xff")
+    with pytest.raises(drift.DriftError):
+        drift.read_report(bad)
+
+
+def stub_checker(tmp_path, data, code=1):
+    path = tmp_path / "ssot_check.py"
+    path.write_text("import json, sys\nsys.stdout.write(%r)\nsys.exit(%d)\n" % (json.dumps(data), code), encoding="utf-8")
+    return path
+
+
+def test_budget_and_lint_run_the_checker_when_the_module_is_on(tree, tmp_path, capsys, monkeypatch):
+    src, store = tree
+    checker = stub_checker(tmp_path, REPORT)
+    assert main(["--store", str(store.root), "drift", "budget", "--checker", str(checker)]) == 1
+    assert "over: CLAUDE.md (claude-md)" in capsys.readouterr().out
+    # lint: off by default, nothing from the checker.
+    monkeypatch.setenv(drift.CHECKER_ENV, str(checker))
+    main(["--store", str(store.root), "lint"])
+    assert "context-drift" not in capsys.readouterr().out
+    assert store.config_change("modules.context-drift", "on")["status"] == "applied"
+    main(["--store", str(store.root), "lint"])
+    out = capsys.readouterr().out
+    assert "context-drift: user-count: drifted" in out and "context-drift: over: CLAUDE.md" in out
+
+
+def test_missing_checker_is_reported_not_an_error(tree, capsys, monkeypatch):
+    _, store = tree
+    monkeypatch.delenv(drift.CHECKER_ENV, raising=False)
+    assert main(["--store", str(store.root), "drift", "budget"]) == 2
+    assert "checker" in capsys.readouterr().err
+
+
+def test_json_path_translation():
+    assert drift.json_path("stats.platforms.0.views") == "$.stats.platforms[0].views"
+    assert drift.json_path("a.#") is None and drift.json_path("") is None
+    assert drift.json_path("a.b c") == '$.a["b c"]'

@@ -1,0 +1,20 @@
+{
+  "url": "https://api.github.com/repos/example-org/infra/issues/412",
+  "number": 412,
+  "title": "Release 2.4 blocker: migration script fails on empty tables",
+  "user": {"login": "maintainer-a", "id": 1001},
+  "labels": [
+    {"id": 1, "name": "release-blocker", "color": "b60205"},
+    {"id": 2, "name": "release-2.4", "color": "0e8a16"}
+  ],
+  "state": "open",
+  "locked": false,
+  "assignee": {"login": "maintainer-a", "id": 1001},
+  "assignees": [{"login": "maintainer-a", "id": 1001}],
+  "comments": 1,
+  "created_at": "2026-09-15T13:00:00Z",
+  "updated_at": "2026-09-16T08:30:00Z",
+  "closed_at": null,
+  "author_association": "MEMBER",
+  "body": "The 2.4 migration script exits with an error when a table has no rows. Release 2.4 is blocked until this is fixed."
+}

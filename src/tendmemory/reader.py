@@ -42,10 +42,26 @@ def is_local_ref(ref) -> bool:
     return all(p not in ("", ".", "..") for p in parts)
 
 
+def has_reader(ref) -> bool:
+    """Whether this version has a reader for the locator's form: a local
+    file, or a remote locator a remote reader accepts (remote-readers).
+    Whether a read succeeds is decided at read time."""
+    from . import remote
+
+    return is_local_ref(ref) or remote.handles(ref)
+
+
+def is_remote_ref(ref) -> bool:
+    from . import remote
+
+    return remote.handles(ref)
+
+
 @dataclass(frozen=True)
 class Read:
     text: str | None
     reason: str | None = None   # why the read failed; None when text is set
+    fetched_at: str | None = None   # when a remote reader fetched it (remote-readers)
 
     @property
     def ok(self) -> bool:
@@ -80,11 +96,36 @@ def _is_link(st) -> bool:
 class SourceRoot:
     """The working tree relative locators resolve against."""
 
-    def __init__(self, root, store_roots=()):
+    def __init__(self, root, store_roots=(), remote=None, remote_off=None, credentialed=None):
         # The root as configured, before resolving: the link check walks it.
         self.given = Path(os.path.abspath(root)) if root is not None else None
         self.root = Path(root).resolve() if root is not None else None
         self.store_roots = [Path(s).resolve() for s in store_roots]
+        # Remote readers (remote-readers): the readers to use, or None with
+        # the reason a remote locator is unreadable here; and which locators
+        # a reader may send credentials for (an approved registry entry names
+        # them). Each locator is fetched once per SourceRoot.
+        self.remote = remote
+        self.remote_off = remote_off or "no remote reader is wired in this process"
+        self.credentialed = credentialed
+        self._remote_reads = {}
+
+    def has_reader(self, ref) -> bool:
+        return has_reader(ref)
+
+    def read_remote(self, ref) -> Read:
+        if ref in self._remote_reads:
+            return self._remote_reads[ref]
+        reader = self.remote.reader_for(ref) if self.remote is not None else None
+        if reader is None:
+            found = Read(None, self.remote_off)
+        else:
+            allowed = bool(self.credentialed(ref)) if self.credentialed is not None else False
+            found = reader.read(ref, authorized=allowed)
+            if not isinstance(found, Read):
+                found = Read(None, "the remote reader returned no result")
+        self._remote_reads[ref] = found
+        return found
 
     @property
     def configured(self) -> bool:
@@ -142,6 +183,8 @@ class SourceRoot:
         component of its path below the source root is a symbolic link or
         a junction (any reparse point on Windows), or None (choice 67).
         Every level is checked with lstat, so a link anywhere is seen."""
+        if is_remote_ref(ref):
+            return None   # a remote source has no path below the root
         if self.root is None or not isinstance(ref, str):
             return "no source root"
         problem = self.root_link_problem()
@@ -183,6 +226,8 @@ class SourceRoot:
         return None
 
     def read(self, ref) -> Read:
+        if is_remote_ref(ref):
+            return self.read_remote(ref)
         path, reason = self.path_for(ref)
         if path is None:
             return Read(None, reason)

@@ -39,7 +39,7 @@ MODULES = {
     "read-receipts": ("feature", ()),
     "ci": ("feature", ()),
     "dependencies": ("feature", ()),
-    "context-drift": ("feature", ()),
+    "context-drift": ("feature", ("source-registry",)),
     "abstain-notices": ("risk", ()),
     "eval-adapters": ("feature", ()),
     "ablation": ("feature", ("read-receipts",)),
@@ -58,7 +58,7 @@ PRESETS = {
 # Modules whose behaviour this version of the kernel provides. Every other
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
-PROVIDED = ("authority", "source-registry")
+PROVIDED = ("authority", "source-registry", "remote-readers", "ci", "context-drift")
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")

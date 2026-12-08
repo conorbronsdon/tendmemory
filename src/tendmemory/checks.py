@@ -44,12 +44,16 @@ DEFAULT_READ_BUDGET = 10   # source reads per recall (DESIGN section 12)
 BUDGET_SPENT = "not read: the read budget for this call is spent"
 
 
-def checkable_sources(record) -> list:
-    """(index, source) for each source the core can compare with its origin."""
+def checkable_sources(record, remote: bool = True) -> list:
+    """(index, source) for each source the kernel can compare with its
+    origin: a local file, or with remote=True a locator a remote reader
+    accepts (remote-readers). Git paths (check --since, impact) pass
+    remote=False: a remote source is never in a diff."""
     out = []
     sources = record.get("sources") if isinstance(record, dict) else None
     for i, s in enumerate(sources if isinstance(sources, list) else []):
-        if (isinstance(s, dict) and reader.is_local_ref(s.get("ref"))
+        ref = s.get("ref") if isinstance(s, dict) else None
+        if (isinstance(s, dict) and (reader.is_local_ref(ref) or remote and reader.has_reader(ref))
                 and isinstance(s.get("select"), dict) and isinstance(s.get("sha256"), str)):
             out.append((i, s))
     return out

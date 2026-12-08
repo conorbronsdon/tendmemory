@@ -34,7 +34,7 @@ from . import authority as auth
 from . import config as cfg
 from . import registry as reg
 from . import selectors
-from .reader import is_local_ref
+from .reader import has_reader, is_remote_ref
 from .spans import span_digest
 
 SESSION_PREFIX = "session:"
@@ -181,7 +181,7 @@ class Verifier:
         if not self.registry_on or not isinstance(source, dict):
             return None
         ref, select = source.get("ref"), source.get("select")
-        if not is_local_ref(ref) or not isinstance(select, dict):
+        if not has_reader(ref) or not isinstance(select, dict):
             return None
         entry = reg.entry_for(self.entries(), subject, ref, select)
         if entry is None or self.linked(ref):
@@ -202,7 +202,7 @@ class Verifier:
         if not self.registry_on or not isinstance(source, dict):
             return None
         ref, select, quote, sha = source.get("ref"), source.get("select"), source.get("quote"), source.get("sha256")
-        if not is_local_ref(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
+        if not has_reader(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
             return None
         if sha != span_digest(quote):
             return None
@@ -220,6 +220,13 @@ class Verifier:
             return None
         read = self.read(ref)
         if not read.ok:
+            # A remote reader that fails (no network, a rate limit) is not
+            # evidence of anything; the witnessed record is served below its
+            # stored class, labelled, rather than withheld, as a changed span
+            # is (remote-readers). A local file that cannot be read withholds.
+            if is_remote_ref(ref):
+                self.cache.setdefault("remote_unreadable", set()).add(record.get("id"))
+                return entry
             return None
         selection = selectors.select(read.text, select, ref)
         if selection.ok and span_digest(selection.span) == sha:
@@ -230,7 +237,7 @@ class Verifier:
         """The class text read through a pointer renders with: the source's
         class only when the approved registry covers the subject, locator and
         selector and every field returned is declared structured."""
-        if not self.registry_on or not is_local_ref(ref) or not isinstance(select, dict):
+        if not self.registry_on or not has_reader(ref) or not isinstance(select, dict):
             return RESOLVED_UNTRUSTED
         entry = reg.entry_for(self.entries(), subject, ref, select)
         if entry is None or self.linked(ref) or not reg.rendered_fields_structured(entry, select):

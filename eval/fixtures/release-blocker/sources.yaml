@@ -6,9 +6,9 @@
   structured: [state, title]
 - subject_prefix: project/infra/issues/*/title
   reader: github
-  ref: "github:example-org/infra/issues/{2}"
+  ref: "github:example-org/infra/issues/{4}"
   structured: [state, title]
 - subject_prefix: project/infra/pulls/*/base-branch
   reader: github
-  ref: "github:example-org/infra/pull/{2}"
+  ref: "github:example-org/infra/pull/{4}"
   structured: [state, merged, base]

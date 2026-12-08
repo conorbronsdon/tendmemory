@@ -365,6 +365,8 @@ class GetResult:
 
 
 SOURCE_CHANGED_LABEL = "stored %s; source changed"
+# A witnessed remote span whose reader failed at this read (remote-readers).
+SOURCE_UNREADABLE_LABEL = "stored %s; source unreadable"
 # A record withheld or text resolved below its class because sources.yaml
 # no longer matches what a person approved says so, never silently.
 REGISTRY_MISMATCH = "registry approval does not match sources.yaml"
@@ -566,6 +568,12 @@ def _has_traversal(ref: str) -> bool:
 
 
 class Store:
+    # The remote readers this process reads remote sources through
+    # (remote.Remote), or None: then every remote source is unreadable. The
+    # CLI wires the live GitHub reader; tests and the eval wire recorded
+    # ones in process. Never read from config or the environment.
+    remote = None
+
     def __init__(self, root, clock=None, runtime: str | None = None):
         self.root = Path(root).resolve()
         self.init_warnings: list = []
@@ -1435,23 +1443,26 @@ class Store:
             record["created_by"]["principal"] = cfg_["principal"]
         return record, inp.body or "", warnings
 
-    def source_root(self) -> SourceRoot:
+    def source_root(self, remote_sources: bool = True) -> SourceRoot:
         """The working tree this store's relative locators resolve against
-        (`source_root` in config.yaml, relative to the store directory)."""
+        (`source_root` in config.yaml, relative to the store directory),
+        with the remote readers remote locators are read through."""
+        from . import remote as rmt
+
         given = self.config.get("source_root")
-        if not isinstance(given, str) or not given.strip():
-            return SourceRoot(None, [self.root])
-        path = Path(given)
-        if not path.is_absolute():
-            path = self.root / path
-        return SourceRoot(path, [self.root])
+        path = None
+        if isinstance(given, str) and given.strip():
+            path = Path(given)
+            if not path.is_absolute():
+                path = self.root / path
+        return SourceRoot(path, [self.root], **rmt.wiring(self, remote_sources))
 
     def _capture_span(self, what: str, ref: str, selector, root: SourceRoot) -> str:
         problem = selectors.validate(selector)
         if problem:
             raise CaptureRejected("%s: the selector cannot run: %s" % (what, problem))
-        if not is_local_ref(ref):
-            raise CaptureRejected("%s: a selector needs a local file the kernel can read; this "
+        if not root.has_reader(ref):
+            raise CaptureRejected("%s: a selector needs a source the kernel can read; this "
                                   "version has no reader for that locator" % what)
         read = root.read(ref)
         if not read.ok:
@@ -1472,10 +1483,15 @@ class Store:
             raise CaptureRejected("a pointer needs a locator and a selector")
         if _has_traversal(ref):
             raise CaptureRejected("the pointer locator contains path traversal")
-        if not is_local_ref(ref):
+        if not root.has_reader(ref) or (not is_local_ref(ref) and not root.read(ref).ok):
             problem = selectors.validate(selector)
             if problem:
                 raise CaptureRejected("pointer: the selector cannot run: %s" % problem)
+            if root.has_reader(ref):
+                # A remote target that cannot be read now (remote-readers):
+                # recall reads it at read time, and says unreadable until then.
+                return pointer, ("pointer target %s cannot be read now (%s); recall returns the "
+                                 "instruction and no value until it can" % (redact_locator(ref), root.read(ref).reason))
             return pointer, ("pointer target %s has no reader in this version; recall returns the "
                              "instruction and no value" % redact_locator(ref))
         self._capture_span("pointer", ref, selector, root)
@@ -1667,7 +1683,8 @@ class Store:
             if auth.RANK[stored] > auth.RANK[authority]:
                 # Only a changed registered span lets a record through
                 # eligibility below its stored class (choice 57).
-                labels.append(SOURCE_CHANGED_LABEL % stored)
+                unreadable = record.get("id") in memo.get("verify", {}).get("remote_unreadable", ())
+                labels.append((SOURCE_UNREADABLE_LABEL if unreadable else SOURCE_CHANGED_LABEL) % stored)
             authority = auth.weakest([authority, stored])
         if self._validate_for_profile(record):
             labels.append("below profile")

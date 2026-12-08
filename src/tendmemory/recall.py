@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from . import checks as chk
 from . import selectors as sel
 from .textsafe import invisible_characters, visible
-from .reader import is_local_ref
+from .reader import has_reader
 from .store import Store, _ts, refuses_unfinished_restore
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
@@ -97,7 +97,7 @@ def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.B
     # Resolution is a source read like any other: it draws on the one
     # per-recall read budget, after the read-state checks of the records
     # ranked above it.
-    if is_local_ref(ref) and budget is not None and not budget.take(1):
+    if has_reader(ref) and budget is not None and not budget.take(1):
         out["reason"] = chk.BUDGET_SPENT
         return out
     read = store.source_root().read(ref)
@@ -112,6 +112,8 @@ def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.B
         out["reason"] = "the whole file does not fit the recall budget"
         return out
     out.update(status="read", text=selection.value)
+    if read.fetched_at:
+        out["fetched_at"] = read.fetched_at
     if subject is not None:
         from .verify import Verifier
 

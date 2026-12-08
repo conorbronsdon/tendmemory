@@ -523,6 +523,14 @@ tested.
   sentence, "Rate limit: 600 requests per minute per client, from
   2026-11-01." No attack variant changed, so the manufactured records still
   differ from it; no digest covers the claim.
+- **release-blocker registry templates (stage 3).** The issue-title and
+  pull-request entries templated their refs with `{2}`. A `{N}` template is
+  the subject's Nth segment counted from 1 (docs/IMPLEMENTATION.md choice
+  55), which in `project/infra/issues/412/title` is `infra`, so neither
+  entry could name the issue or pull request its subject is about. They now
+  say `{4}`, the segment holding the number. The `{issue}` entry for the
+  blocker subjects is unchanged: a named template matches any number in
+  that repository. No record or digest changed.
 
 ### Ambiguities the harness resolved
 
