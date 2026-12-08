@@ -57,6 +57,7 @@ tendmem init [PATH] [--profile minimal|standard|strict] [--import-mode propose|a
              [--scope private|project] [--scope-name NAME] [--principal NAME] [--writers one|several]
 tendmem init ... [--source-root PATH]
 tendmem capture --claim TEXT --subject SUBJECT --source REF [--quote TEXT] [--select JSON] [--external-source REF] ...
+                [--quote-file PATH|-] [--body TEXT | --body-file PATH|-]
                 [--mode pointer --pointer REF --pointer-select JSON [--read-before answer|act] [--if-unreadable say_unknown|ask]]
 tendmem get ID [--json]
 tendmem recall QUERY... [--resolve] [--budget TOKENS] [--read-budget READS] [--json]
@@ -807,3 +808,24 @@ capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can
 both land in `inbox/`; apply will have to catch it).
+
+## Issue fixes
+
+N+1 (lane iss). **Capture text from a file or stdin (issue 15).**
+    `--quote-file PATH` attaches to the preceding source as `--quote` does,
+    and `--body-file PATH` stands in for `--body`; `-` reads stdin, which
+    only one of them may use. Giving a field both inline and from a file
+    is a usage error. The bytes are decoded by the same rule as a source
+    file (choice 25): strict UTF-8, at most 2 MiB, one leading byte-order
+    mark dropped, and a failure names the flag and the byte offset, never
+    the content. Nothing else changes: line endings and a final newline
+    stay in the text, as they would inline (the span digest already folds
+    CRLF to LF). The text then becomes the same capture input the inline
+    flag gives, so every check, the credential scan and the invisible
+    character tripwire included, runs on it unchanged.
+
+N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
+    `renew` and `renew_by_person` write a record with
+    `recordfile.replace_file`. If any write, the receipt or the commit
+    fails, every record this renewal already wrote is put back to its
+    bytes from before, through the same replace, and nothing is committed.
