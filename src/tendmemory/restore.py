@@ -601,14 +601,26 @@ def staging_name(nonce: str) -> str:
 NONCE_TRAILER = "Tendmem-Restore"
 
 
-def _publish(dst: Path, data: bytes, created: list, nonce: str) -> None:
+def file_identity(path) -> dict | None:
+    """A file's identity, which a rename or a hard link keeps: its device
+    and inode (on Windows, the volume serial and file index). None when the
+    platform gives no usable inode."""
+    st = os.stat(path)
+    if not st.st_ino:
+        return None
+    return {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+
+
+def _publish(dst: Path, data: bytes, created: list, nonce: str, record_identity) -> None:
     """Publish dst atomically and exclusively: the complete bytes are written
     and fsynced to a temporary file beside it, which is then moved into place
     with a primitive that never replaces (a hard link then unlink on POSIX,
     os.rename on Windows, which fails if the target exists). So dst never
     exists half-written and is never overwritten. The temporary file is
     tracked as ours once its exclusive create succeeds, and dst once the
-    move succeeds."""
+    move succeeds. Between the fsync and the move, record_identity gets the
+    temporary file's identity, which the moved file keeps: recovery counts
+    the destination as the restore's only by that identity."""
     from .recordfile import _write_fd
 
     tmp = publish_temp(dst, nonce)
@@ -623,6 +635,7 @@ def _publish(dst: Path, data: bytes, created: list, nonce: str) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+    record_identity(file_identity(tmp))
     try:
         if os.name == "nt":
             os.rename(tmp, dst)
@@ -725,12 +738,18 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         _checkpoint("marked")
         for rel, _ in outputs:
             _checkpoint("publish")
-            # Recorded as being published before the move, and as published
-            # the moment it is in place: recovery can then tell a file it
-            # moved from one it never touched, whenever a kill comes.
-            marker_info["publishing"] = rel
-            replace_file(marker, _marker_bytes(marker_info))
-            _publish(root / rel, (staging / rel).read_bytes(), created, nonce)
+
+            # Recorded as being published, with the temporary file's
+            # identity, after the temporary file is written and before the
+            # move; recorded as published the moment it is in place.
+            # Recovery counts the destination as the restore's only by that
+            # identity, never by content.
+            def record_identity(identity, rel=rel):
+                if identity is not None:
+                    marker_info["publishing"] = dict(identity, path=rel)
+                    replace_file(marker, _marker_bytes(marker_info))
+
+            _publish(root / rel, (staging / rel).read_bytes(), created, nonce, record_identity)
             _checkpoint("moved")
             marker_info["published"].append(rel)
             marker_info["publishing"] = None
@@ -1029,9 +1048,13 @@ def recover(store, confirm_as_person: bool = False) -> list:
             stop(step, "it does not list the restore's files with their digests")
         if not (isinstance(published, list) and all(isinstance(p, str) and p in files for p in published)):
             stop(step, "it does not record which of its files were published")
-        if publishing is not None and not (isinstance(publishing, str) and publishing in files
-                                           and publishing not in published):
-            stop(step, "the file it records as being published is not one of its unpublished files")
+        if publishing is not None and not (
+                isinstance(publishing, dict) and set(publishing) == {"path", "dev", "ino"}
+                and publishing["path"] in files and publishing["path"] not in published
+                and all(isinstance(publishing[k], int) and not isinstance(publishing[k], bool)
+                        for k in ("dev", "ino")) and publishing["ino"] > 0):
+            stop(step, "the file it records as being published is not one of its unpublished files "
+                 "with a file identity")
         if message_sha is not None and not (isinstance(message_sha, str) and _DIGEST.fullmatch(message_sha)):
             stop(step, "the commit message digest it records is not a digest")
         if commit_time is not None and commit_epoch(commit_time) is None:
@@ -1116,27 +1139,22 @@ def recover(store, confirm_as_person: bool = False) -> list:
                     stop(step, "%s does not hold part of what the restore wrote" % temp_rel)
                 temps.append(temp_rel)
 
-        # The file being published when the restore stopped. With its
-        # temporary file gone and the restore's exact bytes in place, the
-        # no-replace move happened (it cannot succeed over an existing
-        # file), so the file is the restore's. With the temporary file
-        # still there, the move happened only if the destination is that
-        # same file (a hard link, before the unlink); otherwise the
-        # destination is not the restore's and is left alone.
+        # The file being published when the restore stopped is the
+        # restore's only if it is the very file restore wrote: the identity
+        # recorded from its temporary file, which a rename or link keeps.
+        # Content alone never counts. With no identity recorded, only the
+        # temporary file (above) is removed, never the destination.
         moved = []
         if publishing is not None:
-            temp_rel = publish_temp(Path(publishing), nonce).as_posix()
+            rel = publishing["path"]
             try:
-                data = _plain_bytes(root, publishing)
+                data = _plain_bytes(root, rel)
+                identity = file_identity(root / rel) if data is not None else None
             except (ValueError, OSError) as exc:
                 stop(step, str(exc))
-            if data is not None and data == expected[publishing]:
-                if temp_rel not in temps:
-                    moved.append(publishing)
-                else:
-                    with contextlib.suppress(OSError):
-                        if os.path.samefile(root / publishing, root / temp_rel):
-                            moved.append(publishing)
+            if (data is not None and data == expected[rel] and identity is not None
+                    and identity == {"dev": publishing["dev"], "ino": publishing["ino"]}):
+                moved.append(rel)
         ours = sorted(set(published) | set(moved))
 
         require_person(confirm_as_person, "recover",

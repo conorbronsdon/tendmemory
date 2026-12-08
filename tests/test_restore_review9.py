@@ -38,7 +38,7 @@ def test_a_kill_between_the_move_and_the_marker_update_is_recovered(tmp_path, ap
     before = git(store.root, "rev-parse", "HEAD")
     killed_at_nth(store, "moved", n)
     info = marker_info(store)
-    moving = info["publishing"]
+    moving = info["publishing"]["path"]
     assert moving and moving not in info["published"]
     assert (store.root / moving).exists()  # in place, though the marker does not say published
     store.restore_recover(confirm_as_person=True)
@@ -65,7 +65,7 @@ def test_a_kill_before_the_move_leaves_the_destination_alone(tmp_path, approve):
         with pytest.raises(Killed):
             store.restore(bundle_of(fixture_files("no-source/default")), confirm_as_person=True)
     info = marker_info(store)
-    moving = info["publishing"]
+    moving = info["publishing"]["path"]
     temp = restore_mod.publish_temp(store.root / moving, info["nonce"])
     assert temp.exists() and not (store.root / moving).exists()
     staged = (store.root / ".git" / info["staging"] / moving).read_bytes()
