@@ -44,6 +44,21 @@ careful about which `uvx` it runs:
 If the only `uvx` it finds is in one of those places, the error lists each one
 and why it was skipped.
 
+### What the launcher does not protect against
+
+- **Your environment.** The launcher passes your environment through
+  unchanged, so `UV_*` variables (for example `UV_INDEX` or
+  `UV_CONFIG_FILE`) and uv's global Python pin still apply. That is
+  deliberate: people with a private package index rely on them. But a tool
+  such as direnv that sets them when you enter a checkout you do not trust can
+  redirect where uv resolves `tendmemory` from.
+- **Your home directory and the filesystem root.** PATH directories under
+  either one are trusted. If you run `npx tendmemory` from `~` or `/`, the
+  "inside the current directory" rule does not filter them.
+- **Newlines on Windows.** Through npx on Windows, an argument containing a
+  newline is cut at the newline (see below and
+  [issue #15](https://github.com/conorbronsdon/tendmemory/issues/15)).
+
 There is no `pipx` fallback. `pipx run` runs a `tendmem` it finds in a
 `__pypackages__` directory under the current directory before it looks at the
 requested version, and pipx has no option to turn that off.

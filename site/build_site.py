@@ -121,7 +121,8 @@ def safe_id_path(rel: str) -> str | None:
 
     Refused: an empty path, a leading or doubled slash, backslashes, drive
     letters or any colon, "." and ".." segments, query strings, fragments,
-    and any character outside [A-Za-z0-9._-] in a segment.
+    any character outside [A-Za-z0-9._-] in a segment, and a final segment
+    that does not end in .json.
     """
     if not rel or rel.startswith("/") or rel.endswith("/"):
         return None
@@ -129,6 +130,10 @@ def safe_id_path(rel: str) -> str | None:
     if any(not ID_SEGMENT.match(s) or s in {".", ".."} for s in segments):
         return None
     if posixpath.normpath(rel) != rel:
+        return None
+    # A schema is served as JSON; any other extension would publish JSON
+    # under, say, an .html name.
+    if not rel.endswith(".json"):
         return None
     return rel
 
@@ -204,6 +209,26 @@ SITE_HOSTS = {"tendmemory.com", "www.tendmemory.com"}
 # What a browser treats as the scheme: it ignores control characters and
 # spaces, so "java\tscript:" and " javascript:" both count as javascript.
 SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+DEFAULT_PORTS = {"http": 80, "https": 443, "": None}
+
+
+def is_this_site(parts) -> bool:
+    """Whether a parsed absolute URL points at this site: http or https (or
+    scheme-relative), host tendmemory.com or www.tendmemory.com in any case
+    and with or without a trailing dot or user info, on the default port."""
+    scheme = parts.scheme.lower()
+    if scheme not in DEFAULT_PORTS:
+        return False
+    host = (parts.hostname or "").rstrip(".")
+    if host not in SITE_HOSTS:
+        return False
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    return port is None or port == DEFAULT_PORTS[scheme] or (scheme == "" and port in (80, 443))
 
 
 def link_scheme(url: str) -> str | None:
@@ -395,7 +420,7 @@ def check_links(out: Path) -> list[str]:
                 continue
             parts = urlsplit(url)
             if parts.scheme or parts.netloc or url.startswith("//"):
-                if parts.netloc.lower() not in SITE_HOSTS:
+                if not is_this_site(parts):
                     continue  # another site: not checked
                 # This site by absolute URL: check it like a relative link.
                 path = posixpath.normpath("/" + unquote(parts.path)).lstrip("/")

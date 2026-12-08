@@ -288,6 +288,29 @@ class FixtureBuilds(unittest.TestCase):
         )
         self.assert_fails("no anchor #nope")
 
+    def test_same_origin_link_with_explicit_port_is_checked(self):
+        for url in (
+            "https://tendmemory.com:443/schema/missing.json",
+            "http://tendmemory.com:80/schema/missing.json",
+            "https://TendMemory.COM./schema/missing.json",
+            "https://user@tendmemory.com/schema/missing.json",
+        ):
+            with self.subTest(url=url):
+                write_tree(self.root, {"docs/EXTRA.md": f"# Extra\n\n[x]({url})\n"})
+                self.assert_fails("schema/missing.json")
+
+    def test_other_port_is_another_site(self):
+        write_tree(
+            self.root,
+            {"docs/EXTRA.md": "# Extra\n\n[x](https://tendmemory.com:8443/anything)\n"},
+        )
+        self.build()
+
+    def test_id_must_name_a_json_file(self):
+        for rel in ("schema/s.html", "schema/s", "index.html", "schema/s.json.html"):
+            with self.subTest(rel=rel):
+                self.assert_id_rejected(rel)
+
     def test_same_origin_links_that_resolve_pass(self):
         write_tree(
             self.root,
