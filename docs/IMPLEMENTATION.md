@@ -204,8 +204,9 @@ a capture to supply.
     `GIT_CONFIG_NOSYSTEM=1` and points `GIT_CONFIG_GLOBAL` at the null
     device, so no system or global setting (hooks, a moved work tree,
     filters) reaches a store command. Once the store exists, each command
-    also passes `--git-dir <store>/.git --work-tree <store>`, a hooks path
-    that does not exist, and `core.fsmonitor=false`, so the store's own
+    also passes `--git-dir <store>/.git --work-tree <store>`,
+    `core.hooksPath` set to the null device (never a directory, so no hook
+    in `.git/hooks` or anywhere else runs), and `core.fsmonitor=false`, so the store's own
     `.git/config` cannot move the work tree or run a hook either, and a
     `.git` that is not a directory is refused. The one value taken from the
     person's own git configuration is the commit identity, resolved with
@@ -215,8 +216,15 @@ a capture to supply.
     passed to the commit as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`. Git's
     machine-made fallback identity is not used: with no identity the write
     is refused. `init` resolves the identity before it creates anything,
-    and if it fails later it removes what it created, so it can be run
-    again on the same path. The store's own `.git/config` and
+    then builds the whole store, first commit included, in a fresh
+    directory with an unpredictable name beside the target and renames it
+    into place (an existing target must still be an empty directory, which
+    is removed with `rmdir` only). On failure it deletes only that staging
+    directory, and only if it is still the directory it created reached by
+    the same real path; anything it cannot remove is reported with its
+    location. Init never deletes anything in the target, so it can be run
+    again on the same path. No absolute path is stored in the repository,
+    so the rename leaves git pointing at the store. The store's own `.git/config` and
     `.gitattributes` are still trusted: a filter defined there runs when
     records are added (SECURITY.md, "What it is not").
 

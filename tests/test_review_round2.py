@@ -3,10 +3,13 @@ three failed before the fixes; those three (environment config injection,
 a parent source stamped with a number, and the missing identity) pin
 behaviour the fixes must keep."""
 import json
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from tendmemory import store as store_mod
 from tendmemory.cli import main
 from tendmemory.recordfile import render_record_file
 from tendmemory.store import CaptureRejected, SourceInput, StoreError
@@ -246,3 +249,139 @@ def test_r3_init_is_retryable_after_a_failure(tmp_path, clock, monkeypatch):
     assert not target.exists() or list(target.iterdir()) == []
     store, _ = store_mod.Store.init(target, clock=clock, runtime="t")
     assert "tendmem init" in git_log(store)
+
+
+# Round 4. Init stages its work and never deletes what it did not create ----
+
+
+def _fail_commit_once(monkeypatch, before=None):
+    real = store_mod._git
+    state = {"done": False}
+
+    def flaky(root, *args, **kw):
+        if args and args[0] == "commit" and not state["done"]:
+            state["done"] = True
+            if before:
+                before(Path(root))
+            raise StoreError("git commit failed: simulated")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(store_mod, "_git", flaky)
+    return state
+
+
+def _staging_left(parent):
+    return [p.name for p in parent.iterdir() if p.name.startswith(".tendmem-init-")]
+
+
+def test_r4_file_saved_into_target_during_init_survives(tmp_path, clock, monkeypatch):
+    target = tmp_path / "s"
+    target.mkdir()
+    real = store_mod._git
+
+    def saver(root, *args, **kw):
+        proc = real(root, *args, **kw)
+        if args and args[0] == "commit":
+            (target / "notes.txt").write_text("mine", encoding="utf-8")
+        return proc
+
+    monkeypatch.setattr(store_mod, "_git", saver)
+    with pytest.raises(StoreError):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert (target / "notes.txt").read_text(encoding="utf-8") == "mine"
+    assert sorted(p.name for p in target.iterdir()) == ["notes.txt"]
+    assert _staging_left(tmp_path) == []
+
+
+def test_r4_failure_leaves_target_absent_and_no_staging(tmp_path, clock, monkeypatch):
+    _fail_commit_once(monkeypatch)
+    target = tmp_path / "s"
+    with pytest.raises(StoreError, match="simulated"):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert not target.exists()
+    assert _staging_left(tmp_path) == []
+    store, _ = store_mod.Store.init(target, clock=clock, runtime="t")
+    assert "tendmem init" in git_log(store)
+
+
+def test_r4_failure_leaves_existing_empty_target_untouched(tmp_path, clock, monkeypatch):
+    _fail_commit_once(monkeypatch)
+    target = tmp_path / "s"
+    target.mkdir()
+    with pytest.raises(StoreError, match="simulated"):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert target.is_dir() and list(target.iterdir()) == []
+    assert _staging_left(tmp_path) == []
+    store, _ = store_mod.Store.init(target, clock=clock, runtime="t")
+    assert "tendmem init" in git_log(store)
+
+
+def test_r4_no_staging_path_survives_in_the_store(tmp_path, clock):
+    store, _ = store_mod.Store.init(tmp_path / "s", clock=clock, runtime="t")
+    for p in store.root.rglob("*"):
+        if p.is_file() and ".git" + os.sep + "objects" not in str(p):
+            assert ".tendmem-init-" not in p.read_text(encoding="utf-8", errors="replace"), p
+    top = subprocess.run(["git", "-C", str(store.root), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert Path(top).resolve() == store.root
+    store.capture(basic_input())
+
+
+def test_r4_swapped_ancestor_redirects_no_cleanup(tmp_path, clock, monkeypatch):
+    parent = tmp_path / "p"
+    parent.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    probe = tmp_path / "probe-link"
+    try:
+        os.symlink(elsewhere, probe, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create directory symlinks without privileges")
+    probe.unlink()
+
+    def swap(staging_root):
+        # Move the real parent away and put a symlink in its place that leads
+        # to a directory holding a same-named folder with someone's data.
+        victim = elsewhere / staging_root.name
+        victim.mkdir()
+        (victim / "precious.txt").write_text("keep", encoding="utf-8")
+        parent.rename(tmp_path / "p-moved")
+        os.symlink(elsewhere, parent, target_is_directory=True)
+
+    _fail_commit_once(monkeypatch, before=swap)
+    with pytest.raises(StoreError) as exc:
+        store_mod.Store.init(parent / "s", clock=clock, runtime="t")
+    victims = [p for p in elsewhere.iterdir() if p.name.startswith(".tendmem-init-")]
+    assert victims and (victims[0] / "precious.txt").read_text(encoding="utf-8") == "keep"
+    assert "staging directory was left at" in str(exc.value)
+
+
+# Round 4. Hooks never run, wherever they are put --------------------------
+
+
+def _marker_hook(directory, marker):
+    directory.mkdir(parents=True, exist_ok=True)
+    hook = directory / "pre-commit"
+    hook.write_text("#!/bin/sh\necho ran > '%s'\nexit 0\n" % marker.as_posix(),
+                    encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+
+
+def test_r4_store_hooks_never_run(standard, tmp_path):
+    git_dir = standard.root / ".git"
+    marker = tmp_path / "hook-ran"
+    _marker_hook(git_dir / "hooks", marker)
+    _marker_hook(git_dir / "tendmem-no-hooks", marker)
+    custom = tmp_path / "custom-hooks"
+    _marker_hook(custom, marker)
+    # Control: plain git in this store does run the hook, so the test can fail.
+    (standard.root / "inbox" / "control.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(standard.root), "add", "inbox/control.txt"], check=True)
+    subprocess.run(["git", "-C", str(standard.root), "commit", "-q", "-m", "control"], check=True)
+    assert marker.exists(), "control: the hook should run under plain git"
+    marker.unlink()
+    standard.capture(basic_input())
+    assert not marker.exists()
+    subprocess.run(["git", "-C", str(standard.root), "config", "core.hooksPath", str(custom)], check=True)
+    standard.capture(basic_input(subject="tooling/other/thing", claim="Another claim."))
+    assert not marker.exists()

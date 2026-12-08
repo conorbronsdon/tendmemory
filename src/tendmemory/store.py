@@ -19,8 +19,10 @@ import re
 import secrets
 import shutil
 import string
+import stat
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -163,6 +165,13 @@ def commit_identity(root) -> dict:
     return found
 
 
+def _is_junction(path) -> bool:
+    if hasattr(os.path, "isjunction"):
+        return os.path.isjunction(path)
+    attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
 def _store_git_args(root) -> list:
     dot_git = Path(root) / ".git"
     if not dot_git.exists() and not dot_git.is_symlink():
@@ -170,7 +179,8 @@ def _store_git_args(root) -> list:
     if dot_git.is_symlink() or not dot_git.is_dir():
         raise StoreError("the store's .git is not a directory; refusing to follow it")
     return ["--git-dir", str(dot_git), "--work-tree", str(root),
-            "-c", "core.hooksPath=" + str(dot_git / "tendmem-no-hooks"),
+            # The null device is never a directory, so no hook can exist under it.
+            "-c", "core.hooksPath=" + os.devnull,
             "-c", "core.fsmonitor=false"]
 
 
@@ -367,42 +377,69 @@ class Store:
         # Resolve everything that can fail for want of a setting before any
         # file exists, so a refusal leaves nothing behind.
         identity = commit_identity(root)
-        existed = root.exists()
+        root.parent.mkdir(parents=True, exist_ok=True)
+        # Everything is built in a fresh directory beside the target, then
+        # moved into place. A failure removes only that directory, so init
+        # never deletes anything it did not create itself.
+        staging = Path(tempfile.mkdtemp(dir=str(root.parent), prefix=".tendmem-init-"))
+        made = (os.lstat(staging), os.path.normcase(os.path.realpath(staging)))
         try:
-            return cls._init_files(root, config, profile, import_mode, clock, runtime, identity)
-        except BaseException:
-            # Leave the directory as it was found, so init can simply be run again.
-            cls._remove_partial(root, existed)
+            _, pending = cls._init_files(staging, config, profile, import_mode, clock, runtime,
+                                         identity)
+            if root.exists() or root.is_symlink():
+                # Fails, and deletes nothing, if anything appeared in it meanwhile.
+                os.rmdir(root)
+            # rename, not replace: it never overwrites a directory with content.
+            os.rename(staging, root)
+        except BaseException as exc:
+            left = cls._remove_staging(staging, made)
+            if left:
+                raise StoreError("init failed (%s); its staging directory was left at %s: %s"
+                                 % (exc, staging, left)) from exc
+            if isinstance(exc, OSError):
+                raise StoreError("init could not put the store in place at %s: %s"
+                                 % (root, exc.strerror or exc)) from exc
             raise
+        return cls(root, clock=clock, runtime=runtime), pending
 
     @staticmethod
-    def _remove_partial(root: Path, existed: bool) -> None:
+    def _remove_staging(staging: Path, made) -> str | None:
+        """Delete init's staging directory, only if it is still the one init
+        created, reached through the same real path. Returns None when it is
+        gone, otherwise why it was left."""
+        try:
+            now = os.lstat(staging)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return "could not inspect it (%s)" % exc
+        if stat.S_ISLNK(now.st_mode) or _is_junction(staging):
+            return "it is now a link, so it was not followed"
+        first, real = made
+        if (now.st_dev, now.st_ino) != (first.st_dev, first.st_ino):
+            return "it is no longer the directory init created"
+        if os.path.normcase(os.path.realpath(staging)) != real:
+            return "a parent directory now leads somewhere else, so it was not followed"
+        problems = []
+
         def unlock(func, path, _exc):
             # git writes read-only object files, which Windows will not delete.
-            with contextlib.suppress(OSError):
-                os.chmod(path, 0o700)
+            try:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
                 func(path)
+            except OSError as err:
+                problems.append("%s (%s)" % (path, err.strerror or err))
 
-        def rmtree(path):
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=unlock)
-            else:
-                shutil.rmtree(path, onerror=unlock)
-        if not root.exists():
-            return
-        if existed:
-            for child in list(root.iterdir()):
-                if child.is_dir() and not child.is_symlink():
-                    rmtree(child)
-                else:
-                    with contextlib.suppress(OSError):
-                        child.unlink()
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(staging, onexc=unlock)
         else:
-            rmtree(root)
+            shutil.rmtree(staging, onerror=unlock)
+        if staging.exists() or problems:
+            return "could not remove everything: %s" % "; ".join(problems[:5] or ["unknown"])
+        return None
 
     @classmethod
     def _init_files(cls, root, config, profile, import_mode, clock, runtime, identity):
-        root.mkdir(parents=True, exist_ok=True)
         for d in LAYOUT:
             (root / d).mkdir(parents=True, exist_ok=True)
             write_text_lf(root / d / PLACEHOLDER, "")
