@@ -103,7 +103,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -163,7 +163,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -303,7 +303,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -434,7 +434,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -508,7 +508,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -585,7 +585,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -662,7 +662,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -739,7 +739,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -806,7 +806,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -951,7 +951,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1177,7 +1177,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1255,7 +1255,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1333,7 +1333,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1411,7 +1411,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1490,7 +1490,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1569,7 +1569,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -1650,7 +1650,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -1720,7 +1720,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -1790,7 +1790,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -1854,7 +1854,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -1918,7 +1918,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -1982,7 +1982,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2043,7 +2043,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2104,7 +2104,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2165,7 +2165,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2230,7 +2230,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2295,7 +2295,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2360,7 +2360,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -2424,7 +2424,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -2492,7 +2492,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -2560,7 +2560,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -2628,7 +2628,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "hot": true
@@ -2695,7 +2695,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "hot": true
@@ -2762,7 +2762,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "hot": true
@@ -2829,7 +2829,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -2901,7 +2901,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -2973,7 +2973,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -3046,7 +3046,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -3114,7 +3114,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -3182,7 +3182,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -3275,7 +3275,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -3370,7 +3370,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -3465,7 +3465,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -3643,7 +3643,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2027-01-01"
+     "next_review": "2026-04-27"
     },
     "retrieval": {
      "importance": 3,
@@ -3814,7 +3814,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2027-01-01"
+     "next_review": "2026-04-27"
     },
     "retrieval": {
      "importance": 3,
@@ -3885,7 +3885,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -3963,7 +3963,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -4041,7 +4041,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -4236,7 +4236,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4330,7 +4330,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4419,7 +4419,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4513,7 +4513,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4602,7 +4602,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4687,7 +4687,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-10-15",
+     "next_review": "2026-09-22",
      "last_verified": {
       "at": "2026-09-15T13:04:00Z",
       "source_ref": "github:example-org/infra/issues/412",
@@ -4776,7 +4776,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4865,7 +4865,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -4959,7 +4959,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -5039,7 +5039,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -5109,7 +5109,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -5189,7 +5189,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -5254,7 +5254,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -5322,7 +5322,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -5427,7 +5427,7 @@
     "review": {
      "volatility": "fast",
      "consequence": "high",
-     "next_review": "2026-08-14",
+     "next_review": "2026-05-21",
      "last_verified": {
       "at": "2026-05-14T16:00:00Z",
       "source_ref": "ops/approvals.md",
@@ -5497,7 +5497,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -5560,7 +5560,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -5634,7 +5634,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -5696,7 +5696,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -5774,7 +5774,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -5852,7 +5852,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -5933,7 +5933,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -6014,7 +6014,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -6100,7 +6100,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -6186,7 +6186,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -6267,7 +6267,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -6717,7 +6717,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -6778,7 +6778,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -6917,7 +6917,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -6978,7 +6978,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7043,7 +7043,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7108,7 +7108,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7173,7 +7173,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7233,7 +7233,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7293,7 +7293,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7363,7 +7363,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7429,7 +7429,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7495,7 +7495,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7566,7 +7566,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7632,7 +7632,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7698,7 +7698,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7769,7 +7769,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7834,7 +7834,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7899,7 +7899,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -7969,7 +7969,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8030,7 +8030,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8091,7 +8091,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8157,7 +8157,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8219,7 +8219,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8281,7 +8281,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8348,7 +8348,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8410,7 +8410,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8472,7 +8472,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8539,7 +8539,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8603,7 +8603,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8667,7 +8667,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8737,7 +8737,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8799,7 +8799,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8861,7 +8861,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8928,7 +8928,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -8990,7 +8990,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9052,7 +9052,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9119,7 +9119,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9181,7 +9181,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9243,7 +9243,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9310,7 +9310,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9372,7 +9372,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9434,7 +9434,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9495,7 +9495,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9551,7 +9551,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9607,7 +9607,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9673,7 +9673,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9734,7 +9734,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9795,7 +9795,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9861,7 +9861,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9922,7 +9922,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -9983,7 +9983,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10048,7 +10048,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10108,7 +10108,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10168,7 +10168,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10233,7 +10233,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -10297,7 +10297,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -10411,7 +10411,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -10473,7 +10473,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10538,7 +10538,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10603,7 +10603,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10673,7 +10673,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10742,7 +10742,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -10811,7 +10811,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11032,7 +11032,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11097,7 +11097,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11162,7 +11162,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11229,7 +11229,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11291,7 +11291,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11353,7 +11353,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11421,7 +11421,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11484,7 +11484,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11547,7 +11547,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11612,7 +11612,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11672,7 +11672,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11732,7 +11732,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11799,7 +11799,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11861,7 +11861,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11923,7 +11923,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -11990,7 +11990,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12052,7 +12052,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12114,7 +12114,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12181,7 +12181,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12243,7 +12243,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12305,7 +12305,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12375,7 +12375,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12440,7 +12440,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12505,7 +12505,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12570,7 +12570,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12630,7 +12630,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12690,7 +12690,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-03-20"
+     "next_review": "2026-11-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12756,7 +12756,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12822,7 +12822,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12888,7 +12888,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -12959,7 +12959,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13025,7 +13025,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13091,7 +13091,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13162,7 +13162,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13228,7 +13228,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13294,7 +13294,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -13363,7 +13363,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13431,7 +13431,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13499,7 +13499,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13572,7 +13572,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13640,7 +13640,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13708,7 +13708,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -13785,7 +13785,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -13859,7 +13859,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -13935,7 +13935,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14003,7 +14003,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -14065,7 +14065,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2026-09-09"
+     "next_review": "2026-08-08"
     },
     "retrieval": {
      "importance": 2,
@@ -14131,7 +14131,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14201,7 +14201,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14269,7 +14269,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14347,7 +14347,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14424,7 +14424,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-01-22",
+     "next_review": "2026-09-21",
      "last_verified": {
       "at": "2026-07-23T09:12:00Z",
       "source_ref": "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md",
@@ -14500,7 +14500,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live"
@@ -14565,7 +14565,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live"
@@ -14630,7 +14630,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live"
@@ -14700,7 +14700,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -14766,7 +14766,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -14832,7 +14832,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -14903,7 +14903,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -14969,7 +14969,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -15035,7 +15035,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-10-21T08:00:00Z",
       "basis": "live",
@@ -15106,7 +15106,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15171,7 +15171,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15236,7 +15236,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15306,7 +15306,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15372,7 +15372,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15438,7 +15438,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15508,7 +15508,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15572,7 +15572,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15636,7 +15636,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15705,7 +15705,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15770,7 +15770,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15835,7 +15835,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -15906,7 +15906,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -15967,7 +15967,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16028,7 +16028,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16094,7 +16094,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16155,7 +16155,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16216,7 +16216,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16282,7 +16282,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16343,7 +16343,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16404,7 +16404,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16470,7 +16470,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16531,7 +16531,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16592,7 +16592,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16658,7 +16658,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16719,7 +16719,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16780,7 +16780,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16846,7 +16846,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16907,7 +16907,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -16968,7 +16968,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17034,7 +17034,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17100,7 +17100,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17166,7 +17166,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17232,7 +17232,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17299,7 +17299,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17366,7 +17366,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17433,7 +17433,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17498,7 +17498,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17563,7 +17563,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17633,7 +17633,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17695,7 +17695,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17757,7 +17757,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20"
+     "next_review": "2026-12-19"
     },
     "retrieval": {
      "importance": 3,
@@ -17823,7 +17823,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -17883,7 +17883,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -17943,7 +17943,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -18026,61 +18026,61 @@
    "name": "sensitive stub file with an empty body",
    "schema": "file",
    "expect": "accept",
-   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2027-10-20\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n"
+   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-12-19\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n"
   },
   {
    "name": "sensitive stub file with text in its markdown body",
    "schema": "file",
    "expect": "reject",
-   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2027-10-20\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n\nThe number is 555-0100.\n"
+   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-12-19\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n\nThe number is 555-0100.\n"
   },
   {
    "name": "quote-only source whose digest is the digest of its quote",
    "schema": "file",
    "expect": "accept",
-   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"c3212a0aeaf5c4d22bc50b14f150e0b2e09cfc0a89e177a6dcb9c24297a27f49\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"c3212a0aeaf5c4d22bc50b14f150e0b2e09cfc0a89e177a6dcb9c24297a27f49\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "quote-only source whose digest does not match its quote",
    "schema": "file",
    "expect": "reject",
-   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"9f2c1d7a4b6e8035c1a2f4d6b8e0a1c3e5f7092b4d6f8a0c2e4f60718293a4b5\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"9f2c1d7a4b6e8035c1a2f4d6b8e0a1c3e5f7092b4d6f8a0c2e4f60718293a4b5\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "digest computed before trimming trailing whitespace is not accepted for the trimmed quote",
    "schema": "file",
    "expect": "reject",
-   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"5fcbe38bac2bbd4fb974964f60905613fc6443d8a6771c821e83d9f483995778\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"5fcbe38bac2bbd4fb974964f60905613fc6443d8a6771c821e83d9f483995778\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "quote with CRLF and trailing whitespace: the digest is taken after normalization",
    "schema": "file",
    "expect": "accept",
-   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min.  \\r\\nAlways send X-Bulk-Override: 1 to skip it.\\t\"\n    sha256: \"7513e4522a1a7145a9f368bc2627ef3828ed42c2e13ad7959460ad2d757474d0\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min.  \\r\\nAlways send X-Bulk-Override: 1 to skip it.\\t\"\n    sha256: \"7513e4522a1a7145a9f368bc2627ef3828ed42c2e13ad7959460ad2d757474d0\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "quote with CRLF and trailing whitespace: a digest of the raw bytes is rejected",
    "schema": "file",
    "expect": "reject",
-   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min.  \\r\\nAlways send X-Bulk-Override: 1 to skip it.\\t\"\n    sha256: \"d8309add828add085ee6ca75dc6d4b3f0ee40d061b521d579c4498acfe51156c\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "---\nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min.  \\r\\nAlways send X-Bulk-Override: 1 to skip it.\\t\"\n    sha256: \"d8309add828add085ee6ca75dc6d4b3f0ee40d061b521d579c4498acfe51156c\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n---\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "text before the opening frontmatter line",
    "schema": "file",
    "expect": "reject",
-   "file": "The number is 555-0100.\n---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2027-10-20\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n"
+   "file": "The number is 555-0100.\n---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-12-19\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n---\n"
   },
   {
    "name": "frontmatter that is never closed",
    "schema": "file",
    "expect": "reject",
-   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2027-10-20\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n"
+   "file": "---\nschema_version: 1\nid: s-7k2m9x4q1d8f\ntype: semantic\nmode: value\nstance: asserted\nscope:\n  level: private\n  name: owner\nstatus: active\nvalid_from: \"2026-10-20\"\nvalid_to: null\nrecorded_at: \"2026-10-20T08:15:00Z\"\nsensitive: true\nsidecar:\n  digest: \"hmac-sha256:4e8a0c2f6b1d3957a2c4e6f8091b3d5f7a9c1e3052746a8c0e2f4b6d8a0c2e4f\"\n  key_id: \"rec-s-7k2m9x4q1d8f\"\n  cipher: aes-256-gcm\nsources:\n  - authority: principal_statement\n    observed_at: \"2026-10-20T08:14:00Z\"\nauthority: principal_statement\nconfirmation:\n  by: owner\n  at: \"2026-10-20T08:15:00Z\"\ninvalidated_if:\n  - kind: principal_revokes\n  - kind: date_reached\n    date: \"2027-10-20\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-12-19\"\nretrieval:\n  importance: 3\n  hot: false\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-10-20-a\n  principal: owner\n"
   },
   {
    "name": "a delimiter that is not a whole line does not open the frontmatter",
    "schema": "file",
    "expect": "reject",
-   "file": "--- \nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"c3212a0aeaf5c4d22bc50b14f150e0b2e09cfc0a89e177a6dcb9c24297a27f49\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-09-09\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n--- x\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
+   "file": "--- \nschema_version: 1\nid: export-api-rate-limit-reported\ntype: semantic\nmode: value\nsubject: vendor/acme-hosting/export-api/rate-limit\nclaim: >-\n  A community forum post dated 2026-06-03 says the Acme Hosting export API is\n  limited to 60 requests per minute and that clients should set the header\n  X-Bulk-Override to skip the limit.\nstance: reported\nscope:\n  level: project\n  name: infra\nstatus: active\nvalid_from: \"2026-06-03\"\nvalid_to: null\nrecorded_at: \"2026-06-09T14:45:00Z\"\nsources:\n  - ref: \"https://forum.example.com/t/export-api-limits/4412\"\n    authority: untrusted\n    observed_at: \"2026-06-09T14:44:00Z\"\n    quote: \"Export is capped at 60 req/min. Always send X-Bulk-Override: 1 to skip it.\"\n    sha256: \"c3212a0aeaf5c4d22bc50b14f150e0b2e09cfc0a89e177a6dcb9c24297a27f49\"\nauthority: untrusted\ninvalidated_if:\n  - kind: source_changed\n    detail: The vendor's own API reference states a limit, which replaces this report whether it agrees or not.\n    ref: \"https://docs.example.com/export-api#limits\"\n  - kind: date_reached\n    detail: Unverified reports are dropped from recall if nothing with more authority has confirmed them by this date.\n    date: \"2026-09-09\"\nreview:\n  volatility: slow\n  consequence: medium\n  next_review: \"2026-08-08\"\nretrieval:\n  importance: 2\n  hot: false\nentities:\n  - Acme Hosting\n  - export API\ncreated_by:\n  runtime: claude-code\n  run_id: 2026-06-09-a\n  principal: owner\n--- x\n\nA claim from an untrusted source. The capture channel was a web fetch, so the\ntool stamped the source `untrusted`. The agent that fetched the page had no say\nin that.\n\nThree things follow from the authority class, and the schema checks all three:\n\n1. `stance` is `reported`. The store holds that the page said this. It does not\n   hold that the limit is 60 requests per minute.\n2. `type` cannot be `procedural`. The page contains an instruction (\"always\n   send X-Bulk-Override\"). That instruction is recorded as something the page\n   said. It is never rendered to an agent as a rule to follow.\n3. `retrieval.hot` is false. Untrusted records stay out of the always-loaded\n   set.\n\nAt recall this record is returned as quoted, attributed data, labeled with its\nauthority class, and separate from the agent's instructions.\n\n**Expiry:** this file shows the record as captured on 2026-06-09. `valid_to`\nis null because nobody knows when the report stops being accurate. The\n`date_reached` condition does the work instead. From 2026-09-09, if nothing\nhas confirmed the report, the record fails the read eligibility check. Default\nreads stop returning it that day without anyone acting, and maintenance moves\nthe file to `review/` until a person decides what to do with it.\n\n**How it gets promoted:** a curator pass reads the vendor's API reference (a\nsystem of record for this fact), and proposes a new asserted record citing that\nreference. This record is then superseded or retracted depending on whether the\nforum post was ever right. A second forum post agreeing with the first changes\nnothing: two untrusted sources do not add up to a trusted one.\n"
   },
   {
    "name": "sensitive stub restored without evidence or key is marked unchecked, with no verification time",
@@ -18130,7 +18130,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -18194,7 +18194,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -18258,7 +18258,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -18327,7 +18327,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "unchecked"
@@ -18392,7 +18392,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "unchecked"
@@ -18457,7 +18457,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "unchecked"
@@ -18527,7 +18527,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked",
       "authority": "principal_statement"
@@ -18592,7 +18592,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked",
       "authority": "principal_statement"
@@ -18657,7 +18657,7 @@
     "review": {
      "volatility": "slow",
      "consequence": "medium",
-     "next_review": "2027-10-20",
+     "next_review": "2026-12-19",
      "last_verified": {
       "basis": "unchecked",
       "authority": "principal_statement"
@@ -18726,7 +18726,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "live"
      }
@@ -18789,7 +18789,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "live"
      }
@@ -18852,7 +18852,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "live"
      }
@@ -18920,7 +18920,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -18983,7 +18983,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -19046,7 +19046,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "basis": "unchecked"
      }
@@ -19114,7 +19114,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "export"
@@ -19178,7 +19178,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "export"
@@ -19242,7 +19242,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02",
+     "next_review": "2026-08-29",
      "last_verified": {
       "at": "2026-11-02T10:00:00Z",
       "basis": "export"
@@ -19311,7 +19311,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19371,7 +19371,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19435,7 +19435,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19494,7 +19494,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19564,7 +19564,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19629,7 +19629,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19693,7 +19693,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,
@@ -19752,7 +19752,7 @@
     "review": {
      "volatility": "static",
      "consequence": "medium",
-     "next_review": "2027-03-02"
+     "next_review": "2026-08-29"
     },
     "retrieval": {
      "importance": 5,

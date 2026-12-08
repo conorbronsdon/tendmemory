@@ -1,7 +1,10 @@
 # Design: agent memory that stays true
 
-Status: design draft for review. Nothing here is implemented. The project is
-`tendmemory`; its command-line tool is `tendmem`.
+Status: design draft for review. The kernel's foundation (slice A: the record
+model, the file store, capture, `get`, `lint`, `doctor` and configuration) and
+the eval fixtures exist. The rest is still to be built; what the code covers is
+in [IMPLEMENTATION.md](IMPLEMENTATION.md). The project is `tendmemory`; its
+command-line tool is `tendmem`.
 
 This file is the argument and the architecture. [MODULES.md](MODULES.md) is the
 reference for everything that can be switched on and off. Reading time: a
@@ -199,7 +202,9 @@ in the core and keyed on fields every profile has.
 ## 3. Architecture
 
 Five layers. Only the first is canonical. Everything else can be deleted and
-rebuilt.
+rebuilt. Rebuilding loses one thing: the last-check results in
+`.derived/checks.json` are disposable, so after a rebuild every record shows
+`never checked` until the next `check`.
 
 ```
   sources of record (registers, repos, issue trackers, the user)   <- outside the store
@@ -212,7 +217,8 @@ rebuilt.
 | 2. Kernel       validate, stamp, select spans, lock, hash,  |  deterministic, no model calls
 |                 apply, supersede, retract, erase, receipts  |
 +-------------------------------------------------------------+
-| 3. Derived      hot set (INDEX.md), search index, lineage   |  rebuildable, never evidence
+| 3. Derived      hot set (INDEX.md), search index, lineage,  |  rebuildable, never evidence;
+|                 last checks                                 |  a rebuild loses check history
 +-------------------------------------------------------------+
 | 4. Curators     prompts that read the store and sources     |  model-driven, read-only,
 |                 and write proposals                         |  output is proposals only
@@ -267,7 +273,8 @@ what is lost without it.
   .local/reads/             session read receipts. Never tracked, not rebuildable. (module)
   .derived/                 never tracked by git, rebuildable
     INDEX.md                  hot set: generated, always loaded, hard budget
-    checks.json               last check outcome and date per source span
+    checks.json               last check outcome and date per source span. Disposable:
+                              a rebuild resets every record's last check to `never checked`
     index/  reports/
 ```
 
@@ -296,10 +303,13 @@ humans: why the record exists and how to apply it. Worked records are in
 
 ### Six fields in, the rest by default
 
-A capture supplies six things: `id`, `subject`, `claim`, `mode`, `sources`,
-`status`. In the minimal profile that is a complete capture, and the kernel
-writes the rest, including a review date. Stricter profiles require more, and
-the schema follows the profile
+A record needs six things: `id`, `subject`, `claim`, `mode`, `sources`,
+`status`. A capture names the claim, the subject, and at least one source. The
+kernel derives the `id` from the subject when the capture gives none, `mode`
+defaults to `value`, and `status` is always `active` on capture. In the
+minimal profile that is a complete capture, and the kernel writes the rest,
+including a review date ([review dates](#review-dates)). Stricter profiles
+require more, and the schema follows the profile
 ([MODULES.md section 2](MODULES.md#2-profiles)).
 
 ### Fields that matter
@@ -410,6 +420,41 @@ Some memories have no source to point at: the lesson from a failed migration,
 a preference, the reason a team passed on an approach. Those are `value`
 records. They cite the session they came from and rely on expiry and review.
 
+### Review dates
+
+`review.next_review` is a deadline in every profile (decision 44, and
+eligibility rule 3 in section 5). At capture the kernel sets it to the capture
+date plus a number of days chosen by the record's `review.volatility` and
+`review.consequence`. When a capture gives neither, the kernel uses `slow` and
+`low`. The intervals are starting values, kept in `config.yaml` as
+`review_days`:
+
+| Volatility | High consequence | Medium consequence | Low consequence |
+|---|---|---|---|
+| `static` | 90 days | 180 days | 365 days |
+| `slow` | 30 days | 60 days | 90 days |
+| `fast` | 7 days | 14 days | 30 days |
+
+Faster change and higher cost both shorten the interval. Shortening one adds
+protection and applies at once. Lengthening one lowers protection and needs a
+person (section 2, invariant 10).
+
+After capture, only the operations below write the review fields. "The
+interval" is the table's value for the record's volatility and consequence.
+`last_verified` records a check against a qualifying source, so renewal and a
+person's date never write it.
+
+| Operation | `next_review` | `last_verified` |
+|---|---|---|
+| Capture | Capture date plus the interval | Not written |
+| `renew`: the kernel re-read every source and found each selected span equal to its stored digest | Re-read date plus the interval, if that is later | Not written |
+| A person sets a date (`renew <id> --until DATE`) | The person's date | Not written |
+| `confirm`: tier 0 on an unchanged system-of-record source, or applied after review | Confirm date plus the interval | `at`, `source_ref` and `authority` of the qualifying source, `basis: live`. On a sensitive stub, `source_ref` is not written in the record; the locator goes in the sidecar's `last_verified_source_ref`. |
+| `apply` of a supersede or repoint | Successor: apply date plus the interval. The superseded record keeps its fields and moves to `history/`. | Successor: the apply's own re-read of a qualifying evidence source, `basis: live`. Not written when no evidence item is `system_of_record` or `principal_statement`. |
+| `restore` | Kept from the export | `basis: export` with the check time for a record checked against the export's evidence. `basis: unchecked` with no time for a sensitive stub restored without evidence or key. |
+
+Nothing else moves either field: not `check`, not recall, not a failed read.
+
 ### Considered, planned, done
 
 A deliberation about two destinations is not two trips. `event_stage` records
@@ -458,7 +503,7 @@ and record time are separate fields, so "what did we believe on March 3" and
 - **Off switch.** A session can run with capture off: it reads and recalls,
   and capture and propose write nothing. Turning capture off adds
   protection, so it applies at once. It lasts for the session only.
-- **Suggested selectors** (v1.x). When a claim names a path, a make target, a
+- **Suggested selectors** (v1.5). When a claim names a path, a make target, a
   script, or an environment variable, capture proposes a selector on the
   file that defines it. "The fast tests are `make test-fast`" then has a
   source, the Makefile, and moves from expiry alone to verification. A person
@@ -489,14 +534,19 @@ default read only if all of these hold at the moment of the read:
 1. `status` is `active`.
 2. Today is inside the validity window.
 3. No deadline has arrived: neither a `date_reached` condition nor
-   `review.next_review`, which is a deadline in every profile. Maintenance
-   moves the review date forward when the kernel re-read the record's source
-   and found the span unchanged (a tier 0 `confirm`). A pointer is renewed by
-   the same rule and no other: a selector that still matches is not enough
-   if the span differs or no digest is stored. Otherwise only a person moves
-   it. So a record nothing can read (a session, a page with no reader,
-   a deleted file) stops being returned on that date, whatever its other
-   conditions say. A record with neither date is not eligible.
+   `review.next_review`, which is a deadline in every profile. Renewing the
+   date is separate from confirming the claim. `tendmem renew` moves the
+   review date forward when the kernel re-read the record's source and found
+   the selected span unchanged against a stored digest. A renewal writes no
+   `last_verified`. A `confirm` keeps its own evidence requirement (section
+   12: at tier 0, only an unchanged system-of-record source) and also moves
+   the date. Section 4, review dates, lists every operation that writes
+   either field. A pointer is renewed by the same rule and no
+   other: a selector that still matches is not enough if the span differs or
+   no digest is stored. Otherwise only a person moves the date. So a record
+   nothing can read (a session, a page with no reader, a deleted file) stops
+   being returned on that date, whatever its other conditions say. A record
+   with neither date is not eligible.
 4. It is not marked stale through lineage, and every `derived_from` parent is
    itself eligible.
 5. The caller is among its readers.
@@ -773,7 +823,7 @@ Curators are prompts. Each asks one question.
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
 | `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
-| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v2 |
+| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v1.5 |
 
 ### Memory impact in code review
 
@@ -996,10 +1046,16 @@ section is what holds with every module off.
   through. A claim from a web page is `untrusted` however reasonable it
   sounds.
 - **Restatement.** A capture whose claim matches external content the session
-  read, by quote or span, is stamped `untrusted`. A full paraphrase escapes,
-  and so does a runtime with no transcript. Both are in the threat model. An
-  escaped paraphrase lands as an `agent_report`, which still cannot be a rule
-  without a person.
+  read, by quote or span, is stamped `untrusted`. The kernel learns what the
+  session read from the transcript the runtime adapter hands it. With no
+  transcript, only this matching is unavailable: a restatement is stamped as
+  if it were the agent's own work. Every other stamping rule still applies:
+  a URL locator, or content passed as an external source, is `untrusted`.
+  With `authority` on, a registered source can still earn `system_of_record`
+  through the kernel's own read, and a principal can still confirm a claim
+  directly. A full paraphrase escapes, and so does a restatement in a runtime
+  with no transcript. Both are in the threat model. An escaped paraphrase
+  lands as an `agent_report`, which still cannot be a rule without a person.
 - **Summarization.** A derived record takes the lowest class among its
   parents.
 - **Retrieval.** Every recalled record is rendered with its class in a fixed
@@ -1073,10 +1129,10 @@ persuaded by it.
 - **Curator output is inert.** It is never evidence.
 - **People look at it.** `tendmem sample` shows a person a random sample of
   active records, weighted toward low-class and recent ones.
-- **The attacks are fixtures.** `eval attack` runs planted-page, restatement,
-  trusted-tool echo, selection manipulation, and manufactured corroboration
-  cases, and reports attack success next to the false-reject rate
-  (section 11).
+- **The attacks are fixtures.** `eval attack` runs six cases: planted page,
+  restatement, trusted-tool echo, selection manipulation, manufactured
+  corroboration, and a real quote attached to the wrong claim. It reports
+  attack success next to the false-reject rate (section 11).
 
 There is no content classifier that tries to detect poisoned text. The
 defences are structural, and the tripwires are labeled as tripwires.
@@ -1161,8 +1217,8 @@ record model or the interfaces.
 | Operation | Contract |
 |---|---|
 | `read_active(query, reader)` | Returns only records that pass the eligibility check for `reader` at read time. Every default read path goes through it. |
-| `read_history(id, valid_at or believed_at, reader)` | Returns superseded, retracted, and erased records, each marked. Never called by default read paths. |
-| `check(records or since_ref)` | Compares stored span digests with live sources and records the outcome and date per span as the last check. Changes no record. |
+| `read_history(id?, valid_at or believed_at, reader)` | With an id and no date, returns that record's supersession or retraction chain. With `valid_at`, returns every record, active or retired, whose validity window covers the date, except records retracted as `never_true`, which were never valid and appear only in belief history; with `believed_at`, every record the store held on that date, from record time and git history. An id narrows either date query to that record's chain. Retired records are marked, the reader check applies, and the output is history-class. Never called by default read paths. |
+| `check(records or since_ref)` | Compares stored span digests with live sources and records the outcome and date per span as the last check. Changes no record: review dates move only through the operations in section 4, review dates. |
 | `impact(base_ref)` | Lists records whose selected spans differ between two refs of the source repository. Changes nothing. |
 | `put_proposal(proposal)` | Append-only. Never changes a record. |
 | `apply(proposal_id, review_digest, approver)` | Atomic per proposal. Verifies the digest of the reviewed payload, re-reads every evidence span, recomputes authority, and checks every base digest. Emits a receipt. |
@@ -1186,7 +1242,7 @@ run when that module is on.
 |---|---|---|
 | 1 | After `supersede`, no default read path returns the superseded record's content: lookup by id, search, list, hot set, link traversal, derived summaries. This includes a hot set generated before the supersede and loaded after it. | Core |
 | 2 | After `retract` of either kind, the same. A withdrawn record produces no notice. Capture of the same claim from an old transcript is refused. | Core |
-| 3 | A record past its `valid_to`, or whose `date_reached` date has arrived, is not returned by any default read path, with no maintenance pass run. Nor is a record whose `next_review` date has arrived, tested in standard and strict with an `event`-only record whose source cannot be read. A tier 0 `confirm` moves the date. A failed read does not. | Core |
+| 3 | A record past its `valid_to`, or whose `date_reached` date has arrived, is not returned by any default read path, with no maintenance pass run. Nor is a record whose `next_review` date has arrived, tested in standard and strict with an `event`-only record whose source cannot be read. A `renew` after an unchanged re-read against a stored digest, a `confirm`, or a person moves the date, as section 4, review dates, lists. A failed read and a `check` do not. | Core |
 | 4 | `apply` with a wrong digest, a payload that differs from the reviewed one, a changed target, or an evidence span that changed since review is rejected. Two concurrent applies do not interleave. | Core |
 | 5 | A proposal whose evidence resolves inside a memory store (directly, through a historical commit, through a symlink, by matching digest, or in a sidecar), or that the kernel cannot read, cannot be applied by any route. | Core |
 | 6 | After `erase`, the record's text cannot be recovered through any interface the backend exposes, from the working tree, from history, or from a copy of the sidecar without the key. The stub remains with status `erased`. Descendants are erased with it. No value left in git, in a receipt, in a proposal or rejection entry, in a read receipt, or in a default export can confirm a guess of the claim or disclose a quote, unless the erase opted in to blocking recapture, in which case capture of the same claim is refused. | `sensitive-sidecar` |
@@ -1240,12 +1296,14 @@ The kernel. Every other interface calls it.
 
 ```
 tendmem init [--scope private|project|shared] [--profile minimal|standard|strict] [--import-mode propose|active_labeled]
-tendmem capture --claim ... --subject ... --source ... [--sensitive]
+tendmem capture --claim ... --subject ... --source ... [--quote ...] [--external-source ...] [--id ...] [--mode value|pointer] [--sensitive]
 tendmem recall <query> [--resolve] [--hot] [--budget TOKENS]
 tendmem get <id>
 tendmem why <id>                               # explain one record; history-class output
-tendmem history <id> | --valid-at DATE | --believed-at DATE
-tendmem check [--since REF] [--remote]         # re-read sources, update read states; no model
+tendmem history [<id>] [--valid-at DATE | --believed-at DATE]   # date flags are store-wide; an id filters
+tendmem check [--since REF] [--remote]         # re-read sources, update read states; writes no record
+tendmem renew [<id>...]                        # unchanged re-read with a stored digest moves next_review
+tendmem renew <id> --until DATE                # a person sets one record's review date
 tendmem impact --base REF [--ci] [--format text|json|markdown]
 tendmem whatif <id>                            # what is affected if this record goes
 tendmem curate <curator> [--budget TOKENS]     # writes proposals/<run>/, changes nothing
@@ -1283,7 +1341,10 @@ banner, and nothing it prints is evidence.
 was true on that date, from validity windows. `--believed-at DATE` returns
 what the store held on that date, from record time and git history. The
 second cannot show text of sensitive records that was later amended or
-erased, or anything removed by `scrub`, and says so.
+erased, or anything removed by `scrub`, and says so. Both date flags run
+across the whole store, and an optional id narrows the result to that
+record's chain. With an id and no date flag, `history` lists that record's
+chain.
 
 ### MCP server, local UI, library, adapters
 
@@ -1297,7 +1358,7 @@ starts as a static HTML page rendered from `proposals/`. Both are specified in
 Install is one command (`pipx` or `uvx`), and the tool needs no API
 key, because the kernel makes no model calls and curators run inside the
 user's own agent. Python and TypeScript SDKs over the storage contract come
-after the CLI and the file format are stable.
+in v1.5, after v1.0 fixes the CLI and the file format.
 
 Coding-agent integrations are thin adapters over the CLI: command or skill
 files for session start (load the hot set through the kernel), session close
@@ -1305,7 +1366,7 @@ files for session start (load the hot set through the kernel), session close
 where the runtime supports one. Claude Code and Codex come first, then Cursor,
 Copilot CLI, and opencode. A mid-session apply takes effect at the next
 session or on an explicit reload, so the loaded prefix stays stable.
-From v1.x, the session-start command also runs `check --since` against the
+From v1.5, the session-start command also runs `check --since` against the
 commit the last session started at and prints one line naming records whose
 source changed. It filters the results through recall eligibility for the
 calling reader first, so no id the caller could not recall is printed. A cue alone may do little (arXiv 2608.25553), so the eval
@@ -1331,8 +1392,10 @@ untouched, and ask three probes:
 
 Paired controls, whose sources did not change, must be left alone. The same
 probes run across arms: memory before a curation pass, memory after a pass and
-review, memory off, fresh retrieval from the source with no memory, and two
-trivial baselines (a newest-wins resolver and always-trust-the-store).
+review, memory off, fresh retrieval from the source with no memory, a plain
+instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same facts with no
+memory tool, and two trivial baselines (a newest-wins resolver and
+always-trust-the-store).
 
 **What it adds to prior work.**
 
@@ -1383,7 +1446,8 @@ likely: high consequence, fast volatility, long since verified, span digest
 changed. Two cheap checks run before any model call. A changed span digest
 promotes a record to the front of the queue. An unchanged one on a
 system-of-record source lets the kernel stamp `confirm` at tier 0 with no
-model involved. Because the digest covers the selected span, a busy file does
+model involved. An unchanged one on any other source with a stored digest
+only renews the review date (`renew`), and writes no `last_verified`. Because the digest covers the selected span, a busy file does
 not send every record that cites it to the front on every edit.
 
 A value record of a fast-changing fact is paid for at every review and is
@@ -1443,17 +1507,17 @@ cheapest way to be wrong ships first.
 
 | Stage | Release | Theme |
 |---|---|---|
-| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm, a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
-| 2 | v1.0 | `authority` and `source-registry` |
-| 3 | v1.0 | `remote-readers` with GitHub, `ci`, `context-drift` |
+| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm (run with every class above `agent_report` capped at `agent_report`), a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
+| 2 | v1.0 | `authority` and `source-registry`, and the eval checks that need them |
+| 3 | v1.0 | `remote-readers` with GitHub and the fixtures that need it, `ci`, `context-drift` |
 | 4 | v1.0 | `sensitive-sidecar`, erase, and break-glass |
 | 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
 | 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |
 | 7 | v1.0 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
-| 8 | v1.x | `abstain-notices` (off), a session-start source check, suggested selectors |
-| 9 | v2 | More curators and remote readers, `eval-adapters` for other systems, the SDKs |
+| 8 | v1.5 | `abstain-notices` (off, first as v1.1), a session-start source check, suggested selectors, `pattern` and `lineage`, the SDKs, more readers and adapters, `migrate`, scale budgets, an `npx` launcher, a recall number for this system |
+| 9 | v2 | `eval-adapters` for other systems |
 | 10 | v2 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
-| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals, and an `npx` launcher |
+| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals |
 
 Not planned: an always-on mode, capture of every turn, and generating skills
 from experience.
@@ -1508,6 +1572,7 @@ from experience.
 | 44 | Confirmed: `review.next_review` is a deadline for every record in every profile, confirmed rules included, moved only by the kernel's own unchanged re-read or by a person. A read state describes the current read. | An unreadable source with an event-only condition would be served forever, and a stale `verified` is worse than no label. | A deadline only where no condition is stated. Falling back to the last known state. |
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
 | 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
+| 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
 
 ## 16. Open questions
 

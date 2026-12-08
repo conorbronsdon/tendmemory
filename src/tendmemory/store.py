@@ -191,8 +191,9 @@ def _refuse_config_hooks(root) -> None:
     found = config_hooks(root)
     if found:
         raise StoreError("the store's git configuration declares hooks (%s); the kernel will "
-                         "not write while git could run them. Remove them from .git/config "
-                         "and any file it includes." % ", ".join(found))
+                         "not write while git could run them. Remove them from .git/config, "
+                         ".git/config.worktree, and any file either includes."
+                         % ", ".join(found))
 
 
 def _store_git_args(root) -> list:
