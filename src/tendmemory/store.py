@@ -1873,6 +1873,12 @@ class Store:
         if unfinished:
             report.errors.append(unfinished)
         else:
+            from .restore import leftover_staging
+
+            for name in leftover_staging(self.root):
+                report.warnings.append(
+                    ".git/%s: a restore's staging directory was left behind; it is harmless, and "
+                    "`tendmem restore-recover --confirm-as-person` removes it" % name)
             for rid, rule in self.pending_restore_confirmations().items():
                 report.warnings.append(
                     "%s: a restored confirmation waits for a person (tendmem restore-confirm %s "

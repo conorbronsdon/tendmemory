@@ -659,20 +659,22 @@ These are the export and restore half of the `import-restore` module
     receipted configuration stays in force; a bundle's config and receipts
     are never installed, and the restore receipt keeps their digests. The
     `import-restore` module must be on. Under the store lock:
-    1. every file, the receipt included, is written and fsynced to a fresh
-       staging directory inside `.git`;
+    1. a random 128-bit nonce is drawn for this restore, and every file,
+       the receipt included, is written and fsynced to a staging directory
+       inside `.git` named for it;
     2. the restore epoch moves, then a marker,
        `.git/tendmem-restore.marker`, is created exclusively, listing every
-       path about to appear with its digest, the commit before the restore
-       and the staging directory;
+       path about to appear with its digest, the commit before the restore,
+       the staging directory and the nonce;
     3. each file is published atomically and exclusively: its complete
        bytes are written and fsynced to a temporary file beside it, named
-       after it, created with `O_EXCL` and tracked from that moment, then
-       moved into place with a primitive that never replaces (a hard link
-       and unlink on POSIX, `os.rename` on Windows), so a file never exists
-       half-written and one that appears meanwhile is never overwritten or
-       removed;
-    4. one commit, whose id is written into the marker at once;
+       after it and the nonce, created with `O_EXCL` and tracked from that
+       moment, then moved into place with a primitive that never replaces
+       (a hard link and unlink on POSIX, `os.rename` on Windows), so a file
+       never exists half-written and one that appears meanwhile is never
+       overwritten or removed;
+    4. one commit, with a `Tendmem-Restore: <nonce>` trailer, whose id is
+       written into the marker at once;
     5. the epoch moves again;
     6. the marker is removed last, and with it the staging directory.
 
@@ -703,9 +705,15 @@ These are the export and restore half of the `import-restore` module
     A kept marker is never removed by hand, since that would skip the
     epoch and let an overlapping read pass. `tendmem restore-recover
     --confirm-as-person` (`Store.restore_recover`), tier 3 like restore,
-    clears it under the store lock. It never trusts the marker alone: a
-    file is removed only if the marker lists it with a digest and it is in
-    the restore's own write set, proven independently. If `HEAD` is still
+    clears it under the store lock. It trusts the store's own `.git`
+    bookkeeping (the marker, the staging directory and the commit): a
+    process able to forge those can already delete the files itself, so
+    forgery is out of scope, as it is for every receipt. What recovery rules
+    out is acting on a coincidence: it acts only when the marker, the
+    staging directory's name, every temporary file's name and the restore
+    commit's trailer all carry the same nonce, and without one it refuses
+    and changes nothing. A file is removed only if the marker lists it with
+    a digest and it is in the restore's own write set. If `HEAD` is still
     the commit before the restore, that set is the staging directory, kept
     while the marker stays, each file with the marker's digest. If the
     restore commit landed, `HEAD` must be the exact commit the marker
@@ -716,14 +724,18 @@ These are the export and restore half of the `import-restore` module
     change nothing else. Every path component of every file, and of its
     temporary file, is checked with `lstat`: a symlink, a junction, a parent
     that is not a directory, or a path resolving outside the store is
-    refused. Each file still present must have its digest, and a temporary
-    file must hold a prefix of the bytes restore meant to write. Only then,
-    after the person check, does recovery move `HEAD` back, unstage and
-    remove exactly those files and temporary files, remove the staging
-    directory, move the epoch, and remove the marker last. If a step fails,
-    the marker stays and the error names the step; a crafted marker that
-    names anything else changes nothing. `doctor` and every refused read
-    name this command.
+    refused. Each file still present must have its digest. A temporary
+    file is removed only if its name carries this restore's nonce and its
+    bytes are a prefix of what restore meant to write, so a user's file,
+    even an empty one, is never taken for one. Only then, after the person
+    check, does recovery move `HEAD` back, unstage and remove exactly those
+    files and temporary files, move the epoch, and remove the marker. If any
+    of those steps fails, the marker stays, the error names the step, and
+    running the command again resumes. The staging directory, which proves
+    the write set once `HEAD` has moved back, goes last and best effort: a
+    leftover one with no marker is harmless, `doctor` reports it, and
+    `restore-recover` with no marker removes staging directories named for
+    a nonce. `doctor` and every refused read name this command.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an

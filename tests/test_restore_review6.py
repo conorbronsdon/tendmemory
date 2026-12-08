@@ -65,7 +65,7 @@ def recovers_cleanly(store, before_head):
     assert git(store.root, "rev-parse", "HEAD") == before_head
     assert record_files(store) == []
     assert git(store.root, "status", "--porcelain") == ""
-    leftovers = [p.name for p in store.root.rglob("*.tendmem-restore")]
+    leftovers = [p.name for p in store.root.rglob(".*.tendmem-restore-*")]
     assert leftovers == []
     assert Store(store.root, clock=store.clock).restore(
         bundle_of(fixture_files("no-source/default")), confirm_as_person=True).restored
@@ -205,7 +205,7 @@ def test_a_kill_in_the_middle_of_a_write_then_recover(tmp_path, approve, monkeyp
     for rel, digest in info["files"].items():
         p = store.root / rel
         assert not p.exists() or sha256_bytes(p.read_bytes()) == digest, rel
-    assert list(store.root.rglob("*.tendmem-restore")), "the half-written temporary file is kept"
+    assert list(store.root.rglob(".*.tendmem-restore-*")), "the half-written temporary file is kept"
     recovers_cleanly(store, before)
 
 
@@ -227,7 +227,7 @@ def test_rollback_removes_the_temporary_file(tmp_path, approve, monkeypatch):
     monkeypatch.setattr(recordfile, "_write_fd", half_then_fail)
     with pytest.raises(StoreError, match="nothing was kept"):
         store.restore(bundle_of(fixture_files("no-source/default")), confirm_as_person=True)
-    assert list(store.root.rglob("*.tendmem-restore")) == []
+    assert list(store.root.rglob(".*.tendmem-restore-*")) == []
     assert record_files(store) == [] and not restore_mod.marker_path(store.root).exists()
 
 
@@ -236,11 +236,12 @@ def test_a_crafted_marker_with_a_staging_directory_that_lacks_the_file_changes_n
     store.restore(bundle_of(fixture_files("no-source/default")), confirm_as_person=True)
     root = store.root
     rel = "records/%s.md" % RID
-    staging = root / ".git" / "tendmem-restore-crafted"
+    nonce = "0" * 32
+    staging = root / ".git" / ("tendmem-restore-" + nonce)
     (staging / "records").mkdir(parents=True)
     (staging / "records" / "other.md").write_bytes(b"x")
     restore_mod.marker_path(root).write_text(json.dumps(
-        {"head": git(root, "rev-parse", "HEAD"), "paths": [rel], "staging": staging.name,
+        {"head": git(root, "rev-parse", "HEAD"), "paths": [rel], "staging": staging.name, "nonce": nonce,
          "files": {rel: sha256_bytes((root / rel).read_bytes())}}), encoding="utf-8")
     before = snapshot(store)
     with pytest.raises(StoreError, match="not in the staging set"):
