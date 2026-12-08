@@ -1447,7 +1447,7 @@ class Store:
             else:
                 targets = [(p.stem, p) for _, p in self.iter_record_files(ACTIVE_DIRS)
                            if valid_id(p.stem) and not unsafe_id(p.stem)]
-            renewed, kept, written = [], [], []
+            renewed, kept, written, before = [], [], [], {}
             checks = ChecksFile(self.root)
             for rid, path in targets:
                 record, body, reason = self._renewable(rid, path)
@@ -1476,22 +1476,32 @@ class Store:
                 review["next_review"] = new_date
                 record = dict(record, review=review)
                 checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
-                write_text_lf(path, render_record_file(record, body))
+                data = render_record_file(record, body).encode("utf-8")
+                before[path] = path.read_bytes()
+                try:
+                    # Never written in place: a temporary file, fsync, os.replace.
+                    replace_file(path, data)
+                except BaseException:
+                    self._put_back(written, before)
+                    raise
                 renewed.append(rid)
                 written.append(path)
             if written:
-                receipt = self._write_receipt({
-                    "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
-                    "files": {p.relative_to(self.root).as_posix(): sha256_bytes(p.read_bytes()) for p in written},
-                })
+                receipt = None
                 try:
+                    receipt = self._write_receipt({
+                        "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
+                        "files": {p.relative_to(self.root).as_posix(): sha256_bytes(p.read_bytes())
+                                  for p in written},
+                    })
                     self._commit(written + [receipt], "tendmem renew: %d records\n\nids: %s"
                                  % (len(renewed), ", ".join(renewed)))
-                except StoreError:
-                    self._unstage(written + [receipt])
-                    _git(self.root, "checkout", "--", *[p.relative_to(self.root).as_posix() for p in written],
-                         check=False)
-                    os.remove(receipt)
+                except BaseException:
+                    self._unstage(written + ([receipt] if receipt else []))
+                    self._put_back(written, before)
+                    if receipt is not None:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(receipt)
                     raise
                 checks.save()
             return {"renewed": renewed, "kept": kept}
@@ -1519,12 +1529,31 @@ class Store:
                 raise StoreError("cannot renew %s: %s" % (rid, reason))
             require_person(confirm_as_person, rid, "A new review date for %s" % rid)
             review = dict(record.get("review") or {}, next_review=new.isoformat())
-            write_text_lf(path, render_record_file(dict(record, review=review), body))
-            receipt = self._write_receipt({
-                "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
-                "files": {path.relative_to(self.root).as_posix(): sha256_bytes(path.read_bytes())},
-            })
-            self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
+            before = {path: path.read_bytes()}
+            # Never written in place: a temporary file, fsync, os.replace.
+            replace_file(path, render_record_file(dict(record, review=review), body).encode("utf-8"))
+            receipt = None
+            try:
+                receipt = self._write_receipt({
+                    "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
+                    "files": {path.relative_to(self.root).as_posix(): sha256_bytes(path.read_bytes())},
+                })
+                self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
+            except BaseException:
+                self._unstage([path] + ([receipt] if receipt else []))
+                self._put_back([path], before)
+                if receipt is not None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(receipt)
+                raise
+
+    @staticmethod
+    def _put_back(paths, before: dict) -> None:
+        """Return each written path to its bytes before a failed renewal,
+        through the same atomic replace. Errors here do not hide the first."""
+        for p in paths:
+            with contextlib.suppress(OSError):
+                replace_file(p, before[p])
 
     # ------------------------------------------- restore state on read paths
 
