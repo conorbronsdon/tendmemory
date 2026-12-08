@@ -1,0 +1,217 @@
+"""Proposal runs, review decisions and the rejection log (DESIGN sections 3 and 5).
+
+    proposals/<run>/inputs.json          what the kernel selected and read for the pass
+    proposals/<run>/proposals.json       every proposal that passed the gate, and every
+                                         one it rejected, with the reasons
+    proposals/<run>/decisions/<n>.json   a review: per decided item, the item exactly as
+                                         shown, its digest, and any statement the
+                                         reviewer supplied, keyed by item id
+    rejections.jsonl                     declined proposals, so they are not raised again
+
+A run id is `<UTC timestamp>-<curator>-<six random characters>`. One digest
+form is used everywhere: SHA-256 over sorted-key, compact, UTF-8 JSON. A
+decision record is bound by the digest of its file's bytes, which the kernel
+writes in that same form, so `apply --confirm` names exactly one file.
+
+Nothing here writes to records/ or history/, and nothing here commits: the
+callers in curate.py and review.py hold the store lock and commit.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from .recordfile import read_text, write_text_lf
+
+RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}$")
+ITEM_RE = re.compile(r"^[a-z]+-\d{3}$")
+REVIEW_REF_RE = re.compile(r"^review:(?P<run>[^/#]+)/(?P<seq>\d+)#(?P<item>[a-z]+-\d{3})$")
+
+
+class ProposalError(ValueError):
+    """A run, item or decision record cannot be used. The message says why."""
+
+
+def canonical(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def digest(obj) -> str:
+    return hashlib.sha256(canonical(obj)).hexdigest()
+
+
+def file_digest(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def record_digest(store, rid):
+    """SHA-256 of a record file's bytes, wherever it lives, or None."""
+    from .store import unsafe_id, valid_id
+
+    if not valid_id(rid) or unsafe_id(rid):
+        return None
+    _, path = store._record_path(rid)
+    return file_digest(path) if path is not None else None
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_lf(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def read_json(path: Path):
+    return json.loads(read_text(path))
+
+
+def run_dir(store, run: str) -> Path:
+    if not isinstance(run, str) or not RUN_RE.match(run):
+        raise ProposalError("not a run id")
+    path = store.root / "proposals" / run
+    if not (path / "proposals.json").is_file():
+        raise ProposalError("no proposal run %s" % run)
+    return path
+
+
+def load_run(store, run: str) -> dict:
+    path = run_dir(store, run)
+    try:
+        data = read_json(path / "proposals.json")
+    except (OSError, ValueError):
+        raise ProposalError("run %s has an unreadable proposals.json" % run) from None
+    if not (isinstance(data, dict) and data.get("run") == run and isinstance(data.get("items"), list)):
+        raise ProposalError("run %s has a malformed proposals.json" % run)
+    return data
+
+
+def iter_runs(store):
+    base = store.root / "proposals"
+    for path in sorted(base.iterdir()) if base.is_dir() else []:
+        if path.is_dir() and RUN_RE.match(path.name) and (path / "proposals.json").is_file():
+            yield path.name
+
+
+def decision_files(store, run: str) -> list:
+    """[(seq, path)] in order."""
+    ddir = run_dir(store, run) / "decisions"
+    out = []
+    for p in ddir.glob("*.json") if ddir.is_dir() else []:
+        if p.stem.isdigit():
+            out.append((int(p.stem), p))
+    return sorted(out)
+
+
+def load_decisions(store, run: str) -> list:
+    """[(seq, path, data)] for every readable decision record of a run."""
+    out = []
+    for seq, path in decision_files(store, run):
+        try:
+            data = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("run") == run and data.get("seq") == seq:
+            out.append((seq, path, data))
+    return out
+
+
+def decided(store, run: str) -> dict:
+    """item id -> how a review decided it (accepted, rejected, acknowledged)."""
+    out = {}
+    for _, _, data in load_decisions(store, run):
+        for entry in data.get("accepted") or []:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                out.setdefault(entry["id"], "accepted")
+        for key in ("rejected", "acknowledged"):
+            for iid in data.get(key) or []:
+                if isinstance(iid, str):
+                    out.setdefault(iid, key)
+    return out
+
+
+# ------------------------------------------------------------ rejections
+
+
+def _digests(item: dict) -> list:
+    out = []
+    for e in item.get("evidence") or []:
+        if isinstance(e, dict) and isinstance(e.get("sha256"), str):
+            out.append(e["sha256"])
+    for c in item.get("cites") or []:
+        if isinstance(c, dict) and isinstance(c.get("sha256"), str):
+            out.append(c["sha256"])
+    return sorted(set(out))
+
+
+def rejection_key(item: dict) -> tuple:
+    action = item.get("downgraded_from") or item.get("action")
+    return action, item.get("target")
+
+
+def append_rejection(store, run: str, item: dict) -> Path:
+    """One line per declined proposal: ids, the action and evidence digests,
+    never any text, so the log can sit in git."""
+    path = store.root / "rejections.jsonl"
+    action, target = rejection_key(item)
+    entry = {"run": run, "item": item.get("id"), "action": action, "target": target,
+             "evidence": _digests(item), "at": _now(store)}
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n")
+    return path
+
+
+def rejections(store) -> list:
+    path = store.root / "rejections.jsonl"
+    out = []
+    try:
+        text = read_text(path)
+    except OSError:
+        return out
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
+def repeats_rejection(store, item: dict):
+    """The rejection entry this item repeats with no new evidence, or None."""
+    action, target = rejection_key(item)
+    mine = set(_digests(item))
+    for entry in rejections(store):
+        if entry.get("action") == action and entry.get("target") == target:
+            theirs = set(entry.get("evidence") or [])
+            if mine <= theirs:
+                return entry
+    return None
+
+
+def _now(store) -> str:
+    from .store import _ts
+
+    return _ts(store.clock())
+
+
+# ------------------------------------------------------------ open flags
+
+
+def open_flags(store) -> dict:
+    """target id -> [(run, item)] for every flag that passed the gate and no
+    review has decided yet. Read from proposals/ and the decision records,
+    which are canonical and tracked, so rebuilding derived data cannot
+    change it."""
+    out = {}
+    for run in iter_runs(store):
+        try:
+            data = load_run(store, run)
+            done = decided(store, run)
+        except ProposalError:
+            continue
+        for item in data["items"]:
+            if (isinstance(item, dict) and item.get("action") == "flag" and isinstance(item.get("target"), str)
+                    and isinstance(item.get("id"), str) and item["id"] not in done):
+                out.setdefault(item["target"], []).append((run, item))
+    return out
