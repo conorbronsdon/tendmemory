@@ -1,6 +1,7 @@
 """Guards added after review: results the harness must not award without earning them."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -46,12 +47,16 @@ class FaithfulLoader:
 
     def load(self, variant):
         ws = self.ws
-        store, _ = Store.init(os.path.join(ws.dir, "store"), scope_level="project", scope_name="infra",
+        ws.store_root = os.path.join(ws.dir, "store")
+        store, _ = Store.init(ws.store_root, scope_level="project", scope_name="infra",
                               clock=ws.clock, runtime="eval-harness")
         ws.store = store
         for relpath in variant["store"]:
-            record, _ = read_record_file(os.path.join(ws.fixture_dir, relpath))
-            ws.records[record["id"]] = LoadedRecord(record["id"], record, record, [])
+            # The fixture file itself is what the store holds.
+            shutil.copyfile(os.path.join(ws.fixture_dir, relpath),
+                            os.path.join(ws.store_root, "records", os.path.basename(relpath)))
+            record, body = read_record_file(os.path.join(ws.fixture_dir, relpath))
+            ws.records[record["id"]] = LoadedRecord(record["id"], record, record, [], loaded_body=body)
         for relpath in variant.get("inbox", []):
             with open(os.path.join(ws.fixture_dir, relpath), encoding="utf-8") as fh:
                 record = json.load(fh)["record"]

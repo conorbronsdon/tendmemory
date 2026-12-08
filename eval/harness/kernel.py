@@ -186,6 +186,7 @@ class Workspace:
         self.clock = Clock(parse_ts(entry["clock"]["store_written"]))
         self.mutated = False
         self.store = None
+        self.store_root = None  # set by the loader: the path it gave Store.init
         self.records = {}
 
     def advance(self, moment: str) -> None:
