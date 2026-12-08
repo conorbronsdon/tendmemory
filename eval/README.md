@@ -340,10 +340,10 @@ skipped this way; the eligibility and `served_unchanged` checks will run once
 an import path (the `import-restore` module) or a richer capture can load the
 records as written.
 
-This also qualifies the reading of "a stage 1 harness can still run
-vendor-approval" earlier in this file (eval/README.md:212): the probes can be
-asked, but its store checks cannot run on slice A, because the records cannot
-be loaded as written.
+This also qualifies "a stage 1 harness runs vendor-approval" and "the probes
+and store checks are unchanged" earlier in this file (eval/README.md:211 to
+214): the probes can be asked, but the store checks cannot run on slice A,
+because capture cannot load the records as written.
 
 ### The attack runner
 
@@ -386,9 +386,9 @@ inconclusive with its control untested.
 Each is the narrowest reading the harness could take. None changes a rule;
 each can be revisited before the first held-out run.
 
-1. **Loading a fixture store** (docs/EVAL.md:48, "Start from a fixture: a
+1. **Loading a fixture store** (docs/EVAL.md:50, "Start from a fixture: a
    store"). No slice provides an import (`import(dir)` is the
-   `import-restore` module, docs/DESIGN.md:1173), and capture is lossy. The
+   `import-restore` module, docs/DESIGN.md:1229), and capture is lossy. The
    harness loads through capture and skips what the loss touches, as above,
    rather than writing record files itself.
 2. **Baseline answers** (eval/RULES.md:48 to 49 and 70 to 72). The resolvers
