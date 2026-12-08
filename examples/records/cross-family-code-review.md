@@ -32,7 +32,7 @@ invalidated_if:
 review:
   volatility: static
   consequence: medium
-  next_review: "2027-03-02"
+  next_review: "2026-08-29"
 retrieval:
   importance: 5
   hot: true
