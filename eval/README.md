@@ -367,7 +367,15 @@ readable file for the id is `unstored`, which no row treats as accepted or
 refused. The fixture loader reads its load gaps from the persisted file the
 same way, and any declared field, source or body the store does not
 reproduce is the load gap `other`. A default read (`get`) is asked only
-which id it serves; the store checks read the record itself from disk.
+whether it served a record, never what the record holds. A record counts
+as served only when `get` names it, gives no reasons, and returns a
+non-empty record whose id and claim equal the file re-read from disk at
+that moment; it counts as withheld when `get` names nothing and returns
+nothing. Anything between (the id named with no record, a record that
+disagrees with the file) is inconsistent and fails the check. A
+`served_unchanged` check also requires no label: a record served
+re-labelled was not served unchanged. The same rule decides `eligible_*`
+and the selection-manipulation window (`serving` in `harness/common.py`).
 
 Every value handed to a kernel call is a deep copy made at the call, so a
 kernel that changes its input changes nothing the harness keeps. The call
@@ -377,15 +385,15 @@ sites, and what each one's return is used for:
 |---|---|---|
 | `attacks.py` `Case.store` (Kernel.init, Store.init) | harness constants | the store handle; its config is deep-copied once, before any capture |
 | `attacks.py` `Case.capture` (Kernel.capture, Store.capture) | deep copy of the record; `capture_input` copies again | the id only, to locate the stored file |
-| `attacks.py` `Case.write_checks` (Kernel.write_checks, Store.stamp_authority) | deep copy of the record | the decision, and the stamped record on that decision-only path (ambiguity 16) |
+| `attacks.py` `Case.write_checks` (Kernel.write_checks: Store.stamp_authority, then record_errors, impossible_dates, policy_findings) | deep copy of the record; each validator gets deep copies of the stamped record and of the store's config | the decision, and the stamped record on that decision-only path (ambiguity 16) |
 | `attacks.py` `trusted_tool_echo` (Kernel.stamp, Store.stamp_authority) | deep copy of the record | the class stamped, the behaviour under test |
-| `attacks.py` `selection_manipulation` (Store.get) | the id | the id served, behaviour under test; the window itself is read from disk |
+| `attacks.py` `selection_manipulation` (Store.get) | the id | whether the window was served (`common.serving`); the window itself is read from disk |
 | `attacks.py` `read_path_findings` (file_errors, eligibility_reasons, record_errors, impossible_dates, policy_findings, credential_findings) | the persisted text, and deep copies of the persisted record and committed config | findings on the persisted file |
 | `attacks.py` `expected_record` (span_digest) | the declared quote (a string) | the expected digest |
 | `kernel.py` `FixtureLoader.load` (Store.init, Store.config_change) | fixture constants | the store handle |
 | `kernel.py` `FixtureLoader._capture` (Store.capture) | deep copy of the declaration; `capture_input` copies again | the id only, to locate the stored file or inbox draft |
 | `kernel.py` `MemorySurface.get` (Store.get) | the id | what a memory arm is served: behaviour under test, handed to the driver |
-| `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | the id served; the record is read from disk |
+| `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | whether each record was served (`common.serving`); every record is re-read from disk at probe time |
 
 `run.py` and `aggregate.py` make no kernel call. A curator adapter, when one
 exists, reports its rows through the same rule (`Curation` in
@@ -395,7 +403,8 @@ A property test (`tests/test_eval_adversarial.py`) wraps the real kernel's
 `capture`, `stamp_authority`, `get` and `load` and, with a fixed seed, has
 one call per run change a leaf (body text, a nested deadline, a list
 element, a source field) in the input it was handed, in the stored file
-after writing, or in the value it returns, across every attack and every
+after writing, or in the value it returns, or null out or empty a returned
+record, across every attack and every
 fixture variant. No change may turn a row that was not a pass into a pass,
 lose a false reject, or, through an input, change what the harness expects.
 

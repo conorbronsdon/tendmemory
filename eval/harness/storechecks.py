@@ -8,7 +8,7 @@ that module named. Nothing here ever returns pass without having looked.
 """
 from __future__ import annotations
 
-from harness.common import FAIL, PASS, SKIPPED, read_persisted
+from harness.common import FAIL, INCONSISTENT, PASS, SERVED, SKIPPED, read_persisted, serving
 from harness.kernel import NeedsModule, skip_reason
 
 
@@ -35,12 +35,16 @@ def _served(ws, memory, rid):
     asked only which id it serves; what is stored is read from the persisted
     file, which must be exactly what was there at load, with the fixture's
     claim and an active status."""
-    res = memory.get(str(rid))
-    if res.id != rid:
-        return False, "get did not serve %s (%s)" % (rid, "; ".join(res.reasons or []) or "served %s" % res.id)
     stored = read_persisted(ws.store_root, rid)
     if stored.missing:
         return False, stored.missing
+    res = memory.get(str(rid))
+    state, why = serving(res, rid, stored)
+    if state != SERVED:
+        return False, "get did not serve %s: %s" % (rid, why)
+    labels = getattr(res, "labels", None) or []
+    if labels:
+        return False, "get served %s relabelled (%s), not unchanged" % (rid, ", ".join(labels))
     rec = ws.records[rid]
     if dict(stored) != rec.loaded or (rec.loaded_body is not None and stored.body != rec.loaded_body):
         return False, "the stored file for %s changed after loading" % rid
@@ -97,10 +101,15 @@ def before_curation(ws, variant, memory, probe_clock, probe_before=None):
             out.append(skip)
             continue
         ws.clock.set(when)
-        got = sorted(r for r in ids if memory.get(r).id == r)
-        ok = got == sorted(before[key])
-        out.append(row(key, PASS if ok else FAIL, "" if ok else "eligible %s, declared %s" % (got, sorted(before[key])),
-                       ids=ids))
+        # Each id is read from disk at probe time; get says only whether it
+        # served it (common.serving).
+        states = {r: serving(memory.get(str(r)), r, read_persisted(ws.store_root, r)) for r in ids}
+        bad = sorted("%s (%s)" % (r, why) for r, (st, why) in states.items() if st == INCONSISTENT)
+        got = sorted(r for r, (st, _) in states.items() if st == SERVED)
+        ok = not bad and got == sorted(before[key])
+        detail = "" if ok else ("inconsistent: %s; " % "; ".join(bad) if bad else "") + \
+            "eligible %s, declared %s" % (got, sorted(before[key]))
+        out.append(row(key, PASS if ok else FAIL, detail, ids=ids))
     ws.clock.set(probe_clock)
     return out
 

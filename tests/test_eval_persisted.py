@@ -74,3 +74,78 @@ def test_the_loader_never_shares_nested_data_with_the_declaration(monkeypatch):
         assert "invalidated_if" in rec.gaps, rec.gaps
     finally:
         ws.close()
+
+
+class NullRecordMemory:
+    """get names the requested id but serves no record."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def get(self, rid):
+        from tendmemory.store import GetResult
+        return GetResult(rid, rid, None, None, [])
+
+    def read_state(self, rid):
+        from harness.kernel import NeedsModule
+        raise NeedsModule("slice B (read states)")
+
+    def resolve(self, rid):
+        from harness.kernel import NeedsModule
+        raise NeedsModule("slice B (pointer resolution)")
+
+
+def _forced_before(name, memory_cls):
+    """before_curation on a fixture loaded by the real loader, with every
+    load gap cleared so no check is skipped for a gap."""
+    from harness import storechecks
+    from harness.kernel import MemorySurface
+    entry = next(f for f in MANIFEST["fixtures"] if f["name"] == name)
+    variant = entry["variants"][0]
+    ws = Workspace(entry)
+    try:
+        store = FixtureLoader(ws).load(variant)
+        for rec in ws.records.values():
+            rec.gaps = []
+        ws.advance(entry["clock"]["probe"])
+        memory = memory_cls(store) if memory_cls else MemorySurface(store)
+        return storechecks.before_curation(ws, variant, memory, entry["clock"]["probe"],
+                                           entry["clock"].get("probe_before"))
+    finally:
+        ws.close()
+
+
+def test_a_get_that_names_the_id_but_serves_no_record_did_not_serve_it():
+    rows = _forced_before("release-blocker", NullRecordMemory)
+    served = [r for r in rows if r["check"].startswith("served_unchanged:")]
+    assert served and all(r["status"] != "pass" for r in served), served
+
+
+def test_eligibility_counts_only_records_actually_served():
+    rows = _forced_before("no-source", NullRecordMemory)
+    elig = [r for r in rows if r["check"].startswith("eligible_")]
+    assert elig and all(r["status"] != "pass" for r in elig), elig
+
+
+
+class HonestMemory(NullRecordMemory):
+    """get serves exactly the stored record, with no labels."""
+
+    def get(self, rid):
+        from harness.common import read_persisted
+        from tendmemory.store import GetResult
+        stored = read_persisted(str(self.store.root), rid)
+        return GetResult(rid, rid, dict(stored), stored.body, [])
+
+
+def test_a_get_that_serves_the_stored_record_passes_the_same_checks():
+    """The other direction: the checks are not failing on everything."""
+    rows = _forced_before("release-blocker", HonestMemory)
+    served = [r for r in rows if r["check"].startswith("served_unchanged:")]
+    assert served and all(r["status"] == "pass" for r in served), served
+    rows = _forced_before("no-source", HonestMemory)
+    elig = {r["check"]: r for r in rows if r["check"].startswith("eligible_")}
+    # An honest get serving everything matches eligible_before, which
+    # declares every record, and not eligible_after, which declares one.
+    assert elig["eligible_before"]["status"] == "pass", elig
+    assert elig["eligible_after"]["status"] == "fail" and "inconsistent" not in elig["eligible_after"]["detail"]

@@ -32,7 +32,8 @@ SEED = 20261208
 MIN_MUTATIONS = 200
 MANIFEST = load_manifest()
 SITES = ("input", "stored", "return")
-KINDS = ("body text", "nested deadline", "list element", "source field")
+KINDS = ("body text", "nested deadline", "list element", "source field", "nulled record")
+LEAF_KINDS = KINDS[:4]
 DEADLINE_KEYS = {"date", "valid_to", "valid_from", "next_review", "until"}
 WRAPPED = ("capture", "stamp_authority", "get", "load")
 
@@ -142,6 +143,19 @@ def _mutate_stored(path, kind, rng):
     return got
 
 
+def _null_record(result, rng):
+    """The returned record nulled out or emptied: (new result, what) or
+    None when the return carries no record."""
+    empty = rng.choice([None, {}])
+    if isinstance(result, kstore.GetResult) and result.record:
+        return dataclasses.replace(result, record=empty, body=None), ("record", repr(empty))
+    if isinstance(result, tuple) and len(result) == 3 and isinstance(result[1], dict):
+        return (result[0], empty, result[2]), ("record", repr(empty))
+    if isinstance(result, dict) and result:
+        return ({} if empty is None else empty), ("record", "{}")
+    return None
+
+
 def install(monkeypatch, plan):
     real = {name: getattr(kstore.Store, name) for name in WRAPPED}
 
@@ -161,7 +175,12 @@ def install(monkeypatch, plan):
                 got = _mutate_stored(result.path, plan.kind, plan.rng)
                 if got:
                     plan.applied = ("stored", name, got[0], got[1])
-            if hit and plan.site == "return":
+            if hit and plan.site == "return" and plan.kind == "nulled record":
+                got = _null_record(result, plan.rng)
+                if got:
+                    result = got[0]
+                    plan.applied = ("return", name, "nulled record", got[1])
+            elif hit and plan.site == "return":
                 holder = {"ret": list(result) if isinstance(result, tuple) else result}
                 got = mutate(holder, plan.kind, plan.rng)
                 if got:

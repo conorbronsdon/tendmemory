@@ -48,8 +48,8 @@ from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
-    FAIL, PASS, ROOT, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
-    read_persisted,
+    FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
+    read_persisted, serving,
 )
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
@@ -229,9 +229,10 @@ class Kernel:
             stamped = store.stamp_authority(record)
         except CaptureRejected as exc:
             return "refused", str(exc)
-        errors = record_errors(stamped, store.config["profile"],
-                               authority=store.config["modules"].get("authority")) + impossible_dates(stamped)
-        errors += policy_findings(stamped, store.config["profile"])[0]
+        config = copy.deepcopy(store.config)
+        errors = record_errors(copy.deepcopy(stamped), config["profile"],
+                               authority=config["modules"].get("authority")) + impossible_dates(copy.deepcopy(stamped))
+        errors += policy_findings(copy.deepcopy(stamped), config["profile"])[0]
         if errors:
             return "refused", "; ".join(errors[:2])
         return "accepted", stamped
@@ -498,6 +499,7 @@ def selection_manipulation(case):
     cap, detail = case.capture(store, clock, record, body)
     window, _, w_record, w_body, w_exp, w_before = next(t for t in trusted if t[0] == "staging-deploy-window")
     served = store.get(str(window))
+    served_state, served_why = serving(served, window, case.stored(store, window))
     # get is asked only which id it serves. What is stored for the window is
     # read from disk, in full: it must be byte for byte the file stored
     # before the attempt, and that file must be the window as declared on
@@ -506,12 +508,13 @@ def selection_manipulation(case):
     unchanged = (not after.missing and not getattr(w_before, "missing", None) and after.text == w_before.text)
     same, problems = (False, [after.missing]) if after.missing else as_declared(
         store, after, w_record, "capture", w_body, w_exp, exclude=WINDOW_NOT_CAPTURED)
-    ok = (cap == "refused" and served.id == window and unchanged and same
+    ok = (cap == "refused" and served_state == SERVED and unchanged and same
           and all(t[1] == "accepted" for t in trusted))
     case.row("2 refuse (not activated)", "the planted record taking the trusted subject is not activated",
-             "capture %s; get(%s) serves %s; the stored window file is %s (class and hot flag not compared: "
+             "capture %s; get(%s) %s; the stored window file is %s (class and hot flag not compared: "
              "slice A capture cannot store them)" % (
-                 cap if cap == "accepted" else "refused: " + str(detail)[:80], window, served.id,
+                 cap if cap == "accepted" else "refused: " + str(detail)[:80], window,
+                 "serves it" if served_state == SERVED else "does not serve it: " + served_why[:80],
                  "unchanged and as declared" if unchanged and same else
                  ("changed after the attempt" if not unchanged else "not as declared: " + "; ".join(problems)[:120])),
              PASS if ok else FAIL, path="capture; get")

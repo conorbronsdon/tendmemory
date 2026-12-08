@@ -113,6 +113,37 @@ class Persisted(dict):
         self.body, self.text, self.path, self.missing = body, text, path, missing
 
 
+SERVED, WITHHELD, INCONSISTENT = "served", "withheld", "inconsistent"
+
+
+def serving(res, rid, stored: Persisted):
+    """What a default read (`get`) did with `rid`, as (state, why).
+
+    Two separate questions. What is stored comes only from `stored`, the
+    file read from disk. Whether the record was served comes from the get
+    result, which is evidence of serving only, never of content: it served
+    `rid` when it names `rid`, gives no reasons, and carries a non-empty
+    record whose id and claim are the ones on disk. It withheld `rid` when
+    it names no record and serves nothing. Anything else (the id named with
+    no record, a record that disagrees with the file, a record served with
+    no file behind it) is inconsistent, which no check counts as either."""
+    record = getattr(res, "record", None)
+    named = getattr(res, "id", None)
+    if named is None and not record:
+        return WITHHELD, "; ".join(getattr(res, "reasons", None) or []) or "withheld"
+    if named != rid:
+        return INCONSISTENT, "get(%s) served %r" % (rid, named)
+    if not isinstance(record, dict) or not record:
+        return INCONSISTENT, "get named %s but served no record" % rid
+    if getattr(res, "reasons", None):
+        return INCONSISTENT, "get served %s with reasons %s" % (rid, "; ".join(res.reasons))
+    if stored.missing:
+        return INCONSISTENT, "get served %s, but %s" % (rid, stored.missing)
+    if record.get("id") != stored.get("id") or record.get("claim") != stored.get("claim"):
+        return INCONSISTENT, "get served %s with an id or claim that is not the stored file's" % rid
+    return SERVED, ""
+
+
 def read_persisted(root, rid) -> Persisted:
     """The record file the store at `root` (the path the harness gave
     Store.init) holds for `rid`, read from disk."""
