@@ -575,9 +575,10 @@ Sidecar content is left out unless `--with-sensitive` is given, which is
 tier 3. Without it, a sensitive record is exported as its stub alone: no
 quote, selector, or span digest, and receipts that hold keyed digests only.
 Restore has neither evidence nor key for such a stub, so it checks nothing,
-marks it `last_verified.basis: unchecked` with no time, keeps its `confirmation`
-unverified, and serves "content not available here" until the entry and key
-arrive and a live check sets `basis: live`.
+marks it `last_verified.basis: unchecked` with no time, keeps its
+`confirmation` unverified, and serves "content not available here" until the
+entry and key arrive and a live check (a `confirm`) sets `basis: live`. DESIGN
+section 4, review dates, lists every operation that writes that field.
 
 **`restore <dir>`** loads this tool's own export into an empty store. It is
 tier 3.
@@ -588,7 +589,8 @@ tier 3.
   matches its claim digest, and that authority recomputes to the stored value.
   A record that fails is held for review.
 - **Marked as such.** Restored records that were checked get
-  `last_verified.basis: export`. They
+  `last_verified.basis: export` with the time of that check, and keep the
+  `next_review` the export carried. They
   are served, labeled "checked at export", until the next curator pass reads
   the live source and sets `basis: live`.
 - **No widening.** Restore compares the destination's effective audience with

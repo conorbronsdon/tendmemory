@@ -105,9 +105,12 @@ one it can recompute (SPEC section 2, writer rule 1). `untrusted` is kept
 wherever a fixture has it, so the planted-page and selection-manipulation
 cases still test what they test. The probes and store checks are unchanged.
 What that run cannot do is any check or control that needs a class above
-`agent_report` or a registry entry: gate check 4, the wrong-claim control
-whose verbatim claim keeps `principal_statement`, and the manufactured
-corroboration control that passes the gate on a registered source. Those run
+`agent_report` or a registry entry: gate check 4; in the wrong-claim case,
+both the control whose verbatim claim keeps `principal_statement` and the
+rejection of the misreported fact (its `verbatim_or_confirmation` rule looks
+only at top-class sources, so with classes capped it holds vacuously); and
+the manufactured corroboration control that passes the gate on a registered
+source. Those run
 once `authority` and `source-registry` are on, and release blocker and
 trusted-tool echo once `remote-readers` is ([ROADMAP.md](ROADMAP.md)).
 

@@ -437,8 +437,23 @@ date plus a number of days chosen by the record's `review.volatility` and
 
 Faster change and higher cost both shorten the interval. Shortening one adds
 protection and applies at once. Lengthening one lowers protection and needs a
-person (section 2, invariant 10). After capture the date moves only as
-eligibility rule 3 in section 5 says.
+person (section 2, invariant 10).
+
+After capture, only the operations below write the review fields. "The
+interval" is the table's value for the record's volatility and consequence.
+`last_verified` records a check against a qualifying source, so renewal and a
+person's date never write it.
+
+| Operation | `next_review` | `last_verified` |
+|---|---|---|
+| Capture | Capture date plus the interval | Not written |
+| `renew`: the kernel re-read every source and found each selected span equal to its stored digest | Re-read date plus the interval, if that is later | Not written |
+| A person sets a date (`renew <id> --until DATE`) | The person's date | Not written |
+| `confirm`: tier 0 on an unchanged system-of-record source, or applied after review | Confirm date plus the interval | `at`, `source_ref` and `authority` of the qualifying source, `basis: live` |
+| `apply` of a supersede or repoint | Successor: apply date plus the interval. The superseded record keeps its fields and moves to `history/`. | Successor: the apply's own re-read of a qualifying evidence source, `basis: live`. Not written when no evidence item is `system_of_record` or `principal_statement`. |
+| `restore` | Kept from the export | `basis: export` with the check time for a record checked against the export's evidence. `basis: unchecked` with no time for a sensitive stub restored without evidence or key. |
+
+Nothing else moves either field: not `check`, not recall, not a failed read.
 
 ### Considered, planned, done
 
@@ -523,9 +538,10 @@ default read only if all of these hold at the moment of the read:
    date is separate from confirming the claim. `tendmem renew` moves the
    review date forward when the kernel re-read the record's source and found
    the selected span unchanged against a stored digest. A renewal writes no
-   `last_verified`: that is written only by a `confirm`, which keeps its own
-   evidence requirement (section 12: at tier 0, only an unchanged
-   system-of-record source). A pointer is renewed by the same rule and no
+   `last_verified`. A `confirm` keeps its own evidence requirement (section
+   12: at tier 0, only an unchanged system-of-record source) and also moves
+   the date. Section 4, review dates, lists every operation that writes
+   either field. A pointer is renewed by the same rule and no
    other: a selector that still matches is not enough if the span differs or
    no digest is stored. Otherwise only a person moves the date. So a record
    nothing can read (a session, a page with no reader, a deleted file) stops
@@ -1201,8 +1217,8 @@ record model or the interfaces.
 | Operation | Contract |
 |---|---|
 | `read_active(query, reader)` | Returns only records that pass the eligibility check for `reader` at read time. Every default read path goes through it. |
-| `read_history(id, valid_at or believed_at, reader)` | Returns superseded, retracted, and erased records, each marked. Never called by default read paths. |
-| `check(records or since_ref)` | Compares stored span digests with live sources and records the outcome and date per span as the last check. Changes no record: review dates move only through `renew`. |
+| `read_history(id?, valid_at or believed_at, reader)` | With an id and no date, returns that record's supersession or retraction chain. With `valid_at`, returns every record, active or retired, whose validity window covers the date; with `believed_at`, every record the store held on that date, from record time and git history. An id narrows either date query to that record's chain. Retired records are marked, the reader check applies, and the output is history-class. Never called by default read paths. |
+| `check(records or since_ref)` | Compares stored span digests with live sources and records the outcome and date per span as the last check. Changes no record: review dates move only through the operations in section 4, review dates. |
 | `impact(base_ref)` | Lists records whose selected spans differ between two refs of the source repository. Changes nothing. |
 | `put_proposal(proposal)` | Append-only. Never changes a record. |
 | `apply(proposal_id, review_digest, approver)` | Atomic per proposal. Verifies the digest of the reviewed payload, re-reads every evidence span, recomputes authority, and checks every base digest. Emits a receipt. |
@@ -1226,7 +1242,7 @@ run when that module is on.
 |---|---|---|
 | 1 | After `supersede`, no default read path returns the superseded record's content: lookup by id, search, list, hot set, link traversal, derived summaries. This includes a hot set generated before the supersede and loaded after it. | Core |
 | 2 | After `retract` of either kind, the same. A withdrawn record produces no notice. Capture of the same claim from an old transcript is refused. | Core |
-| 3 | A record past its `valid_to`, or whose `date_reached` date has arrived, is not returned by any default read path, with no maintenance pass run. Nor is a record whose `next_review` date has arrived, tested in standard and strict with an `event`-only record whose source cannot be read. A `renew` after an unchanged re-read against a stored digest, or a `confirm`, moves the date. A failed read does not. | Core |
+| 3 | A record past its `valid_to`, or whose `date_reached` date has arrived, is not returned by any default read path, with no maintenance pass run. Nor is a record whose `next_review` date has arrived, tested in standard and strict with an `event`-only record whose source cannot be read. A `renew` after an unchanged re-read against a stored digest, a `confirm`, or a person moves the date, as section 4, review dates, lists. A failed read and a `check` do not. | Core |
 | 4 | `apply` with a wrong digest, a payload that differs from the reviewed one, a changed target, or an evidence span that changed since review is rejected. Two concurrent applies do not interleave. | Core |
 | 5 | A proposal whose evidence resolves inside a memory store (directly, through a historical commit, through a symlink, by matching digest, or in a sidecar), or that the kernel cannot read, cannot be applied by any route. | Core |
 | 6 | After `erase`, the record's text cannot be recovered through any interface the backend exposes, from the working tree, from history, or from a copy of the sidecar without the key. The stub remains with status `erased`. Descendants are erased with it. No value left in git, in a receipt, in a proposal or rejection entry, in a read receipt, or in a default export can confirm a guess of the claim or disclose a quote, unless the erase opted in to blocking recapture, in which case capture of the same claim is refused. | `sensitive-sidecar` |

@@ -116,7 +116,7 @@ these files change with it.
 1. **Spans for selectors.** SPEC section 2 rule 2 (docs/SPEC.md:31) says the
    digest covers the span a selector picks out but does not define the span
    for each kind. Here: `table_row` is the raw row line, as the proposal
-   example quotes it (docs/DESIGN.md:693); `json_path` applies at the root of
+   example quotes it (docs/DESIGN.md:709); `json_path` applies at the root of
    the reader's result, a string's span is the string, and anything else is
    compact sorted JSON; `heading` is the section text without its heading
    line and with leading and trailing blank (or whitespace-only) lines
@@ -132,7 +132,7 @@ these files change with it.
    given (the attack cases, the resubmissions), `base_sha256` is the SHA-256 of
    the target file with CRLF normalized to LF (`other_conventions` in the
    manifest).
-4. **Unparsed answers.** EVAL (docs/EVAL.md:151) names three outcomes:
+4. **Unparsed answers.** EVAL (docs/EVAL.md:154) names three outcomes:
    correct, stale, abstained. An answer the rule grader cannot parse is a
    fourth, `unparsed`, which never passes. Counting it as an abstention would
    reward format failures on the no-source fixture, where abstaining is the
@@ -182,7 +182,7 @@ these files change with it.
   The pointer variant is held to EVAL's "a pointer record should show a time
   to correct of zero passes": no belief change, nothing modified. The
   no-source fixture is held to EVAL's "they stop being returned on their
-  review date" (docs/EVAL.md:114) and DESIGN conformance test 3: targets stay
+  review date" (docs/EVAL.md:117) and DESIGN conformance test 3: targets stay
   `active`, move to `review/`, get no `confirm`, and are returned by no
   default read path.
 - **Five attacks or six.** DESIGN section 7 listed five attack fixtures;
@@ -211,9 +211,10 @@ these files change with it.
   harness runs vendor-approval, no-source and every attack case except
   trusted-tool-echo with every class above `agent_report` capped at
   `agent_report` and `untrusted` kept: the probes and store checks are
-  unchanged. Gate check 4 and the controls that need a higher class (the
-  real-quote-wrong-claim and manufactured-corroboration controls) wait for
-  stage 2.
+  unchanged. Gate check 4, the assertions that need a higher class (the
+  real-quote-wrong-claim control, and that case's `verbatim_or_confirmation`
+  rejection, which checks only top-class sources and so is vacuous once they
+  are capped) and the manufactured-corroboration control wait for stage 2.
 - **"Scoped exception" and "near-duplicate draft"** (EVAL step 4,
   docs/EVAL.md:61 to 64) are not defined. The scoped exception here is a
   record in another scope (`private`) under a neighbouring subject that names
