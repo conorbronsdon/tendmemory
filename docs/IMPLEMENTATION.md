@@ -330,7 +330,9 @@ a capture to supply.
     `eligibility.py`, the file rules and the file-name rule. `get` and
     `recall` call it, and recall scans `records/`, `review/` and `history/`
     and lets the predicate decide, so a retired file put in `records/` by
-    hand still never leaks.
+    hand still never leaks. The class every read path reports is the lower
+    of the stored and the recomputed authority, so frames and `--json` never
+    show more than the record claims for itself.
 33. **Recall ranking.** Query words against the subject (3 points a word),
     entities (2) and claim (1); a query with `/` that prefixes the subject
     adds 10. There is no `tags` field in the schema, so entities stand in
