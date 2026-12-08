@@ -30,7 +30,7 @@ from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
     GONE, ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
-    material_digest,
+    material_of,
     needs_recheck, open_flags, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
@@ -72,19 +72,22 @@ def _check_curator(store, curator: str) -> None:
 
 
 def _active(store):
-    """(id, record, body) for every active, readable, non-sensitive record."""
+    """(id, record, body, sha256 of the text read) for every active, readable,
+    non-sensitive record."""
     from .store import ACTIVE_DIRS, unsafe_id, valid_id
 
     for _, p in store.iter_record_files(ACTIVE_DIRS):
         if not valid_id(p.stem) or unsafe_id(p.stem):
             continue
         try:
-            record, body = split_record_file(read_text(p))
+            text = read_text(p)
+            record, body = split_record_file(text)
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         if isinstance(record, dict) and record.get("status") == "active" and record.get("id") == p.stem \
                 and not record.get("sensitive"):
-            yield p.stem, record, body
+            # The digest of the text just read: what the plan shows is what it binds.
+            yield p.stem, record, body, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _d(value):
@@ -137,6 +140,7 @@ def _read_sources(store, record):
     return out
 
 
+@refuses_unfinished_restore
 def select(store, curator: str, budget_tokens=None) -> dict:
     """The kernel's selection for one pass, inside the pass budget. Reads
     sources for `rot`; writes nothing."""
@@ -146,7 +150,7 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     queue = ChecksFile(store.root).queue
     rechecks = []
     if curator == "contradiction":
-        pool = [(rid, found.record, found.body) for rid, found in store.iter_eligible()]
+        pool = [(rid, found.record, found.body, found.sha256) for rid, found in store.iter_eligible()]
     else:
         pool = list(_active(store))
     # A flag that needs a recheck puts its records into this pass ahead of
@@ -161,16 +165,17 @@ def select(store, curator: str, budget_tokens=None) -> dict:
         if r["forced"]:
             rechecks.append(r)
     reserved = {rid for r in rechecks for rid in r["records"]}
-    active = {rid: (rid, record, body) for rid, record, body in _active(store)} if forced else {}
+    active = {r[0]: r for r in _active(store)} if forced else {}
     rest = [r for r in pool if r[0] not in reserved]
     rest.sort(key=lambda r: priority(r[1], r[0] in queue, today))
     pool = [active[rid] for rid in forced if rid in active] + rest
     selected, not_reached, renewable = [], [], []
     reads = used = 0
     stopped = False
-    for rid, record, body in pool:
+    for rid, record, body, sha in pool:
+        # One read per record: the digests come from the object the plan shows.
         if rid in forced:
-            entry = {"id": rid, "base_sha256": record_digest(store, rid), "material": material_digest(store, rid),
+            entry = {"id": rid, "base_sha256": sha, "material": material_of(record),
                      "record": record, "body": body, "recheck": True}
             if curator == "rot":
                 entry["reads"] = _read_sources(store, record)
@@ -187,7 +192,7 @@ def select(store, curator: str, budget_tokens=None) -> dict:
             not_reached.append(rid)
             stopped = True
             continue
-        entry = {"id": rid, "base_sha256": record_digest(store, rid), "material": material_digest(store, rid),
+        entry = {"id": rid, "base_sha256": sha, "material": material_of(record),
                  "record": record, "body": body}
         if curator == "rot":
             entry["reads"] = _read_sources(store, record)
@@ -499,6 +504,8 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
     with store._lock():
         store._require_receipted_config()
         epoch = store._read_begin()
+        if callable(proposal):
+            proposal = proposal()
         result = gt.check(store, proposal, gt.GateContext.for_curate(store, curator))
         if result.outcome == gt.REJECT:
             raise _store_error("refused by the gate: %s" % "; ".join(result.reasons))
@@ -609,11 +616,15 @@ def retract(store, rid: str, kind: str, reason=None, evidence=None) -> CurateRes
     evidence, which the review step adds as their statement."""
     if kind not in ("withdrawn", "never_true"):
         raise _store_error("a retract is --withdrawn or --never-true")
-    base = record_digest(store, rid)
-    if base is None:
-        raise _store_error("no record %s" % rid)
     default = ("Withdrawn at the principal's request." if kind == "withdrawn"
                else "Never true, as the evidence shows.")
-    proposal = {"action": "retract", "target": rid, "base_sha256": base, "kind": kind,
+
+    def proposal():
+        # Read under the store lock and inside the restore guard.
+        base = record_digest(store, rid)
+        if base is None:
+            raise _store_error("no record %s" % rid)
+        return {"action": "retract", "target": rid, "base_sha256": base, "kind": kind,
                 "reason": reason or default, "evidence": list(evidence or [])}
+
     return write_request_run(store, "retract", proposal)

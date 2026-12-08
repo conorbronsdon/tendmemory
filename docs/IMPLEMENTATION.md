@@ -1018,7 +1018,12 @@ These are the export and restore half of the `import-restore` module
     gives every selected record's material digest and a `plan_id` over
     them; a gone report carries it (`--plan-id`), and the pass refuses the
     report if its own selection gives another id, so an edit between the
-    plan and the pass is never bound unread. While that item waits, the label
+    plan and the pass is never bound unread. Each record is read once for a
+    selection: its material digest and `base_sha256` come from the same
+    record object and file text the plan shows, never from a second read.
+    A `plan_id` is recomputable and reusable for as long as the selected
+    content is unchanged; that is by design (coordinator ruling), since its
+    digests still match what was shown. While that item waits, the label
     stays and the forced selection stops. Only a person accepting it in
     review with a `--statement` closes the flag, and only while those
     digests still hold: review refuses a stale report, apply returns it as
@@ -1051,11 +1056,19 @@ These are the export and restore half of the `import-restore` module
     `counts` with `refused` and `stale`, plus `kept` and `rechecks_pending`
     for `curate` and `applied` for `apply`.
 72. **Curation reads and restore.** Every curate and review read takes the
-    same guard as `Store.load` (choice 50): `curate --plan`, `measure`, the
-    pass statistics and `review RUN` refuse while a restore is unfinished
-    and when the restore epoch moved during the read. `curate`, `review`
-    decisions, `apply` and `retract` check the marker when they start and
-    the epoch again before their first write.
+    same guard as `Store.load` (choice 50): `curate --plan` and the
+    selection behind it, `measure`, the pass statistics, `review RUN`, the
+    apply planner (`plan_writes`), and the flag readers in `proposals`
+    (`open_flags`, `open_flag_labels`, `needs_recheck`,
+    `escalated_rechecks`) refuse while a restore is unfinished and when the
+    restore epoch moved during the read. `curate`, `review` decisions,
+    `apply` and `retract` start the guard under the store lock, read
+    everything inside it (retract reads its target there), and check the
+    epoch again before their first write. `doctor` still runs mid-restore:
+    it reports the unfinished restore and skips the escalated-recheck list.
+    The per-record helpers (`record_digest`, `material_digest`,
+    `flag_stale`, `flag_state` and the recheck bookkeeping) carry no guard
+    of their own; every caller in the package runs them inside one.
 
 ## Not in this slice
 

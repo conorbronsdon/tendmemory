@@ -337,6 +337,7 @@ def _retire(store, record, body, changes) -> tuple:
     return retired
 
 
+@refuses_unfinished_restore
 def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     """[(path, new text or None)] that applying one gated item would write.
     Raises Refused when the result could not be written."""

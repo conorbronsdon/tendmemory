@@ -368,6 +368,9 @@ class Eligibility:
     labels: list = field(default_factory=list)
     authority: str | None = None
     unreadable: bool = False
+    # SHA-256 of the file text this judgement was read from, so a caller
+    # can bind exactly what it shows without reading the file again.
+    sha256: str | None = None
 
     @property
     def eligible(self) -> bool:
@@ -1389,7 +1392,8 @@ class Store:
         basis = ((record.get("review") or {}).get("last_verified") or {}).get("basis")
         if basis == "export":
             labels.append("checked at export")
-        return Eligibility(record, body, [], labels, authority)
+        return Eligibility(record, body, [], labels, authority,
+                           sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
 
     def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:
         """Every derived_from parent must pass the same full check as the
@@ -1956,7 +1960,11 @@ class Store:
         self._module_lists(report)
         from .proposals import escalated_rechecks
 
-        for ref in escalated_rechecks(self):
+        try:
+            escalated = escalated_rechecks(self)
+        except StoreError:
+            escalated = []          # mid-restore: reported above, nothing read
+        for ref in escalated:
             report.warnings.append("flag %s: recheck_escalated; its records changed and the curator left it "
                                    "pending twice, so a person decides it in review" % ref)
         late = self._read_problem(epoch)

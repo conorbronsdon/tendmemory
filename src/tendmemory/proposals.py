@@ -267,11 +267,16 @@ def _record(store, rid):
     return d, record if isinstance(record, dict) else None
 
 
+def material_of(record: dict) -> str:
+    """The material digest of a record object already read."""
+    return digest({k: record.get(k) for k in MATERIAL_KEYS})
+
+
 def material_digest(store, rid):
     _, record = _record(store, rid)
     if record is None:
         return None
-    return digest({k: record.get(k) for k in MATERIAL_KEYS})
+    return material_of(record)
 
 
 def flag_record_ids(flag: dict) -> list:
@@ -402,6 +407,13 @@ def _undecided_flags(store):
                 yield run, data.get("curator"), item
 
 
+def _guarded(fn):
+    from .store import refuses_unfinished_restore
+
+    return refuses_unfinished_restore(fn)
+
+
+@_guarded
 def open_flags(store) -> dict:
     """target id -> [(run, item)] for every flag that passed the gate, no
     review has decided yet, and is open or needs a recheck (flag_state).
@@ -415,6 +427,7 @@ def open_flags(store) -> dict:
     return out
 
 
+@_guarded
 def escalated_rechecks(store) -> list:
     """Flag refs whose recheck escalated to a person (doctor lists them)."""
     closed, attempts = closed_rechecks(store), recheck_attempts(store)
@@ -422,6 +435,7 @@ def escalated_rechecks(store) -> list:
             if flag_state(store, run, item, closed, attempts)[0] == "recheck_escalated"]
 
 
+@_guarded
 def needs_recheck(store, curator: str) -> list:
     """[{"flag": ref, "records": ids}] the curator's next pass must select:
     every flag that needs a recheck, except one a person is reviewing a
@@ -456,6 +470,7 @@ def _flag_class(item: dict, visible: dict) -> str | None:
     return auth.weakest(classes) if classes else None
 
 
+@_guarded
 def open_flag_labels(store, authority_on: bool, target_class: dict) -> dict:
     """target id -> labels for its recall frame (DESIGN section 5, Recall).
     `target_class` maps each record the caller may read now to its effective
