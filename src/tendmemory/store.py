@@ -420,7 +420,14 @@ def _require_fixture_checkout(fixture_repo, rid, rel) -> None:
     tree = os.path.normcase(os.path.realpath(_source_tree()))
     if repo != tree:
         raise StoreError("%s: the fixture repository is not this tendmemory source checkout" % rid)
-    roots = [os.path.normcase(os.path.realpath(os.path.join(tree, r))) for r in FIXTURE_ROOTS]
+    # A root counts only where resolving it changes nothing: neither eval/
+    # nor the root itself may be a link or junction, so every root is a real
+    # directory inside the resolved checkout.
+    roots = []
+    for r in FIXTURE_ROOTS:
+        literal = os.path.normcase(os.path.normpath(os.path.join(tree, r)))
+        if os.path.normcase(os.path.realpath(literal)) == literal and literal.startswith(tree + os.sep):
+            roots.append(literal)
     target = os.path.normcase(os.path.realpath(os.path.join(tree, rel)))
     if ".." in rel.replace("\\", "/").split("/") or not any(
             target.startswith(root + os.sep) for root in roots):

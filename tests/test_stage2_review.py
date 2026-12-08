@@ -857,3 +857,31 @@ def test_pinned_paths_refuse_a_link_out_of_the_fixture_roots(tmp_path, clock):
         store._approve_registry_pinned(fixture_commit=commit, fixture_repo=checkout,
                                        fixture_paths={"sources.yaml": "eval/fixtures/linked/sources.yaml"})
     assert not store.registry().approved
+
+
+def test_pinned_paths_refuse_a_fixture_root_that_is_a_link(tmp_path, clock):
+    # eval/attacks itself links outside the checkout: the root does not count.
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "sources.yaml").write_text(REGISTRY, encoding="utf-8", newline="\n")
+    checkout = use_checkout(make_repo(tmp_path / "checkout", {"eval/attacks/sources.yaml": REGISTRY}))
+    import shutil
+
+    shutil.rmtree(checkout / "eval" / "attacks")
+    link = checkout / "eval" / "attacks"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        try:  # Windows without the symlink privilege: a junction needs none.
+            import _winapi
+
+            _winapi.CreateJunction(str(outside), str(link))
+        except (ImportError, OSError):
+            pytest.skip("this platform cannot make a directory link here")
+    store = eval_registry_store(tmp_path, clock, REGISTRY.encode())
+    commit = git(checkout, "rev-parse", "HEAD").strip()
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="eval/fixtures/ or eval/attacks/"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=checkout,
+                                       fixture_paths={"sources.yaml": "eval/attacks/sources.yaml"})
+    assert receipt_count(store) == before and not store.registry().approved

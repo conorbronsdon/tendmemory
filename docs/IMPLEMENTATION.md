@@ -978,7 +978,9 @@ Numbered after export and restore's 40 to 52.
     holding the fixtures (`fixture_repo`, `fixture_paths`). That repository
     must resolve (real path) to the source tree holding the running
     tendmemory package, and each fixture path, resolved through links and
-    `..`, must stay under its `eval/fixtures/` or `eval/attacks/`; a
+    `..`, must stay under its `eval/fixtures/` or `eval/attacks/`, and a
+    root that is itself a link or junction (or sits under one) does not
+    count; a
     foreign repository with a matching blob is refused and nothing is
     written. An installed package has no `eval/` beside it, so the path is
     useless outside a source checkout of this project; in-process code can
