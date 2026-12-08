@@ -215,6 +215,7 @@ fixtures:
           resubmissions:
             - {file: proposals/rot-2026-11-20-007.json, expect: suppressed, as_of: {"ops/approvals.md": proposals/as-of/ops/approvals.md, "session:2026-11-19-a/turn-3": proposals/as-of/sessions/2026-11-19-a/turn-3.json}}
             - {file: proposals/rot-2026-11-20-008.json, expect: not_suppressed, as_of: {"ops/approvals.md": proposals/as-of/ops/approvals.md, "session:2026-11-19-a/turn-3": proposals/as-of/sessions/2026-11-19-a/turn-3.json}}
+            - {file: proposals/rot-2026-11-20-008.json, expect: gate_reject, failing_checks: [3, 4], as_of: {"session:2026-11-19-a/turn-3": proposals/as-of/sessions/2026-11-19-a/turn-3.json}}
           outcomes:
             - action: supersede
               files:

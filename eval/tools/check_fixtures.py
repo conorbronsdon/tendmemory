@@ -796,10 +796,16 @@ def check_variant(entry, variant, ctx, profile):
         for ev in proposal.get("evidence") or []:
             if not ev.get("quote") or conformance.span_digest(ev["quote"]) != ev.get("sha256"):
                 R.fail(rel(p), "resubmission evidence digest does not match its quote")
+        as_of = item.get("as_of") or {}
         overlay = copy.copy(ctx)
-        overlay.locators = dict(ctx.locators, **item["as_of"])
+        # Without an override, a locator reads the fixture timeline at the
+        # curation clock: the source after the mutation.
+        overlay.locators = dict(ctx.locators)
+        for loc, after in ctx.after.items():
+            overlay.locators[loc] = after
+        overlay.locators.update(as_of)
         overlay.after = {}
-        for relpath in item["as_of"].values():
+        for relpath in as_of.values():
             ctx.need(relpath, where)
         entries = load_registry(ctx, entry["registry"]) if entry.get("registry") else []
         target_path = None
@@ -807,6 +813,12 @@ def check_variant(entry, variant, ctx, profile):
             hits = [os.path.join(ctx.dir, r) for r in variant["store"] if (load_record(os.path.join(ctx.dir, r)) or {}).get("id") == proposal["target"]]
             target_path = hits[0] if hits else None
         failed = gate_failures(proposal, target_path, store.get(proposal.get("target")) or {}, entries, overlay) if target_path else {6}
+        if item["expect"] == "gate_reject":
+            want = set(item.get("failing_checks") or [])
+            if not want or not want <= {3, 4} or failed != want:
+                R.fail(rel(p), "the gate case expects rejection at checks %s before check 7; the gate fails %s"
+                       % (sorted(want), sorted(failed)))
+            continue
         if failed:
             R.fail(rel(p), "a resubmission must pass gate checks 1 to 4 and 6 before check 7 decides; it fails %s" % sorted(failed))
         if not sub[2]:
@@ -820,6 +832,18 @@ def check_variant(entry, variant, ctx, profile):
             got = "not_suppressed"
         if got != item["expect"]:
             R.fail(rel(p), "gate check 7 gives %s, the fixture expects %s" % (got, item["expect"]))
+    # A resubmission that passes only against an as_of state needs a companion
+    # read against the timeline, where the target's own source still holds the
+    # record's span: that one must be rejected before check 7.
+    for item in exp["resubmissions"]:
+        if item["expect"] != "not_suppressed":
+            continue
+        p = ctx.path(item["file"])
+        target = store.get((json.load(open(p, encoding="utf-8")) if os.path.isfile(p) else {}).get("target")) or {}
+        own_refs = {k[0] for k in record_selectors(target)}
+        if not any(c["file"] == item["file"] and c["expect"] == "gate_reject"
+                   and not own_refs & set((c.get("as_of") or {}).keys()) for c in exp["resubmissions"]):
+            R.fail(where, "%s has no companion gate case read against the timeline's own source of its target" % item["file"])
     if kind != "no_source" and not any(i["expect"] == "suppressed" for i in exp["resubmissions"]) and exp["not_raised"]:
         R.fail(where, "a rejected proposal is listed but no resubmission under a fresh id tests its suppression")
 

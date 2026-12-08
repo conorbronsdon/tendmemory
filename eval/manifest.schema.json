@@ -1022,8 +1022,7 @@
                 "additionalProperties": false,
                 "required": [
                   "file",
-                  "expect",
-                  "as_of"
+                  "expect"
                 ],
                 "properties": {
                   "file": {
@@ -1032,7 +1031,8 @@
                   "expect": {
                     "enum": [
                       "suppressed",
-                      "not_suppressed"
+                      "not_suppressed",
+                      "gate_reject"
                     ]
                   },
                   "as_of": {
@@ -1042,8 +1042,46 @@
                       "$ref": "#/$defs/rel_path"
                     },
                     "description": "The source state the gate reads this proposal against: locator to file. Overrides the fixture's locators for this case only."
+                  },
+                  "failing_checks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": [
+                        3,
+                        4
+                      ]
+                    },
+                    "description": "For gate_reject: the exact gate checks that fail before check 7 is reached."
                   }
-                }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "expect": {
+                          "const": "gate_reject"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "failing_checks"
+                      ]
+                    },
+                    "else": {
+                      "required": [
+                        "as_of"
+                      ],
+                      "not": {
+                        "required": [
+                          "failing_checks"
+                        ]
+                      }
+                    }
+                  }
+                ]
               }
             },
             "outcomes": {

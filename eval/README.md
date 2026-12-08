@@ -52,7 +52,10 @@ Each fixture directory holds:
   rejected substance under a fresh id and must be suppressed, one brings new
   evidence and must not be. They are gate cases read against the source
   state in `proposals/as-of/` (the manifest's `as_of`), and both must pass gate
-  checks 1 to 4 and 6, so the outcome is decided by check 7 alone.
+  checks 1 to 4 and 6, so the outcome is decided by check 7 alone. A companion
+  case reads `-008` against the timeline register, where the row still says
+  Declined, and must be rejected at checks 3 and 4 before check 7, so a gate
+  that keeps serving a stale overlay is caught.
 - `expected/<action>/`: one accepted post-apply state per allowed action
   (`supersede/`, `repoint/`), each with the records the reviewed pass changes
   or writes. The manifest's `outcomes` states the assertions on each, and a run
