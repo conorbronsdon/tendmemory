@@ -87,9 +87,11 @@ keeping a record alive because it was used a lot.
 
 ## What it does not do
 
-A lot of what a coding agent remembers has no source to check against: which
-command runs the fast tests, how someone likes their commits, which service is
-flaky. Nothing can verify those. They get expiry and review. Verification
+A lot of what a coding agent remembers has no source to check against: how
+someone likes their commits, which service is flaky. Nothing can verify those.
+They get expiry and review. Some claims only look unsourced: which command
+runs the fast tests is defined in the Makefile, and a record that cites it
+with a selector is verified like any other. Verification
 covers the part of memory that points at a file in the repository or, with the
 remote-readers module, at something like a GitHub issue or pull request.
 
@@ -162,22 +164,29 @@ the memory that cites it.
 
 In order, and in full in [docs/ROADMAP.md](docs/ROADMAP.md):
 
-1. The core on local files, with one-command install (`pipx`, `uvx`, `npx`)
-   on Windows, macOS, and Linux, adapters for Claude Code and Codex, the
-   published record spec, the correction eval, and the attack fixtures
+Version 1.0 is stages 1 to 7, and it is meant to be comprehensive:
+
+1. The core on local files, with one-command install (`pipx`, `uvx`) on
+   Windows, macOS, and Linux, adapters for Claude Code and Codex, the
+   published record spec, a contradiction curator, the correction eval with
+   a plain instruction-file arm, and the attack fixtures
 2. Source authority and the source registry
 3. The GitHub reader, a CI check for pull requests, and the context-drift
    integration
 4. Sensitive records and erase
 5. Importers: a Claude Code memory directory, `AGENTS.md` and `CLAUDE.md`,
    the reference MCP memory server's JSONL, chat-assistant memory exports
-6. The MCP server, a review viewer (static HTML first) and local UI, and
-   adapters for Cursor, Copilot CLI, and opencode
-7. The strict profile: declared subjects, access inheritance, dependencies
-8. Hybrid retrieval as a rebuildable index, more curators and remote readers,
-   eval adapters, and Python and TypeScript SDKs
-9. Off-by-default modules that need eval results first
-10. A database backend, then stores shared by a team
+6. The MCP server, a static review page and the local UI, and adapters for
+   Cursor, Copilot CLI, and opencode
+7. The strict profile (declared subjects, access inheritance), plus two
+   modules off in every preset: dependencies, and hybrid retrieval as a
+   rebuildable index
+8. Point releases: supersession notices, off by default, and cheaper ways
+   to give records a source
+9. More curators and remote readers, eval adapters for other systems, and
+   Python and TypeScript SDKs
+10. Off-by-default modules that need eval results first
+11. A database backend, then stores shared by a team
 
 On benchmarks: a recall score on a commonly cited benchmark will be reported
 for comparability, with its method. Recall is not the claim. The correction
@@ -222,4 +231,4 @@ This builds on two earlier projects, alongside context-drift above:
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Please sign off your commits with a Developer Certificate of Origin (`git commit -s`).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer, and no agent signs off on anyone's behalf.

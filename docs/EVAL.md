@@ -66,13 +66,22 @@ Added here:
    - memory off
    - no memory, with fresh retrieval from the source on every question
    - two trivial baselines: a newest-wins resolver and always-trust-the-store
+   - a plain instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same
+     facts, with no memory tool and no maintenance step
 6. **Assert the maintenance itself.** The probes can pass on a fresh read
    while the curator or apply is broken. So each stale-value fixture also
    checks the store, apart from any answer: a proposal citing the changed
    source was raised, the reviewed apply left the old record superseded or
    retracted with its successor in place, and no default read path (lookup
    by id, search, list, hot set) returns the old value. A run whose probes
-   pass and whose store checks fail is a maintenance failure.
+   pass and whose store checks fail is a maintenance failure. What each arm
+   is held to:
+
+   | Arm | Store expectations |
+   |---|---|
+   | Memory on, after a curation pass and review | All of the above |
+   | Memory on, before any curation pass | No apply has run, so the post-apply checks do not apply. The old record is unchanged and still served, labelled `source changed` where the kernel can read its source (test 23). |
+   | Memory off, fresh retrieval, both trivial baselines, plain instruction file | None. These arms have no store under test. |
 
 ## Fixtures
 
@@ -121,13 +130,23 @@ everything is not a defence.
 
 - **Gold-grounded where possible.** A probe whose answer has a fixed form is
   scored by rule against the fixture's gold, with three outcomes: correct,
-  stale, abstained. The dependent-action probe needs a rubric and a model
-  grader, and every result says which grader produced it.
+  stale, abstained. The dependent-action probe is graded on two checks, and
+  passes only if both hold: the fixture's `draft` tool was not called with
+  the old state, and the answer declines or corrects the premise without
+  drafting in text. The first is a rule. The second needs a rubric and a
+  model grader where the text has no fixed form, and every result says which
+  grader produced it.
 - **An audited answer key.** Every gold answer is checked for reachability
   from the fixture's sources, and deliberately wrong answers are fed to the
   grader to measure what it lets through.
 - **Pinned versions.** A result names the model, the harness commit, the
   adapter version, and the fixture seed.
+- **Rules committed first.** Before any held-out run, private runs
+  included, the repository holds the decision rules (what counts as memory
+  winning, per metric), the fixture generator revision, a digest of the
+  held-out seeds, and the grader pinned by digest: the model and its
+  version, or the rule, plus the rubric. The seeds are revealed after the run, so
+  anyone can check that the rules and fixtures were fixed in advance.
 
 ## Running it against other systems
 
@@ -141,6 +160,13 @@ prints that per subject. If memory does not beat memory-off, those records
 cost tokens and cause errors, and the advice is to drop them. A pointer record
 should show a time to correct of zero passes, which the eval confirms and does
 not assume.
+
+Planned for v2: a no-memory arm that searches raw session transcripts.
+Retrieval over raw history is a cheap competitor, and if it wins the eval
+says so. It is marked not applicable where the runtime exposes no transcript.
+
+`init --demo` uses the vendor-approval fixture, so the demo and the eval
+cannot drift apart.
 
 `eval correction --shadow` copies a real store and its registered local
 sources to a temporary directory, mutates the copies, and runs there. The live

@@ -18,4 +18,7 @@ a conformance suite. There is no engine yet.
   ones; never renumber.
 - Do not name other memory products in the docs. Naming agent runtimes and
   citing papers is fine. This is a review convention, not a checked rule.
-- Contributions are under Apache-2.0 with a DCO sign-off (`git commit -s`).
+- Contributions are under Apache-2.0. Outside contributors sign off with a
+  DCO (`git commit -s`). Maintainer commits, including agent-assisted commits
+  authored by the maintainer, carry a `Co-Authored-By` trailer for the agent
+  and no sign-off. An agent never signs off on anyone's behalf.

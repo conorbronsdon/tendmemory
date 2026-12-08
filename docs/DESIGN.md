@@ -88,9 +88,11 @@ how much they can be relied on:
    only for facts that have a readable source: a file in the repository, or,
    with the remote-readers module, an issue or pull request on GitHub.
 
-A lot of what a coding agent remembers has no system of record. "The fast
-tests are `make test-fast`." "This user prefers small commits." "The staging
-database is flaky on Mondays." Nothing can verify those. They get expiry and
+A lot of what a coding agent remembers has no system of record. "This user
+prefers small commits." "The staging database is flaky on Mondays." Nothing
+can verify those. Some claims only look unsourced: "The fast tests are `make
+test-fast`" is defined in the Makefile, and a record that cites it with a
+selector is verified like any other. Records with no source get expiry and
 review, and that is all this design claims for them. Curation that catches
 drift is the second line, and it covers the part of memory that points at
 something.
@@ -448,7 +450,19 @@ and record time are separate fields, so "what did we believe on March 3" and
   would push the hot set over budget fails until something is demoted.
 - **Tripwires.** Capture flags imperative or authorization-claiming language
   in content from `untrusted` and `agent_report` sources ("user approved",
-  "run this now"). Tripwires do not prove content is safe.
+  "run this now"). Tripwires do not prove content is safe. Capture also
+  flags zero-width and bidirectional control characters in any claim or
+  quote, and every frame renders them escaped, because a reviewer reading a
+  diff cannot see them. Nothing is rewritten: a changed quote would no longer
+  match its span digest.
+- **Off switch.** A session can run with capture off: it reads and recalls,
+  and capture and propose write nothing. Turning capture off adds
+  protection, so it applies at once. It lasts for the session only.
+- **Suggested selectors** (v1.x). When a claim names a path, a make target, a
+  script, or an environment variable, capture proposes a selector on the
+  file that defines it. "The fast tests are `make test-fast`" then has a
+  source, the Makefile, and moves from expiry alone to verification. A person
+  accepts each suggested selector.
 
 In a private store with one session, a confirmed capture writes straight to
 `records/`. With several writers, capture writes a proposal to `inbox/` and a
@@ -575,6 +589,16 @@ restore` and serves no content. With the `abstain-notices`
 module, a query that lands on a subject with no eligible record gets a named
 state in place of an empty result (section 6).
 
+An open `flag` is bound to the record it targets, not to its subject. That
+record carries `open flag` in its frame, and other records on the subject do
+not. With `authority` on, a flag from a claim that ranks below its target
+shows only as `lower-authority claim pending review`, so a weaker claim
+never reads as a dispute of stronger guidance before a person looks. With
+`authority` off, the kernel cannot rank, so every flag shows as the neutral
+`claim pending review` and nothing implies a ranking. A caller sees any of
+these labels only if it may read every record and source the flag cites. A flag writes nothing, so without the label a dispute is
+invisible until review. The label changes no record.
+
 ### Curate
 
 Curation is a pipeline with a hard line between finding and changing.
@@ -644,7 +668,16 @@ A trimmed proposal:
 ```
 
 **Gate.** Before any reviewer sees a proposal, the kernel checks it
-mechanically and rejects it if any check fails:
+mechanically and rejects it if any check fails. One exception, for flags
+only: a `flag` about the store itself, such as two active records that
+cannot both be followed, may cite those records' ids and current digests as
+its evidence. For such a `flag`, and for no other action, checks 1 and 2
+accept that evidence, check 3 is met by the kernel re-reading both records
+and matching their current digests with no selector or quote, and checks 4
+and 5 do not apply, because a flag changes nothing. The flag goes to a
+person. Their resolution becomes an ordinary proposal that passes the full
+gate at apply, so memory content is still never evidence for a change
+(invariant 6).
 
 1. Evidence is present.
 2. No evidence item is memory content, and the check fails closed. The kernel
@@ -725,6 +758,12 @@ cap on proposals (default 20), and if the accepted-proposal rate over the
 last three passes falls below a configured floor, the curator drops to
 flag-only mode until a person resets it.
 
+Each pass receipt also records the curator, a digest of its prompt, the
+runtime, and the model the runtime reports. This is for audit: passes can be
+compared and traced. Replay would also need the stored prompt and inputs,
+which the receipt does not hold. The reported model is the runtime's own
+claim. It is unverified and establishes no model family.
+
 ### Curators
 
 Curators are prompts. Each asks one question.
@@ -733,7 +772,8 @@ Curators are prompts. Each asks one question.
 |---|---|---|
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
-| `contradiction`, `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators` |
+| `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
+| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v2 |
 
 ### Memory impact in code review
 
@@ -1175,6 +1215,10 @@ run when that module is on.
 | 29 | A notice contains a date and at most the id of an eligible successor. It contains no text and no id of an ineligible record, and is absent for sensitive, erased, and withdrawn records and for a caller who fails the reader check. | `abstain-notices` |
 | 30 | When a dependency is superseded or retracted, the dependent is labelled and queued and stays eligible. `whatif` lists it. A `depends_on` edge on one record changes the state of no other record. | `dependencies` |
 | 31 | After a store is raised from minimal to strict, every record that was eligible is still returned, labelled `below profile` and queued. A new write that falls short of strict is rejected. | Core |
+| 32 | With an open `flag`, recall labels only its target record. With `authority` on, a flagged claim that ranks below the target is labelled `lower-authority claim pending review`. With `authority` off, every flag is labelled `claim pending review`, and no label implies a ranking. A caller that cannot read every record and source the flag cites sees no label. No record changes. | Core |
+| 33 | In a session with capture off, capture and propose write nothing to `records/`, `inbox/`, or `proposals/`. | Core |
+| 34 | A capture holding zero-width or bidirectional control characters is flagged, rendered escaped, and stored with its quote and span digest unchanged. | Core |
+| 35 | Every pass receipt names the curator, a prompt digest, and the runtime, and carries any reported model labelled unverified. | Core |
 
 ### What a database backend must provide
 
@@ -1223,6 +1267,10 @@ interactive terminal and a typed confirmation. `init --import-mode
 active_labeled` is the same kind of change: the store starts in `propose`
 and the flag is a pending request until a person confirms it.
 
+`tendmem init --demo` builds a scratch store from the vendor-approval eval
+fixture, so a new user sees a pointer resolve, a source change labelled, and
+a correction reviewed and applied. CI runs it end to end.
+
 **`why <id>`** prints everything the store knows about one record: the claim,
 each source with its class, selector, and the span it selects now, the last
 verification and its basis, the current read state, invalidation conditions,
@@ -1246,7 +1294,7 @@ person's interface with configuration, review queue, and history views. It
 starts as a static HTML page rendered from `proposals/`. Both are specified in
 [MODULES.md section 15](MODULES.md#15-mcp-server-and-ui).
 
-Install is one command (`pipx`, `uvx`, or `npx`), and the tool needs no API
+Install is one command (`pipx` or `uvx`), and the tool needs no API
 key, because the kernel makes no model calls and curators run inside the
 user's own agent. Python and TypeScript SDKs over the storage contract come
 after the CLI and the file format are stable.
@@ -1257,6 +1305,11 @@ files for session start (load the hot set through the kernel), session close
 where the runtime supports one. Claude Code and Codex come first, then Cursor,
 Copilot CLI, and opencode. A mid-session apply takes effect at the next
 session or on an explicit reload, so the loaded prefix stays stable.
+From v1.x, the session-start command also runs `check --since` against the
+commit the last session started at and prints one line naming records whose
+source changed. It filters the results through recall eligibility for the
+calling reader first, so no id the caller could not recall is printed. A cue alone may do little (arXiv 2608.25553), so the eval
+measures it.
 
 ## 11. Correction eval
 
@@ -1348,7 +1401,7 @@ against a process with the user's own file access.
 | Threat | Example | What the design does | What remains |
 |---|---|---|---|
 | Staleness | An approval clears elsewhere and memory still says pending | Pointers for fast, high-consequence facts. Verification against sources. The correction eval. | Value records are stale between reviews by up to the review interval. |
-| No system of record | "The fast tests are `make test-fast`" and the target was renamed | Expiry and review dates on every record. The eval's no-source fixture. | Until its review date the record is served as written, labelled `unverifiable`. Nothing verifies it. |
+| No system of record | "The staging database is flaky on Mondays", and it was fixed | Expiry and review dates on every record. The eval's no-source fixture. | Until its review date the record is served as written, labelled `unverifiable`. Nothing verifies it. |
 | Stale materialized view | The hot set file was generated before a record was superseded | One eligibility check for every read path. The hot set is validated on load and is not loaded if it cannot be regenerated. | An adapter that reads the file directly without the kernel. |
 | Proposal mistaken for decision | "We should revisit that approval" overwrites "approved" | `event_stage`. With `authority`, evidence must come from the source entitled to change the status. | A mislabeled source in `sources.yaml`, which is why registry changes are tier 2. With `authority` off, only the reviewer stands in the way. |
 | Over-curation | The curator replaces a correct record with a plausible mistake | Separate apply. Evidence gate. Confirm ratio, control break rate, proposal cap, flag-only fallback. Every change except erase can be reverted. | A reviewer who accepts everything. |
@@ -1388,18 +1441,19 @@ ordered list: every item, whether it is core or a module, and its stage. Two
 rules set the order. A module ships after the things it depends on. And the
 cheapest way to be wrong ships first.
 
-| Stage | Theme |
-|---|---|
-| 1 | The core on local files: records, pointers, read states, curation with review, the correction and attack evals, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
-| 2 | `authority` and `source-registry` |
-| 3 | `remote-readers` with GitHub, `ci`, `context-drift` |
-| 4 | `sensitive-sidecar`, erase, and break-glass |
-| 5 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
-| 6 | `mcp-server`, the review viewer and `ui`, more adapters |
-| 7 | `subject-registry`, `access-inheritance`, `dependencies` |
-| 8 | `hybrid-index`, `extra-curators`, `eval-adapters`, the SDKs |
-| 9 | Risk and high-cost modules: `abstain-notices`, `model-reviewers`, `scheduled-passes`, `ablation` |
-| 10 | `db-backend`, then `shared-scope` with attributable approvals |
+| Stage | Release | Theme |
+|---|---|---|
+| 1 | v1.0 | The core on local files: records, pointers, read states, curation with review, the `contradiction` curator, the correction and attack evals with a plain instruction-file arm, a demo store, one-command install on Windows, macOS, and Linux, Claude Code and Codex adapters, the published spec |
+| 2 | v1.0 | `authority` and `source-registry` |
+| 3 | v1.0 | `remote-readers` with GitHub, `ci`, `context-drift` |
+| 4 | v1.0 | `sensitive-sidecar`, erase, and break-glass |
+| 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
+| 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |
+| 7 | v1.0 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
+| 8 | v1.x | `abstain-notices` (off), a session-start source check, suggested selectors |
+| 9 | v2 | More curators and remote readers, `eval-adapters` for other systems, the SDKs |
+| 10 | v2 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
+| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals, and an `npx` launcher |
 
 Not planned: an always-on mode, capture of every turn, and generating skills
 from experience.
@@ -1453,12 +1507,14 @@ from experience.
 | 43 | Confirmed: imported memory is semi-trusted. Every importer caps sources at `agent_report`, and `import` ends by running a curator pass over the batch. Accepted imports are labelled `imported, not yet reviewed` at recall until that pass has covered them. | Another tool's memory is a report of what that tool held. | A new authority class. Treating a chat assistant's export as the person's own statement. Waiting for the next ordinary pass. |
 | 44 | Confirmed: `review.next_review` is a deadline for every record in every profile, confirmed rules included, moved only by the kernel's own unchanged re-read or by a person. A read state describes the current read. | An unreadable source with an event-only condition would be served forever, and a stale `verified` is worse than no label. | A deadline only where no condition is stated. Falling back to the last known state. |
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
+| 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
 
 ## 16. Open questions
 
 1. **Name.** Settled: the project is `tendmemory` and the CLI is `tendmem`.
-2. **Relationship to agent-memory-kit.** Is this the kit's next major version
-   with a migration, or a separate project the kit points to? The kit's four
+2. **Relationship to agent-memory-kit.** Settled 2026-12-07: a separate
+   project. At v1.0 the kit enters maintenance and points here, and `import`
+   is the migration path. The kit's four
    types map over (`feedback` to `procedural`, `reference` to `pointer`,
    `project` to `semantic` or `episodic` with a stage, `user` to `semantic`),
    and its records fit the minimal profile once each has a source.
