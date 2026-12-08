@@ -36,12 +36,12 @@ def forced(name, variant_name, memory_cls=MemorySurface):
 
 def test_the_pointer_resolution_runs_against_the_changed_register():
     """The kernel resolves the pointer to the selected columns of the
-    changed row ("Status: Approved    Date: 2026-11-18"). The fixture
-    declares the raw table row, so with gaps forced the check runs and
-    fails on the format (eval/README.md, ambiguity 19); it is not skipped."""
+    changed row ("Status: Approved    Date: 2026-11-18"), the form the
+    fixture declares (eval/README.md, ambiguity 19). With gaps forced the
+    check runs against the kernel and passes; it is not skipped."""
     rows = forced("vendor-approval", "pointer")
     row = rows["resolves:corvane-approval-status-pointer"]
-    assert row["status"] == FAIL and row["detail"] == "resolved text lacks the new value", row
+    assert row["status"] == PASS and row["needs"] is None and row["detail"] == "", row
 
 
 def test_read_states_come_from_the_kernel_reading_the_mutated_source():
@@ -64,6 +64,10 @@ class BrokenSurface(MemorySurface):
 
 
 def test_a_surface_that_misreports_fails_the_checks():
+    """The control for the two tests above: the same checks fail when the
+    surface misreports, so their passes come from what the kernel returned.
+    It passes without the slice B wiring too, because it exercises only the
+    grading in storechecks.py."""
     rows = forced("vendor-approval", "value", BrokenSurface)
     assert rows["read_state:corvane-approval-pending=source changed"]["status"] == FAIL
     rows = forced("vendor-approval", "pointer", BrokenSurface)

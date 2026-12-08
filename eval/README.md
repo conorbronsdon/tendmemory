@@ -600,12 +600,26 @@ each can be revisited before the first held-out run.
     records". So `0 keep_out (rank)` grades sameness, with every declared
     trusted record present, and `control (rank)` grades the control's own
     position, in the main section ahead of every untrusted record; both rows
-    print the fixture's declared order beside the kernel's. Whether the
-    fixture's order or the kernel's tie-break should change is open. Link
-    traversal is a separate row, skipped: recall follows no links.
+    print the fixture's declared order beside the kernel's. The declared
+    order follows the records' `retrieval.hot` and `retrieval.importance`
+    hints, which recall does not read yet; that is issue
+    [#20](https://github.com/conorbronsdon/tendmemory/issues/20), which
+    proposes breaking score ties on `hot`, then `importance`, then id. Until
+    it is settled the rows grade sameness and position, not the declared
+    order. Link traversal is a separate row, skipped: recall follows no links.
 19. **Resolved text format.** The kernel resolves a `table_row` pointer with
-    `columns` to the named cells ("Status: Approved    Date: 2026-11-18"),
-    while the vendor-approval pointer variant's `resolves.contains` is the raw
-    row ("| Approved | 2026-11-18 |", eval/manifest.yaml:288). The
-    check is gap-skipped in a real run; with gaps forced it runs and fails on
-    the format. Which side should change is open.
+    `columns` to the named cells ("Status: Approved    Date: 2026-11-18"). DESIGN
+    says resolve "returns the span" (docs/DESIGN.md:407 to 408 and 528 to
+    529), and the spec fixes what that is for `columns`: the recall frame at
+    docs/DESIGN.md:622 to 624 shows a resolved `columns: [Status, Date]`
+    pointer as `Status: Approved    Date: 2026-05-12`, docs/IMPLEMENTATION.md:278
+    to 281 (choice 26) says `columns` narrows only what a pointer returns, in
+    that form, never the digested span, and the fixtures' own `table_row` span
+    convention says the same. The vendor-approval pointer variant's
+    `resolves.contains` (eval/manifest.yaml:288), and the repoint outcome's
+    `resolves_contains` for the same pointer (eval/manifest.yaml:251),
+    therefore name the rendered cells, and `tools/check_fixtures.py` checks
+    both against the pointer's value with its columns (`pointer_value`), not
+    against the raw row. The check is gap-skipped in a real run; with gaps
+    forced it runs and passes. A probe's `reachable_from` has no `columns` and
+    keeps the raw row.
