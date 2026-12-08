@@ -23,7 +23,7 @@ from . import reader
 from . import selectors as sel
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
-from .store import ACTIVE_DIRS, Store, StoreError, _ts
+from .store import ACTIVE_DIRS, Store, StoreError, _ts, refuses_unfinished_restore
 
 EXIT_NONE = 0
 EXIT_AFFECTED = 1
@@ -112,6 +112,7 @@ def _repo(store: Store, repo) -> "reader.SourceRoot":
     return root
 
 
+@refuses_unfinished_restore
 def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffReport:
     """Records whose selected spans differ between two commits."""
     root = _repo(store, repo)
@@ -153,6 +154,7 @@ def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffRe
     return report
 
 
+@refuses_unfinished_restore
 def check_since(store: Store, since: str, repo=None) -> DiffReport:
     """`check --since`: update the last check of exactly the records whose
     selected span differs between `since` and the head commit."""
@@ -183,6 +185,7 @@ class CheckAll:
     wrote_checks: bool = False
 
 
+@refuses_unfinished_restore
 def check_all(store: Store, repo=None) -> CheckAll:
     """`check` with no ref: every active record against the working tree."""
     if repo is not None:

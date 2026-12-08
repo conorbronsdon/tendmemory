@@ -424,6 +424,63 @@ def cmd_config(args) -> int:
     raise AssertionError(args.config_cmd)
 
 
+def cmd_export(args) -> int:
+    store = _store(args)
+    data = store.export()
+    if args.out:
+        from .recordfile import create_file
+
+        try:
+            # Written whole or not at all, and never over an existing file.
+            create_file(args.out, data)
+        except FileExistsError:
+            raise StoreError("%s already exists; export never overwrites a file" % args.out) from None
+        print("exported %s to %s" % (store.root, args.out), file=sys.stderr)
+    else:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    return 0
+
+
+def cmd_restore(args) -> int:
+    store = _store(args)
+    # Restore is tier 3 (DESIGN section 5): a person, shown the scopes
+    # involved, types the confirmation.
+    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person)
+    print("restored %d records in one commit %s" % (len(result.restored), result.commit[:12]))
+    print("checked against the bundle's evidence (basis: export): %d" % len(result.checked))
+    if result.not_checked:
+        print("not checked, no digest restore can recompute: %s" % ", ".join(result.not_checked))
+    if result.sensitive_unchecked:
+        print("sensitive stubs, basis: unchecked: %s" % ", ".join(result.sensitive_unchecked))
+    if result.below_profile:
+        print("below the %s profile: %s" % (store.config["profile"], ", ".join(result.below_profile)))
+    if result.inert_confirmations:
+        print("confirmations held in the restore receipt, not in the records, until a person "
+              "confirms each one here (tendmem restore-confirm ID): %s"
+              % ", ".join(result.inert_confirmations))
+    for rid, reasons in sorted(result.withheld().items()):
+        print("withheld at read now: %s: %s" % (rid, "; ".join(reasons)))
+    return 0
+
+
+def cmd_restore_recover(args) -> int:
+    store = _store(args)
+    result = store.restore_recover(args.confirm_as_person)
+    print("recovered the unfinished restore: removed %d files it had created" % len(result.removed))
+    for rel in result.left_staged:
+        print("left staged, since the index holds other content than the restore wrote: %s" % rel)
+    return 0
+
+
+def cmd_restore_confirm(args) -> int:
+    store = _store(args)
+    store.confirm_restored(args.id, args.confirm_as_person)
+    print("confirmed the restored confirmation on %s" % args.id)
+    return 0
+
+
 def _json_arg(text):
     try:
         value = json.loads(text)
@@ -550,6 +607,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("export", help="write the store as one bundle")
+    s.add_argument("--out", metavar="FILE", help="write to FILE, which must not exist (default: stdout)")
+    s.set_defaults(func=cmd_export)
+    s = sub.add_parser("restore", help="restore a bundle into an empty store (a person confirms)")
+    s.add_argument("bundle", metavar="BUNDLE")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore)
+    s = sub.add_parser("restore-confirm", help="a person confirms a restored record's confirmation here")
+    s.add_argument("id")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore_confirm)
+
+    s = sub.add_parser("restore-recover", help="a person clears a restore that did not finish")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore_recover)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)
