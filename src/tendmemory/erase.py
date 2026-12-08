@@ -130,7 +130,10 @@ def _pending_receipt(store, rid: str):
     from .store import _git
 
     out = _git(store.root, "ls-files", "--others", "--exclude-standard", "--", "receipts").stdout
-    for rel in sorted(out.splitlines()):
+    # A commit can fail after `git add`: then the receipt is staged, not untracked.
+    out += "\n" + _git(store.root, "diff", "--cached", "--name-only", "--diff-filter=A", "--",
+                       "receipts").stdout
+    for rel in sorted({line for line in out.splitlines() if line.strip()}):
         path = store.root / rel
         try:
             payload = json.loads(read_text(path))
@@ -151,9 +154,13 @@ def _finish(store, rid: str, receipt, payload) -> EraseResult:
     paths = [store.root / rel for rel in list(payload.get("files") or {}) + list(payload.get("purged") or [])]
     for tid in targets:
         moved = "records/%s.md" % tid
-        if not (store.root / moved).exists() and _git(store.root, "ls-files", "--", moved).stdout.strip():
+        if not (store.root / moved).exists() and \
+                _git(store.root, "ls-tree", "--name-only", "HEAD", "--", moved).stdout.strip():
             paths.append(store.root / moved)
     paths.append(receipt)
+    # Unstage what a failed attempt staged, so the commit below sees the same
+    # state whether that attempt failed before or after `git add`.
+    _git(store.root, "reset", "-q", "--", *[p.relative_to(store.root).as_posix() for p in paths])
     store._commit(paths, "tendmem erase: %s\n\nrecords: %d\nreceipt: %s\nfinished after a failed commit"
                   % (rid, len(targets), receipt.name))
     return EraseResult(rid, targets[1:], receipt, list(payload.get("residue") or RESIDUE),
@@ -188,7 +195,21 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
                 "cannot reach. Nothing was erased. Scrub it with `tendmem scrub %s`, then erase %s"
                 % (", ".join(plain), rid, " ".join(plain), rid))
         targets = [rid] + [c for c in cascade if records[c][2].get("status") != "erased"]
-        keys = sidecar.key_store(store.root)
+        keys = sidecar.key_store(store.root, everywhere=True)
+        # Each key is destroyed where capture made it: that key store must be
+        # reachable now, or nothing is destroyed.
+        for tid in targets:
+            where = sidecar.read_locator(store.root, tid)
+            if where is None:
+                if sidecar.entry_path(store.root, tid).exists():
+                    raise StoreError("%s has a sidecar entry but no record of which key store holds its "
+                                     "key; nothing was destroyed" % tid)
+                continue
+            if keys.find(where) is None:
+                raise StoreError(
+                    "the key of %s was made in the %s recorded at its capture, which is not reachable with "
+                    "the current TENDMEM_KEYS and TENDMEM_KEY_DIR; nothing was destroyed. Restore that "
+                    "setting and run erase again" % (tid, sidecar.KIND_NAMES[where["kind"]]))
         # Every key store must answer before anything is destroyed: a locked
         # or failing keyring stops the erase here, with the text intact.
         for tid in targets:

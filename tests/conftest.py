@@ -33,6 +33,11 @@ def isolated_git(tmp_path_factory, monkeypatch):
     # keyring: the tests run as CI does, with no keyring (ROADMAP 0.2).
     monkeypatch.setenv("TENDMEM_KEYS", "dir")
     monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path_factory.mktemp("keys")))
+    # Erase looks for a key in every reachable key store; the machine's real
+    # keyring is never one of them in a test.
+    from tendmemory import sidecar
+
+    monkeypatch.setattr(sidecar, "_import_keyring", lambda: None)
 
 
 @pytest.fixture

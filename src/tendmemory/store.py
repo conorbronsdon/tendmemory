@@ -1212,7 +1212,8 @@ class Store:
             if record["id"] in self._taken_ids():
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
             record = self.stamp_authority(record)
-            errors = self._validate_for_profile(record) + impossible_dates(record)
+            errors = ((sidecar_capture.profile_errors(self, record) if sensitive
+                       else self._validate_for_profile(record)) + impossible_dates(record))
             p_errors, warnings = policy_findings(record, self.config["profile"])
             warnings = build_warnings + warnings
             if errors or p_errors:

@@ -28,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import zlib
 from dataclasses import dataclass, field
@@ -349,6 +348,14 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         if worktrees.is_dir() and any(worktrees.iterdir()):
             raise StoreError("the store has linked worktrees, whose HEADs would keep the old history")
         the_plan = plan(store, ids)
+        # Scrub removes only what it matched. An untracked file inside a path
+        # it would remove (an unsaved draft in a proposals run, say) stops it.
+        untracked = sorted(set(_git(store.root, "ls-files", "--others", "--", *the_plan.paths).stdout.splitlines()))
+        if untracked:
+            raise StoreError("these untracked files sit inside paths scrub would remove, and scrub removes "
+                             "only what it matched: %s. Move or delete them, then run scrub again"
+                             % ", ".join(untracked))
+        tracked = sorted(set(_git(store.root, "ls-files", "--", *the_plan.paths).stdout.splitlines()))
         # The ledger is appended only after the person confirms: a declined
         # scrub leaves the store as it was.
         pending = remotes.differences(store, "scrub")
@@ -373,12 +380,16 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         result = _rewrite(store, the_plan.paths)
         try:
-            for path in the_plan.paths:
-                target = store.root / path
-                if target.is_dir():
-                    shutil.rmtree(target)
-                elif target.exists():
+            for rel in tracked:
+                target = store.root / rel
+                if target.is_file() or target.is_symlink():
                     os.remove(target)
+                # Empty directories go only when they are, or sit inside, a matched path.
+                parent = target.parent
+                while parent.is_dir() and not any(parent.iterdir()) and any(
+                        parent == store.root / m or (store.root / m) in parent.parents for m in the_plan.paths):
+                    parent.rmdir()
+                    parent = parent.parent
             _git(store.root, "reset", "-q")
             for name in _SPECIAL_HEADS:
                 special = store.root / ".git" / name

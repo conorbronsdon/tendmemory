@@ -834,6 +834,14 @@ N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
     raise instead, and erase asks every key store before it destroys
     anything, so a locked keyring stops an erase with the text intact and
     never reads as a destroyed key.
+    Capture writes a locator beside the entry (`.sidecar/<id>.where`,
+    untracked): which kind of key store made the key, and a short digest
+    that names that store without giving its path. Erase looks in every key
+    store reachable now (the keyring whenever one is usable, whatever
+    `TENDMEM_KEYS` says), refuses with the text intact unless the store the
+    locator names is among them, destroys the key there and any copy in
+    another reachable store, and checks it is gone. An entry with no
+    locator is refused too.
     This answers DESIGN open question 5 for this version: the key directory
     is the fallback, and a backup that captures it is on the residue list.
 N+3 (lane s4). **The keyed claim digest** is computed over the claim after
@@ -841,18 +849,26 @@ N+3 (lane s4). **The keyed claim digest** is computed over the claim after
     recapture check is not beaten by spacing or case. The stub's digest is
     checked when an entry is opened: an entry that does not match its stub
     is not shown.
-N+4 (lane s4). **The stub split.** Subject, claim, entities, the body,
-    each source's locator, selector, quote and digest, each invalidation's
-    detail and locator, and the pointer's target, selector and note go to
-    the entry. The sidecar schema needs a detail for every invalidation, so
+N+4 (lane s4). **The stub split.** The stub is built from an allowlist
+    of fields the kernel writes (ids, dates, enums, digests, the scope and
+    principal from configuration, the runtime); a field on no list stops
+    the capture. Subject, claim, entities, the body, each source's locator,
+    selector, quote and digest, each invalidation's detail and locator, the
+    pointer's target, selector and note, and the readers go to the entry
+    (the sidecar schema gained an optional `access` for the readers, which
+    are caller-supplied names; the record schema still allows identifier
+    names there, so this is stricter than the schema). The sidecar schema needs a detail for every invalidation, so
     a condition with none (a `date_reached`, say) gets `(no detail)` in the
     entry, which is never shown. A capture's `run_id` is caller input and is
     not written on a stub; the runtime and principal names must match the
     identifier pattern or the capture is refused. Schema errors on a
-    sensitive capture name the field only, never the value.
+    sensitive capture name the field, the rule, and for a length rule the
+    limit and the length, never the value.
 N+5 (lane s4). **Deciding sensitivity at capture** (open question 4). The
-    tripwire recognises email addresses and phone numbers in the claim,
-    subject, quotes, body, entities and invalidation details. With the
+    tripwire recognises email addresses and phone numbers in every string
+    the caller supplies: the claim, subject, body, entities, every source's
+    locator, quote and selector, invalidation details and locators, the
+    pointer, the readers and the run id. With the
     module on, a match makes the capture sensitive and a warning says so;
     `--not-sensitive` keeps it in git with a warning that only scrub can
     remove it later. With the module off, a match is a warning and
@@ -883,7 +899,7 @@ N+8 (lane s4). **Erase.** One id per call, tier 3: `--confirm-as-person`,
     store's principal, the time) and no `sidecar` block, then the receipt
     and one commit (`tendmem erase: <id>`). If the commit fails the text is
     already gone and the erased stubs and receipt sit uncommitted; running
-    erase again finds that untracked erase receipt for the id and commits
+    erase again finds that erase receipt for the id, untracked or staged, and commits
     exactly the files it names, without destroying or rewriting anything
     again. Erase does not require
     the module to be on: it only removes. The receipt holds ids, file
@@ -926,7 +942,11 @@ N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
     reflogs expired and `git gc --prune=now` run. Scrub checks that no
     commit holds a named path and that every removed object is gone, unless
     a path that was not named holds identical content, which the receipt
-    lists.
+    lists. In the working tree scrub removes only the tracked files under
+    the matched paths, and a directory only once it is empty and inside a
+    matched path; it never deletes recursively. An untracked file inside a
+    matched path stops the scrub before anything changes, and the message
+    names it.
 N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
     lists every remote in `remotes.jsonl`, current or former, with
     `not_updated` and the force-push that would replace its history, or

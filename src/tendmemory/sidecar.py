@@ -127,6 +127,9 @@ class DirKeys:
     def _file(self, kid) -> Path:
         return self.path / (_check_kid(kid) + ".key")
 
+    def locator(self) -> dict:
+        return {"kind": "dir", "store": _fingerprint("dir:" + os.path.normcase(os.path.abspath(str(self.path))))}
+
     def get(self, kid, strict: bool = False):
         try:
             text = self._file(kid).read_text(encoding="ascii").strip()
@@ -186,6 +189,14 @@ class KeyringKeys:
 
     def __init__(self, module):
         self.module = module
+
+    def locator(self) -> dict:
+        try:
+            backend = self.module.get_keyring()
+        except Exception as exc:  # noqa: BLE001
+            raise SidecarError("the keyring backend cannot be named (%s)" % type(exc).__name__) from None
+        name = type(backend).__module__ + "." + type(backend).__name__
+        return {"kind": "keyring", "store": _fingerprint("keyring:" + name)}
 
     def get(self, kid, strict: bool = False):
         """A read for hydration treats a keyring failure as no key, so the
@@ -261,9 +272,25 @@ class Keys:
             raise SidecarError("a key is still present after it was destroyed")
         return found
 
+    def find(self, where):
+        """The backend a locator names, when it is reachable now, else None."""
+        for backend in self.backends:
+            if backend.locator() == where:
+                return backend
+        return None
+
     def describe(self) -> str:
         return ", ".join(b.name + (" (%s)" % b.path if isinstance(b, DirKeys) else "")
                          for b in self.backends)
+
+
+KIND_NAMES = {"dir": "key directory", "keyring": "OS keyring"}
+
+
+def _fingerprint(text: str) -> str:
+    """A non-secret name for a key store: enough to tell two apart, not
+    enough to read back a path."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _import_keyring():
@@ -307,7 +334,7 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def key_store(store_root) -> Keys:
+def key_store(store_root, everywhere: bool = False) -> Keys:
     """The key store for a store directory.
 
     TENDMEM_KEYS picks where new keys go: `keyring`, `dir`, or unset (auto:
@@ -315,7 +342,11 @@ def key_store(store_root) -> Keys:
     backend, otherwise the key directory). TENDMEM_KEY_DIR names the key
     directory (default: a per-user data directory). Neither is read from
     config.yaml, which is committed: no key location goes into git. A key
-    directory inside the store is refused."""
+    directory inside the store is refused.
+
+    everywhere (erase): every key store reachable now, the keyring included
+    whenever one is usable, whatever TENDMEM_KEYS says, so a key is found and
+    destroyed where it was made."""
     choice = (os.environ.get("TENDMEM_KEYS") or "auto").strip().lower()
     if choice not in ("auto", "keyring", "dir"):
         raise SidecarError("TENDMEM_KEYS must be keyring, dir or auto")
@@ -327,14 +358,14 @@ def key_store(store_root) -> Keys:
         raise SidecarError("the key directory must be outside the store: a key beside its entry "
                            "would travel with every copy of the store")
     dir_keys = DirKeys(key_dir)
-    module = _usable_keyring() if choice in ("auto", "keyring") else None
-    if choice == "keyring" and module is None:
+    module = _usable_keyring() if choice in ("auto", "keyring") or everywhere else None
+    if choice == "keyring" and module is None and not everywhere:
         raise SidecarError("TENDMEM_KEYS=keyring, but no usable OS keyring is available (install "
                            "the `keyring` package, or set TENDMEM_KEYS=dir)")
     if module is None:
         return Keys(dir_keys, [dir_keys])
     ring = KeyringKeys(module)
-    return Keys(ring, [ring, dir_keys])
+    return Keys(ring if choice != "dir" else dir_keys, [ring, dir_keys])
 
 
 def record_key_id(rid: str) -> str:
@@ -362,7 +393,35 @@ def write_entry(root, rid: str, entry: dict, key: bytes) -> Path:
     return path
 
 
+def locator_path(root, rid: str) -> Path:
+    return Path(root) / SIDECAR_DIR / (rid + ".where")
+
+
+def write_locator(root, rid: str, where: dict) -> None:
+    """Which key store holds the record's key, as a non-secret locator, kept
+    beside the entry (untracked): erase destroys the key there."""
+    path = locator_path(root, rid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    replace_file(path, (json.dumps(where, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def read_locator(root, rid: str):
+    try:
+        where = json.loads(locator_path(root, rid).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise SidecarError("the key locator of a sensitive record cannot be read") from None
+    if not isinstance(where, dict) or where.get("kind") not in KIND_NAMES:
+        raise SidecarError("the key locator of a sensitive record is not a locator")
+    return where
+
+
 def delete_entry(root, rid: str) -> bool:
+    try:
+        os.remove(locator_path(root, rid))
+    except FileNotFoundError:
+        pass
     path = entry_path(root, rid)
     try:
         size = path.stat().st_size
@@ -416,37 +475,59 @@ def open_entry(root, stub: dict, keys: Keys):
 _SOURCE_TEXT = ("ref", "select", "quote", "sha256")
 
 
+# Fields a stub may carry, copied whole: the kernel writes each of them, and
+# every string among them is an enum, a date, a digest, a record id, or a
+# name from the store's configuration. Everything a caller supplies (subject,
+# claim, entities, body, locators, quotes, selectors, details, readers, run
+# ids) goes to the entry. A field on neither list stops the capture.
+_STUB_KERNEL = ("schema_version", "id", "type", "mode", "stance", "event_stage", "status", "valid_from",
+                "valid_to", "recorded_at", "supersedes", "superseded_by", "authority", "derived_from",
+                "depends_on", "review", "retrieval", "confirmation", "erasure", "sensitive")
+_STUB_SPLIT = ("subject", "claim", "entities", "sources", "invalidated_if", "pointer", "access", "scope",
+               "created_by", "sidecar")
+
+
 def split(record: dict, body: str, key: bytes) -> tuple:
-    """(stub, entry) for a full record. The stub keeps no field that can
-    carry text; the entry holds them, in docs/sidecar-schema.json's shape."""
+    """(stub, entry) for a full record. The stub is built from an allowlist
+    of kernel fields; the entry holds every caller-supplied value, in
+    docs/sidecar-schema.json's shape."""
+    unknown = sorted(k for k in record if k not in _STUB_KERNEL and k not in _STUB_SPLIT)
+    if unknown:
+        raise SidecarError("these fields have no place on a sensitive stub or in its entry: %s"
+                           % ", ".join(unknown))
     rid = record["id"]
-    stub = copy.deepcopy(record)
-    entry = {"schema_version": 1, "id": rid}
-    entry["subject"] = stub.pop("subject")
-    entry["claim"] = stub.pop("claim")
-    if stub.get("entities"):
-        entry["entities"] = stub.pop("entities")
-    stub.pop("entities", None)
+    stub = {k: copy.deepcopy(record[k]) for k in _STUB_KERNEL if k in record}
+    entry = {"schema_version": 1, "id": rid, "subject": record["subject"], "claim": record["claim"]}
+    if record.get("entities"):
+        entry["entities"] = list(record["entities"])
     if body:
         entry["body"] = body
-    sources = []
-    for source in stub.get("sources") or []:
-        sources.append({k: source[k] for k in _SOURCE_TEXT if k in source})
-        for k in _SOURCE_TEXT:
-            source.pop(k, None)
-    entry["sources"] = sources
-    conditions = stub.get("invalidated_if") or []
-    if any("detail" in c or "ref" in c for c in conditions):
-        items = []
-        for c in conditions:
-            item = {"detail": c.pop("detail", NO_DETAIL)}
-            if "ref" in c:
-                item["ref"] = c.pop("ref")
-            items.append(item)
-        entry["invalidated_if"] = items
-    pointer = stub.get("pointer")
+    if isinstance(record.get("scope"), dict):
+        stub["scope"] = {k: record["scope"][k] for k in ("level", "name") if k in record["scope"]}
+    if isinstance(record.get("created_by"), dict):
+        stub["created_by"] = {k: record["created_by"][k] for k in ("runtime", "principal")
+                              if k in record["created_by"]}
+    stub["sources"], entry["sources"] = [], []
+    for source in record.get("sources") or []:
+        stub["sources"].append({k: source[k] for k in ("authority", "observed_at") if k in source})
+        entry["sources"].append({k: copy.deepcopy(source[k]) for k in _SOURCE_TEXT if k in source})
+    conditions = record.get("invalidated_if") or []
+    if conditions:
+        stub["invalidated_if"] = [{k: c[k] for k in ("kind", "date") if k in c} for c in conditions]
+        if any("detail" in c or "ref" in c for c in conditions):
+            items = []
+            for c in conditions:
+                item = {"detail": c.get("detail", NO_DETAIL)}
+                if "ref" in c:
+                    item["ref"] = c["ref"]
+                items.append(item)
+            entry["invalidated_if"] = items
+    pointer = record.get("pointer")
     if isinstance(pointer, dict):
-        entry["pointer"] = {k: pointer.pop(k) for k in ("ref", "select", "read") if k in pointer}
+        stub["pointer"] = {k: pointer[k] for k in ("read_before", "if_unreadable") if k in pointer}
+        entry["pointer"] = {k: copy.deepcopy(pointer[k]) for k in ("ref", "select", "read") if k in pointer}
+    if isinstance(record.get("access"), dict):
+        entry["access"] = {"readers": list(record["access"].get("readers") or [])}
     stub["sensitive"] = True
     stub["sidecar"] = {"digest": keyed_digest(key, entry["claim"]), "key_id": record_key_id(rid),
                        "cipher": CIPHER}
@@ -475,6 +556,8 @@ def merge(stub: dict, entry: dict) -> dict:
                 cond["ref"] = text["ref"]
     if isinstance(record.get("pointer"), dict) and isinstance(entry.get("pointer"), dict):
         record["pointer"].update(entry["pointer"])
+    if isinstance(entry.get("access"), dict):
+        record["access"] = {"readers": list(entry["access"].get("readers") or [])}
     return record
 
 
@@ -498,10 +581,28 @@ def personal_data_shapes(text) -> list:
     return found
 
 
-def capture_text(record: dict, body: str) -> list:
-    """Every caller-supplied string a personal-data shape is looked for in."""
-    out = [record.get("claim"), record.get("subject"), body]
-    out += [s.get("quote") for s in record.get("sources") or [] if isinstance(s, dict)]
-    out += list(record.get("entities") or [])
-    out += [c.get("detail") for c in record.get("invalidated_if") or [] if isinstance(c, dict)]
-    return [t for t in out if isinstance(t, str)]
+def capture_text(inp, body: str = "") -> list:
+    """Every caller-supplied string a personal-data shape is looked for in:
+    every field of the capture input, nested ones included (locators,
+    selectors, quotes, details, readers, run ids), and the body."""
+    import dataclasses
+
+    out = []
+
+    def walk(value):
+        if isinstance(value, str):
+            out.append(value)
+        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+            for f in dataclasses.fields(value):
+                walk(getattr(value, f.name))
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                walk(k)
+                walk(v)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v)
+
+    walk(inp)
+    walk(body)
+    return out

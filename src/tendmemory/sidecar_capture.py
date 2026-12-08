@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from . import sidecar
-from .schema import RECORD_SCHEMA, record_errors, sidecar_errors
+from .schema import RECORD_SCHEMA, record_errors, record_validator, sidecar_errors
 
 MODULE = "sensitive-sidecar"
 IDENTIFIER = re.compile(RECORD_SCHEMA["$defs"]["identifier"]["pattern"])
@@ -32,7 +32,7 @@ def decide(store, inp, record: dict, body: str) -> tuple:
                               "nothing was written" % erased)
     on = module_on(store)
     shapes = []
-    for text in sidecar.capture_text(record, body):
+    for text in sidecar.capture_text(inp, body):
         shapes += [s for s in sidecar.personal_data_shapes(text) if s not in shapes]
     notes = [warning] if warning else []
     wanted = inp.sensitive
@@ -72,6 +72,20 @@ class Sealed:
             pass
 
 
+def profile_errors(store, record: dict) -> list:
+    """Schema errors for a sensitive capture that name the field, the rule,
+    and for a length rule the limit and the length, never the value."""
+    out = []
+    validator = record_validator(store.config["profile"], authority=store.config["modules"].get("authority"))
+    for e in validator.iter_errors(record):
+        where = "/".join(str(p) for p in e.absolute_path) or "record"
+        if e.validator in ("maxLength", "minLength", "maxItems", "minItems") and hasattr(e.instance, "__len__"):
+            out.append("%s: %s %s, length %d" % (where, e.validator, e.validator_value, len(e.instance)))
+        else:
+            out.append("%s: fails %s" % (where, e.validator))
+    return out
+
+
 def _paths_only(errors) -> str:
     # Schema messages quote the offending value, which here can be the
     # record's text: name the field only.
@@ -103,6 +117,7 @@ def seal(store, record: dict, body: str) -> tuple:
         raise CaptureRejected("no key could be made for the record: %s" % exc) from None
     sealed = Sealed(store.root, rid, keys)
     try:
+        sidecar.write_locator(store.root, rid, keys.primary.locator())
         stub, entry = sidecar.split(record, body, key)
         errors = record_errors(stub, store.config["profile"],
                                authority=store.config["modules"].get("authority"))
@@ -113,6 +128,9 @@ def seal(store, record: dict, body: str) -> tuple:
         if errors:
             raise CaptureRejected("the sidecar entry fails the sidecar schema at %s" % _paths_only(errors))
         sidecar.write_entry(store.root, rid, entry, key)
+    except sidecar.SidecarError as exc:
+        sealed.discard()
+        raise CaptureRejected("the record could not be sealed: %s" % exc) from None
     except BaseException:
         sealed.discard()
         raise
