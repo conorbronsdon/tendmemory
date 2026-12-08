@@ -518,7 +518,7 @@ def test_failure_at_commit_leaves_the_store_unchanged(tmp_path, monkeypatch):
     store = project_store(tmp_path / "s")
     snap = snapshot(store)
 
-    def boom(paths, message):
+    def boom(paths, message, dates=None):
         # The files are in place and staged when the commit fails.
         assert list((store.root / "records").glob("*.md"))
         raise StoreError("simulated commit failure")
@@ -538,8 +538,8 @@ def test_failure_after_the_commit_rolls_it_back(tmp_path, monkeypatch):
     snap = snapshot(store)
     real_commit = store._commit
 
-    def commit_then_fail(paths, message):
-        real_commit(paths, message)
+    def commit_then_fail(paths, message, dates=None):
+        real_commit(paths, message, dates=dates)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(store, "_commit", commit_then_fail)

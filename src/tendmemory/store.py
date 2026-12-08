@@ -846,13 +846,15 @@ class Store:
         stamp = "%s +0000" % self.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         return {"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
-    def _commit(self, paths, message: str) -> None:
+    def _commit(self, paths, message: str, dates=None) -> None:
+        """dates, when given, are the exact author and committer dates (a
+        restore records them in its marker before committing)."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
-             extra_env=self._commit_dates())
+             extra_env=dates or self._commit_dates())
 
     # --------------------------------------------------------------- records
 
@@ -1728,7 +1730,7 @@ class Store:
 
     def restore_recover(self, confirm_as_person: bool = False) -> list:
         """A person clears a restore that did not finish and whose marker
-        stayed (tendmemory.restore.recover). Returns the paths removed."""
+        stayed (tendmemory.restore.recover). Returns a RecoverResult."""
         from .restore import recover
 
         return recover(self, confirm_as_person=confirm_as_person)
@@ -1875,10 +1877,17 @@ class Store:
         else:
             from .restore import leftover_staging
 
+            from .restore import foreign_staging
+
             for name in leftover_staging(self.root):
                 report.warnings.append(
                     ".git/%s: a restore's staging directory was left behind; it is harmless, and "
                     "`tendmem restore-recover --confirm-as-person` removes it" % name)
+            for name in foreign_staging(self.root):
+                report.warnings.append(
+                    ".git/%s looks like a restore's staging directory but has no staging manifest "
+                    "naming it, so restore-recover leaves it alone; remove it yourself if it is "
+                    "not yours to keep" % name)
             for rid, rule in self.pending_restore_confirmations().items():
                 report.warnings.append(
                     "%s: a restored confirmation waits for a person (tendmem restore-confirm %s "

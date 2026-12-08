@@ -386,8 +386,10 @@ def cmd_restore(args) -> int:
 
 def cmd_restore_recover(args) -> int:
     store = _store(args)
-    removed = store.restore_recover(args.confirm_as_person)
-    print("recovered the unfinished restore: removed %d files it had created" % len(removed))
+    result = store.restore_recover(args.confirm_as_person)
+    print("recovered the unfinished restore: removed %d files it had created" % len(result.removed))
+    for rel in result.left_staged:
+        print("left staged, since the index holds other content than the restore wrote: %s" % rel)
     return 0
 
 

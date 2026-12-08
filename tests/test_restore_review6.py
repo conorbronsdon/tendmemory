@@ -241,7 +241,7 @@ def test_a_crafted_marker_with_a_staging_directory_that_lacks_the_file_changes_n
     (staging / "records").mkdir(parents=True)
     (staging / "records" / "other.md").write_bytes(b"x")
     restore_mod.marker_path(root).write_text(json.dumps(
-        {"head": git(root, "rev-parse", "HEAD"), "paths": [rel], "staging": staging.name, "nonce": nonce,
+        {"head": git(root, "rev-parse", "HEAD"), "paths": [rel], "staging": staging.name, "nonce": nonce, "published": [rel],
          "files": {rel: sha256_bytes((root / rel).read_bytes())}}), encoding="utf-8")
     before = snapshot(store)
     with pytest.raises(StoreError, match="not in the staging set"):

@@ -661,7 +661,9 @@ These are the export and restore half of the `import-restore` module
     `import-restore` module must be on. Under the store lock:
     1. a random 128-bit nonce is drawn for this restore, and every file,
        the receipt included, is written and fsynced to a staging directory
-       inside `.git` named for it;
+       inside `.git` named for it, after a staging manifest
+       (`.tendmem-staging.json`, the nonce and the planned paths), the
+       first thing in it;
     2. the restore epoch moves, then a marker,
        `.git/tendmem-restore.marker`, is created exclusively, listing every
        path about to appear with its digest, the commit before the restore,
@@ -672,9 +674,12 @@ These are the export and restore half of the `import-restore` module
        moment, then moved into place with a primitive that never replaces
        (a hard link and unlink on POSIX, `os.rename` on Windows), so a file
        never exists half-written and one that appears meanwhile is never
-       overwritten or removed;
-    4. one commit, with a `Tendmem-Restore: <nonce>` trailer, whose id is
-       written into the marker at once;
+       overwritten or removed; the marker records each file as published
+       the moment its move succeeds;
+    4. the commit time is written into the marker, then one commit with
+       exactly that author and committer date and a
+       `Tendmem-Restore: <nonce>` trailer, whose id is written into the
+       marker at once;
     5. the epoch moves again;
     6. the marker is removed last, and with it the staging directory.
 
@@ -719,9 +724,12 @@ These are the export and restore half of the `import-restore` module
     restore commit landed, `HEAD` must be the exact commit the marker
     recorded, on top of the commit before it, and the file must be one that
     commit added with that digest; if the process died before the commit id
-    was recorded, `HEAD`'s parent must be the commit before the restore and
-    `HEAD` must add exactly the marker's files with their digests and
-    change nothing else. Every path component of every file, and of its
+    was recorded, `HEAD`'s parent must be the commit before the restore,
+    its committer date must be the commit time the marker recorded (so a
+    commit amended in that window is refused), and `HEAD` must add exactly
+    the marker's files with their digests and change nothing else. Only
+    files the marker records as published are ever removed, never a merely
+    planned path, which may hold the user's own byte-identical copy. Every path component of every file, and of its
     temporary file, is checked with `lstat`: a symlink, a junction, a parent
     that is not a directory, or a path resolving outside the store is
     refused. Each file still present must have its digest. A temporary
@@ -729,13 +737,16 @@ These are the export and restore half of the `import-restore` module
     bytes are a prefix of what restore meant to write, so a user's file,
     even an empty one, is never taken for one. Only then, after the person
     check, does recovery move `HEAD` back, unstage and remove exactly those
-    files and temporary files, move the epoch, and remove the marker. If any
-    of those steps fails, the marker stays, the error names the step, and
-    running the command again resumes. The staging directory, which proves
+    files and temporary files, move the epoch, and remove the marker. A path
+    is unstaged only while the index holds the restore's own blob for it;
+    other staged content is left and reported. If any of those steps fails,
+    including any git command (a locked index, say), the marker stays, the
+    error names the step, and running the command again resumes. The staging directory, which proves
     the write set once `HEAD` has moved back, goes last and best effort: a
     leftover one with no marker is harmless, `doctor` reports it, and
-    `restore-recover` with no marker removes staging directories named for
-    a nonce. `doctor` and every refused read name this command.
+    `restore-recover` with no marker removes a staging directory only if
+    its staging manifest names the nonce in its name. A look-alike, such
+    as a backup copy, is reported by `doctor` and left alone. `doctor` and every refused read name this command.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an
