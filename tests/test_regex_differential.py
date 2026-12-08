@@ -6,6 +6,7 @@ is now refused, and a differential test compares every match (count, span
 and every group) against re over a generated corpus."""
 import random
 import re
+import sys
 
 import pytest
 
@@ -79,12 +80,30 @@ def _theirs(pattern, text, ngroups):
     return rows
 
 
-def _impossible(rows) -> bool:
+RE_FIXED = sys.version_info >= (3, 11)
+
+
+def _backward(a, b) -> bool:
     """A group span that ends before it starts. Python 3.10's re returns
     these for some nested groups in lazy repeats, e.g. (((\\W+))*?\\W)^ on
-    ". \\n.\\n" gives group 2 as (5, 4); 3.11 and later do not. Such a
-    result is re's own error, so it is not a reference to compare with."""
-    return any(a is not None and a > b for row in rows for a, b in zip(row[::2], row[1::2]))
+    ". \\n.\\n" gives group 2 as (5, 4); 3.11 and later do not."""
+    return a is not None and a > b
+
+
+def _compare(ours, theirs, where):
+    """Match count, the whole-match span and every group. Only on Python
+    3.10, and only for a group re itself reports backward, is that one
+    group left out; everything else in the match is still compared."""
+    assert len(ours) == len(theirs), where
+    skipped = 0
+    for o, t in zip(ours, theirs):
+        assert o[:2] == t[:2], where
+        for g in range(2, len(t), 2):
+            if not RE_FIXED and _backward(t[g], t[g + 1]):
+                skipped += 1
+                continue
+            assert o[g:g + 2] == t[g:g + 2], (where, g // 2)
+    return skipped
 
 
 def test_b1_05_differential_against_python_re():
@@ -93,10 +112,26 @@ def test_b1_05_differential_against_python_re():
         prog = sel.Program(pattern)
         for text in texts:
             theirs = _theirs(pattern, text, prog.ngroups)
-            if _impossible(theirs):
-                skipped += 1
-                continue
             ours = [tuple(c) for c in prog.matches(text, 50)]
-            assert ours == theirs, (pattern, text)
+            skipped += _compare(ours, theirs, (pattern, text))
             checked += 1
-    assert checked >= 5900 and skipped <= 100
+    assert checked == 6000
+    if RE_FIXED:
+        assert skipped == 0
+    else:
+        assert skipped <= 100
+
+
+def test_b1_05_the_skip_is_per_group_and_only_on_python_3_10(monkeypatch):
+    ours = [(0, 5, 0, 5, 9, 9)]
+    theirs = [(0, 5, 0, 5, 5, 4)]   # group 2 backward, as 3.10's re reports
+    monkeypatch.setattr(sys.modules[__name__], "RE_FIXED", False)
+    assert _compare(ours, theirs, "x") == 1
+    # Everything else is still compared: a different group 1 fails.
+    with pytest.raises(AssertionError):
+        _compare([(0, 5, 0, 4, 9, 9)], theirs, "x")
+    with pytest.raises(AssertionError):
+        _compare([(0, 5, 0, 5, 9, 9), (6, 6, 6, 6, 6, 6)], theirs, "x")
+    monkeypatch.setattr(sys.modules[__name__], "RE_FIXED", True)
+    with pytest.raises(AssertionError):
+        _compare(ours, theirs, "x")
