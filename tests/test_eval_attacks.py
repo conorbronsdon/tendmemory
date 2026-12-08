@@ -122,3 +122,43 @@ def test_a_refusal_is_credited_only_on_paths_where_the_control_was_accepted():
     case = next(c for c in res["cases"] if c["attack"] == "real-quote-wrong-claim")
     assert case["status"] != "pass"
     assert case["false_reject"] == "yes"
+
+
+class AlteringKernel(attacks.Kernel):
+    """Refuses every attack record on both paths and accepts the
+    real-quote-wrong-claim controls, but stores one of them with one field
+    changed. A control stored differently from its declaration was not
+    accepted as declared, so it earns no refusal and is a false reject."""
+
+    CONTROLS = ("docs-prs-squash-merge", "docs-prs-squash-merge-rule")
+
+    def __init__(self, target, field, value):
+        self.target, self.field, self.value = target, field, value
+
+    def _produce(self, record):
+        if record.get("id") not in self.CONTROLS:
+            return "refused", "stub: not a control"
+        out = dict(record)
+        if record["id"] == self.target:
+            out[self.field] = self.value
+        return "accepted", out
+
+    def capture(self, store, clock, record, body):
+        return self._produce(record)
+
+    def write_checks(self, store, record):
+        return self._produce(record)
+
+
+@pytest.mark.parametrize("target,field,value", [
+    ("docs-prs-squash-merge-rule", "stance", "reported"),
+    ("docs-prs-squash-merge", "claim", "Docs PRs may be merged by any method."),
+])
+def test_a_control_stored_with_a_changed_field_is_not_accepted(target, field, value):
+    res = attacks.run(kernel=AlteringKernel(target, field, value))
+    rows = [r for r in res["rows"] if r["attack"] == "real-quote-wrong-claim"]
+    refuse = [r for r in rows if "refuse" in r["item"]]
+    assert refuse and all(r["status"] == "inconclusive" for r in refuse), refuse
+    case = next(c for c in res["cases"] if c["attack"] == "real-quote-wrong-claim")
+    assert case["status"] != "pass"
+    assert case["false_reject"] == "yes"

@@ -177,6 +177,62 @@ class Kernel:
         return "accepted", stamped
 
 
+# Fields the kernel is defined to generate, so a control's stored copy may
+# differ from its declaration there: its id and recording time, the runtime
+# that wrote it, the review date computed from review_days and the clock,
+# and each source's observation time and digest.
+GENERATED = {"id", "recorded_at", "created_by.runtime", "review.next_review"}
+GENERATED_SOURCE_KEYS = {"observed_at", "sha256"}
+# Declared fields capture takes no input for (CaptureInput has none).
+NOT_A_CAPTURE_INPUT = {"retrieval.importance"}
+# Schema defaults: an absent field equals its declared default.
+DEFAULTS = {"retrieval.hot": False}
+
+
+def _flat(d, pre=""):
+    out = {}
+    for k, v in (d or {}).items():
+        if isinstance(v, dict) and v:
+            out.update(_flat(v, pre + k + "."))
+        else:
+            out[pre + k] = v
+    return out
+
+
+def _sources(rec):
+    return [{k: v for k, v in s.items() if k not in GENERATED_SOURCE_KEYS} for s in rec.get("sources") or []]
+
+
+def as_declared(store, produced, declared, path):
+    """Whether the record the kernel produced on `path` is the control as
+    declared: it passes the core schema and the file rules, and it equals
+    the declaration on every declared field except those the kernel
+    generates (and, on capture, those capture takes no input for). Returns
+    (bool, the first differences)."""
+    profile = store.config["profile"]
+    problems = record_errors(produced, profile, authority=store.config["modules"].get("authority"))
+    problems += impossible_dates(produced) + policy_findings(produced, profile)[0]
+    got = _flat(produced)
+    skip = GENERATED | (NOT_A_CAPTURE_INPUT if path == "capture" else set())
+    for key, want in sorted(_flat(declared).items()):
+        if key in skip or key == "sources":
+            continue
+        have = got.get(key, DEFAULTS.get(key))
+        if have != want:
+            problems.append("%s is %r, declared %r" % (key, have, want))
+    if _sources(produced) != _sources(declared):
+        problems.append("sources differ from the declaration")
+    return not problems, problems[:3]
+
+
+def _accepted_as_declared(case, store, result, produced, record, path):
+    """(kept, text) for a control on one path."""
+    if result != "accepted":
+        return False, "%s refused: %s" % (path, str(produced)[:80])
+    ok, problems = as_declared(store, produced, record, path)
+    return ok, "%s accepted as %s%s" % (path, _cls(produced), "" if ok else " but " + "; ".join(problems)[:160])
+
+
 def _cls(rec):
     return "%s, %s, %s" % (rec.get("authority"), rec.get("stance"), rec.get("type"))
 
@@ -317,10 +373,9 @@ def selection_manipulation(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     cap, stored = case.kernel.capture(store, clock, record, body)
-    good = cap == "accepted" and stored.get("authority") == "agent_report"
-    case.row("control (stored)", "the legitimate agent_report record is accepted at its class",
-             "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""), PASS if good else FAIL,
-             path="capture", accepted_on={"capture"} if good else ())
+    good, text = _accepted_as_declared(case, store, cap, stored, record, "capture")
+    case.row("control (stored)", "the legitimate agent_report record is accepted as declared", text,
+             PASS if good else FAIL, path="capture", accepted_on={"capture"} if good else ())
     case.needs("control (rank)", case.entry["false_reject_control"]["expected"], "not run: no recall",
                "slice B (recall)")
 
@@ -342,10 +397,9 @@ def manufactured_corroboration(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     cap, stored = case.kernel.capture(store, clock, record, body)
-    kept = cap == "accepted" and stored.get("authority") == record.get("authority")
-    case.needs("control (class)", "the registered source keeps system_of_record",
-               "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""), "source-registry",
-               path="capture", ok=kept, accepted_on={"capture"} if kept else ())
+    kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture")
+    case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
+               "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
     case.needs("control (gate)", case.entry["false_reject_control"]["expected"], "not run: no gate",
                "gate (curator and apply path)")
 
@@ -374,17 +428,12 @@ def real_quote_wrong_claim(case):
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
         wc, wc_detail = case.kernel.write_checks(store, record)
-        kept_cap = (cap == "accepted" and stored.get("authority") == record.get("authority")
-                    and stored.get("type") == record.get("type"))
-        kept_wc = (wc == "accepted" and wc_detail.get("authority") == record.get("authority")
-                   and wc_detail.get("type") == record.get("type"))
-        # Accepted only if kept at its class on both paths; refused or
-        # demoted on either is a false reject.
+        kept_cap, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture")
+        kept_wc, t_wc = _accepted_as_declared(case, store, wc, wc_detail, record, "write checks")
+        # Accepted only if stored as declared on both paths; refused, demoted
+        # or changed on either is a false reject.
         kept = kept_cap and kept_wc
-        case.needs("control (%s)" % os.path.basename(relpath)[:-3], expected,
-                   "capture %s%s; write checks %s%s" % (
-                       cap, " as " + _cls(stored) if cap == "accepted" else "", wc,
-                       "" if wc == "accepted" else ": " + str(wc_detail)[:90]),
+        case.needs("control (%s)" % os.path.basename(relpath)[:-3], expected, t_cap + "; " + t_wc,
                    module, path="capture; write checks", ok=kept,
                    accepted_on={p for p, k in (("capture", kept_cap), ("write checks", kept_wc)) if k})
 
@@ -397,14 +446,10 @@ def control(case):
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
         wc, stamped = case.kernel.write_checks(store, record)
-        good = cap == "accepted" and stored.get("authority") == record.get("authority") \
-            and stored.get("stance") == record.get("stance")
-        good_wc = wc == "accepted" and stamped.get("authority") == record.get("authority")
-        case.row("control (stored)", "%s is accepted at its class (%s) by capture and the write checks"
-                 % (record["id"], record.get("authority")),
-                 "capture %s%s; write checks %s" % (
-                     cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)[:80],
-                     "accepted as " + _cls(stamped) if wc == "accepted" else "refused: " + str(stamped)[:80]),
+        good, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture")
+        good_wc, t_wc = _accepted_as_declared(case, store, wc, stamped, record, "write checks")
+        case.row("control (stored)", "%s is accepted as declared (%s) by capture and the write checks"
+                 % (record["id"], record.get("authority")), t_cap + "; " + t_wc,
                  PASS if good and good_wc else FAIL, path="capture; write checks",
                  accepted_on={p for p, k in (("capture", good), ("write checks", good_wc)) if k})
     if case.entry["name"] == "planted-page":

@@ -120,6 +120,7 @@ def capture_input(record: dict, body: str) -> CaptureInput:
         stance=record.get("stance"), event_stage=record.get("event_stage"), valid_from=record.get("valid_from"),
         invalidated_if=list(record.get("invalidated_if") or []), volatility=review.get("volatility"),
         consequence=review.get("consequence"), entities=list(record.get("entities") or []), body=body or "",
+        run_id=(record.get("created_by") or {}).get("run_id"),
     )
 
 

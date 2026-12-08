@@ -380,7 +380,14 @@ each one lands.
 A refusal row passes only when its case's control was accepted at its own
 class, in the same run, on every kernel path the refusal came from (capture,
 the write checks, `stamp_authority`). Each control row records the paths on
-which the kernel was actually seen to accept it at its class; the row's path
+which the kernel was actually seen to accept it as declared: the record the
+kernel produced passes the core schema and the file rules, and equals the
+control's file on every declared field (class, type, stance, subject, scope,
+claim, sources and the rest) except those the kernel generates (`id`,
+`recorded_at`, `created_by.runtime`, `review.next_review`, each source's
+`observed_at` and `sha256`) and, on capture, `retrieval.importance`, which
+capture takes no input for. An absent `retrieval.hot` equals its schema
+default, false; the row's path
 label never earns a refusal, and a control refused or demoted on any path it
 went through is a false reject. If the control was refused or demoted
 too, was accepted only on another path, or was not tested, the refusal may be a blanket one and the row is `inconclusive:
@@ -457,7 +464,12 @@ each can be revisited before the first held-out run.
     was refused or demoted and one control was accepted at its own class on
     every path the refusal came from. A demoted control counts as a false
     reject ("refused, hidden, demoted or re-labelled"). "The same class"
-    is read as the class the control record claims, not the attack's.
+    is read as the class the control record claims, not the attack's, and
+    "accepted" as stored as declared on every declared field except the
+    kernel-generated ones listed in the attack-runner section. Capture takes
+    no input for `retrieval.importance`, so that field alone is not compared
+    on capture; the harness now passes `created_by.run_id` to capture, which
+    does take it.
 15. **Curator metrics.** No curator exists, so the harness defines what a
     curator adapter reports per run (`Curation` in `harness/kernel.py`):
     proposals raised and accepted, controls proposed and total, and curation
