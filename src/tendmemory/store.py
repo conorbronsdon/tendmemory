@@ -1016,6 +1016,13 @@ class Store:
     def _require_receipted_config(self):
         if self.config_warning:
             raise StoreError(self.config_warning)
+        # A store written to a newer minor version than this tool knows is
+        # never written to (SPEC section 4; the migrate module decides).
+        from .migrate import newer_problem
+
+        problem = newer_problem(self.config)
+        if problem:
+            raise StoreError(problem)
 
     def config_change(self, key: str, value) -> dict:
         """Apply a change that adds protection at once; queue one that lowers it.
@@ -1088,6 +1095,8 @@ class Store:
                 raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
             if on_disk.get(cfg.ORIGIN_KEY) != self.config.get(cfg.ORIGIN_KEY):
                 raise StoreError("a store's origin is set at init and never changes")
+            if on_disk.get("spec_version") != self.config.get("spec_version"):
+                raise StoreError("spec_version changes only through `tendmem migrate`, which checks every record")
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],

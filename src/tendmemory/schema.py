@@ -53,23 +53,29 @@ def record_validator(profile: str, authority: bool | None = None) -> jsonschema.
 
     authority=None means the profile's preset.
     """
+    return build_validator(RECORD_SCHEMA, profile, authority)
+
+
+def build_validator(schema: dict, profile: str, authority: bool | None = None) -> jsonschema.Draft202012Validator:
+    """record_validator for any record schema shaped like RECORD_SCHEMA (the
+    migrate module builds one per spec version). Not cached."""
     if profile not in PROFILES:
         raise ValueError("unknown profile: %s" % profile)
     if authority is None:
         authority = AUTHORITY_PRESET[profile]
-    schema = RECORD_SCHEMA
+    record_id = schema["$id"]
     if profile == "minimal":
         if not authority:
             return jsonschema.Draft202012Validator(schema, registry=_registry(schema))
-        wrapper = {"allOf": [{"$ref": RECORD_ID}] + copy.deepcopy(_authority_blocks(schema))}
+        wrapper = {"allOf": [{"$ref": record_id}] + copy.deepcopy(_authority_blocks(schema))}
         return jsonschema.Draft202012Validator(wrapper, registry=_registry(schema))
     if not authority:
-        schema = copy.deepcopy(RECORD_SCHEMA)
+        schema = copy.deepcopy(schema)
         std = schema["$defs"]["profile_standard"]
         std["allOf"] = [
             b for b in std["allOf"] if not str(b.get("$comment", "")).startswith(AUTHORITY_TAG)
         ]
-    ref = {"$ref": RECORD_ID + "#/$defs/profile_" + profile}
+    ref = {"$ref": record_id + "#/$defs/profile_" + profile}
     return jsonschema.Draft202012Validator(ref, registry=_registry(schema))
 
 

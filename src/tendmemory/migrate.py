@@ -1,0 +1,418 @@
+"""Moving a store between spec minor versions (SPEC section 4; ROADMAP stage 8).
+
+A minor version adds optional fields and nothing else, so a migration
+between two minors of one major changes no record. What it changes is the
+version the store records in `config.yaml`. It still goes through review:
+
+    tendmem migrate plan --to 1.1      writes a proposal batch, changes nothing
+    tendmem migrate show <run>         what the batch holds
+    tendmem migrate apply <run> --confirm <batch digest> --confirm-as-person
+
+The batch is a proposal run (`proposals/<run>/proposals.json`, curator
+`migrate`): one item per record file, bound to the file's digest, with the
+change the registered steps would make to it, which must be none; and one
+item for `config.yaml`. Apply is bound to the digest of that file, needs a
+person (a `spec_version` change lowers protection, config.loosening_reasons),
+plans again from the store as it is now, runs the guard again, and refuses
+the whole batch if anything differs. It writes `config.yaml` with a `config`
+receipt in a `tendmem config` commit, so the store's configuration stays
+receipted.
+
+The guard (`change_problems`) holds every step to SPEC section 4 in code: a
+step that would change a record's claim, sources, authority, any other
+field, or its body is refused, at plan and again at apply.
+
+The registry holds the versions this tool knows. The shipped registry is
+spec 1.0 alone; tests register a synthetic 1.1 to exercise every path.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import SPEC_VERSION
+from .recordfile import RecordFileError, file_errors, read_text, split_record_file, write_text_lf
+from .schema import RECORD_SCHEMA, _messages, build_validator
+from .spans import file_digest
+from .store import RECORD_DIRS, StoreError, _rand
+
+CURATOR = "migrate"
+RECORD_ACTION = "migrate_record"
+CONFIG_ACTION = "migrate_config"
+# The fields a migration may never change, named on their own so a refusal
+# says which one (ROADMAP stage 8: never a claim, a source, or an authority).
+PROTECTED = ("claim", "sources", "authority")
+NEWER = "written to a newer minor version"
+
+_VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+class MigrateError(StoreError):
+    """A migration cannot be planned or applied. The message says why."""
+
+
+@dataclass(frozen=True)
+class Version:
+    """A spec version this tool knows, and the optional record fields it adds
+    over the minor before it (name -> JSON Schema)."""
+    name: str
+    added: dict = field(default_factory=dict)
+
+
+def _identity(record: dict, body: str) -> tuple:
+    return record, body
+
+
+@dataclass(frozen=True)
+class Step:
+    """One minor version to the next. `upgrade` is what the step does to a
+    record and its body. A minor adds optional fields and nothing else, so
+    every shipped step is the identity, and the guard refuses any step that
+    is not. A downgrade runs no step function: it is refused unless no record
+    uses a field the target lacks (choice: lossless downgrades only)."""
+    source: str
+    target: str
+    upgrade: Callable = _identity
+
+
+# The registry. A new minor version adds an entry to each, together with its
+# fields in docs/record-schema.json.
+VERSIONS = {"1.0": Version("1.0")}
+STEPS: tuple = ()
+
+
+def parse_version(value) -> tuple:
+    """(major, minor) from a quoted `major.minor` string. A YAML float such as
+    1.10 is refused: it would read back as 1.1."""
+    if not isinstance(value, str) or not _VERSION_RE.match(value):
+        raise MigrateError("a spec version is a quoted major.minor string, such as \"1.0\" (got %r)" % (value,))
+    major, minor = value.split(".")
+    return int(major), int(minor)
+
+
+def known() -> list:
+    return sorted(VERSIONS, key=parse_version)
+
+
+def latest() -> str:
+    return known()[-1]
+
+
+def newer_problem(config) -> str | None:
+    """Why this tool must not write to a store with this configuration's
+    spec_version, or None. A store with no spec_version is left to the
+    configuration checks; migrate refuses it on its own."""
+    if not isinstance(config, dict) or "spec_version" not in config:
+        return None
+    value = config["spec_version"]
+    try:
+        have = parse_version(value)
+    except MigrateError as exc:
+        return "config.yaml: %s" % exc
+    top = parse_version(latest())
+    if have[0] != top[0]:
+        return ("this store is written to spec %s, a different major version from the spec %s this tool "
+                "writes; nothing was changed" % (value, latest()))
+    if have > top:
+        return ("this store is %s (spec %s); this tool knows spec %s at most. Install a newer "
+                "tendmemory; nothing was changed" % (NEWER, value, latest()))
+    return None
+
+
+# ------------------------------------------------------------ schemas
+
+
+def _added_at() -> dict:
+    """field -> the version that added it, over the whole registry."""
+    out = {}
+    for name in known():
+        for f in VERSIONS[name].added:
+            out[f] = name
+    return out
+
+
+def schema_at(version: str) -> dict:
+    """The record schema for one registered version: the shipped schema with
+    every registered field added up to that version present and every field
+    added after it absent."""
+    if version not in VERSIONS:
+        raise MigrateError("this tool does not know spec %s" % version)
+    schema = copy.deepcopy(RECORD_SCHEMA)
+    at = parse_version(version)
+    for name in known():
+        for f, sub in VERSIONS[name].added.items():
+            if parse_version(name) <= at:
+                schema["properties"][f] = copy.deepcopy(sub)
+            else:
+                schema["properties"].pop(f, None)
+    return schema
+
+
+def newer_fields(record: dict, version: str) -> list:
+    """[(field, version)] for fields of the record a later registered version added."""
+    at = parse_version(version)
+    added = _added_at()
+    return sorted((f, added[f]) for f in record if f in added and parse_version(added[f]) > at)
+
+
+def _validator(version: str, profile: str, authority=None):
+    return build_validator(schema_at(version), profile, authority)
+
+
+def record_errors_at(record, profile: str, version: str, authority=None, validator=None) -> list:
+    """Schema errors for a record read at a spec version. A field a later
+    registered version added is reported as written to a newer minor version,
+    never dropped."""
+    validator = validator or _validator(version, profile, authority)
+    errors = _messages(validator.iter_errors(record))
+    if isinstance(record, dict):
+        for f, v in newer_fields(record, version):
+            errors.append("%s is %s (spec %s), not spec %s" % (f, NEWER, v, version))
+    return errors
+
+
+def file_errors_at(text: str, version: str) -> list:
+    """The file rules (recordfile.file_errors) at a version. They do not vary
+    between minors; the frontmatter's fields are checked by record_errors_at."""
+    return file_errors(text)
+
+
+# ------------------------------------------------------------ steps and the guard
+
+
+def _path(source: str, target: str) -> list:
+    """The steps from source to target, in order (an upgrade), or [] for a
+    downgrade or no move."""
+    if parse_version(target) <= parse_version(source):
+        return []
+    by_source = {s.source: s for s in STEPS}
+    out, at = [], source
+    while at != target:
+        step = by_source.get(at)
+        if step is None or parse_version(step.target) > parse_version(target):
+            raise MigrateError("no registered step from spec %s toward spec %s" % (at, target))
+        out.append(step)
+        at = step.target
+    return out
+
+
+def migrate_record(record: dict, body: str, source: str, target: str) -> tuple:
+    """(record, body) as the registered steps take them from source to
+    target. Works on copies; the caller's record is never changed."""
+    record, body = copy.deepcopy(record), body
+    for step in _path(source, target):
+        record, body = step.upgrade(copy.deepcopy(record), body)
+    return record, body
+
+
+def change_problems(before: dict, after: dict, before_body: str, after_body: str) -> list:
+    """Why the change from before to after is not one a migration may make.
+    Empty when the record and its body are unchanged. Each protected field is
+    checked on its own, then every other field, then the body."""
+    problems = []
+    missing = object()
+    for f in PROTECTED:
+        if before.get(f, missing) != after.get(f, missing):
+            problems.append("changes its %s" % f)
+    other = sorted(f for f in set(before) | set(after)
+                   if f not in PROTECTED and before.get(f, missing) != after.get(f, missing))
+    if other:
+        problems.append("changes %s, which a minor version step may not touch" % ", ".join(other))
+    if before_body != after_body:
+        problems.append("changes its body")
+    return problems
+
+
+# ------------------------------------------------------------ planning
+
+
+def _files(store) -> list:
+    """[(directory, path)] for every record file in the store."""
+    return list(store.iter_record_files(RECORD_DIRS))
+
+
+def _items(store, source: str, target: str) -> list:
+    """The batch for the store as it is now. Raises MigrateError, naming every
+    record, when a step would change one or when a downgrade would leave a
+    record with a field the target lacks. Neither can make a valid record
+    invalid: the record is unchanged and the target's schema differs from the
+    source's only by optional fields, which the downgrade check covers (the
+    conformance cases pin this at every version)."""
+    items, problems = [], []
+    for d, path in _files(store):
+        rel = path.relative_to(store.root).as_posix()
+        try:
+            text = read_text(path)
+            record, body = split_record_file(text)
+        except (OSError, UnicodeDecodeError, RecordFileError) as exc:
+            problems.append("%s cannot be read: %s" % (rel, exc))
+            continue
+        rid = record.get("id") if isinstance(record.get("id"), str) else path.stem
+        if parse_version(target) < parse_version(source):
+            lost = newer_fields(record, target)
+            if lost:
+                problems.append("%s uses %s; spec %s lacks %s, and a downgrade never drops a field"
+                                % (rid, ", ".join("%s (spec %s)" % fv for fv in lost), target,
+                                   "it" if len(lost) == 1 else "them"))
+                continue
+        after, after_body = migrate_record(record, body, source, target)
+        why = change_problems(record, after, body, after_body)
+        if why:
+            problems.append("the step to spec %s %s of %s" % (target, " and ".join(why), rid))
+            continue
+        items.append({"action": RECORD_ACTION, "target": rid, "path": rel,
+                      "base_sha256": file_digest(path.read_bytes()), "changes": []})
+    for p, draft in store._inbox_records():
+        if parse_version(target) < parse_version(source) and newer_fields(draft, target):
+            problems.append("inbox draft %s uses a field spec %s lacks" % (p.name, target))
+    if problems:
+        raise MigrateError("nothing was planned: " + "; ".join(problems))
+    items.append({"action": CONFIG_ACTION, "target": "config.yaml", "from": source, "to": target,
+                  "base_sha256": store._config_digest()})
+    for n, item in enumerate(items, 1):
+        item["id"] = "%s-%03d" % (CURATOR, n)
+    return items
+
+
+def _endpoints(store, target) -> tuple:
+    store._require_receipted_config()
+    if "spec_version" not in store.config:
+        raise MigrateError("config.yaml records no spec_version; nothing was planned")
+    source = store.config["spec_version"]
+    parse_version(source)
+    to = parse_version(target)
+    if to[0] != parse_version(source)[0]:
+        raise MigrateError("spec %s is a different major version from the store's spec %s; migrate moves "
+                           "between minor versions only" % (target, source))
+    if target not in VERSIONS:
+        raise MigrateError("this tool does not know spec %s (it knows %s)" % (target, ", ".join(known())))
+    if target == source:
+        raise MigrateError("the store is already at spec %s" % source)
+    return source, target
+
+
+# The one place that knows the proposal run layout (proposals.py in slice C:
+# proposals/<run>/proposals.json and inputs.json, written as sorted-key JSON
+# with LF endings, run ids `<UTC>-<curator>-<six characters>`). Once slice C
+# lands, this calls its write_json and run-id helpers instead.
+def _write_run(store, items: list, source: str, target: str) -> tuple:
+    run = "%s-%s-%s" % (store.clock().strftime("%Y%m%dT%H%M%SZ"), CURATOR, _rand(6))
+    base = store.root / "proposals" / run
+    if base.exists():
+        raise MigrateError("proposal run %s exists already" % run)
+    base.mkdir(parents=True)
+    payload = {"run": run, "curator": CURATOR, "from": source, "to": target, "items": items, "rejected": []}
+    inputs = {"run": run, "curator": CURATOR, "from": source, "to": target,
+              "records": [{"path": i["path"], "sha256": i["base_sha256"]} for i in items
+                          if i["action"] == RECORD_ACTION]}
+    for name, data in (("proposals.json", payload), ("inputs.json", inputs)):
+        write_text_lf(base / name, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    return run, base / "proposals.json"
+
+
+def _load_run(store, run: str) -> tuple:
+    if not isinstance(run, str) or not re.match(r"^\d{8}T\d{6}Z-%s-[a-z0-9]{6}$" % CURATOR, run):
+        raise MigrateError("%r is not a migrate run id" % (run,))
+    path = store.root / "proposals" / run / "proposals.json"
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise MigrateError("no readable migrate run %s" % run) from None
+    if not (isinstance(data, dict) and data.get("run") == run and data.get("curator") == CURATOR
+            and isinstance(data.get("items"), list)):
+        raise MigrateError("run %s is not a migrate batch" % run)
+    return data, raw, path
+
+
+def plan(store, target: str) -> dict:
+    """Write a migration batch and commit it. Changes no record and no
+    configuration. Returns {"run", "from", "to", "items", "batch_sha256"}."""
+    with store._lock():
+        source, target = _endpoints(store, target)
+        items = _items(store, source, target)
+        run, path = _write_run(store, items, source, target)
+        try:
+            store._commit([path.parent], "tendmem migrate: plan %s (spec %s to %s)\n\nrecords: %d"
+                          % (run, source, target, len(items) - 1))
+        except BaseException:
+            store._unstage([path.parent])
+            for p in sorted(path.parent.iterdir()):
+                p.unlink()
+            path.parent.rmdir()
+            raise
+        return {"run": run, "from": source, "to": target, "items": items,
+                "batch_sha256": file_digest(path.read_bytes())}
+
+
+def _applied(store, run: str) -> bool:
+    for _, data in store.counted_receipts()[0]:
+        change = data.get("change") if isinstance(data, dict) else None
+        if data.get("kind") == "config" and isinstance(change, dict) and change.get("run") == run:
+            return True
+    return False
+
+
+def apply(store, run: str, confirm: str, confirm_as_person: bool = False) -> dict:
+    """Apply a reviewed batch whole, or nothing. Returns {"run", "from", "to", "receipt"}."""
+    from .person import require_person
+
+    if not isinstance(confirm, str) or not _SHA.match(confirm):
+        raise MigrateError("--confirm takes the batch digest that `tendmem migrate plan` printed")
+    with store._lock():
+        store._require_receipted_config()
+        data, raw, _ = _load_run(store, run)
+        if file_digest(raw) != confirm:
+            raise MigrateError("run %s does not have that batch digest; nothing was applied" % run)
+        if _applied(store, run):
+            raise MigrateError("run %s was already applied" % run)
+        source, target = _endpoints(store, data.get("to"))
+        if data.get("from") != source:
+            raise MigrateError("run %s is stale: it moves from spec %s and the store is at spec %s; plan again"
+                               % (run, data.get("from"), source))
+        # Plan again from the store as it is now, guard included. Any
+        # difference from what was reviewed refuses the whole batch.
+        now = _items(store, source, target)
+        if now != data["items"]:
+            reviewed = {i.get("target"): i for i in data["items"] if isinstance(i, dict)}
+            current = {i["target"]: i for i in now}
+            changed = sorted(t for t in set(reviewed) | set(current) if reviewed.get(t) != current.get(t))
+            raise MigrateError("run %s is stale: %s changed since the plan; nothing was applied, plan again"
+                               % (run, ", ".join(str(t) for t in changed)))
+        require_person(confirm_as_person, run, "Migrating the store from spec %s to spec %s (run %s)"
+                       % (source, target, run))
+        change = {"key": "spec_version", "value": target, "from": source, "run": run, "batch_sha256": confirm}
+        new = dict(copy.deepcopy(store.config), spec_version=target)
+        store._save_config(new, "migrate", store.config["principal"], change=change,
+                           message="tendmem config: migrate spec %s to %s\n\nrun: %s\nrecords: %d\n"
+                                   "batch-sha256: %s\n" % (source, target, run, len(now) - 1, confirm))
+        receipt = store._receipt_paths()[-1]
+        return {"run": run, "from": source, "to": target, "receipt": receipt}
+
+
+def status(store) -> dict:
+    return {"store": store.config.get("spec_version"), "tool": latest(), "known": known(),
+            "problem": newer_problem(store.config)}
+
+
+def show(store, run: str) -> str:
+    data, raw, _ = _load_run(store, run)
+    out = ["[run %s | migrate spec %s to %s | %d items | batch digest %s]"
+           % (run, data.get("from"), data.get("to"), len(data["items"]), file_digest(raw))]
+    for item in data["items"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("action") == CONFIG_ACTION:
+            out.append("item %s %s config.yaml spec_version %s -> %s"
+                       % (item.get("id"), item.get("action"), item.get("from"), item.get("to")))
+        else:
+            out.append("item %s %s %s unchanged (%s)" % (item.get("id"), item.get("action"), item.get("path"),
+                                                         str(item.get("base_sha256"))[:12]))
+    return "\n".join(out) + "\n"
+
+
+assert SPEC_VERSION in VERSIONS
