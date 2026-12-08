@@ -773,7 +773,7 @@ Curators are prompts. Each asks one question.
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
 | `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
-| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v2 |
+| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v1.5 |
 
 ### Memory impact in code review
 

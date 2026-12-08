@@ -16,7 +16,7 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | Record spec and record-level conformance tests ([SPEC.md](SPEC.md)) | Core | Cases are published now, as a data file |
 | 1 | v1.0 | Schema validator for all three profiles | Core | |
 | 1 | v1.0 | Kernel CLI: `init`, `capture`, `recall`, `get`, `why`, `history`, `curate`, `review`, `apply`, `retract`, `lint`, `doctor`, `sample`, `budget`, `config` | Core | |
-| 1 | v1.0 | One-command install with `pipx` or `uvx` | Core | No API key needed. The kernel makes no model calls. An `npx` launcher is in stage 11. |
+| 1 | v1.0 | One-command install with `pipx` or `uvx` | Core | No API key needed. The kernel makes no model calls. An `npx` launcher is in v1.5 (stage 8). |
 | 1 | v1.0 | Windows, macOS, and Linux support | Core | Tested on all three from the first release |
 | 1 | v1.0 | Capture with a per-session off switch, and a tripwire that flags zero-width and bidirectional control characters and renders them escaped | Core | Flag only. A quote is never rewritten, because its digest would break. |
 | 1 | v1.0 | Pointers with deterministic selectors over local files, span digests, the eligibility check | Core | |
@@ -124,15 +124,31 @@ New modules are off in every preset. Spec changes are minor versions, and
 **Done means:**
 
 - Every v1.0 gate still holds, on the same CI matrix.
-- Both SDKs pass `conformance/check.py` and store tests 1 to 35 through their
-  own APIs, on all three operating systems.
-- `pattern` and `lineage` pass the attack suite with false rejects reported,
-  and every proposal they make goes through the gate and a separate apply.
-- The session-start cue and `abstain-notices` are each measured by the
-  correction eval before either is described as helping.
+- The Python SDK passes `conformance/check.py` and, through its own API, the
+  same file-backend store tests as v1.0 (1 to 35 except 19 and 22, which
+  need `db-backend`). The TypeScript SDK passes `conformance/check.py` and the
+  read, recall, eligibility, frame, and propose tests through its own API;
+  tests of writes it leaves to the kernel (apply, erase, scrub, confirm,
+  renew) run through the kernel against a store the SDK then reads. All on
+  three operating systems.
+- `pattern` and `lineage` each have eval cases committed before their first
+  run: for `pattern`, sessions with recurring friction and no record (it must
+  propose `add`) and sessions with none (it must propose nothing); for
+  `lineage`, a derived record whose parent changed (it must flag or
+  regenerate) and one whose parent did not (it must do nothing). Both pass
+  the attack suite with false rejects reported, and every proposal goes
+  through the gate and a separate apply.
+- The session-start cue and `abstain-notices` are each measured with paired
+  correction-eval runs, the feature on and off, on the same fixtures and
+  seeds. Store test 29 passes with notices on. `abstain-notices` is turned
+  on in a store only with evidence from that store that surviving wrong
+  answers did not increase, as its module entry requires.
 - The 10,000-record store meets its published budgets in CI.
-- `migrate` round-trips every example and conformance case across each spec
-  minor version, with no claim, source, or authority changed.
+- `migrate` round-trips every valid example and store fixture across each
+  spec minor version, with no claim, source, or authority changed, and
+  includes a fixture that uses an optional field added in a newer minor.
+  Conformance cases meant to be rejected are still rejected after
+  migration.
 - The LongMemEval number is published with its method, whatever it is.
 
 Not in v1.5: comparison against other memory systems, any risk module other
