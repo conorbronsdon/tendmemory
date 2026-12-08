@@ -527,9 +527,10 @@ default read only if all of these hold at the moment of the read:
    evidence requirement (section 12: at tier 0, only an unchanged
    system-of-record source). A pointer is renewed by the same rule and no
    other: a selector that still matches is not enough if the span differs or
-   no digest is stored. Otherwise only a person moves the date. So a record nothing can read (a session, a page with no reader,
-   a deleted file) stops being returned on that date, whatever its other
-   conditions say. A record with neither date is not eligible.
+   no digest is stored. Otherwise only a person moves the date. So a record
+   nothing can read (a session, a page with no reader, a deleted file) stops
+   being returned on that date, whatever its other conditions say. A record
+   with neither date is not eligible.
 4. It is not marked stale through lineage, and every `derived_from` parent is
    itself eligible.
 5. The caller is among its readers.
@@ -1037,8 +1038,8 @@ section is what holds with every module off.
   With `authority` on, a registered source can still earn `system_of_record`
   through the kernel's own read, and a principal can still confirm a claim
   directly. A full paraphrase escapes, and so does a restatement in a runtime
-  with no transcript. Both are in the threat model. An escaped paraphrase lands as an `agent_report`, which
-  still cannot be a rule without a person.
+  with no transcript. Both are in the threat model. An escaped paraphrase
+  lands as an `agent_report`, which still cannot be a rule without a person.
 - **Summarization.** A derived record takes the lowest class among its
   parents.
 - **Retrieval.** Every recalled record is rendered with its class in a fixed
@@ -1322,12 +1323,12 @@ banner, and nothing it prints is evidence.
 
 **`history`** answers two different questions. `--valid-at DATE` returns what
 was true on that date, from validity windows. `--believed-at DATE` returns
-what the store held on that date, from record time and git history. Both run
+what the store held on that date, from record time and git history. The
+second cannot show text of sensitive records that was later amended or
+erased, or anything removed by `scrub`, and says so. Both date flags run
 across the whole store, and an optional id narrows the result to that
 record's chain. With an id and no date flag, `history` lists that record's
-chain. The
-second cannot show text of sensitive records that was later amended or
-erased, or anything removed by `scrub`, and says so.
+chain.
 
 ### MCP server, local UI, library, adapters
 

@@ -116,7 +116,7 @@ these files change with it.
 1. **Spans for selectors.** SPEC section 2 rule 2 (docs/SPEC.md:31) says the
    digest covers the span a selector picks out but does not define the span
    for each kind. Here: `table_row` is the raw row line, as the proposal
-   example quotes it (docs/DESIGN.md:692); `json_path` applies at the root of
+   example quotes it (docs/DESIGN.md:693); `json_path` applies at the root of
    the reader's result, a string's span is the string, and anything else is
    compact sorted JSON; `heading` is the section text without its heading
    line and with leading and trailing blank (or whitespace-only) lines
