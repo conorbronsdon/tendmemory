@@ -1,0 +1,763 @@
+"""The file backend: a store directory that is its own git repository.
+
+Layout (docs/DESIGN.md section 3):
+
+    records/ history/ review/ inbox/ proposals/ receipts/ eval/fixtures/
+    config.yaml, .gitignore covering .sidecar/ .local/ .derived/
+
+The kernel is the only writer to records/ and history/. Commit messages and
+receipts carry ids, counts and digests, never record text.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import json
+import os
+import re
+import secrets
+import string
+import subprocess
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+from . import authority as auth
+from . import config as cfg
+from .credentials import credential_findings
+from .eligibility import eligibility_reasons
+from .recordfile import (
+    RecordFileError, file_errors, read_text, render_record_file, split_record_file, write_text_lf,
+)
+from .schema import RECORD_SCHEMA, record_errors
+from .spans import span_digest
+
+LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
+ACTIVE_DIRS = ("records", "review")
+RECORD_DIRS = ("records", "review", "history")
+GITIGNORE_ENTRIES = (".sidecar/", ".local/", ".derived/")
+PLACEHOLDER = ".gitkeep"
+RECORD_ID_RE = re.compile(RECORD_SCHEMA["$defs"]["record_id"]["pattern"])
+_ALNUM = string.ascii_lowercase + string.digits
+
+
+class StoreError(Exception):
+    """An operation was refused. The message says why."""
+
+
+class CaptureRejected(StoreError):
+    pass
+
+
+class CredentialRejected(CaptureRejected):
+    pass
+
+
+class SubjectHeld(CaptureRejected):
+    def __init__(self, existing_id: str, scope):
+        self.existing_id = existing_id
+        self.scope = scope
+        super().__init__(
+            "an active record already holds this subject in scope %s/%s: %s. Nothing was written."
+            % (scope[0], scope[1], existing_id)
+        )
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _ts(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rand(n: int) -> str:
+    return "".join(secrets.choice(_ALNUM) for _ in range(n))
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _git(root, *args, check=True):
+    proc = subprocess.run(
+        ["git", *args], cwd=str(root), capture_output=True, text=True, encoding="utf-8",
+    )
+    if check and proc.returncode != 0:
+        raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
+    return proc
+
+
+def inside_git_work_tree(path: Path) -> bool:
+    probe = path
+    while not probe.exists():
+        probe = probe.parent
+    proc = _git(probe, "rev-parse", "--is-inside-work-tree", check=False)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+@dataclass
+class SourceInput:
+    ref: str
+    quote: str | None = None
+    channel: str = auth.CHANNEL_AGENT
+
+
+@dataclass
+class CaptureInput:
+    """The six fields (id is optional and generated from the subject), plus
+    the fields stricter profiles ask a capture to supply."""
+
+    claim: str
+    subject: str
+    sources: list
+    id: str | None = None
+    mode: str = "value"
+    status: str = "active"
+    type: str | None = None
+    stance: str | None = None
+    event_stage: str | None = None
+    valid_from: str | None = None
+    invalidated_if: list = field(default_factory=list)
+    volatility: str | None = None
+    consequence: str | None = None
+    readers: list | None = None
+    entities: list = field(default_factory=list)
+    pointer: dict | None = None
+    body: str = ""
+    run_id: str | None = None
+
+
+@dataclass
+class CaptureResult:
+    id: str
+    path: Path
+    inbox: bool
+    warnings: list
+
+
+@dataclass
+class GetResult:
+    requested: str
+    id: str | None
+    record: dict | None
+    body: str | None
+    reasons: list
+
+
+@dataclass
+class Report:
+    errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    info: list = field(default_factory=list)
+
+
+def policy_findings(record: dict, profile: str) -> tuple:
+    """Pointer policy (DESIGN section 4, Pointers; MODULES section 2)."""
+    errors, warnings = [], []
+    review = record.get("review") or {}
+    if record.get("mode") == "value" and review.get("volatility") == "fast":
+        if review.get("consequence") == "high":
+            errors.append("a fast-changing, high-consequence fact must be a pointer record")
+        elif review.get("consequence") == "medium":
+            msg = "a fast-changing, medium-consequence fact should be a pointer record"
+            (errors if profile == "strict" else warnings).append(msg)
+    return errors, warnings
+
+
+def _has_traversal(ref: str) -> bool:
+    return ".." in re.split(r"[\\/]", ref or "")
+
+
+class Store:
+    def __init__(self, root, clock=None, runtime: str | None = None):
+        self.root = Path(root)
+        self.clock = clock or utcnow
+        self.runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
+        if not (self.root / "config.yaml").is_file():
+            raise StoreError("no tendmemory store at %s (no config.yaml)" % self.root)
+        self.config, self.config_warning = self._load_config()
+
+    # ------------------------------------------------------------------ init
+
+    @classmethod
+    def init(cls, path, profile="standard", import_mode="propose", scope_level="private",
+             scope_name=None, principal="owner", writers="one", clock=None, runtime=None):
+        """Create a store. Returns (store, pending request ids)."""
+        root = Path(path).resolve()
+        if root.exists() and any(root.iterdir()):
+            raise StoreError("%s exists and is not empty" % root)
+        if inside_git_work_tree(root):
+            raise StoreError(
+                "%s is inside a git work tree; a store is its own repository, never a "
+                "subdirectory of another one" % root
+            )
+        if import_mode not in cfg.IMPORT_MODES:
+            raise StoreError("import mode must be one of %s" % ", ".join(cfg.IMPORT_MODES))
+        if scope_name is None:
+            scope_name = "owner" if scope_level == "private" else (
+                re.sub(r"[^a-z0-9._-]+", "-", root.name.lower()).strip("-") or "project"
+            )
+        try:
+            config = cfg.default_config(profile, scope_level, scope_name, principal, writers)
+        except cfg.ConfigError as exc:
+            raise StoreError(str(exc)) from None
+        root.mkdir(parents=True, exist_ok=True)
+        for d in LAYOUT:
+            (root / d).mkdir(parents=True, exist_ok=True)
+            write_text_lf(root / d / PLACEHOLDER, "")
+        write_text_lf(root / ".gitignore", "".join(e + "\n" for e in GITIGNORE_ENTRIES))
+        clock = clock or utcnow
+        runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
+        pending = []
+        if import_mode == "active_labeled":
+            # A lowering of protection, even at init: the store starts in
+            # propose and the choice waits for a person (DESIGN section 10).
+            req = cls._new_request("import.mode", "active_labeled", clock(), runtime)
+            config["pending"].append(req)
+            pending.append(req["id"])
+        cls._dump_config(root, config)
+        _git(root, "init", "-q")
+        _git(root, "config", "core.autocrlf", "false")
+        store = cls(root, clock=clock, runtime=runtime)
+        receipts = [store._config_receipt("init", by=runtime)]
+        if pending:
+            receipts.append(store._config_receipt(
+                "request", by=runtime, request_id=pending[0],
+                change={"key": "import.mode", "value": "active_labeled"},
+            ))
+        _git(root, "add", "-A")
+        msg = "tendmem init: profile %s\n\npending requests: %d\nconfig-sha256: %s" % (
+            profile, len(pending), store._config_digest())
+        _git(root, "commit", "-q", "-m", msg)
+        store.config, store.config_warning = store._load_config()
+        return store, pending
+
+    # ---------------------------------------------------------------- config
+
+    @staticmethod
+    def _dump_config(root: Path, config: dict) -> None:
+        text = yaml.safe_dump(config, sort_keys=False, default_flow_style=False, allow_unicode=True)
+        tmp = root / "config.yaml.tmp"
+        write_text_lf(tmp, text)
+        os.replace(tmp, root / "config.yaml")
+
+    def _config_digest(self) -> str:
+        return sha256_bytes((self.root / "config.yaml").read_bytes())
+
+    def _receipt_paths(self):
+        return sorted(p for p in (self.root / "receipts").glob("*.json"))
+
+    def _last_config_receipt(self):
+        for p in reversed(self._receipt_paths()):
+            data = json.loads(read_text(p))
+            if data.get("kind") == "config":
+                return data
+        return None
+
+    def _load_config(self):
+        on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+        last = self._last_config_receipt()
+        if last is None or last.get("config_sha256") == self._config_digest():
+            return on_disk, None
+        warning = (
+            "config.yaml does not match the last config receipt; it was edited by hand. "
+            "Running on the last receipted configuration until a person runs "
+            "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
+        )
+        return last["config"], warning
+
+    def _write_receipt(self, payload: dict) -> Path:
+        seq = len(self._receipt_paths()) + 1
+        stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+        path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
+        payload = dict(payload, seq=seq, at=_ts(self.clock()))
+        write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return path
+
+    def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
+        payload = {
+            "kind": "config", "action": action, "by": by,
+            "config_sha256": self._config_digest(),
+            "config": yaml.safe_load(read_text(self.root / "config.yaml")),
+        }
+        if request_id:
+            payload["request_id"] = request_id
+        if change is not None:
+            payload["change"] = change
+        return self._write_receipt(payload)
+
+    @staticmethod
+    def _new_request(key, value, moment, by) -> dict:
+        return {"id": "req-" + _rand(8), "key": key, "value": value,
+                "requested_at": _ts(moment), "requested_by": by}
+
+    def _save_config(self, config, action, by, request_id=None, change=None, message=""):
+        self._dump_config(self.root, config)
+        receipt = self._config_receipt(action, by, request_id=request_id, change=change)
+        self._commit(["config.yaml", receipt], message + "\nconfig-sha256: %s" % self._config_digest())
+        self.config, self.config_warning = self._load_config()
+
+    def _require_receipted_config(self):
+        if self.config_warning:
+            raise StoreError(self.config_warning)
+
+    def config_change(self, key: str, value) -> dict:
+        """Apply a change that adds protection at once; queue one that lowers it.
+
+        Returns {"status": "applied"|"pending"|"unchanged", "notes", "reasons", "request_id"}.
+        """
+        with self._lock():
+            self._require_receipted_config()
+            try:
+                new, notes = cfg.apply_change(self.config, key, value)
+            except cfg.ConfigError as exc:
+                raise StoreError(str(exc)) from None
+            if new == cfg.effective(self.config):
+                return {"status": "unchanged", "notes": notes, "reasons": [], "request_id": None}
+            reasons = cfg.loosening_reasons(self.config, new)
+            change = {"key": key, "value": value}
+            if reasons:
+                req = self._new_request(key, value, self.clock(), self.runtime)
+                full = copy.deepcopy(self.config)
+                full.setdefault("pending", []).append(req)
+                self._save_config(full, "request", self.runtime, request_id=req["id"], change=change,
+                                  message="tendmem config: request %s (pending)\n" % req["id"])
+                return {"status": "pending", "notes": notes, "reasons": reasons, "request_id": req["id"]}
+            full = dict(new, pending=list(self.config.get("pending", [])))
+            self._save_config(full, "set", self.runtime, change=change,
+                              message="tendmem config: set %s\n" % key)
+            return {"status": "applied", "notes": notes, "reasons": [], "request_id": None}
+
+    def config_confirm(self, request_id: str, confirm_as_person: bool) -> dict:
+        """A person confirms a pending request. Re-checks dependencies first."""
+        from .person import require_person
+
+        with self._lock():
+            self._require_receipted_config()
+            pending = list(self.config.get("pending", []))
+            match = [r for r in pending if r["id"] == request_id]
+            if not match:
+                raise StoreError("no pending request %s" % request_id)
+            req = match[0]
+            try:
+                new, notes = cfg.apply_change(self.config, req["key"], req["value"])
+            except cfg.ConfigError as exc:
+                raise StoreError("request %s can no longer apply: %s" % (request_id, exc)) from None
+            require_person(confirm_as_person, request_id, "Request %s" % request_id)
+            full = dict(new, pending=[r for r in pending if r["id"] != request_id])
+            self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
+                              change={"key": req["key"], "value": req["value"]},
+                              message="tendmem config: confirm %s\n" % request_id)
+            return {"status": "applied", "notes": notes}
+
+    def accept_hand_edit(self, confirm_as_person: bool) -> None:
+        from .person import require_person
+
+        with self._lock():
+            if not self.config_warning:
+                raise StoreError("config.yaml matches the last receipt; nothing to accept")
+            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+            problems = cfg.check_dependencies(on_disk.get("modules", {}))
+            if problems:
+                raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
+            require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
+            receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
+            self._commit(["config.yaml", receipt],
+                         "tendmem config: accept hand edit\n\nconfig-sha256: %s" % self._config_digest())
+            self.config, self.config_warning = self._load_config()
+
+    # ------------------------------------------------------------------- git
+
+    @contextlib.contextmanager
+    def _lock(self):
+        lock = self.root / ".git" / "tendmem.lock"
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
+        os.close(fd)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(lock)
+
+    def _commit(self, paths, message: str) -> None:
+        rel = [Path(p).resolve().relative_to(self.root.resolve()).as_posix() if Path(p).is_absolute()
+               else str(p) for p in paths]
+        _git(self.root, "add", "--", *rel)
+        _git(self.root, "commit", "-q", "-m", message, "--", *rel)
+
+    # --------------------------------------------------------------- records
+
+    def today(self):
+        return self.clock().date()
+
+    def _record_path(self, rid: str):
+        for d in RECORD_DIRS:
+            p = self.root / d / (rid + ".md")
+            if p.is_file():
+                return d, p
+        return None, None
+
+    def load(self, rid: str):
+        """(directory, record, body) or (None, None, None). Raises on a malformed file."""
+        d, p = self._record_path(rid)
+        if p is None:
+            return None, None, None
+        record, body = split_record_file(read_text(p))
+        return d, record, body
+
+    def iter_record_files(self, dirs=RECORD_DIRS):
+        for d in dirs:
+            for p in sorted((self.root / d).glob("*.md")):
+                yield d, p
+
+    def _inbox_records(self):
+        for p in sorted((self.root / "inbox").glob("*.json")):
+            try:
+                data = json.loads(read_text(p))
+            except ValueError:
+                continue
+            if isinstance(data, dict) and isinstance(data.get("record"), dict):
+                yield p, data["record"]
+
+    def _taken_ids(self) -> set:
+        ids = {p.stem for _, p in self.iter_record_files()}
+        ids |= {r.get("id") for _, r in self._inbox_records()}
+        return ids
+
+    def scope_key(self, record: dict) -> tuple:
+        scope = record.get("scope") or self.config["scope"]
+        return scope.get("level"), scope.get("name")
+
+    def active_holder(self, subject: str, scope: tuple):
+        """Id of the active record holding subject in scope, or None."""
+        for _, p in self.iter_record_files(ACTIVE_DIRS):
+            try:
+                record, _ = split_record_file(read_text(p))
+            except RecordFileError:
+                continue
+            if record.get("status") != "active":
+                continue
+            if record.get("subject") == subject and self.scope_key(record) == scope:
+                return record.get("id", p.stem)
+        return None
+
+    def _parent(self, pid: str):
+        try:
+            _, record, _ = self.load(pid)
+        except RecordFileError:
+            return None
+        return record
+
+    def _generate_id(self, subject: str) -> str:
+        base = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:70].strip("-")
+        if len(base) < 3:
+            base = ("rec-" + base).strip("-")
+        taken = self._taken_ids()
+        rid = base
+        while rid in taken:
+            rid = "%s-%s" % (base, _rand(6))
+        return rid
+
+    def _validate_for_profile(self, record: dict) -> list:
+        return record_errors(record, self.config["profile"], authority=self.config["modules"].get("authority"))
+
+    def stamp_authority(self, record: dict, verifications=None) -> dict:
+        """Recompute every source's class and the record's authority.
+
+        Never takes either from the caller: a source keeps a class only if the
+        kernel verifies it now, and the record is its weakest source and
+        weakest derived_from parent. A stored record authority higher than the
+        recomputed one is rejected (SPEC section 2, writer rule 1).
+        """
+        record = copy.deepcopy(record)
+        verifications = verifications or {}
+        authority_on = bool(self.config["modules"].get("authority"))
+        classes = []
+        for i, source in enumerate(record.get("sources") or []):
+            channel = auth.CHANNEL_EXTERNAL if source.get("authority") == "untrusted" else auth.CHANNEL_AGENT
+            source["authority"] = auth.stamp_source(
+                source.get("ref", ""), channel, source.get("quote"), record.get("claim", ""),
+                verifications.get(i, auth.NOTHING_VERIFIED), authority_on,
+                confirmed="confirmation" in record,
+            )
+            classes.append(source["authority"])
+        parents = []
+        for pid in record.get("derived_from") or []:
+            parent = self._parent(pid)
+            if parent is None:
+                raise CaptureRejected("derived_from parent %s is not in this store" % pid)
+            parents.append(parent.get("authority", "agent_report"))
+        try:
+            recomputed = auth.record_authority(classes, parents)
+            auth.check_stored(record.get("authority"), recomputed)
+        except auth.AuthorityError as exc:
+            raise CaptureRejected(str(exc)) from None
+        record["authority"] = recomputed
+        return record
+
+    def _reject_credentials(self, record: dict, body: str) -> None:
+        found = credential_findings(record, body)
+        if found:
+            where = ", ".join(sorted({"%s (%s)" % f for f in found}))
+            raise CredentialRejected(
+                "credential-shaped content found in %s. Memory is not a secret store; "
+                "nothing was written." % where
+            )
+
+    def _build(self, inp: CaptureInput) -> tuple:
+        if inp.status != "active":
+            raise CaptureRejected("capture writes active records only")
+        if not inp.sources:
+            raise CaptureRejected("a capture needs at least one source")
+        now = self.clock()
+        today = now.date()
+        cfg_ = self.config
+        sources = []
+        for s in inp.sources:
+            if not isinstance(s, SourceInput):
+                s = SourceInput(**s)
+            if _has_traversal(s.ref):
+                raise CaptureRejected("source locator contains path traversal: %s" % s.ref)
+            src = {"ref": s.ref}
+            if s.channel == auth.CHANNEL_EXTERNAL:
+                src["authority"] = "untrusted"
+            elif s.channel != auth.CHANNEL_AGENT:
+                raise CaptureRejected("unknown source channel: %s" % s.channel)
+            src["observed_at"] = _ts(now)
+            if s.quote is not None:
+                src["quote"] = s.quote
+                src["sha256"] = span_digest(s.quote)
+            sources.append(src)
+        untrusted = any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources)
+        volatility = inp.volatility or "slow"
+        consequence = inp.consequence or "low"
+        if volatility not in cfg.VOLATILITY or consequence not in cfg.CONSEQUENCE:
+            raise CaptureRejected("volatility must be one of %s and consequence one of %s"
+                                  % ("/".join(cfg.VOLATILITY), "/".join(cfg.CONSEQUENCE)))
+        valid_from = inp.valid_from or today.isoformat()
+        days = cfg_["review_days"][volatility][consequence]
+        record = {
+            "schema_version": 1,
+            "id": inp.id,
+            "type": inp.type or "semantic",
+            "mode": inp.mode,
+            "subject": inp.subject,
+            "claim": inp.claim,
+            "stance": inp.stance or ("reported" if untrusted else "asserted"),
+            "scope": dict(cfg_["scope"]),
+            "status": "active",
+            "valid_from": valid_from,
+            "recorded_at": _ts(now),
+            "sources": sources,
+            "review": {
+                "volatility": volatility,
+                "consequence": consequence,
+                "next_review": (today + timedelta(days=days)).isoformat(),
+            },
+            "created_by": {"runtime": self.runtime},
+        }
+        if inp.event_stage:
+            record["event_stage"] = inp.event_stage
+        if inp.pointer is not None:
+            record["pointer"] = inp.pointer
+        if inp.invalidated_if:
+            conds = []
+            for c in inp.invalidated_if:
+                c = dict(c)
+                if c.get("kind") == "source_changed" and "ref" not in c:
+                    c["ref"] = sources[0]["ref"]
+                conds.append(c)
+            record["invalidated_if"] = conds
+        if inp.readers is not None:
+            record["access"] = {"readers": list(inp.readers)}
+        if inp.entities:
+            record["entities"] = list(inp.entities)
+        if inp.run_id:
+            record["created_by"]["run_id"] = inp.run_id
+        if cfg_.get("principal"):
+            record["created_by"]["principal"] = cfg_["principal"]
+        return record, inp.body or ""
+
+    def capture(self, inp: CaptureInput) -> CaptureResult:
+        """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
+        with self._lock():
+            self._require_receipted_config()
+            record, body = self._build(inp)
+            self._reject_credentials(record, body)
+            if record["id"] is None:
+                record["id"] = self._generate_id(inp.subject)
+            if not RECORD_ID_RE.match(record["id"]) or not 3 <= len(record["id"]) <= 80:
+                raise CaptureRejected("id %r is not a valid record id" % record["id"])
+            if record["id"] in self._taken_ids():
+                raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
+            record = self.stamp_authority(record)
+            errors = self._validate_for_profile(record)
+            p_errors, warnings = policy_findings(record, self.config["profile"])
+            if errors or p_errors:
+                raise CaptureRejected("record fails the %s profile: %s"
+                                      % (self.config["profile"], "; ".join(errors + p_errors)))
+            holder = self.active_holder(record["subject"], self.scope_key(record))
+            if holder is not None:
+                raise SubjectHeld(holder, self.scope_key(record))
+            text = render_record_file(record, body)
+            if self.config["writers"] == "several":
+                stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+                runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
+                path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
+                payload = json.dumps({"kind": "capture", "record": record, "body": body},
+                                     indent=2, ensure_ascii=False) + "\n"
+                self._create(path, payload)
+                msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
+                    path.stem, sha256_bytes(path.read_bytes()))
+            else:
+                path = self.root / "records" / (record["id"] + ".md")
+                self._create(path, text)
+                msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
+                    record["id"], sha256_bytes(path.read_bytes()))
+            try:
+                self._commit([path], msg)
+            except StoreError:
+                os.remove(path)
+                raise
+            return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
+
+    @staticmethod
+    def _create(path: Path, text: str) -> None:
+        with open(path, "x", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+    # ------------------------------------------------------------------ read
+
+    def get(self, rid: str) -> GetResult:
+        """A default read of one record by id, through the eligibility check.
+
+        An id in history/ follows superseded_by to the first eligible record,
+        or returns no content. A cycle terminates.
+        """
+        if not isinstance(rid, str) or not RECORD_ID_RE.match(rid) or not 3 <= len(rid) <= 80:
+            return GetResult(rid, None, None, None, ["not a valid record id"])
+        today = self.today()
+        seen, current, reasons = set(), rid, []
+        while current and current not in seen:
+            seen.add(current)
+            _, path = self._record_path(current)
+            if path is None:
+                return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
+            text = read_text(path)
+            try:
+                record, body = split_record_file(text)
+            except RecordFileError as exc:
+                return GetResult(rid, None, None, None, reasons + ["%s: malformed record file: %s" % (current, exc)])
+            found = eligibility_reasons(record, today, self._parent)
+            if file_errors(text):
+                found.append("fails the file rules")
+            if record.get("id") != current:
+                found.append("filename stem does not equal id")
+            if not found:
+                return GetResult(rid, current, record, body, [])
+            reasons.append("%s: %s" % (current, "; ".join(found)))
+            current = record.get("superseded_by") if record.get("status") == "superseded" else None
+        return GetResult(rid, None, None, None, reasons)
+
+    # ------------------------------------------------------------------ lint
+
+    def _module_lists(self, report: Report) -> None:
+        off = cfg.protections_off(self.config)
+        risk = cfg.risks_on(self.config)
+        unprovided = cfg.on_but_not_provided(self.config)
+        report.info.append("protections off: %s" % (", ".join(off) or "none"))
+        report.info.append("risk modules on: %s" % (", ".join(risk) or "none"))
+        report.info.append(
+            "modules on but not provided by this version: %s" % (", ".join(unprovided) or "none"))
+        for req in self.config.get("pending", []):
+            report.info.append("pending request %s: %s=%s, needs a person" % (req["id"], req["key"], req["value"]))
+
+    def lint(self) -> Report:
+        report = Report()
+        if self.config_warning:
+            report.errors.append(self.config_warning)
+        profile = self.config["profile"]
+        active_subjects = {}
+        for d, p in self.iter_record_files():
+            rel = p.relative_to(self.root).as_posix()
+            text = read_text(p)
+            for e in file_errors(text):
+                report.errors.append("%s: %s" % (rel, e))
+            try:
+                record, body = split_record_file(text)
+            except RecordFileError:
+                continue
+            for e in self._validate_for_profile(record):
+                report.errors.append("%s: %s" % (rel, e))
+            if p.stem != record.get("id"):
+                report.errors.append("%s: filename stem does not equal id" % rel)
+            status = record.get("status")
+            if d in ACTIVE_DIRS and status != "active":
+                report.errors.append("%s: %s record outside history/" % (rel, status))
+            if d == "history" and status == "active":
+                report.errors.append("%s: active record in history/" % rel)
+            if not (record.get("review") or {}).get("next_review"):
+                report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
+            sources = [s.get("authority", "agent_report") for s in record.get("sources") or []
+                       if isinstance(s, dict)]
+            for i, cls in enumerate(sources):
+                if cls in auth.TOP_CLASSES:
+                    report.warnings.append(
+                        "%s: source %d is stamped %s, which this version cannot verify "
+                        "(needs source-registry or a transcript reader)" % (rel, i, cls))
+            parents = []
+            for pid in record.get("derived_from") or []:
+                parent = self._parent(pid)
+                if parent is None:
+                    report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
+                else:
+                    parents.append(parent.get("authority", "agent_report"))
+            try:
+                auth.check_stored(record.get("authority"), auth.record_authority(sources, parents))
+            except auth.AuthorityError as exc:
+                report.errors.append("%s: %s" % (rel, exc))
+            for where, shape in credential_findings(record, body):
+                report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
+            errs, warns = policy_findings(record, profile)
+            report.errors += ["%s: %s" % (rel, e) for e in errs]
+            report.warnings += ["%s: %s" % (rel, w) for w in warns]
+            if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
+                key = (record["subject"], self.scope_key(record))
+                active_subjects.setdefault(key, []).append(record.get("id", p.stem))
+        for (subject, scope), ids in sorted(active_subjects.items()):
+            if len(ids) > 1:
+                report.errors.append(
+                    "%d active records share one subject in scope %s/%s: %s"
+                    % (len(ids), scope[0], scope[1], ", ".join(sorted(ids))))
+        for p, record in self._inbox_records():
+            rel = p.relative_to(self.root).as_posix()
+            for e in self._validate_for_profile(record):
+                report.errors.append("%s: %s" % (rel, e))
+        self._module_lists(report)
+        return report
+
+    def doctor(self) -> Report:
+        report = Report()
+        if self.config_warning:
+            report.errors.append(self.config_warning)
+        if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
+            report.errors.append("the store is not a git repository")
+        for d in LAYOUT:
+            if not (self.root / d).is_dir():
+                report.errors.append("missing directory %s/" % d)
+        gi = self.root / ".gitignore"
+        lines = read_text(gi).splitlines() if gi.is_file() else []
+        for entry in GITIGNORE_ENTRIES:
+            if entry not in lines:
+                report.errors.append(".gitignore does not cover %s" % entry)
+        for problem in cfg.check_dependencies(self.config["modules"]):
+            report.errors.append("module dependency: %s" % problem)
+        self._module_lists(report)
+        return report

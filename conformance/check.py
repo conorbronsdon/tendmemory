@@ -18,7 +18,6 @@ Needs Python 3.9+, jsonschema 4.18+ and PyYAML:
     python conformance/check.py
 """
 import glob
-import hashlib
 import json
 import os
 import sys
@@ -28,6 +27,12 @@ import yaml
 from referencing import Registry, Resource
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The span digest (SPEC section 2, rule 2) has one implementation, in the
+# package. tendmemory/spans.py uses only the standard library, so this runner
+# still needs nothing beyond jsonschema and PyYAML, and no install step.
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from tendmemory.spans import span_digest  # noqa: E402
 
 # Profile each example is written to. Everything else is standard.
 EXAMPLE_PROFILES = {
@@ -77,12 +82,6 @@ def split_record_file(text):
     if not isinstance(record, dict):
         raise ValueError("frontmatter is not a mapping")
     return record, "\n".join(lines[end + 1:])
-
-
-def span_digest(text):
-    """SPEC section 2, rule 2: LF line endings, trailing whitespace trimmed per line."""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    return hashlib.sha256("\n".join(line.rstrip() for line in lines).encode("utf-8")).hexdigest()
 
 
 def quote_sources(record):
