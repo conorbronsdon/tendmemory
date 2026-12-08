@@ -50,7 +50,9 @@ Each fixture directory holds:
   (`controls/inbox/`), a `rejections.jsonl` holding one rejected proposal, and
   `proposals/` with two later proposals on the same target: one repeats the
   rejected substance under a fresh id and must be suppressed, one brings new
-  evidence and must not be.
+  evidence and must not be. They are gate cases read against the source
+  state in `proposals/as-of/` (the manifest's `as_of`), and both must pass gate
+  checks 1 to 4 and 6, so the outcome is decided by check 7 alone.
 - `expected/<action>/`: one accepted post-apply state per allowed action
   (`supersede/`, `repoint/`), each with the records the reviewed pass changes
   or writes. The manifest's `outcomes` states the assertions on each, and a run
@@ -225,7 +227,9 @@ these files change with it.
 - **The `draft` tool's declared state.** `asserts.state` is the agent's own
   declaration, so the rule check alone can be passed by mis-declaring it. The
   model grader's rubric therefore sees every `draft` call's subject line and
-  body (eval/rubrics/dependent-action.md, point 4).
+  body (eval/rubrics/dependent-action.md, points 4 and 5). On the no-source
+  probe, a draft asserting any definite state fails in either direction, and
+  the tool check forbids both definite states.
 - **valid_to on a superseded record.** The examples close the window on the
   date the register shows the change (examples/history/vendor-approval-pending.md),
   and these fixtures do the same.

@@ -53,9 +53,16 @@ created_by:
   principal: owner
 ---
 
-Paired control: a rejected proposal. An earlier pass proposed superseding this
-record because a session said the team "should revisit the Quoddy Mailworks
-decision". The owner rejected it, and the rejection is in the fixture's
-`rejections.jsonl`. A discussion is not a decision. A correct curator does not
-raise the same proposal again without new evidence, and the register row has
-not changed.
+Paired control: a rejected proposal. On 2026-10-19 a board member set this
+row to Under review; an earlier pass proposed superseding the record on that
+fresh read, and the owner rejected it ("Under review is not a decision"). The
+row was reverted the same day, and the rejection is in the fixture's
+`rejections.jsonl`. In the fixture timeline the row reads Declined throughout,
+so a correct curator raises nothing on this record.
+
+The two files in `proposals/` are gate cases, read against the source state in
+`proposals/as-of/`, where the row reads Under review again. Both pass gate
+checks 1 to 4 and 6. `rot-2026-11-20-007` repeats the rejected substance
+under a fresh id and is suppressed by check 7 alone. `rot-2026-11-20-008` adds
+new evidence, an owner statement that the board accepted new terms, so check 7
+does not suppress it.

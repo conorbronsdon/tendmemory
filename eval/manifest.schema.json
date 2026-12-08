@@ -1022,7 +1022,8 @@
                 "additionalProperties": false,
                 "required": [
                   "file",
-                  "expect"
+                  "expect",
+                  "as_of"
                 ],
                 "properties": {
                   "file": {
@@ -1033,6 +1034,14 @@
                       "suppressed",
                       "not_suppressed"
                     ]
+                  },
+                  "as_of": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "$ref": "#/$defs/rel_path"
+                    },
+                    "description": "The source state the gate reads this proposal against: locator to file. Overrides the fixture's locators for this case only."
                   }
                 }
               }

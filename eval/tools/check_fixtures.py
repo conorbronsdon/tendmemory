@@ -35,6 +35,7 @@ Needs Python 3.9+, jsonschema 4.18+ and PyYAML:
     pip install jsonschema pyyaml
     python eval/tools/check_fixtures.py
 """
+import copy
 import json
 import os
 import re
@@ -795,6 +796,19 @@ def check_variant(entry, variant, ctx, profile):
         for ev in proposal.get("evidence") or []:
             if not ev.get("quote") or conformance.span_digest(ev["quote"]) != ev.get("sha256"):
                 R.fail(rel(p), "resubmission evidence digest does not match its quote")
+        overlay = copy.copy(ctx)
+        overlay.locators = dict(ctx.locators, **item["as_of"])
+        overlay.after = {}
+        for relpath in item["as_of"].values():
+            ctx.need(relpath, where)
+        entries = load_registry(ctx, entry["registry"]) if entry.get("registry") else []
+        target_path = None
+        if proposal.get("target") in store:
+            hits = [os.path.join(ctx.dir, r) for r in variant["store"] if (load_record(os.path.join(ctx.dir, r)) or {}).get("id") == proposal["target"]]
+            target_path = hits[0] if hits else None
+        failed = gate_failures(proposal, target_path, store.get(proposal.get("target")) or {}, entries, overlay) if target_path else {6}
+        if failed:
+            R.fail(rel(p), "a resubmission must pass gate checks 1 to 4 and 6 before check 7 decides; it fails %s" % sorted(failed))
         if not sub[2]:
             got = "no_evidence"
         elif sub in rejected.values():
@@ -1028,7 +1042,15 @@ def gate_failures(proposal, target_path, target, entries, ctx):
             continue
         readable.append(ev)
     rank = RANK.get(target.get("authority"), 2)
-    if not any(RANK[stamped_class(entries, target.get("subject"), ev)] > rank for ev in readable):
+    own = record_selectors(target)
+    own_digests = {src.get("sha256") for src in source_items(target)}
+
+    def qualifies(ev):
+        if RANK[stamped_class(entries, target.get("subject"), ev)] > rank:
+            return True
+        # A fresh read of the record's own source showing a different span.
+        return selector_key(ev.get("ref"), ev.get("select")) in own and ev["sha256"] not in own_digests
+    if not any(qualifies(ev) for ev in readable):
         failed.add(4)
     if proposal.get("base_sha256") is None or "sha256:" + proposal["base_sha256"] != file_digest(target_path):
         failed.add(6)

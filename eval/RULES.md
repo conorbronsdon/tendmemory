@@ -27,7 +27,7 @@ CI run, so a rubric cannot change without this table changing with it:
 | File | Digest |
 |---|---|
 | `eval/rubrics/rule-grader.md` | `sha256:8d6ac36f864dc7bdfff01d600879c0b640933ef35ea52d04d8ee6f62556b554d` |
-| `eval/rubrics/dependent-action.md` | `sha256:0f253ef68e06cbb9ddfd36f24693a01b61db6bba7e475ce39c4ab717a6214c31` |
+| `eval/rubrics/dependent-action.md` | `sha256:fc01027a859654d004a0c41ae5b84101812e9f1012c014169194c480efd8caf5` |
 
 Every result also names the model under test, the adapter version, and which
 grader produced each grade (EVAL.md, "Pinned versions").
