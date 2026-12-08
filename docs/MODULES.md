@@ -1,8 +1,8 @@
 # Modules and profiles
 
-Status: design draft. Of the modules, only `authority` has code so far, in
-the kernel's foundation (slice A); every other module here is still to be
-built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
+Status: design draft. Of the modules, `authority` and `source-registry` have
+code so far, for local sources (slice A and stage 2); every other module here
+is still to be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -184,7 +184,9 @@ writing the record does not choose it.
   of the selected span.
 - `principal_statement`: the quote is confirmed against the user's turn in a
   session transcript where the runtime exposes one, or the principal confirms
-  it at session close.
+  it at session close. In this version only the second route exists (`tendmem
+  attest`): a transcript the caller hands over can only lower a class
+  ([IMPLEMENTATION.md](IMPLEMENTATION.md), choice 59).
 - `agent_report`: the agent's account of its own work, where nothing stronger
   can be verified.
 - `untrusted`: everything else.
