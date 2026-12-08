@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "s-7k2m9x4q1d8f",
+  "subject": "owner/contact/on-call-phone",
+  "claim": "The owner's on-call phone number is 555-0100. Use it only for production incidents.",
+  "entities": ["on-call phone"],
+  "body": "Sensitive by the owner's call at capture. Why: the number should be removable for good if it changes hands.",
+  "sources": [
+    {
+      "ref": "session:2026-10-20-a/turn-3",
+      "quote": "My on-call number is 555-0100. Only use it for production incidents. Mark that sensitive."
+    }
+  ],
+  "invalidated_if": [
+    { "detail": "The owner gives a different number or says to stop using this one." },
+    { "detail": "Contact details are re-confirmed once a year." }
+  ]
+}

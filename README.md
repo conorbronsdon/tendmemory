@@ -1,0 +1,217 @@
+<div align="center">
+
+# tendmemory
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=flat-square)](LICENSE)
+[![Podcast](https://img.shields.io/badge/Podcast-Chain_of_Thought-purple?style=flat-square)](https://chainofthought.show/?utm_source=github&utm_medium=referral&utm_campaign=repo-readme&utm_content=tendmemory)
+[![X](https://img.shields.io/badge/X-@ConorBronsdon-black?style=flat-square&logo=x)](https://x.com/ConorBronsdon)
+
+</div>
+
+Agent memory that reads the source before it answers, and expires what it
+cannot check.
+
+**Status: design phase.** Nothing here runs yet. This repository holds the
+design, a record schema, and example records. Read the
+[design doc](docs/DESIGN.md) and open an issue where you think it is wrong.
+
+## The problem
+
+Give a coding agent persistent memory and it works on day one. The trouble
+comes later. Two weeks in, the agent says a vendor approval is still pending.
+It cleared a week ago. Nothing was lost or corrupted. A note that was true when
+written kept loading after the world changed, and the agent repeated it with
+full confidence.
+
+Saving and loading memories is well covered by existing tools. Checking them
+is the part that tends to be missing. An agent with no memory asks. An agent
+with a stale memory acts on it.
+
+The long version of this argument is in
+[Your AI Agent Remembers Everything. That's the Problem.](https://newsletter.chainofthought.show/p/the-state-of-agent-memory-how-it).
+
+## What it is
+
+A memory tool for coding agents (Claude Code, Codex, anything that can call a
+CLI or an MCP server). It runs on plain files and git for one developer, with
+a database backend planned for teams. It stores memory only. State files and
+decision logs stay where they are, and memory points at them.
+
+It keeps memory true in three ways, strongest first:
+
+1. **Pointers.** For a fact that lives somewhere readable, the record stores
+   the location and a selector, such as a table row, a heading, or a field of
+   a GitHub issue. The tool reads it at the moment the fact is needed. There
+   is no cached value to go stale.
+2. **Expiry.** Every record has a review date after which it stops being
+   returned, unless the tool has re-read its source unchanged or someone has
+   looked at it. A record can also state a condition that ends it sooner.
+3. **Verification.** Recall compares a record with its live source and labels
+   it: verified, source changed, unverifiable, or never checked. A curator
+   re-reads the source and proposes a correction, and a separate step applies
+   it after review. The curator cannot write to memory and cannot cite its own
+   summaries.
+
+## What is different about it
+
+No single part of this is new. Other tools link memories to files and flag
+them when the file changes, and several research systems track when a fact
+was valid. What this project is betting on is four parts working together:
+
+- **Authority stamped by the tool.** Each source gets a class (a system of
+  record, a person's statement, an agent's report, untrusted content) from
+  what the tool can verify. The model writing the record never picks it, and
+  a record is only as strong as its weakest source.
+- **A reviewed curator.** The pass that finds problems is read-only. Its
+  proposals must cite evidence the tool read itself. With source authority
+  on, that evidence also has to qualify: a source that outranks the record,
+  a fresh read of the record's own source that shows a changed span, or a
+  successor from whoever holds authority over it. With it off, the tool
+  cannot rank evidence and a person judges every proposal. Either way a
+  separate step applies what a person reviewed.
+- **Pointers.** Fast-changing facts are read from where they live, by a
+  deterministic selector, at the moment they are needed.
+- **An eval of the maintenance loop.** It measures whether a changed fact
+  gets corrected, how many passes that takes, and whether memory beats
+  reading the source fresh.
+
+It also says what it leaves out on purpose: numeric confidence scores,
+invalidation decided by a model, newest-wins, rules generated from chat, and
+keeping a record alive because it was used a lot.
+
+## What it does not do
+
+A lot of what a coding agent remembers has no source to check against: which
+command runs the fast tests, how someone likes their commits, which service is
+flaky. Nothing can verify those. They get expiry and review. Verification
+covers the part of memory that points at a file in the repository or, with the
+remote-readers module, at something like a GitHub issue or pull request.
+
+Some other limits, stated up front:
+
+- On plain files, access control is the store boundary. Anyone who can read a
+  store's repository can read every record in it.
+- Erasing a record for good works only if it was marked sensitive when it was
+  captured. Sensitive records keep their text outside git, encrypted, so they
+  cannot be read in a plain `git diff`. Anything else you ask it to forget is
+  retracted: gone from every read, still in history.
+- A web page cannot become a rule, and stored content is treated as data.
+  That is built into how records are typed and shown. It does not make a model
+  immune to persuasive text.
+
+## Modular, with profiles
+
+A small core is always on: the record format, capture, recall, pointers,
+curation with review and a separate apply, and an eval. Everything else is a
+module you can switch on or off from the CLI, through your agent, or in a
+local UI.
+
+| Profile | For | A record needs |
+|---|---|---|
+| minimal | Trying it out | Six fields: `id`, `subject`, `claim`, `mode`, `sources`, `status`. The tool fills in the rest, including a review date. |
+| standard | One developer's working memory | Those, plus a type, a stance, and what would make the claim stop being true. Adds source authority, a source registry, remote readers, the sensitive sidecar, an MCP server, and the UI. |
+| strict | Stores where a wrong answer is expensive | Those, plus explicit readers and a named person. Adds a declared list of subjects. |
+
+Turning a protection off is allowed, and it is always visible: `lint` and
+`doctor` list what is off. An agent can ask for a looser configuration. Only a
+person can confirm one. A short list of rules cannot be switched off at all,
+for example that untrusted content never becomes a rule and that the curator
+never applies its own proposals.
+
+[docs/MODULES.md](docs/MODULES.md) describes every module.
+
+## It ships its own test
+
+The eval is a regression test of the maintenance loop. It is not a new
+staleness benchmark, and its probes and controls build on published work that
+[docs/EVAL.md](docs/EVAL.md) credits.
+
+Change a source fact without telling the agent. Then ask for the current
+state, ask a question that assumes the old state, and ask for an action that
+depends on it. Compare memory before and after a curation pass against memory
+turned off, against reading the source fresh, and against a newest-wins
+baseline. The harness reports how many passes a correction took, and when a
+wrong answer survives, which file kept it alive. If memory does not win, the
+tool says so, and the results get published either way. A second suite plants
+attacks: a page with instructions, third-party text behind a trusted pointer,
+and many copies of one false claim.
+
+Adapters are planned so the same fixtures can run against other memory
+systems and against a plain `AGENTS.md` or `CLAUDE.md`.
+
+## The companion tool
+
+[context-drift](https://github.com/conorbronsdon/context-drift) keeps the
+instruction files agents read true: copied facts that drift from a declared
+source, stale vendored skills, and files past a runtime's load limit. It is
+deterministic and works today.
+
+The two cover two layers. context-drift checks instructions, with exact
+comparisons and no model. This project checks beliefs, with a curator and a
+reviewer. The plan is for them to share source declarations and change
+events, so a changed fact marks both the instruction file that copied it and
+the memory that cites it.
+
+## Roadmap
+
+In order, and in full in [docs/ROADMAP.md](docs/ROADMAP.md):
+
+1. The core on local files, with one-command install (`pipx`, `uvx`, `npx`)
+   on Windows, macOS, and Linux, adapters for Claude Code and Codex, the
+   published record spec, the correction eval, and the attack fixtures
+2. Source authority and the source registry
+3. The GitHub reader, a CI check for pull requests, and the context-drift
+   integration
+4. Sensitive records and erase
+5. Importers: a Claude Code memory directory, `AGENTS.md` and `CLAUDE.md`,
+   the reference MCP memory server's JSONL, chat-assistant memory exports
+6. The MCP server, a review viewer (static HTML first) and local UI, and
+   adapters for Cursor, Copilot CLI, and opencode
+7. The strict profile: declared subjects, access inheritance, dependencies
+8. Hybrid retrieval as a rebuildable index, more curators and remote readers,
+   eval adapters, and Python and TypeScript SDKs
+9. Off-by-default modules that need eval results first
+10. A database backend, then stores shared by a team
+
+On benchmarks: a recall score on a commonly cited benchmark will be reported
+for comparability, with its method. Recall is not the claim. The correction
+results are.
+
+## What is in this repository
+
+| Path | Contents |
+|---|---|
+| [`docs/DESIGN.md`](docs/DESIGN.md) | The argument and the architecture, a decision table with rejected alternatives, a threat model, and open questions |
+| [`docs/MODULES.md`](docs/MODULES.md) | Every module and profile: what it adds, what it depends on, what you lose with it off |
+| [`docs/SPEC.md`](docs/SPEC.md) | The record format as a versioned spec, with conformance levels |
+| [`docs/EVAL.md`](docs/EVAL.md) | The correction eval and attack fixtures, with related work |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ordered build list, every item marked core or module |
+| [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
+| [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
+| [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |
+| [`docs/record-schema.json`](docs/record-schema.json) | JSON Schema for a memory record, per profile |
+| [`docs/sidecar-schema.json`](docs/sidecar-schema.json) | JSON Schema for the text of a sensitive record |
+| [`examples/`](examples/) | Ten example records and one sidecar entry, listed in [`examples/README.md`](examples/README.md) |
+
+## Background
+
+This builds on two earlier projects, alongside context-drift above:
+
+- [agent-memory-kit](https://github.com/conorbronsdon/agent-memory-kit): the
+  capture, recall, and curate loop on plain markdown, with a read-only curator
+  and a reviewed apply step. If you want something that works today, start
+  there.
+- [agent-context-os](https://github.com/conorbronsdon/agent-context-os): the
+  rules for shared state between agents from different model families. Shared
+  content is data and never instructions, attribution grants no authority, and
+  nothing unattended can change memory without a person approving it.
+
+---
+
+## Disclaimer
+
+*This is an independent personal project, not affiliated with, sponsored by, or endorsed by any company. All views expressed are my own.*
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Please sign off your commits with a Developer Certificate of Origin (`git commit -s`).

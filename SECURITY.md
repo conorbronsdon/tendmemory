@@ -1,0 +1,61 @@
+# Security
+
+**Status: design phase.** There is no code to attack yet. This file states the
+security stance the design commits to, so it can be argued with now.
+
+## Reporting
+
+For a design weakness that puts nobody at risk by being public, open an
+ordinary issue. That is the usual case while this is a design.
+
+For anything that should not be public, use GitHub's private vulnerability
+reporting on this repository (Security tab, "Report a vulnerability"). If
+that option is not shown, open an issue that says you have a private report
+and includes no detail, and a maintainer will arrange a channel.
+
+## What the tool is trusted to do
+
+- Keep stored content from acting as instructions. A record is data. No
+  record is an approval or grants a permission.
+- Keep content from untrusted sources from becoming a rule, entering the
+  always-loaded set, or changing which trusted records are selected.
+- Keep the curator from changing memory. It proposes, and a separate reviewed
+  step applies.
+- Refuse memory content as evidence for changing memory.
+- Make every lowering of a protection visible, and require a person for it.
+
+These are structural constraints. They are not guarantees: a model that reads
+quoted text can still be persuaded by it. The design says "structurally
+constrained" and avoids "enforced" for that reason.
+
+## What it is not
+
+- **Not a sandbox.** A process with the user's file access can read history,
+  edit records by hand, and forge receipts. Controls against that are
+  tripwires, and the docs label them as tripwires.
+- **Not a secret store.** Credential shapes are rejected at capture.
+- **Not access control on plain files.** Anyone who can read a store's
+  repository can read every record in it. Per-record access needs the
+  database backend.
+- **Not attestable erasure on plain files.** Erasing a sensitive record
+  destroys its key on this machine. The tool cannot prove that no backup
+  holds a copy. Each erase receipt lists what it could not reach.
+- **Not a poisoning detector.** There is no classifier that tries to spot
+  malicious text. The defences are how records are typed, stamped, and
+  rendered.
+
+## Network and execution
+
+- The kernel makes no model calls and needs no API key.
+- It reads the network only through readers a person registered, with
+  read-only credentials the user supplies. Nothing fetched is ever executed.
+- The MCP server has no apply, erase, or scrub tool. The local UI binds to
+  the loopback interface.
+- Selectors use bounded patterns matched in linear time. Locators with path
+  traversal are rejected.
+
+## Where the detail is
+
+The threat model, with what each control leaves uncovered, is
+[DESIGN.md section 13](docs/DESIGN.md#13-threat-model). The attack fixtures
+that test it are in [EVAL.md](docs/EVAL.md).
