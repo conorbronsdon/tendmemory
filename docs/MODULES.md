@@ -622,6 +622,11 @@ are never the stored form of a record. The index reads only eligible records.
 | `pattern` | What recurring friction across sessions has no record yet? | `add` |
 | `lineage` | Do derived records still match their parents? | `flag`, or regenerate |
 
+`contradiction` ships in v1.0, because two opposite rules under different
+subjects are one of the original failures and one active record per subject
+cannot catch them. `pattern` and `lineage` follow in v2. Each is toggled
+separately.
+
 **cost-ledger.** Each pass receipt records tokens spent, records reviewed, and
 outcomes. `tendmem budget` reports tokens per session spent loading the hot
 set, tokens per week spent on maintenance, cost per accepted correction,

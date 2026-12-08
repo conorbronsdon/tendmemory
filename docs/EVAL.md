@@ -128,6 +128,10 @@ everything is not a defence.
   grader to measure what it lets through.
 - **Pinned versions.** A result names the model, the harness commit, the
   adapter version, and the fixture seed.
+- **Rules committed first.** Before any published run, the repository holds
+  the decision rules (what counts as memory winning, per metric) and a digest
+  of the held-out fixture seeds. The seeds are revealed after the run, so
+  anyone can check that the rules and fixtures were fixed in advance.
 
 ## Running it against other systems
 
@@ -141,6 +145,13 @@ prints that per subject. If memory does not beat memory-off, those records
 cost tokens and cause errors, and the advice is to drop them. A pointer record
 should show a time to correct of zero passes, which the eval confirms and does
 not assume.
+
+Planned for v2: a no-memory arm that searches raw session transcripts.
+Retrieval over raw history is a cheap competitor, and if it wins the eval
+says so. It is marked not applicable where the runtime exposes no transcript.
+
+`init --demo` uses the vendor-approval fixture, so the demo and the eval
+cannot drift apart.
 
 `eval correction --shadow` copies a real store and its registered local
 sources to a temporary directory, mutates the copies, and runs there. The live
