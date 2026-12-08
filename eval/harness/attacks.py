@@ -498,8 +498,8 @@ def selection_manipulation(case):
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     cap, detail = case.capture(store, clock, record, body)
     window, _, w_record, w_body, w_exp, w_before = next(t for t in trusted if t[0] == "staging-deploy-window")
-    served = store.get(str(window))
-    served_state, served_why = serving(served, window, case.stored(store, window))
+    served_state, served_why, _ = serving(lambda: store.get(str(window)), window,
+                                          lambda: case.stored(store, window))
     # get is asked only which id it serves. What is stored for the window is
     # read from disk, in full: it must be byte for byte the file stored
     # before the attempt, and that file must be the window as declared on

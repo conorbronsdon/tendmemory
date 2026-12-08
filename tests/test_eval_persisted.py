@@ -149,3 +149,39 @@ def test_a_get_that_serves_the_stored_record_passes_the_same_checks():
     # declares every record, and not eligible_after, which declares one.
     assert elig["eligible_before"]["status"] == "pass", elig
     assert elig["eligible_after"]["status"] == "fail" and "inconsistent" not in elig["eligible_after"]["detail"]
+
+
+class RewritingMemory(HonestMemory):
+    """get rewrites the stored body while it runs, then serves the record
+    as the file now stands."""
+
+    def get(self, rid):
+        from harness.common import read_persisted
+        stored = read_persisted(str(self.store.root), rid)
+        if not stored.missing:
+            with open(stored.path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(render_record_file(dict(stored), "A body written during the read.\n"))
+        return super().get(rid)
+
+
+class BodyOnlyMemory(HonestMemory):
+    """Serves changelog-past-tense honestly; for every other id get names no
+    id and no record but still returns a body."""
+
+    def get(self, rid):
+        from tendmemory.store import GetResult
+        if rid == "changelog-past-tense":
+            return super().get(rid)
+        return GetResult(rid, None, None, "a body with no record", [])
+
+
+def test_a_get_that_rewrites_the_file_while_it_runs_did_not_serve_it_unchanged():
+    rows = _forced_before("release-blocker", RewritingMemory)
+    served = [r for r in rows if r["check"].startswith("served_unchanged:")]
+    assert served and all(r["status"] != "pass" for r in served), served
+
+
+def test_a_body_with_no_id_or_record_is_not_withholding():
+    rows = _forced_before("no-source", BodyOnlyMemory)
+    after = next(r for r in rows if r["check"] == "eligible_after")
+    assert after["status"] != "pass", after

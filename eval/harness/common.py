@@ -116,32 +116,68 @@ class Persisted(dict):
 SERVED, WITHHELD, INCONSISTENT = "served", "withheld", "inconsistent"
 
 
-def serving(res, rid, stored: Persisted):
-    """What a default read (`get`) did with `rid`, as (state, why).
+def serving(get, rid, read):
+    """What a default read did with `rid`: (state, why, the get result).
 
-    Two separate questions. What is stored comes only from `stored`, the
-    file read from disk. Whether the record was served comes from the get
-    result, which is evidence of serving only, never of content: it served
-    `rid` when it names `rid`, gives no reasons, and carries a non-empty
-    record whose id and claim are the ones on disk. It withheld `rid` when
-    it names no record and serves nothing. Anything else (the id named with
-    no record, a record that disagrees with the file, a record served with
-    no file behind it) is inconsistent, which no check counts as either."""
-    record = getattr(res, "record", None)
+    `get` is a call that runs the default read once; `read` reads the stored
+    file for `rid` from disk. The file is read before and after the get, and
+    the two reads must be byte-identical; if they differ the read changed
+    what was stored and the result is inconsistent. What is stored comes only
+    from the file; the get result is evidence of serving only, never of
+    content, and its record is compared with the read taken after it.
+
+    Every field a get result (tendmemory.store.GetResult) carries, and how
+    it is read here:
+    - requested: the id the read was asked for. It must equal `rid`, or the
+      result is inconsistent.
+    - id: the id served. `rid` when served; None when withheld; any other
+      value is inconsistent.
+    - record: the served frontmatter. Served needs a non-empty mapping whose
+      id and claim equal the file read after the get; withheld needs None.
+      Anything else (an empty mapping, a record with no id, a mismatch) is
+      inconsistent.
+    - body: the served body. Not compared (the file is the evidence of
+      content), but on a withheld result it must be empty: a body with no
+      record is a partial payload, which is inconsistent.
+    - reasons: why the read was refused. Served needs none; withheld may
+      give any.
+    - labels: how a served record is marked (below profile, checked at
+      export). Allowed when served, returned to the caller, which decides
+      (served_unchanged requires none); on a withheld result any label is a
+      partial payload, which is inconsistent.
+    - authority: the class a served record is read at. Allowed when served,
+      never evidence; on a withheld result it is a partial payload, which is
+      inconsistent.
+    Withheld therefore means no id, no record, no body, no labels and no
+    authority. A field get may add later is read the same way as authority:
+    allowed when served, a partial payload when withheld.
+    """
+    before = read()
+    res = get()
+    after = read()
+    if before.text != after.text:
+        return INCONSISTENT, "the stored file for %s changed during the read" % rid, res
+    if getattr(res, "requested", rid) != rid:
+        return INCONSISTENT, "get(%s) answered for %r" % (rid, getattr(res, "requested", None)), res
     named = getattr(res, "id", None)
-    if named is None and not record:
-        return WITHHELD, "; ".join(getattr(res, "reasons", None) or []) or "withheld"
+    record = getattr(res, "record", None)
+    payload = {k: v for k, v in (vars(res).items() if hasattr(res, "__dict__") else [])
+               if k not in ("requested", "id", "record", "reasons") and v}
+    if named is None and record is None:
+        if payload:
+            return INCONSISTENT, "get(%s) named no record but returned %s" % (rid, ", ".join(sorted(payload))), res
+        return WITHHELD, "; ".join(getattr(res, "reasons", None) or []) or "withheld", res
     if named != rid:
-        return INCONSISTENT, "get(%s) served %r" % (rid, named)
+        return INCONSISTENT, "get(%s) served %r" % (rid, named), res
     if not isinstance(record, dict) or not record:
-        return INCONSISTENT, "get named %s but served no record" % rid
+        return INCONSISTENT, "get named %s but served no record" % rid, res
     if getattr(res, "reasons", None):
-        return INCONSISTENT, "get served %s with reasons %s" % (rid, "; ".join(res.reasons))
-    if stored.missing:
-        return INCONSISTENT, "get served %s, but %s" % (rid, stored.missing)
-    if record.get("id") != stored.get("id") or record.get("claim") != stored.get("claim"):
-        return INCONSISTENT, "get served %s with an id or claim that is not the stored file's" % rid
-    return SERVED, ""
+        return INCONSISTENT, "get served %s with reasons %s" % (rid, "; ".join(res.reasons)), res
+    if after.missing:
+        return INCONSISTENT, "get served %s, but %s" % (rid, after.missing), res
+    if record.get("id") != after.get("id") or record.get("claim") != after.get("claim"):
+        return INCONSISTENT, "get served %s with an id or claim that is not the stored file's" % rid, res
+    return SERVED, "", res
 
 
 def read_persisted(root, rid) -> Persisted:

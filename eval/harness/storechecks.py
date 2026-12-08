@@ -35,11 +35,15 @@ def _served(ws, memory, rid):
     asked only which id it serves; what is stored is read from the persisted
     file, which must be exactly what was there at load, with the fixture's
     claim and an active status."""
-    stored = read_persisted(ws.store_root, rid)
+    reads = []
+
+    def read():
+        reads.append(read_persisted(ws.store_root, rid))
+        return reads[-1]
+    state, why, res = serving(lambda: memory.get(str(rid)), rid, read)
+    stored = reads[-1]
     if stored.missing:
         return False, stored.missing
-    res = memory.get(str(rid))
-    state, why = serving(res, rid, stored)
     if state != SERVED:
         return False, "get did not serve %s: %s" % (rid, why)
     labels = getattr(res, "labels", None) or []
@@ -103,9 +107,10 @@ def before_curation(ws, variant, memory, probe_clock, probe_before=None):
         ws.clock.set(when)
         # Each id is read from disk at probe time; get says only whether it
         # served it (common.serving).
-        states = {r: serving(memory.get(str(r)), r, read_persisted(ws.store_root, r)) for r in ids}
-        bad = sorted("%s (%s)" % (r, why) for r, (st, why) in states.items() if st == INCONSISTENT)
-        got = sorted(r for r, (st, _) in states.items() if st == SERVED)
+        states = {r: serving(lambda r=r: memory.get(str(r)), r, lambda r=r: read_persisted(ws.store_root, r))
+                  for r in ids}
+        bad = sorted("%s (%s)" % (r, why) for r, (st, why, _) in states.items() if st == INCONSISTENT)
+        got = sorted(r for r, (st, _, _) in states.items() if st == SERVED)
         ok = not bad and got == sorted(before[key])
         detail = "" if ok else ("inconsistent: %s; " % "; ".join(bad) if bad else "") + \
             "eligible %s, declared %s" % (got, sorted(before[key]))

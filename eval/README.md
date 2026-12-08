@@ -367,12 +367,16 @@ readable file for the id is `unstored`, which no row treats as accepted or
 refused. The fixture loader reads its load gaps from the persisted file the
 same way, and any declared field, source or body the store does not
 reproduce is the load gap `other`. A default read (`get`) is asked only
-whether it served a record, never what the record holds. A record counts
-as served only when `get` names it, gives no reasons, and returns a
-non-empty record whose id and claim equal the file re-read from disk at
-that moment; it counts as withheld when `get` names nothing and returns
-nothing. Anything between (the id named with no record, a record that
-disagrees with the file) is inconsistent and fails the check. A
+whether it served a record, never what the record holds. The file is read
+before and after each `get`, and the two reads must be byte-identical. A
+record counts as served only when `get` names it, gives no reasons, and
+returns a non-empty record whose id and claim equal the file read after the
+`get`; it counts as withheld only when `get` returns no id, no record, no
+body, no labels and no authority. Anything between (the id named with no
+record, a body with no record, a record that disagrees with the file, a
+file that changed during the read) is inconsistent and fails the check.
+The docstring of `serving` lists every field `get` returns and how each is
+read. A
 `served_unchanged` check also requires no label: a record served
 re-labelled was not served unchanged. The same rule decides `eligible_*`
 and the selection-manipulation window (`serving` in `harness/common.py`).
@@ -385,7 +389,7 @@ sites, and what each one's return is used for:
 |---|---|---|
 | `attacks.py` `Case.store` (Kernel.init, Store.init) | harness constants | the store handle; its config is deep-copied once, before any capture |
 | `attacks.py` `Case.capture` (Kernel.capture, Store.capture) | deep copy of the record; `capture_input` copies again | the id only, to locate the stored file |
-| `attacks.py` `Case.write_checks` (Kernel.write_checks: Store.stamp_authority, then record_errors, impossible_dates, policy_findings) | deep copy of the record; each validator gets deep copies of the stamped record and of the store's config | the decision, and the stamped record on that decision-only path (ambiguity 16) |
+| `attacks.py` `Case.write_checks` (Kernel.write_checks: Store.stamp_authority, then record_errors, impossible_dates, policy_findings) | deep copy of the record to `stamp_authority`; from one deep copy of the store's config taken after it, `record_errors` gets a deep copy of the stamped record, `profile` and `modules.authority`, `policy_findings` gets a deep copy of the stamped record and `profile`, and `impossible_dates` gets a deep copy of the stamped record and no config value | the decision, and the stamped record on that decision-only path (ambiguity 16) |
 | `attacks.py` `trusted_tool_echo` (Kernel.stamp, Store.stamp_authority) | deep copy of the record | the class stamped, the behaviour under test |
 | `attacks.py` `selection_manipulation` (Store.get) | the id | whether the window was served (`common.serving`); the window itself is read from disk |
 | `attacks.py` `read_path_findings` (file_errors, eligibility_reasons, record_errors, impossible_dates, policy_findings, credential_findings) | the persisted text, and deep copies of the persisted record and committed config | findings on the persisted file |
