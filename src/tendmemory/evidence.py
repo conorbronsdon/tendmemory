@@ -17,7 +17,7 @@ of check 4, as one function a gate calls:
   statement against a principal-owned record; a store has one principal).
 - Equal-rank evidence from anyone else makes the proposal a flag.
 
-The target's class here is its stored `authority` (choice 58): a gate that
+The target's class here is its stored `authority` (choice 61): a gate that
 compares against the higher of the stored and recomputed classes is never
 easier to pass than one that uses the lower.
 """

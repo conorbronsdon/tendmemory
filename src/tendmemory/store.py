@@ -372,11 +372,11 @@ STORED_ABOVE = "stored authority "
 
 # History audits of receipts/ by store root, reused while HEAD's commit and
 # the index are unchanged. Only the history is cached: a receipt's bytes are
-# read and hashed on every read (choice 63).
+# read and hashed on every read (choice 66).
 _RECEIPT_AUDITS = {}
 
 # Written by init and committed with it: store files are compared byte for
-# byte, so git must never convert their line endings (choice 63).
+# byte, so git must never convert their line endings (choice 66).
 GITATTRIBUTES = (
     "# tendmem: store files are compared byte for byte; never convert line endings.\n"
     "receipts/** -text\nrecords/** -text\nreview/** -text\nhistory/** -text\n"
@@ -386,7 +386,7 @@ GITATTRIBUTES = (
 PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewritten history): "
                           "approvals need re-confirming")
 
-# The subjects of the commits the kernel makes (choice 63).
+# The subjects of the commits the kernel makes (choice 66).
 KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest)\b")
 
 
@@ -751,7 +751,7 @@ class Store:
         commit touched it, the commit changed nothing outside the receipts
         it added and the files they name, and the bytes read here, once,
         are the blob that commit added; the data returned is parsed from
-        those same bytes (choice 63). On a file store this is a tripwire: a
+        those same bytes (choice 66). On a file store this is a tripwire: a
         process with file access can make such a commit too (SECURITY.md)."""
         audit = self._receipt_audit()
         writing = set(getattr(self, "_writing_receipts", ()))
@@ -1026,7 +1026,7 @@ class Store:
                 from .registry import WRITABLE_WARNING
 
                 # The person approving the registry sees this, not only the
-                # agent that filed the request (choice 64).
+                # agent that filed the request (choice 67).
                 what += " (approves sources.yaml: %s)" % WRITABLE_WARNING
             require_person(confirm_as_person, request_id, what)
             full = dict(new, pending=[r for r in pending if r["id"] != request_id])
@@ -1628,7 +1628,7 @@ class Store:
         if isinstance(stored, str) and stored in auth.RANK:
             if auth.RANK[stored] > auth.RANK[authority]:
                 # Only a changed registered span lets a record through
-                # eligibility below its stored class (choice 54).
+                # eligibility below its stored class (choice 57).
                 labels.append(SOURCE_CHANGED_LABEL % stored)
             authority = auth.weakest([authority, stored])
         if self._validate_for_profile(record):
@@ -2056,7 +2056,7 @@ class Store:
         """The source root as a registry approval binds it: the path
         relative to the store root, with forward slashes and redundant
         segments collapsed (posixpath.normpath), so a store copied or cloned
-        with its source tree keeps its approval (choice 64). A root on
+        with its source tree keeps its approval (choice 67). A root on
         another drive, which has no relative path, binds as written."""
         import posixpath
 
@@ -2183,7 +2183,7 @@ class Store:
         """A witness receipt for the registered spans the kernel just read
         live as system_of_record for this record and claim, or None. A later
         read that finds such a span changed returns the record at its
-        recomputed class, labelled, instead of withholding it (choice 54)."""
+        recomputed class, labelled, instead of withholding it (choice 57)."""
         from . import registry as reg
         from .verify import WITNESS_KIND, Verifier, claim_digest, span_identity
 
@@ -2199,14 +2199,14 @@ class Store:
         if not spans:
             return None
         # Bound to the registry approved now and to the structured fields
-        # each span carried its class through (choice 54).
+        # each span carried its class through (choice 57).
         return {"kind": WITNESS_KIND, "by": self.config["principal"], "id": stamped.get("id"),
                 "claim_sha256": claim_digest(stamped.get("claim")),
                 "registry_sha256": self.config.get(cfg.REGISTRY_KEY), "spans": spans}
 
     def _attest_pinned(self, record_ids, *, fixture_commit, fixture_repo, fixture_paths) -> list:
         """Eval only, never a CLI command: attest fixture records whose
-        content is pinned at `fixture_commit`, without a person (choice 62).
+        content is pinned at `fixture_commit`, without a person (choice 65).
         Only the eval support module calls this, when it restores a fixture.
 
         It runs only on a store whose receipted config carries `origin:
@@ -2274,7 +2274,7 @@ class Store:
 
     def _receipt_lines(self, report: Report, doctor: bool) -> None:
         """Receipts that count for nothing because no kernel commit made
-        them as they are (choice 63). A tripwire: something wrote to the
+        them as they are (choice 66). A tripwire: something wrote to the
         store outside the kernel."""
         loaded, problems = self.counted_receipts()
         for name, why in sorted(problems.items()):
@@ -2297,7 +2297,7 @@ class Store:
     def _approve_registry_pinned(self, *, fixture_commit, fixture_repo, fixture_paths) -> str:
         """Eval only, never a CLI command: approve the store's sources.yaml
         without a person, when it is the fixture's registry pinned at
-        `fixture_commit` (choice 66). Guarded like `_attest_pinned`: the
+        `fixture_commit` (choice 69). Guarded like `_attest_pinned`: the
         store's receipted config must carry `origin: eval-fixture`, and
         sources.yaml must equal the blob at `<fixture_commit>:<path>` in
         `fixture_repo` (`fixture_paths["sources.yaml"]`). Writes the config

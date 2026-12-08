@@ -67,7 +67,7 @@ def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None)
 def only_spans_changed(record, lookup_parent, authority_module) -> bool:
     """Whether the one reason this read cannot recompute the stored class is
     that registered spans the record itself holds changed since capture
-    (choice 54). Such a record is returned at the class the read recomputes,
+    (choice 57). Such a record is returned at the class the read recomputes,
     labelled; it is never served above it. Any other reason withholds it."""
     verify = getattr(authority_module, "verify", None)
     relax = getattr(verify, "span_changed_only", None)

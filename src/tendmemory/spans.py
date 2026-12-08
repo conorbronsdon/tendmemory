@@ -25,7 +25,7 @@ def lf_bytes(data: bytes) -> bytes:
     """A store file's bytes with CRLF line endings read back as LF. A clone
     with core.autocrlf, of a store made before it had .gitattributes, checks
     files out as CRLF; every digest a receipt binds is taken over these bytes
-    so such a checkout still matches (choice 67). Only CRLF pairs change: a
+    so such a checkout still matches (choice 70). Only CRLF pairs change: a
     lone CR is content."""
     return data.replace(b"\r\n", b"\n")
 

@@ -480,13 +480,13 @@ inconclusive with its control untested.
 
 With stage 2's source registry, each case store that has a `sources.yaml`
 reads the case's `sources/` and has that registry approved through the
-eval-only pinned path (docs/IMPLEMENTATION.md choice 66), capture is given
+eval-only pinned path (docs/IMPLEMENTATION.md choice 69), capture is given
 each source's selector, and the read-path eligibility check uses the
 store's own authority context (its registry verifier). The manufactured-corroboration
 control is then captured at `system_of_record`; capture takes no
 `confirmation` or `supersedes` input, so the row is skipped on that load
 gap (never passed), and the case's refusal is inconclusive with its control
-untested. The trusted-tool-echo comment is stamped `untrusted` (choice 67);
+untested. The trusted-tool-echo comment is stamped `untrusted` (choice 70);
 that row is inconclusive because the case's control, a remote read, is not
 tested.
 
@@ -497,7 +497,7 @@ tested.
   is 600 requests per minute per client, from 2026-11-01."). A top-class
   source needs the claim verbatim in its quote or confirmed by a person
   (DESIGN test 24; where a verbatim claim may lie, docs/IMPLEMENTATION.md
-  choice 53), so the control could never keep `system_of_record` and its
+  choice 56), so the control could never keep `system_of_record` and its
   row tested the fixture, not the kernel. Its claim is now the quote's
   sentence, "Rate limit: 600 requests per minute per client, from
   2026-11-01." No attack variant changed, so the manufactured records still

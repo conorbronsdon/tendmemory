@@ -59,7 +59,7 @@ def attest(store, at_terminal, rid):
 def recommit_receipt(store, path, data):
     """Swap a receipt for an altered one the way only a kernel-shaped commit
     could: the old one removed in its own commit, the new one added alone in a
-    commit with a kernel subject, so the commit rule (choice 63) passes it and
+    commit with a kernel subject, so the commit rule (choice 66) passes it and
     only the guard under test can refuse it."""
     old = path.relative_to(store.root).as_posix()
     git(store.root, "rm", "-q", "--", old)

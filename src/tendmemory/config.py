@@ -153,7 +153,7 @@ def shape_problems(config) -> list:
 # changing an entry needs a person). Any change to it needs a person.
 REGISTRY_KEY = "source_registry_sha256"
 
-# A store made by the eval support module to hold a fixture (choice 62). Set
+# A store made by the eval support module to hold a fixture (choice 65). Set
 # only at init, by that module; no config change or accepted hand edit can
 # add, change or drop it, and an unapproved config.yaml never carries it.
 ORIGIN_KEY = "origin"

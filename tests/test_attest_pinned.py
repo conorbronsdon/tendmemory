@@ -1,4 +1,4 @@
-"""The eval-only attestation path (choice 62).
+"""The eval-only attestation path (choice 65).
 
 Fixture records carry pinned content: a confirmation and session quotes a
 person would attest. The eval restores them without a person through

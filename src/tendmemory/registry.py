@@ -9,7 +9,7 @@ confirms (docs/IMPLEMENTATION.md, stage 2 choices).
 This module is pure: it parses the file and matches a source against it. The
 store reads the source; authority.py stamps the class.
 
-Matching (choices 51 and 52):
+Matching (choices 54 and 55):
 - `subject_prefix` is split on `/`. A `*` matches any run of characters
   inside one segment, and the pattern matches the subject's leading
   segments, so a prefix covers the subjects under it.
@@ -171,7 +171,7 @@ def entry_for(entries, subject, ref, select):
 def unstructured_field(entries, subject, ref, select) -> bool:
     """Whether an approved entry, inert ones included, covers this subject
     and locator and declares structured fields, while this json_path
-    selector reads a field outside them (choice 67). Such a source rests on
+    selector reads a field outside them (choice 70). Such a source rests on
     the free text of a registered source: it is stamped untrusted. The rule
     only ever lowers a class."""
     if not isinstance(subject, str) or not isinstance(ref, str) or not isinstance(select, dict):
@@ -222,7 +222,7 @@ WRITABLE_WARNING = ("a registered file is only as trustworthy as who can write i
 
 def approval_digest(data: bytes, source_root: str) -> str:
     """What a person approves: sources.yaml together with the source root it
-    is read against, as a path relative to the store root (choice 64). The
+    is read against, as a path relative to the store root (choice 67). The
     same file over another tree is not the approved registry; the store and
     its tree copied elsewhere together still are."""
     return hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
@@ -230,7 +230,7 @@ def approval_digest(data: bytes, source_root: str) -> str:
 
 def witness_fields(entry: Entry, select: dict, text: str):
     """The structured fields a selected span carried its class through, as
-    a witness records them (choice 54), or None when it carried none. A
+    a witness records them (choice 57), or None when it carried none. A
     free-text span pinned by the entry records no field: an empty list."""
     kind = select.get("kind")
     if kind == "table_row":

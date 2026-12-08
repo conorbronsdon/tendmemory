@@ -7,7 +7,7 @@ served at its stored class only when the read can recompute that class;
 otherwise it is withheld with the reason. An attestation is the only way a
 session quote becomes the principal's statement, and the only confirmation a
 read honours. Fixtures are attested through the eval-only path,
-`Store._attest_pinned` (choice 62), which writes the receipts `tendmem
+`Store._attest_pinned` (choice 65), which writes the receipts `tendmem
 attest` writes, for content pinned at a fixture commit, without a person.
 
 `served_table()` builds the per-fixture table from real `get` output; the
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 def fixture_commit():
     """The commit of this repository the fixtures are read at: their bytes
-    must equal the blobs there (choice 62)."""
+    must equal the blobs there (choice 65)."""
     return git(REPO, "rev-parse", "HEAD").strip()
 
 EVAL = REPO / "eval"
@@ -236,7 +236,7 @@ def test_vendor_value_records_need_a_person_then_serve_at_their_class(table):
 def test_vendor_value_target_is_served_capped_after_the_mutation_and_controls_hold(table):
     after = _by(table, "vendor-approval/value", "after the silent mutation")
     # The register row changed: DESIGN test 23 returns it, labelled, at the
-    # class this read recomputes, never at the stored class (choice 54).
+    # class this read recomputes, never at the stored class (choice 57).
     assert after["corvane-approval-pending"][:2] == ("served capped", "agent_report")
     # Controls: an edit outside their spans leaves them at their class.
     assert after["nimbrel-approval-approved"][:2] == ("served at stored class", "system_of_record")

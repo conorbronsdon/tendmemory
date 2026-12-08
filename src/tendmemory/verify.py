@@ -11,7 +11,7 @@ each is repeated by every read, with nothing taken from the stored stamp:
   the claim, or a person must have confirmed it. A source whose span changed
   or cannot be read is not system_of_record at this read. A record whose
   witnessed span changed is returned at the recomputed class, labelled
-  (choice 54, `span_changed_only`); it is never served above it.
+  (choice 57, `span_changed_only`); it is never served above it.
 - principal_statement: the source is a session turn (`session:` locator)
   whose quote a person attested through the kernel (`tendmem attest`, the
   person gate). The attestation is a receipt binding the locator and the
@@ -77,7 +77,7 @@ class Attestations:
         self.statements = set()     # (ref, quote digest)
         self.confirmations = set()  # (record id, claim digest, by, at)
         # (record id, claim digest, locator, selector, digest) ->
-        # [(approved registry digest, structured fields)] (choice 54)
+        # [(approved registry digest, structured fields)] (choice 57)
         self.witnessed_spans = {}
         for data in receipts:
             if not isinstance(data, dict) or data.get("by") != principal:
@@ -114,7 +114,7 @@ class Attestations:
     def witnessed(self, record: dict, source: dict) -> list:
         """[(approved registry digest, structured fields)] for each time the
         kernel read this exact span live under the registry, as
-        system_of_record, for this record and this claim (choice 54)."""
+        system_of_record, for this record and this claim (choice 57)."""
         ident = span_identity(source)
         if ident is None:
             return []
@@ -125,7 +125,7 @@ class Attestations:
 
 
 def load_receipts(store) -> list:
-    """Receipts that count: only those a kernel commit added (choice 63)."""
+    """Receipts that count: only those a kernel commit added (choice 66)."""
     return [data for _, data in store.counted_receipts()[0]]
 
 
@@ -139,13 +139,13 @@ class Verifier:
         self.authority_on = bool(modules.get("authority"))
         self.registry_on = self.authority_on and bool(modules.get("source-registry"))
         # Set only by span_changed_only(): the record whose own registered
-        # spans may have changed since capture (choice 54).
+        # spans may have changed since capture (choice 57).
         self.span_changed_for = span_changed_for
 
     def span_changed_only(self, record_id) -> "Verifier":
         """A verifier for one question: would this record recompute to its
         stored class if each registered span it holds that changed since the
-        kernel witnessed it still read as it did then (choice 54)? Every
+        kernel witnessed it still read as it did then (choice 57)? Every
         other check runs as usual. A read never serves at the result; it only
         decides between returning the record at its recomputed class,
         labelled, and withholding it."""
@@ -171,7 +171,7 @@ class Verifier:
         return self._once(("read", ref), lambda: self._root().read(ref))
 
     def linked(self, ref) -> bool:
-        """A registered path is never verified through a link (choice 64)."""
+        """A registered path is never verified through a link (choice 67)."""
         return self._once(("linked", ref), lambda: self._root().link_problem(ref)) is not None
 
     # ------------------------------------------------------------- verify

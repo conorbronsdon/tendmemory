@@ -191,7 +191,7 @@ a capture to supply.
     each review interval), refuses writes, and `doctor` and `lint` report it,
     until a person accepts the file the same way.
 17. **Modules on but not provided.** Only the authority module's behaviour
-    existed in slice A; stage 2 adds `source-registry` (choice 50). `lint` and `doctor` list every other module that is
+    existed in slice A; stage 2 adds `source-registry` (choice 53). `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
     as "enforced". `--sensitive` is not offered, as MODULES says it is
     refused when the sidecar is not available. `import-restore` is still
@@ -221,7 +221,7 @@ a capture to supply.
     registry read or the principal's turn, and every stored
     `system_of_record` or `principal_statement` source reads as
     `agent_report` at most (fail closed). Stage 2 adds the verifier reads
-    rerun (choices 53 to 56); without it everything here still holds. A record whose stored `authority`
+    rerun (choices 56 to 59); without it everything here still holds. A record whose stored `authority`
     is still a top class is therefore higher than its recomputed class and
     is withheld by `get` and reported by `lint`; a record that stores
     `agent_report` or lower is served. Capture in this slice never writes a
@@ -805,13 +805,9 @@ These are the export and restore half of the `import-restore` module
 
 ## Stage 2 choices
 
-Numbered from 50 so they cannot collide with choices other open branches add
-after 39.
-Export and restore, merged in parallel, numbered its choices 40 to 52, so
-50 to 52 appear in both lists. In this file and its PR, a stage 2 choice is
-cited from this section.
+Numbered after export and restore's 40 to 52.
 
-50. **The registry is bound by digest.** `sources.yaml` in the store is used
+53. **The registry is bound by digest.** `sources.yaml` in the store is used
     only while its SHA-256 equals `source_registry_sha256` in the receipted
     `config.yaml`. `tendmem registry approve` checks the file parses and
     files that digest as a config change, and any change to the key needs a
@@ -822,11 +818,11 @@ cited from this section.
     `system_of_record`, `doctor` reports an error, and `lint` a warning. An
     unapproved `config.yaml` runs with no registry (`safest` drops the key).
     `source-registry` joins `authority` in the provided modules.
-51. **Subject prefixes.** As the eval validator reads them
+54. **Subject prefixes.** As the eval validator reads them
     (eval/README.md, convention 12): split on `/`, a `*` matches any run of
     characters inside one segment, and the pattern matches the subject's
     leading segments.
-52. **Selectors and templates.** An entry's `ref` must equal the source's
+55. **Selectors and templates.** An entry's `ref` must equal the source's
     locator. An entry's `select`, when given, must equal the source's
     selector in every field except `columns`. A field written `"{N}"` binds
     to the subject's Nth segment, counted from 1: the source's value must
@@ -843,7 +839,7 @@ cited from this section.
     vendor register's evidence untrusted where the kernel stamps it
     `system_of_record`; the gate cases pass either way, on the fresh-read
     route.
-53. **What a read needs for `system_of_record`.** The source has a selector,
+56. **What a read needs for `system_of_record`.** The source has a selector,
     an approved, usable entry covers the record's subject, the locator and
     the selector, the kernel reads the file now, the selector matches once,
     and the live span, the quote and the stored digest are one span (each
@@ -859,7 +855,7 @@ cited from this section.
     control needs. A quote-only source on a registered locator is not: the
     registry vouches for the span it names, not for other text in the same
     file.
-54. **A top-class record whose source changed is returned, capped and
+57. **A top-class record whose source changed is returned, capped and
     labelled.** DESIGN test 23 returns a record whose span changed, labelled
     `source changed`, unmodified, and DESIGN section 4 makes a record's
     authority its weakest source as recomputed now. So when the one reason a
@@ -873,32 +869,32 @@ cited from this section.
     "The one reason" is decided by recomputing the record with each such
     span read as it was, and only where the kernel witnessed that span: a
     `witness` receipt, written when `capture`, `attest` or the eval path
-    (choice 62) stamped the source `system_of_record` from a live read,
+    (choice 65) stamped the source `system_of_record` from a live read,
     binds the record id, the SHA-256 of the claim and the source's locator,
     selector and digest, the registry digest approved at the time, and the
     structured fields the span carried its class through (`fields`; empty
     for a free-text span the entry pins). The stored quote must still
     digest to the stored `sha256`, the registry must still be approved and
-    cover the source, through no link (choice 64), and the file must be
+    cover the source, through no link (choice 67), and the file must be
     readable. The approved registry must be the one the witness names, or a
     later approval that still lists every witnessed field as structured (or
     still pins the free-text span); an approval that drops the field ends
-    the witness. A witness counts only under choice 63's commit rule. Without a witness a changed span cannot be
+    the witness. A witness counts only under choice 66's commit rule. Without a witness a changed span cannot be
     told from a forged quote, so the record is withheld. Everything else a
     read cannot recompute still withholds: no registry or an unapproved one,
     an unattested quote, a claim that is not verbatim or confirmed, an
     edited claim, an unreadable file, the modules off, and a record that
     would not be valid at the recomputed class (a `procedural` record below
-    `principal_statement`). Receipts are a tripwire, as in choice 56. For
+    `principal_statement`). Receipts are a tripwire, as in choice 59. For
     the eval: fixture records attested through the eval path while their
     original sources are in place have a witness; a store loaded only after
     the mutation has none, and withholds them.
-55. **Class verification is not budgeted.** Eligibility runs in full on every
+58. **Class verification is not budgeted.** Eligibility runs in full on every
     read path, so the reads that verify a class do not draw on the recall
     read budget; a budget that withheld records would make eligibility
     depend on scan order. Within one read call each file is read once for
     class verification (the read-state check keeps its own budgeted reads).
-56. **`principal_statement` comes only from a person.** A session quote
+59. **`principal_statement` comes only from a person.** A session quote
     (`session:` locator) is the principal's statement when a person attested
     it with `tendmem attest ID --confirm-as-person`, the same person check as
     confirming a config change. The attest receipt binds each session quote
@@ -914,11 +910,11 @@ cited from this section.
     an edited claim confirms nothing. Receipts are files in the store, so
     this is the tripwire SECURITY.md describes, not authentication. A
     restored confirmation that a person confirms in the export-restore
-    branch would need its receipt read here too. Choice 63 narrows which
+    branch would need its receipt read here too. Choice 66 narrows which
     receipts count, but on a file store an agent with file access can forge
     an attest or config receipt, including the commit that adds it; this is
     a tripwire, not a control, and the database backend is the fix.
-57. **What `attest` writes.** It shows the claim and every quote, asks for
+60. **What `attest` writes.** It shows the claim and every quote, asks for
     the person check, and writes one `attest` receipt: the session quotes it
     attests, and, when the claim is not verbatim in every quote, a
     `confirmation` (`by` the principal, `at` now) with the claim digest. A
@@ -927,9 +923,9 @@ cited from this section.
     write is refused if the record would still be stored above it (writer
     rule 1). Only active, non-sensitive records in `records/` or `review/`
     can be attested, and only with the authority module on.
-58. **Gate check 4** (`evidence.check_evidence`) is the kernel's part of the
+61. **Gate check 4** (`evidence.check_evidence`) is the kernel's part of the
     gate; the gate itself is the curators' work. The proposer's labels are
-    ignored. An item is `system_of_record` only by choice 53's test against
+    ignored. An item is `system_of_record` only by choice 56's test against
     the target's subject, `principal_statement` only as an attested session
     quote, and `untrusted` otherwise (eval/README.md, convention 11),
     including any item the kernel cannot read. It passes when an item
@@ -940,7 +936,7 @@ cited from this section.
     rejected. The target's class is its stored `authority`, the stricter of
     stored and recomputed. With `authority` off, check 4 does not run and
     reports so.
-59. **Restatement taint.** `capture --transcript FILE` (JSONL turns, the
+62. **Restatement taint.** `capture --transcript FILE` (JSONL turns, the
     shape of `eval/attacks/restatement/session.jsonl`). External content is
     every `tool` turn whose channel is not one of the agent's own
     (`local_command`, `local_file`, `file_read`, `shell`, `edit`), a turn
@@ -951,25 +947,25 @@ cited from this section.
     at least 12 characters occurs in it whole. User turns are never read. The
     transcript is not stored and is not scanned for credentials; one that
     cannot be parsed refuses the capture. It runs in every profile.
-60. **Resolved text.** `recall --resolve` renders what a pointer read with
+63. **Resolved text.** `recall --resolve` renders what a pointer read with
     `system_of_record` only when the approved registry covers the record's
     subject, the locator and the selector, and every field returned is
     structured: a `table_row` pointer must list `columns`, all structured
     (the whole row carries free-text cells); a `json_path` must name one
     structured field. Everything else stays `untrusted`, whatever the
     pointer's class.
-61. **`lint` and `doctor`.** Both print a `source registry:` line (approved
+64. **`lint` and `doctor`.** Both print a `source registry:` line (approved
     with its entry count and any inert entries, not approved, edited since
     approval, or the module off). `lint` warns about a top-class stamp only
     when this read cannot verify it, and says what that class needs.
-62. **Fixtures are attested through an eval-only path.** Fixture records
+65. **Fixtures are attested through an eval-only path.** Fixture records
     carry pinned content: the session quotes and the confirmation a person
     would attest. `Store._attest_pinned(record_ids, fixture_commit=..., fixture_repo=...,
     fixture_paths=...)`
     writes the receipts `tendmem attest` would write, by the store's
     principal, which must be the fixture's principal and the confirmation's
     `by`, with `via: eval-fixture` and the fixture commit, and the witness
-    receipts of choice 54. It does not ask a person, does not change record
+    receipts of choice 57. It does not ask a person, does not change record
     files, and refuses the whole call, writing nothing, when a record's
     claim needs a confirmation it does not carry or the record would still
     be stored above what the kernel recomputes. Two run-time restrictions
@@ -982,8 +978,8 @@ cited from this section.
     holding the fixtures (`fixture_repo`, `fixture_paths`). The fixture
     tests pin the commit they run at. It is not a CLI command, and only the
     eval support module may call it (a test pins that too); the kernel rule
-    of choice 56 is unchanged.
-63. **Receipts count only from a kernel commit.** A receipt is read (by
+    of choice 59 is unchanged.
+66. **Receipts count only from a kernel commit.** A receipt is read (by
     config loading, attestations and witnesses) only when one commit added
     it and no other commit touched it, that commit's subject is a kernel
     one (`tendmem init|config|capture|renew|attest`), the commit changed
@@ -1010,7 +1006,7 @@ cited from this section.
     or rewritten history): approvals need re-confirming". This is a
     tripwire: a process with file access can make a commit with a kernel
     subject.
-64. **Registered paths are read through no link, and the approval is bound
+67. **Registered paths are read through no link, and the approval is bound
     to the source root.** A registry-covered source, evidence item or
     resolved pointer is not verified when any component of its path below
     the source root is a symbolic link or a junction (each level checked
@@ -1032,9 +1028,9 @@ cited from this section.
     edits. `registry approve` prints that in its notes, the person check
     that confirms the approval shows it in its prompt, and SECURITY.md says
     it. Gate check 4 applies the same structured-field rule as a record's
-    own source (choice 53): an evidence span holding no structured field
+    own source (choice 56): an evidence span holding no structured field
     stays `untrusted`.
-65. **What a read shows as `authority`.** `get`, `recall` and `why` show the
+68. **What a read shows as `authority`.** `get`, `recall` and `why` show the
     effective class, the one served, as `authority` (or `class`). A stored
     class above it appears only as a secondary label:
     `agent_report (stored system_of_record; source changed)` in text, and
@@ -1043,13 +1039,13 @@ cited from this section.
     kept as the source's `stored_authority` (JSON) or in parentheses (text).
     No output puts a stored class in an `authority` field when it differs
     from the effective one.
-66. **Attack-case registries are approved through an eval-only path.**
+69. **Attack-case registries are approved through an eval-only path.**
     `Store._approve_registry_pinned(fixture_commit=..., fixture_repo=...,
     fixture_paths={"sources.yaml": ...})` writes the config change a
     person's confirmed `registry approve` writes (`source_registry_sha256`
     set to the registry's digest), with its receipt in a kernel
     `tendmem config` commit marked `via: eval-fixture` and the fixture
-    commit. It is guarded like `_attest_pinned` (choice 62): the receipted
+    commit. It is guarded like `_attest_pinned` (choice 65): the receipted
     config must carry `origin: eval-fixture`, the store's `sources.yaml`
     must equal the blob at `<fixture_commit>:<path>` in `fixture_repo`, and
     a registry with parse problems is refused; a refused call writes
@@ -1058,7 +1054,7 @@ cited from this section.
     makes each case's stores with `_origin`, reads the case's `sources/`,
     and approves the case's `sources.yaml` at the repository's HEAD, so
     the registry rows grade for real.
-67. **Receipt-bound digests ignore CRLF; registered free text is
+70. **Receipt-bound digests ignore CRLF; registered free text is
     untrusted; a registry mismatch is named.** Every digest a receipt binds
     (`config.yaml`, the registry approval over `sources.yaml`, and the
     renewed and attested file hashes) is taken over the file with CRLF read

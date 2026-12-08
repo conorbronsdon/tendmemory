@@ -186,7 +186,7 @@ writing the record does not choose it.
   session transcript where the runtime exposes one, or the principal confirms
   it at session close. In this version only the second route exists (`tendmem
   attest`): a transcript the caller hands over can only lower a class
-  ([IMPLEMENTATION.md](IMPLEMENTATION.md), choice 56).
+  ([IMPLEMENTATION.md](IMPLEMENTATION.md), choice 59).
 - `agent_report`: the agent's account of its own work, where nothing stronger
   can be verified.
 - `untrusted`: everything else.

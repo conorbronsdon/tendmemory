@@ -284,7 +284,7 @@ def cmd_get(args) -> int:
     if result.id != args.id:
         print("%s is not current; showing its eligible successor %s" % (shown, result.id), file=sys.stderr)
     # The effective class is the one shown as authority; a stored class
-    # above it appears only as a secondary label (choice 65).
+    # above it appears only as a secondary label (choice 68).
     stored = result.record.get("authority")
     shown_record = dict(result.record, authority=result.authority or stored)
     shown_record["sources"] = _effective_sources(store, result.record, text=not args.json)
@@ -305,7 +305,7 @@ def cmd_get(args) -> int:
 
 def _effective_sources(store, record, text):
     """The record's sources with each class as a read finds it now; a stored
-    class above that is kept only as stored_authority (choice 65)."""
+    class above that is kept only as stored_authority (choice 68)."""
     from . import authority as auth
 
     sources = record.get("sources")

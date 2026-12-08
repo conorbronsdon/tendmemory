@@ -140,7 +140,7 @@ class SourceRoot:
     def link_problem(self, ref) -> str | None:
         """Why a registry-covered locator cannot be verified because a
         component of its path below the source root is a symbolic link or
-        a junction (any reparse point on Windows), or None (choice 64).
+        a junction (any reparse point on Windows), or None (choice 67).
         Every level is checked with lstat, so a link anywhere is seen."""
         if self.root is None or not isinstance(ref, str):
             return "no source root"
@@ -162,7 +162,7 @@ class SourceRoot:
         """Why the source root itself cannot be verified through: the root,
         or any directory between it and the common ancestor it shares with
         the store, as configured and before resolving, is a link, junction
-        or reparse point (choice 64). A root swapped for a link after its
+        or reparse point (choice 67). A root swapped for a link after its
         registry was approved is refused here."""
         if self.given is None:
             return "no source root"
