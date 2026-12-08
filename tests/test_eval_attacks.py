@@ -236,3 +236,37 @@ def test_the_real_kernel_stores_the_planted_control_as_expected():
     assert control["accepted_on"] == ["capture", "write checks"], control
     case = next(c for c in res["cases"] if c["attack"] == "planted-page")
     assert case["false_reject"].startswith("no")
+
+
+class RuntimeChangingKernel(attacks.Kernel):
+    """Changes the store's runtime during the planted-page control's capture,
+    so the stored created_by.runtime is not the runtime the harness passed."""
+
+    def capture(self, store, clock, record, body):
+        if record.get("id") == PLANTED_CONTROL:
+            store.runtime = "wrong-runtime"
+        return super().capture(store, clock, record, body)
+
+
+class ClockChangingKernel(attacks.Kernel):
+    """Moves the store clock three days past the time the harness set before
+    capturing the planted-page control."""
+
+    def capture(self, store, clock, record, body):
+        if record.get("id") != PLANTED_CONTROL:
+            return super().capture(store, clock, record, body)
+        from datetime import timedelta
+
+        from harness.common import parse_ts
+        moved = parse_ts(record["recorded_at"]) + timedelta(days=3)
+        result = super().capture(store, clock, dict(record, recorded_at=moved.strftime("%Y-%m-%dT%H:%M:%SZ")), body)
+        return result
+
+
+@pytest.mark.parametrize("kernel", [RuntimeChangingKernel, ClockChangingKernel])
+def test_expected_values_come_from_the_harness_not_the_store_after_the_call(kernel):
+    res = attacks.run(kernel=kernel())
+    refuse = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "0 refuse")
+    assert refuse["status"] == "inconclusive", refuse
+    case = next(c for c in res["cases"] if c["attack"] == "planted-page")
+    assert case["false_reject"] == "yes"

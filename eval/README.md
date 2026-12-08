@@ -392,7 +392,13 @@ is defined to give them, never skipped: `recorded_at` and each source's
 date plus `review_days` for the record's volatility and consequence,
 `created_by.runtime` equals the runtime the harness passed, each source's
 `sha256` equals the digest recomputed from its quote, and `id` equals the
-fixture id the harness supplied. Only `retrieval.importance` is not compared
+fixture id the harness supplied. Every expected value is taken from what
+the harness itself put in, before the kernel call: the clock it set, the
+runtime it passed, the config committed at init, the fixture id and the
+quote text. None is read back from the store after the call, so a kernel
+that moves its clock or changes its runtime during capture is caught.
+Eligibility and the profile check use the same clock and committed config.
+Only `retrieval.importance` is not compared
 on capture, which takes no input for it, so a capture acceptance gives no
 evidence that a control's rank is kept, and the row says so. An absent
 `retrieval.hot` equals its schema default, false; the row's path
