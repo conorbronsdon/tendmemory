@@ -733,16 +733,6 @@ after 39.
     kept as the source's `stored_authority` (JSON) or in parentheses (text).
     No output puts a stored class in an `authority` field when it differs
     from the effective one.
-66. **The attack runner skips registry rows it does not drive.** The attack
-    runner merged from #12 fails a row once the module it needs is
-    importable. With `tendmemory.registry` present, two rows failed only
-    because the runner's stores have no approved registry and no source
-    root: the trusted-tool-echo "stamped untrusted" row and the
-    manufactured-corroboration class control. The kernel cannot verify a
-    class without a registry a person approved, so these rows are skipped
-    as not driven (`driven_registry` in `eval/harness/attacks.py`) until
-    the runner approves the case's `sources.yaml` and sets a source root;
-    once a store has an approved registry they pass or fail as before.
 
 ## Not in this slice
 
