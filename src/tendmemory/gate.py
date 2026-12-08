@@ -524,6 +524,13 @@ def _cites(store, cites, rid, ctx):
     return out
 
 
+def _history_class(text: str) -> bool:
+    from .history import NOT_EVIDENCE
+
+    flat = " ".join(text.split())
+    return " ".join(NOT_EVIDENCE.split()) in flat
+
+
 def _evidence(store, e, n, claim, own, ctx):
     """(normalized item, ranking entry or None, why it does not count)."""
     if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not isinstance(e.get("ref"), str) or not e["ref"]:
@@ -560,6 +567,11 @@ def _evidence(store, e, n, claim, own, ctx):
     if not read.ok:
         norm["unverified"] = read.reason
         return norm, None, "evidence %d: %s" % (n, read.reason)
+    if _history_class(read.text):
+        # DESIGN test 28: `why` and `history` output describes what the
+        # store holds. Copied into a file, it is still memory content, and
+        # the whole file is refused, not just a span holding the banner.
+        raise _Reject("evidence %d is history-class output from `why` or `history` (check 2)" % n)
     selection = sel.select(read.text, selector, ref)
     if not selection.ok:
         norm["unverified"] = selection.reason

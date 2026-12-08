@@ -304,3 +304,16 @@ def test_selection_bounds_what_a_runtime_may_target(setup):
     store, _, rid = setup
     res = run(store, supersede(store, rid), selection={"some-other-id"})
     assert res.outcome == REJECT and any("selected" in r for r in res.reasons)
+
+
+def test_28_why_output_saved_into_a_source_is_rejected_as_evidence(setup):
+    """DESIGN test 28, second half: `why` output carries the historical
+    banner and is rejected as evidence, even copied into a source file."""
+    from tendmemory.history import render_why, why
+
+    store, src, rid = setup
+    write_files(src, {"notes/why.md": render_why(why(store, rid))})
+    for select in ({"kind": "whole"}, {"kind": "lines", "from": 3, "to": 4}):
+        p = supersede(store, rid, evidence=[{"ref": "notes/why.md", "select": select}])
+        res = run(store, p)
+        assert res.outcome == REJECT and "history-class" in " ".join(res.reasons), (select, res.reasons)
