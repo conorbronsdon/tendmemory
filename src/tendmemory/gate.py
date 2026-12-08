@@ -402,7 +402,7 @@ def stored_statement_class(store, claim: str, quote: str, confirmed: bool) -> st
 def _check(store, proposal, ctx: GateContext) -> GateResult:
     if not isinstance(proposal, dict):
         raise _Reject("a proposal is a JSON object")
-    # Shape first, before selection, hashing or any lookup (choice 57).
+    # Shape first, before selection, hashing or any lookup (choice 70).
     _shape(proposal)
     extra = set(proposal) - KEYS - ({"review_source", "held_for_person", "downgraded_from", "original",
                                      "resolved_from", "review_tier"} if ctx.phase == "apply" else set())
@@ -507,7 +507,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         # A confirm rests on a source the kernel stamps top class, or on a
         # person's check. This version stamps no evidence top class, so
         # every confirm waits for a person's statement at review, which
-        # moves next_review and writes no last_verified (choice 55).
+        # moves next_review and writes no last_verified (choice 68).
         held = held or not any(e["class"] in auth.TOP_CLASSES for e in entries if not e.get("review"))
     if held:
         item["held_for_person"] = True

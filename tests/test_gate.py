@@ -368,7 +368,7 @@ def test_the_review_source_must_match_the_decision_record(setup):
     res = gate.check(store, _held_retract(store, rid), _apply_ctx(store, text="Something else."))
     assert res.outcome == REJECT and "differs" in " ".join(res.reasons)
     assert run(store, _held_retract(store, rid)).outcome == REJECT   # a curator cannot add one
-    # Stamped above what the kernel recomputes for a stored statement (choice 55).
+    # Stamped above what the kernel recomputes for a stored statement (choice 68).
     high = _held_retract(store, rid)
     high["review_source"] = dict(high["review_source"], authority="principal_statement")
     res = gate.check(store, high, _apply_ctx(store))

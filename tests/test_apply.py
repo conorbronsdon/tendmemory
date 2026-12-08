@@ -258,7 +258,7 @@ def test_with_authority_on_a_supersede_reaches_apply_only_through_a_person(sstor
     retired = sstore.load(rid)[1]
     succ = sstore.load(retired["superseded_by"])[1]
     # A stored statement reads as agent_report at most, which never
-    # qualifies for last_verified (choice 55).
+    # qualifies for last_verified (choice 68).
     assert "last_verified" not in succ["review"]
     assert succ["authority"] == "agent_report"   # the statement is not stored as a source
     assert sstore.get(succ["id"]).record is not None
@@ -300,7 +300,7 @@ def test_apply_confirm_on_a_statement_moves_next_review_and_writes_no_last_verif
     today = clock().date()
     assert after["next_review"] == (today + timedelta(days=90)).isoformat()
     # The person's check moves the date; a statement the kernel recomputes
-    # as agent_report is no qualifying source (choice 55).
+    # as agent_report is no qualifying source (choice 68).
     assert "last_verified" not in after and before.get("last_verified") is None
 
 
@@ -395,7 +395,7 @@ def test_a_review_date_change_after_review_refuses_the_resolution_and_reopens_th
     out = review.decide(sstore, run, resolve={fid: "original"}, statements={fid: NEW_CLAIM}, confirm_as_person=True)
     sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
     result = review.apply(sstore, run, out["review_sha256"])
-    # next_review is not material (choice 56): the flag is not stale, the
+    # next_review is not material (choice 69): the flag is not stale, the
     # gate refuses the item on its base digest, and the flag is open again.
     assert result.refused and result.refused[0]["id"] == fid and not result.applied
     assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]

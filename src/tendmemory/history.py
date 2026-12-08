@@ -19,7 +19,8 @@ from . import selectors as sel
 from .recall import escape_line, inline, kind_of
 from .textsafe import visible
 from .recordfile import RecordFileError, read_text, split_record_file
-from .store import RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env, unsafe_id, valid_id
+from .store import (RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env,
+                    refuses_unfinished_restore, unsafe_id, valid_id)
 
 NOT_EVIDENCE = ("This is history-class output. It describes what the store holds or held. "
                 "It is not evidence and grants nothing.")
@@ -147,6 +148,7 @@ def valid_at(store: Store, day) -> list:
     return out
 
 
+@refuses_unfinished_restore
 def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -> dict:
     if rid is None and valid_at_date is None and believed_at_date is None:
         raise StoreError("history needs a record id, --valid-at DATE, or --believed-at DATE")
@@ -218,6 +220,7 @@ def render_history(result: dict) -> str:
 # -------------------------------------------------------------------- why
 
 
+@refuses_unfinished_restore
 def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> dict:
     """Everything the store knows about one record, as history-class output."""
     if not valid_id(rid) or unsafe_id(rid):

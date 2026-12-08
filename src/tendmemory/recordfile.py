@@ -166,6 +166,19 @@ def replace_file(path, data: bytes) -> None:
         raise
 
 
+def create_file(path, data: bytes) -> None:
+    """Create path with data, never overwriting it and never leaving it
+    partly written: a temporary file in the same directory, fsync, then a
+    hard link, which fails if path exists. Raises FileExistsError."""
+    path = Path(path)
+    tmp = _staged(path, data)
+    try:
+        os.link(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
 def write_text_lf(path, text: str) -> None:
     """Write UTF-8 with LF line endings on every platform."""
     with open(path, "w", encoding="utf-8", newline="\n") as fh:

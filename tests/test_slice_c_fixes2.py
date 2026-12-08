@@ -238,7 +238,7 @@ def test_3_a_malformed_proposal_never_aborts_the_pass(mstore):
 
 def test_1_at_apply_a_statement_counts_only_for_a_claim_it_holds_or_confirms(sstore):
     # A decision record written by hand cannot skip review's verbatim check:
-    # the gate classes the statement from what it says (choice 55).
+    # the gate classes the statement from what it says (choice 68).
     a, b = two_rules(sstore)
     claim = "Squash only feature branches before merging."
     by = sstore.config["principal"]

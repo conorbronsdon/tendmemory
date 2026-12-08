@@ -66,7 +66,7 @@ def test_02_after_retract_no_default_read_returns_it_and_capture_of_the_claim_is
     assert d == "history" and rec["status"] == "retracted" and rec["retraction"]["kind"] == kind
     assert "valid_to" not in rec and "superseded_by" not in rec
     ev = rec["retraction"]["evidence"]
-    # Stamped with what the kernel recomputes for a stored statement (choice 55).
+    # Stamped with what the kernel recomputes for a stored statement (choice 68).
     assert ev[-1]["authority"] == "agent_report" and ev[-1]["ref"].startswith("review:")
     got = sstore.get(rid)
     assert got.record is None

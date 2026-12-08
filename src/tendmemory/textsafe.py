@@ -23,13 +23,25 @@ _SEPARATORS = "  "
 # Zero-width and bidirectional formatting characters.
 INVISIBLE = ("؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿")
 
-_UNSAFE = re.compile("[" + _CONTROLS + _SEPARATORS + INVISIBLE + "]")
+# Other format characters that render as nothing: the soft hyphen, and the
+# unassigned and deprecated formats beside the bidi isolates. Escaped on
+# output, but not reported by invisible_characters.
+_OTHER_FORMAT = "­⁥⁪-⁯"
+
+_UNSAFE = re.compile("[" + _CONTROLS + _SEPARATORS + INVISIBLE + _OTHER_FORMAT + "]")
+_UNSAFE_LINE = re.compile("[\n" + _CONTROLS + _SEPARATORS + INVISIBLE + _OTHER_FORMAT + "]")
 _INVISIBLE = re.compile("[" + INVISIBLE + "]")
 
 
 def visible(text) -> str:
     """text with every unsafe character replaced by a visible \\uXXXX escape."""
     return _UNSAFE.sub(lambda m: "\\u%04x" % ord(m.group()), str(text))
+
+
+def line(text) -> str:
+    """visible(text) for a field shown on one line: the newline is escaped
+    too, so the field cannot start a line of its own."""
+    return _UNSAFE_LINE.sub(lambda m: "\\u%04x" % ord(m.group()), str(text))
 
 
 def invisible_characters(text) -> list:
