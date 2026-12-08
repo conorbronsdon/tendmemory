@@ -19,6 +19,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/credentials.py` | Credential shapes rejected at capture |
 | `src/tendmemory/config.py` | Profiles, the module catalogue with dependencies, and loosening classification |
 | `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
+| `src/tendmemory/display.py` | Escapes terminal controls in text shown to a person |
 | `src/tendmemory/eligibility.py` | The one eligibility check for default reads |
 | `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, receipts and commits |
 | `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
@@ -60,8 +61,8 @@ The library calls are `Store.export(out=None)`, which returns the bundle's
 bytes, and `Store.restore(bundle, confirm_as_person=True)`, which takes
 bytes, a path or a parsed bundle, asks for a person (choice 35), and returns
 a `RestoreResult` (restored ids, rewritten fields, which records were
-checked, inert confirmations, and what a default read does with each one
-now). The eval harness loads a fixture through the kernel with:
+checked, the confirmations held in the receipt, and what a default read
+does with each one now). The eval harness loads a fixture through the kernel with:
 
 ```
 from tendmemory.evalsupport import restore_fixture
@@ -289,7 +290,13 @@ These are the export and restore half of the `import-restore` module
     is not sensitive but derives from a sensitive one (SPEC section 2, writer
     rule 6); a locator that names a place on this machine (a POSIX or
     home-relative path, a drive letter, a UNC path or a `file:` URL); and any
-    credential shape anywhere in the bundle.
+    credential shape anywhere in the bundle. The manifest's `source`,
+    `profile`, `scope` and `head` are what a restore receipt records as
+    `exported_from`, projected onto exactly those four fields: a source of
+    `store` or `files`, a known profile, a scope of a level and a name
+    neither of which names a place on a machine (the locator rule), and a
+    commit id or null. Export, restore and a bundled receipt's check all
+    refuse anything else.
 27. **Sensitive records.** A sensitive stub is rendered again from its
     validated fields, never copied as bytes, so a YAML comment or other text
     in the file cannot leave the store. It has no evidence entry. The
@@ -342,31 +349,33 @@ These are the export and restore half of the `import-restore` module
     this store's, and the statement that reader sets cannot be verified in
     this version.
 32. **What restore writes.** `review.last_verified` (DESIGN section 4, the
-    restore row) and, on a record with no scope, `scope`. A record whose
+    restore row) and, on a record with no scope, `scope`; on the person path,
+    `confirmation` is taken out of the record (choice 33). A record whose
     every source carries a quote whose span digest restore recomputes gets
     `{at: <restore time>, basis: export}`. A record with a source it cannot
     recompute (no quote, or a selector digest over a span the bundle does
     not carry) gets no `last_verified`; a `basis: live` from the export is
     dropped, never carried over. A sensitive stub gets `{basis: unchecked}`.
-    `next_review`, `confirmation`, pointers, selectors, `hot` and `valid_to`
-    are kept as exported. DESIGN.md:444 says `last_verified` records a check
+    `next_review`, pointers, selectors, `hot` and `valid_to` are kept as
+    exported. DESIGN.md:444 says `last_verified` records a check
     against a qualifying source, while DESIGN.md:454 and test 20 have restore
     write `basis: export` on any record it checked, agent_report records
     included; this follows the restore row. The "checked at export" recall
     label waits for the recall slice.
-33. **Confirmations from a bundle are inert.** A `confirmation` travels and
-    is kept in the file, but the restore receipt lists it with its claim
-    digest, and every read path (`get`, parent lookups, `lint`) judges the
-    record as if it had none until a person confirms that record in this
-    store: `tendmem restore-confirm ID --confirm-as-person`, which shows the
-    claim and writes a `restore-confirm` receipt bound to the claim's
-    digest. A rule, which needs its confirmation, is therefore withheld after
-    restore; any record with an inert confirmation is labelled
-    (`restored confirmation not counted` when served, a reason when not) and
-    queued in `.derived/queue/restored-confirmation.json`. A hand edit that
-    deletes the restore receipt would make the confirmation count again;
-    receipts are tripwires like the rest of the store (SECURITY.md, "Not a
-    sandbox").
+33. **Confirmations from a bundle are held, not written.** Restore never
+    writes a bundled `confirmation` into a record file. It keeps it in the
+    restore receipt, under `inert_confirmations`, with the span digest of the
+    claim it was bound to, and reports `confirmation` among the fields it
+    rewrote. `tendmem restore-confirm ID --confirm-as-person` shows the claim
+    and, if the record's claim still has that digest, writes the
+    confirmation into the record, with a `restore-confirm` receipt, in one
+    commit. No read path consults receipts. So a record on disk never carries
+    a confirmation a person has not given in this store, and a lost or
+    deleted receipt loses the confirmation: it fails closed. A rule, which
+    needs its confirmation, fails the core schema after a person restore
+    and is withheld until it is confirmed here; export refuses nothing for
+    it, but a second restore of that store refuses the rule until then.
+    `restore_fixture` writes fixture confirmations directly (choice 35).
 34. **An empty store, all or nothing.** The target is an initialized store
     with no record files, an empty `inbox/` and `proposals/`, only config
     receipts, and no uncommitted changes in those directories. Its own
@@ -387,19 +396,28 @@ These are the export and restore half of the `import-restore` module
     moves `HEAD` back (with `update-ref`, so no `ORIG_HEAD` is left),
     unstages and removes exactly the files it tracked, and only then removes
     the marker. If a process is killed partway, the marker stays: `get`,
-    `lint`, `doctor`, `export` and every write refuse the store, saying a
-    restore did not finish, so a partial prefix is never read as a store.
-    The tests inject a fault at every write point in turn.
+    `load`, parent lookups, `lint`, `doctor`, `export` and every write
+    refuse the store, saying a restore did not finish, so a partial prefix
+    is never read as a store. Reads check for the marker when they start and
+    again when they finish, so a read that overlaps the start of a restore
+    is refused too (a lock-free reader cannot do better than that). The
+    tests inject a fault at every write point in turn.
 35. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an
     interactive terminal, and the typed word `restore`, after showing the
-    scopes (choice 31). The eval harness uses
-    `tendmemory.evalsupport.restore_fixture(path, fixture_name)`, which
-    creates the store itself in a new directory, builds the bundle itself
-    from the fixture's record files after checking each against the
-    repository's committed tree, and restores without a person, accepting
-    the fixture's confirmations because the content is pinned. It takes no
+    scopes (choice 31). Everything shown is escaped first
+    (`tendmemory/display.py`): C0 and C1 controls, ESC, DEL, zero-width and
+    bidi characters and the Unicode line separators appear as `\xNN` or
+    `\uNNNN`, so a scope name or claim cannot drive the terminal. That
+    helper moves to `tendmemory/textsafe.py` once slice B lands. The eval
+    harness uses `tendmemory.evalsupport.restore_fixture(path,
+    fixture_name)`, which reserves a new directory with an exclusive
+    `mkdir`, lists the fixture's files from the committed
+    `eval/manifest.yaml` (or the committed tree, for a store directory),
+    reads each file once, checks those bytes against `HEAD`, builds the
+    bundle from the same bytes, and restores without a person, accepting the
+    fixture's confirmations because the content is pinned. It takes no
     bundle, and there is no general flag that skips the person. This gate
     protects the command line, library and server surface. It does not stop
     code already running in the process, which can always write files

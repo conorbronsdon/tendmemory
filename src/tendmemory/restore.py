@@ -34,11 +34,15 @@ verification, exactly as for a hand-written file (IMPLEMENTATION.md choice
 19), so a restore can never make a record read higher than a file on disk
 would.
 
-Confirmations. A confirmation in a bundle travels and is kept, but it is
-inert: the restore receipt lists it, and reads do not count it until a person
-confirms that record in this store (Store.confirm_restored). Only
-evalsupport.restore_fixture, whose content is pinned to the repository's
-committed tree, accepts them.
+Confirmations. A confirmation in a bundle is never written into a record
+file. Restore keeps it in its receipt, with the digest of the claim it was
+bound to, and reports ``confirmation`` among the fields it rewrote. A person
+moves it into the record with Store.confirm_restored (``tendmem
+restore-confirm ID --confirm-as-person``), which checks the claim digest
+first. No read consults receipts: a record on disk carries no confirmation a
+person has not given in this store, and a lost receipt loses the
+confirmation. Only evalsupport.restore_fixture, whose content is pinned to the
+repository's committed tree, writes confirmations directly.
 """
 from __future__ import annotations
 
@@ -57,8 +61,8 @@ from pathlib import Path
 from . import authority as auth
 from .credentials import credential_findings
 from .export import (
-    FORMAT, FORMAT_VERSION, claim_digest, config_problems, evidence_for, local_locators,
-    payload_digest, receipt_problems, sensitive_descendants, strings_with_credentials, text_digest,
+    FORMAT, FORMAT_VERSION, claim_digest, config_problems, evidence_for, exported_from,
+    exported_from_problems, local_locators, payload_digest, receipt_problems, sensitive_descendants, strings_with_credentials, text_digest,
     value_digest,
 )
 from .recordfile import RecordFileError, file_errors, read_text, render_record_file, split_record_file
@@ -129,7 +133,7 @@ def _path_label(path) -> str:
     return "path sha256 %s" % text_digest(path if isinstance(path, str) else repr(path))[:12]
 
 
-# ------------------------------------------------- unfinished, confirmations
+# ---------------------------------------------------------- unfinished
 
 def marker_path(root) -> Path:
     return Path(root) / ".git" / MARKER
@@ -142,40 +146,6 @@ def unfinished(root) -> str | None:
         return None
     return ("%s: %s is present, so the files it lists may be a partial restore. Remove those "
             "files and the marker by hand, or delete the store, before using it" % (UNFINISHED, marker))
-
-
-def confirmation_state(store) -> tuple:
-    """({id: claim digest} of confirmations restored inert, {(id, digest)}
-    a person has since confirmed in this store), from the receipts."""
-    inert, accepted = {}, set()
-    for p in sorted((store.root / "receipts").glob("*.json")):
-        try:
-            data = json.loads(read_text(p))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("kind") == "restore" and isinstance(data.get("inert_confirmations"), dict):
-            inert.update(data["inert_confirmations"])
-        elif data.get("kind") == "restore-confirm" and isinstance(data.get("id"), str):
-            accepted.add((data["id"], data.get("claim_sha256")))
-    return inert, accepted
-
-
-def confirmation_is_inert(record, state) -> bool:
-    inert, accepted = state
-    if not isinstance(record, dict) or "confirmation" not in record:
-        return False
-    rid = record.get("id")
-    return rid in inert and (rid, claim_digest(record.get("claim"))) not in accepted
-
-
-def without_inert_confirmation(record, state):
-    """The record as reads judge it: an inert confirmation is not counted."""
-    if confirmation_is_inert(record, state):
-        record = dict(record)
-        record.pop("confirmation", None)
-    return record
 
 
 # ----------------------------------------------------------------- bundle
@@ -231,6 +201,10 @@ def read_bundle(data) -> dict:
     if not (isinstance(scope, dict) and isinstance(scope.get("level"), str)
             and isinstance(scope.get("name"), str)):
         _refuse("the manifest names no exporting scope")
+    problems = exported_from_problems(exported_from(m))
+    if problems:
+        _refuse("the manifest's source, profile, scope or head is not one this version exports: %s"
+                % "; ".join(problems))
     return bundle
 
 
@@ -448,7 +422,7 @@ def _rewrite(d, rid, record, body, at, exported_scope) -> Planned:
     return Planned(d, rid, new, body, rewritten, checked)
 
 
-def audience_detail(bundle, config, planned) -> str:
+def audience_detail(bundle, config, planned, held=()) -> str:
     """What the person confirming a restore is shown about who can read it."""
     src, dst = bundle["manifest"]["scope"], config["scope"]
     lines = [
@@ -466,10 +440,9 @@ def audience_detail(bundle, config, planned) -> str:
         lines.append("Every record's scope is this store's scope.")
     lines.append("Reader sets cannot be verified in this version: a scope name is not an identity, "
                  "and anyone who can read this store's files can read every record in it.")
-    confirmed = [p.id for p in planned if "confirmation" in p.record]
-    if confirmed:
-        lines.append("Confirmations on %d records stay inert until a person confirms each one here "
-                     "(tendmem restore-confirm ID)." % len(confirmed))
+    if held:
+        lines.append("Confirmations on %d records are kept out of the records, in the restore receipt, "
+                     "until a person confirms each one here (tendmem restore-confirm ID)." % len(held))
     return "\n".join(lines)
 
 
@@ -544,10 +517,15 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
             _refuse("restore writes only into an empty store: %s" % "; ".join(problems))
         at = sm._ts(store.clock())
         planned = plan(bundle, config, at)
+        inert = {}
+        if not accept_confirmations:
+            for p in planned:
+                if "confirmation" in p.record:
+                    inert[p.id] = {"confirmation": p.record.pop("confirmation"),
+                                   "claim_sha256": claim_digest(p.record.get("claim"))}
+                    p.rewritten.append("confirmation")
         if approve is not None:
-            approve(audience_detail(bundle, config, planned), len(planned))
-        inert = {} if accept_confirmations else {
-            p.id: claim_digest(p.record.get("claim")) for p in planned if "confirmation" in p.record}
+            approve(audience_detail(bundle, config, planned, inert), len(planned))
         texts = [(p, render_record_file(p.record, p.body)) for p in planned]
         _write_all(store, bundle, texts, inert, fixture)
     result = RestoreResult(
@@ -608,8 +586,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         receipt = {
             "kind": "restore", "by": store.runtime, "seq": seq, "at": sm._ts(moment),
             "bundle_sha256": bundle["payload_sha256"],
-            "exported_from": {"source": m.get("source"), "profile": m.get("profile"),
-                              "scope": m.get("scope"), "head": m.get("head")},
+            "exported_from": exported_from(m),
             "bundle_files": m.get("files"),
             "bundle_config_sha256": m.get("config_sha256"),
             "bundle_receipts": m.get("receipts"),
@@ -617,7 +594,8 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
             "rewritten": {p.id: p.rewritten for p, _ in texts if p.rewritten},
             "inert_confirmations": dict(sorted(inert.items())),
             "confirmations": ("accepted: content pinned to the committed fixture %s" % fixture
-                              if fixture else "inert until a person confirms each record here"),
+                              if fixture else "held here, not in the records, until a person "
+                              "confirms each one (tendmem restore-confirm ID)"),
         }
         if fixture:
             receipt["fixture"] = fixture

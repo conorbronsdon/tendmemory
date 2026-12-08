@@ -34,13 +34,17 @@ def show(text: str) -> None:
 
 
 def require_person(confirm_as_person: bool, phrase: str, what: str, detail: str | None = None) -> None:
-    """detail, when given, is shown to the person before the prompt."""
+    """detail, when given, is shown to the person before the prompt. Both are
+    escaped (tendmemory.display), so text from a bundle or a record cannot
+    drive the terminal; detail keeps its line breaks."""
+    from .display import escape
+
     if not confirm_as_person:
         raise PersonRequired("%s needs a person: pass --confirm-as-person in an interactive terminal" % what)
     if not is_interactive():
         raise PersonRequired("%s needs a person at an interactive terminal" % what)
     if detail:
-        show(detail)
-    typed = ask("%s lowers protection. Type %s to confirm: " % (what, phrase))
+        show(escape(detail, keep_newlines=True))
+    typed = ask(escape("%s lowers protection. Type %s to confirm: " % (what, phrase)))
     if typed.strip() != phrase:
         raise PersonRequired("confirmation text did not match; nothing changed")

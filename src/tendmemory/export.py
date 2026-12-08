@@ -36,7 +36,7 @@ import copy
 import hashlib
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .credentials import find_credentials
 from .recordfile import RecordFileError, file_errors, read_text, render_record_file, split_record_file
@@ -192,6 +192,45 @@ def config_problems(config) -> list:
     return problems
 
 
+EXPORTED_FROM_FIELDS = ("source", "profile", "scope", "head")
+_SOURCES = ("store", "files")
+_HEAD = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+def exported_from(manifest) -> dict:
+    """What a restore receipt records about the bundle's origin: the
+    manifest's source, profile, scope and head, and nothing else."""
+    m = manifest if isinstance(manifest, dict) else {}
+    out = {k: copy.deepcopy(m.get(k)) for k in EXPORTED_FROM_FIELDS}
+    if isinstance(out["scope"], dict):
+        out["scope"] = {k: out["scope"].get(k) for k in ("level", "name")}
+    return out
+
+
+def exported_from_problems(value) -> list:
+    """Why an exported_from value is not one this version writes. A value
+    that names a place on a machine is refused by the rule for locators."""
+    from . import config as cfg
+
+    if not (isinstance(value, dict) and set(value) == set(EXPORTED_FROM_FIELDS)):
+        return ["exported_from must hold exactly %s" % ", ".join(EXPORTED_FROM_FIELDS)]
+    problems = []
+    if value["source"] not in _SOURCES:
+        problems.append("source must be store or files")
+    if value["profile"] not in cfg.PROFILES:
+        problems.append("unknown profile")
+    scope = value["scope"]
+    if not (isinstance(scope, dict) and set(scope) == {"level", "name"}
+            and all(isinstance(v, str) and v for v in scope.values())):
+        problems.append("scope must be a level and a name")
+    elif any(_LOCAL.match(v) for v in scope.values()):
+        problems.append("the scope names a place on a machine")
+    head = value["head"]
+    if head is not None and not (isinstance(head, str) and _HEAD.match(head)):
+        problems.append("head must be a commit id or null")
+    return problems
+
+
 def project_receipt(receipt) -> dict:
     return {k: copy.deepcopy(receipt[k]) for k in RECEIPT_FIELDS if k in receipt}
 
@@ -205,6 +244,10 @@ def receipt_problems(path, receipt) -> list:
         return ["%s has fields a restore receipt does not have" % path]
     if not isinstance(receipt.get("seq"), int) or not isinstance(receipt.get("at"), str):
         return ["%s has no sequence number or time" % path]
+    if "exported_from" in receipt:
+        problems = exported_from_problems(receipt["exported_from"])
+        if problems:
+            return ["%s: exported_from: %s" % (path, "; ".join(problems))]
     return []
 
 
@@ -292,6 +335,10 @@ def assemble(files: dict, manifest: dict, config, receipts: dict) -> dict:
         problems = receipt_problems(p, r)
         if problems:
             raise ExportError("; ".join(problems))
+    problems = exported_from_problems(exported_from(manifest))
+    if problems:
+        raise ExportError("the store's source, profile, scope or head cannot be exported: %s"
+                          % "; ".join(problems))
     manifest = dict(manifest)
     manifest.update({
         "records": len(out_files),
@@ -371,11 +418,19 @@ def bundle_from_files(paths, scope=None, profile="standard", modules=None) -> di
             raise ExportError("%s is not a directory" % root)
         listed = [p for d in RECORD_DIRS for p in sorted((root / d).glob("*.md"))]
         paths = listed or sorted(root.glob("*.md"))
+    return bundle_from_texts([(Path(p), read_text(p)) for p in paths], scope=scope, profile=profile,
+                             modules=modules)
+
+
+def bundle_from_texts(entries, scope=None, profile="standard", modules=None) -> dict:
+    """bundle_from_files over texts already read: ``entries`` is a list of
+    (path, text). Only the path's file name and parent directory name are
+    used, to place the record; nothing is read from disk."""
     files = {}
     scopes = set()
-    for p in paths:
-        p = Path(p)
-        text = read_text(p).replace("\r\n", "\n")
+    for p, text in entries:
+        p = PurePosixPath(Path(p).as_posix())
+        text = text.replace("\r\n", "\n")
         try:
             record, _ = split_record_file(text)
         except RecordFileError as exc:

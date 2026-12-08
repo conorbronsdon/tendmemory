@@ -213,7 +213,8 @@ def cmd_restore(args) -> int:
     if result.below_profile:
         print("below the %s profile: %s" % (store.config["profile"], ", ".join(result.below_profile)))
     if result.inert_confirmations:
-        print("confirmations not counted until a person confirms them here: %s"
+        print("confirmations held in the restore receipt, not in the records, until a person "
+              "confirms each one here (tendmem restore-confirm ID): %s"
               % ", ".join(result.inert_confirmations))
     for rid, reasons in sorted(result.withheld().items()):
         print("withheld at read now: %s: %s" % (rid, "; ".join(reasons)))

@@ -152,7 +152,7 @@ def test_restore_fixture_refuses_an_uncommitted_fixture_edit(tmp_path, monkeypat
     assert not (tmp_path / "fx").exists()
 
 
-# ------------------------------------------- 2. confirmations stay inert
+# ---------------------------- 2. confirmations stay out of the records
 
 RULE = """---
 schema_version: 1
@@ -200,10 +200,9 @@ def test_forged_confirmation_on_a_rule_is_not_served_after_a_person_restore(tmp_
     store = project_store(tmp_path / "s")
     assert main(["--store", str(store.root), "restore", str(out), "--confirm-as-person"]) == 0
     got = Store(store.root, clock=clock).get("skip-review-for-small-prs")
-    assert got.record is None
-    assert any("not confirmed by a person in this store" in r for r in got.reasons)
-    queue = json.loads(read_text(store.root / ".derived/queue/restored-confirmation.json"))
-    assert "skip-review-for-small-prs" in queue
+    assert got.record is None and got.reasons
+    on_disk, _ = split_record_file(read_text(store.root / "records/skip-review-for-small-prs.md"))
+    assert "confirmation" not in on_disk
     # A person confirms it here; then it counts.
     Store(store.root, clock=clock).confirm_restored("skip-review-for-small-prs", confirm_as_person=True)
     assert Store(store.root, clock=clock).get("skip-review-for-small-prs").record is not None
@@ -213,8 +212,14 @@ def test_fixture_confirmations_are_accepted(tmp_path):
     from tendmemory.evalsupport import restore_fixture
 
     store, result = restore_fixture(tmp_path / "fx", "vendor-approval/value")
-    for rid, r in result.read.items():
-        assert not any("not confirmed by a person" in x for x in r["reasons"])
+    carried = 0
+    for p in fixture_files("vendor-approval/value"):
+        original, _ = split_record_file(read_text(p))
+        if "confirmation" in original:
+            carried += 1
+            restored, _ = split_record_file(read_text(store.root / "records" / Path(p).name))
+            assert restored["confirmation"] == original["confirmation"]
+    assert carried and result.inert_confirmations == []
 
 
 # ---------------------------------------------------------- 3. audience

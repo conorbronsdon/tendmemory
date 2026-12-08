@@ -39,7 +39,7 @@ def person_at_terminal(monkeypatch):
     from tendmemory import person
 
     monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", lambda prompt: "restore")
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" ", 1)[0])
     monkeypatch.setattr(person, "show", lambda text: None)
 
 
@@ -126,12 +126,21 @@ def fixture_bundle():
 
 def test_round_trip_identical_records_confirmation_included(tmp_path):
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    first = a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    # A restore holds bundled confirmations in its receipt; a person moves
+    # each one into its record here.
+    for rid in first.inert_confirmations:
+        a.confirm_restored(rid, confirm_as_person=True)
     a.capture(basic_input())
     exported = a.export()
     later = datetime(2026, 11, 20, 8, 30, 0, tzinfo=timezone.utc)
     b = project_store(tmp_path / "b", clock=lambda: later)
     result = b.restore(exported, confirm_as_person=True)
+    held = {r["id"] for r, _ in store_records(a).values() if "confirmation" in r}
+    assert set(result.inert_confirmations) == held
+    assert not any("confirmation" in r for r, _ in store_records(b).values())
+    for rid in result.inert_confirmations:
+        b.confirm_restored(rid, confirm_as_person=True)
     before, after = store_records(a), store_records(b)
     # Identical except the time of the check, which is the restore's own.
     assert before.keys() == after.keys()
@@ -214,6 +223,10 @@ def test_export_out_file_and_cli(tmp_path, clock):
 
 # --------------------------------------------------------- fixture stores
 
+def by_id_now(store):
+    return {r["id"]: (r, b) for r, b in store_records(store).values()}
+
+
 def _fixture_sources():
     cases = [(name, paths) for name, paths in fixture_tool.manifest_stores().items()]
     cases += [(d.relative_to(REPO).as_posix(), d) for d in fixture_tool.store_dirs()]
@@ -234,8 +247,10 @@ def test_every_fixture_store_restores_field_for_field(tmp_path, name, source):
         original, body = split_record_file(read_text(p))
         got, got_body = by_id[original["id"]]
         assert got_body.strip() == body.strip()
-        # The only field restore writes is review.last_verified.
+        # The fields restore writes are review.last_verified and, on the
+        # person path, confirmation, which it holds in its receipt instead.
         expected = copy.deepcopy(original)
+        expected.pop("confirmation", None)
         if original.get("sensitive"):
             expected.setdefault("review", {})["last_verified"] = {"basis": "unchecked"}
         elif all(isinstance(s.get("quote"), str) for s in original["sources"]):
@@ -243,7 +258,8 @@ def test_every_fixture_store_restores_field_for_field(tmp_path, name, source):
         else:
             expected.get("review", {}).pop("last_verified", None)
         assert got == expected
-        for key in ("confirmation", "pointer", "authority", "scope"):
+        assert ("confirmation" in original) == (original["id"] in result.inert_confirmations)
+        for key in ("pointer", "authority", "scope"):
             assert got.get(key) == original.get(key)
         assert got["review"]["next_review"] == original["review"]["next_review"]
         assert got.get("retrieval") == original.get("retrieval")
@@ -252,6 +268,13 @@ def test_every_fixture_store_restores_field_for_field(tmp_path, name, source):
     log = git(store, "log", "--format=%s")
     assert log.splitlines()[0].startswith("tendmem restore: %d records" % len(paths))
     assert git(store, "status", "--porcelain") == ""
+    # Once a person confirms each held confirmation, it is the original.
+    for rid in result.inert_confirmations:
+        store.confirm_restored(rid, confirm_as_person=True)
+    for p in paths:
+        original, _ = split_record_file(read_text(p))
+        got, _ = by_id_now(store)[original["id"]]
+        assert got.get("confirmation") == original.get("confirmation")
 
 
 def test_fixture_top_classes_are_withheld_at_read_not_raised(tmp_path):
