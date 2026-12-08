@@ -301,8 +301,8 @@ a capture to supply.
     included. `table_row` is the raw row line
     with trailing whitespace trimmed, and `columns` narrows only what a
     pointer returns (`Status: Approved    Date: 2026-05-12`), never the
-    digested span. `json_path` gives a string as itself and any other value
-    as JSON with sorted keys and no spaces. `heading` is the text under the
+    digested span. `json_path` gives every value, a string included, as
+    JSON with sorted keys and no spaces (choice N+3). `heading` is the text under the
     heading to the next heading of the same or a higher level, with blank
     lines trimmed at both ends. `regex` is the first capture group, `lines`
     is `from` to `to` inclusive, `whole` is the file. Line endings are
@@ -319,8 +319,8 @@ a capture to supply.
     files parse as YAML, everything else as JSON; a path through a key given
     twice is not a single match. YAML values JSON cannot encode keep the
     text the file gives them: a date or timestamp (`2026-12-08`) and a
-    `!!binary` value are strings of their source text, so the span is the
-    selected source text (a date used as a key is refused, below). A
+    `!!binary` value are strings of their source text, so the span is that
+    text as a JSON string (a date used as a key is refused, below). A
     `!!set` of strings is a mapping whose values are null. Every other YAML
     scalar is hashed as its canonical value, not its source text: `0x10`
     hashes as `16`, `1_000` as `1000`, `yes` as `true` and `~` as `null`.
@@ -829,3 +829,36 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     `recordfile.replace_file`. If any write, the receipt or the commit
     fails, every record this renewal already wrote is put back to its
     bytes from before, through the same replace, and nothing is committed.
+
+N+3 (lane iss). **A json_path span carries its type (issue 17).** The span
+    of every `json_path` value is `json.dumps(value, sort_keys=True,
+    separators=(",", ":"))`, a string included: the string `open` is
+    `"open"` with its quotes. Before, a string was its own text and every
+    other value its JSON, so `1` and `"1"`, or `true` and `"true"`, had one
+    span and one digest, and a value changing between them read as
+    verified. JSON text is one-to-one, so no string can share a span with
+    another type, a mapping included. The same call is used, so `0x10` is
+    still `16`, `yes` is `true` and `~` is `null`; a date is still the
+    string its file gives it, and a merge key with an inline mapping still
+    reads as the merged mapping. Because the span text itself is typed,
+    every check that digests a span or a quote (`span_digest(span)`) is
+    unchanged. What follows: a quote on a `json_path` source is the JSON
+    text (`'"open"'`), since a quote equals its selected span; a non-ASCII
+    string's span escapes it as `\uXXXX`; trailing whitespace inside a
+    multi-line string is part of the value and so counts; `why` and
+    `history` show the JSON text as the current span. `Selection.value`,
+    what a pointer returns and what the restatement check reads, stays the
+    plain string. SPEC section 2 rule 2 is unchanged: it does not define
+    the span per selector kind. A store captured before this change holds
+    the old digest on each `json_path` source with a string value, so
+    those sources read as changed until they are confirmed again.
+
+N+4 (lane iss). **Recall breaks score ties on the retrieval hints (issue
+    20).** Recall sorts by section, score, `down_weight`, then
+    `retrieval.hot` (hot first), then `retrieval.importance` (higher
+    first), then id. A missing or malformed hint counts as none: not hot,
+    and below importance 1, so any stated importance ranks above none.
+    The hints never outrank the score. Both are fields of the record
+    itself, so adding records still cannot reorder the others (test 26).
+    The selection-manipulation fixture's two trusted records tie on score,
+    and its pinned order follows their hints.
