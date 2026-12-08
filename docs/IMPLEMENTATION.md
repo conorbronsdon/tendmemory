@@ -829,6 +829,27 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     `recordfile.replace_file`. If any write, the receipt or the commit
     fails, every record this renewal already wrote is put back to its
     bytes from before, through the same replace, and nothing is committed.
+    A receipt is written through `recordfile.create_file`: a temporary
+    file, fsync, then a hard link that refuses an existing name, so a full
+    disk leaves no receipt at all, and a receipt is never overwritten. A
+    receipt's sequence number counts only the files in `receipts/` that
+    parse as a JSON object, so a file an older version cut short takes no
+    number. When putting a record back fails too, or the receipt cannot be
+    removed, the renewal raises an error, chained from the first failure,
+    that names every file left uncommitted. `doctor` reports, as an error,
+    every file under `records/`, `review/`, `history/` or `receipts/` that
+    differs from the last commit, whatever left it.
+
+N+4 (lane iss). **A schema error never echoes the rejected value.**
+    Every schema message (records and sidecar entries, so capture, lint,
+    doctor, export and restore alike) is built from the rule and its limit,
+    never from jsonschema's own message, which quotes the value. Text
+    reports its length (`sources/0/quote: is 520 characters, over the limit
+    of 500`), a number the bound it crossed, a wrong type the type it is.
+    A key is printed in a path, or named as not allowed, only if some
+    schema declares it as a property name; any other key is input, and is
+    counted or shown as `<key>`. This holds whichever way the text came in:
+    inline, a file or stdin. Repeated identical messages are printed once.
 
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then

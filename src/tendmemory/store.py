@@ -37,8 +37,8 @@ from .eligibility import core_reasons, eligibility_reasons, with_recomputed_auth
 from . import selectors
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
-    RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file,
-    write_text_lf,
+    RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
+    split_record_file, write_text_lf,
 )
 from .schema import RECORD_SCHEMA, record_errors
 from .spans import span_digest
@@ -699,12 +699,25 @@ class Store:
         )
         return last["config"], warning
 
+    def _parsed_receipt_count(self) -> int:
+        """Receipts that parse as a JSON object. A file a failed write cut
+        short is not a receipt and takes no sequence number."""
+        count = 0
+        for p in self._receipt_paths():
+            try:
+                count += isinstance(json.loads(read_text(p)), dict)
+            except (OSError, ValueError):
+                pass
+        return count
+
     def _write_receipt(self, payload: dict) -> Path:
-        seq = len(self._receipt_paths()) + 1
+        seq = self._parsed_receipt_count() + 1
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
-        write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        # Never written in place: a temporary file, fsync, then a link that
+        # refuses an existing name, so a failure leaves no receipt at all.
+        create_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
@@ -1481,8 +1494,8 @@ class Store:
                 try:
                     # Never written in place: a temporary file, fsync, os.replace.
                     replace_file(path, data)
-                except BaseException:
-                    self._put_back(written, before)
+                except BaseException as exc:
+                    self._undo_renewal(written, before, None, exc, staged=False)
                     raise
                 renewed.append(rid)
                 written.append(path)
@@ -1496,12 +1509,8 @@ class Store:
                     })
                     self._commit(written + [receipt], "tendmem renew: %d records\n\nids: %s"
                                  % (len(renewed), ", ".join(renewed)))
-                except BaseException:
-                    self._unstage(written + ([receipt] if receipt else []))
-                    self._put_back(written, before)
-                    if receipt is not None:
-                        with contextlib.suppress(FileNotFoundError):
-                            os.remove(receipt)
+                except BaseException as exc:
+                    self._undo_renewal(written, before, receipt, exc)
                     raise
                 checks.save()
             return {"renewed": renewed, "kept": kept}
@@ -1539,21 +1548,48 @@ class Store:
                     "files": {path.relative_to(self.root).as_posix(): sha256_bytes(path.read_bytes())},
                 })
                 self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
-            except BaseException:
-                self._unstage([path] + ([receipt] if receipt else []))
-                self._put_back([path], before)
-                if receipt is not None:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(receipt)
+            except BaseException as exc:
+                self._undo_renewal([path], before, receipt, exc)
                 raise
 
-    @staticmethod
-    def _put_back(paths, before: dict) -> None:
-        """Return each written path to its bytes before a failed renewal,
-        through the same atomic replace. Errors here do not hide the first."""
-        for p in paths:
-            with contextlib.suppress(OSError):
+    def _uncommitted(self) -> list:
+        """A doctor error for each record or receipt file that differs from
+        the last commit: what a failed write that could not be put back
+        leaves (a renewal names them when it fails)."""
+        out = _git(self.root, "status", "--porcelain", "-z", "--untracked-files=all", "--",
+                   *RECORD_DIRS, "receipts", check=False).stdout
+        return ["%s: has changes that are not committed; a failed write that could not be put "
+                "back leaves this (`git diff` shows them, `git checkout -- PATH` restores a "
+                "committed file)" % entry[3:]
+                for entry in out.split("\0") if len(entry) > 3 and entry[2] == " "]
+
+    def _undo_renewal(self, written, before: dict, receipt, exc, staged=True) -> None:
+        """Put a failed renewal back: unstage, return each written record to
+        its bytes from before through the same atomic replace, and remove the
+        receipt. When any of that fails, raise a StoreError, from the first
+        failure, naming every file left uncommitted; doctor lists them too."""
+        if staged:
+            self._unstage(list(written) + ([receipt] if receipt else []))
+        left = []
+        for p in written:
+            try:
                 replace_file(p, before[p])
+            except OSError:
+                left.append(p)
+        if receipt is not None:
+            try:
+                os.remove(receipt)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(receipt)
+        if left:
+            raise StoreError(
+                "renew failed (%s), and putting it back failed too: %s %s uncommitted, holding "
+                "what the renewal wrote. `git checkout -- PATH` restores a record; `tendmem "
+                "doctor` lists them" % (exc, ", ".join(Path(p).relative_to(self.root).as_posix()
+                                                     for p in left),
+                                         "is" if len(left) == 1 else "are")) from exc
 
     # ------------------------------------------- restore state on read paths
 
@@ -1936,6 +1972,7 @@ class Store:
                     report.errors.append(
                         "the store's git configuration declares hooks (%s); writes are refused "
                         "until they are removed" % ", ".join(hooks))
+            report.errors.extend(self._uncommitted())
         for d in LAYOUT:
             if not (self.root / d).is_dir():
                 report.errors.append("missing directory %s/" % d)

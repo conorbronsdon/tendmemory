@@ -1,0 +1,165 @@
+"""A failed renewal leaves nothing behind, or says what it left (issue 19).
+
+A receipt is written so that a failure partway (a full disk) leaves no file,
+sequence numbers count only receipts that parse, and when a record cannot be
+put back after a failure the error names every record left uncommitted and
+doctor reports them."""
+import errno
+import os
+from datetime import timedelta
+
+import pytest
+
+from tendmemory import recordfile
+from tendmemory import store as store_mod
+from tendmemory.store import Store, StoreError
+
+from conftest import git, selected_input
+
+
+def _state(store):
+    files = {p.relative_to(store.root).as_posix(): p.read_bytes()
+             for p in store.root.rglob("*") if p.is_file() and ".git" not in p.parts}
+    return files, git(store.root, "rev-parse", "HEAD")
+
+
+def _receipts(store):
+    return sorted(p.name for p in (store.root / "receipts").glob("*.json"))
+
+
+def _two_due(store, clock):
+    first = store.capture(selected_input()).id
+    second = store.capture(selected_input(subject="vendor/acme-hosting/approval-status-copy")).id
+    clock.state["now"] += timedelta(days=100)
+    return first, second
+
+
+def _disk_full_on_receipts(monkeypatch):
+    """Every receipt write stores half its bytes, then fails as a full disk
+    would, through whichever writer the store uses."""
+    def short(fd, data):
+        os.write(fd, bytes(data)[: len(data) // 2])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    real_fd = recordfile._write_fd
+
+    def write_fd(fd, data):
+        if bytes(data[:1]) == b"{":
+            return short(fd, data)
+        return real_fd(fd, data)
+
+    real_lf = store_mod.write_text_lf
+
+    def write_lf(path, text):
+        if "receipts" in os.fspath(path):
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text[: len(text) // 2])
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_lf(path, text)
+
+    monkeypatch.setattr(recordfile, "_write_fd", write_fd)
+    monkeypatch.setattr(store_mod, "write_text_lf", write_lf)
+
+
+def test_a_full_disk_during_the_receipt_leaves_no_receipt(sstore, clock, monkeypatch):
+    first, second = _two_due(sstore, clock)
+    before = _state(sstore)
+    with monkeypatch.context() as m:
+        _disk_full_on_receipts(m)
+        with pytest.raises(OSError):
+            sstore.renew([first, second])
+    assert _state(sstore) == before
+    assert git(sstore.root, "status", "--porcelain", "--untracked-files=all") == ""
+    # The next renewal numbers its receipt as if the failed one never was.
+    count = len(_receipts(sstore))
+    assert sstore.renew([first, second])["renewed"] == [first, second]
+    assert len(_receipts(sstore)) == count + 1
+    assert _receipts(sstore)[-1].startswith("%06d-" % (count + 1))
+
+
+def test_a_receipt_that_does_not_parse_takes_no_sequence_number(sstore, clock):
+    first, second = _two_due(sstore, clock)
+    count = len(_receipts(sstore))
+    # What an older version left after a full disk: a truncated receipt.
+    (sstore.root / "receipts" / ("%06d-20261001T000000Z-renew.json" % (count + 1))).write_text(
+        '{"by": "kernel", "files": {', encoding="utf-8")
+    sstore.renew([first])
+    new = [n for n in _receipts(sstore) if not n.endswith("20261001T000000Z-renew.json")]
+    assert len(new) == count + 1
+    assert new[-1].startswith("%06d-" % (count + 1))
+
+
+def _put_back_fails(monkeypatch, store_obj, fail_commit=True):
+    """The commit fails, and so does every replace after it (the put-back)."""
+    broken = {"on": False}
+    real = store_mod.replace_file
+
+    def replace(path, data):
+        if broken["on"]:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path, data)
+
+    def commit(self, paths, message, dates=None):
+        broken["on"] = True
+        raise StoreError("git commit failed")
+
+    monkeypatch.setattr(store_mod, "replace_file", replace)
+    if fail_commit:
+        monkeypatch.setattr(Store, "_commit", commit)
+    return broken
+
+
+def test_a_put_back_that_fails_names_every_record_left_uncommitted(sstore, clock, monkeypatch):
+    first, second = _two_due(sstore, clock)
+    with monkeypatch.context() as m:
+        _put_back_fails(m, sstore)
+        with pytest.raises(StoreError) as exc:
+            sstore.renew([first, second])
+    msg = str(exc.value)
+    assert "records/%s.md" % first in msg and "records/%s.md" % second in msg
+    assert "uncommitted" in msg
+    report = sstore.doctor()
+    found = report.errors + report.warnings
+    assert any("records/%s.md" % first in e for e in found), found
+    assert any("records/%s.md" % second in e for e in found), found
+
+
+def test_a_failed_write_whose_put_back_fails_names_the_records(sstore, clock, monkeypatch):
+    first, second = _two_due(sstore, clock)
+    real = store_mod.replace_file
+    calls = []
+
+    def replace(path, data):
+        calls.append(path)
+        if len(calls) >= 2:  # the second record's write, then the first's put-back
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(store_mod, "replace_file", replace)
+        with pytest.raises(StoreError) as exc:
+            sstore.renew([first, second])
+    msg = str(exc.value)
+    assert "records/%s.md" % first in msg and "records/%s.md" % second not in msg
+    assert any("records/%s.md" % first in e for e in sstore.doctor().errors)
+
+
+def test_a_put_back_that_fails_during_renew_by_person_names_the_record(sstore, clock, monkeypatch):
+    from tendmemory import person
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask",
+                        lambda p: p.split("Type ", 1)[1].split(" to confirm", 1)[0])
+    rid = sstore.capture(selected_input()).id
+    with monkeypatch.context() as m:
+        _put_back_fails(m, sstore)
+        with pytest.raises(StoreError) as exc:
+            sstore.renew_by_person(rid, "2027-12-01", confirm_as_person=True)
+    assert "records/%s.md" % rid in str(exc.value)
+    assert any("records/%s.md" % rid in e for e in sstore.doctor().errors)
+
+
+def test_doctor_is_quiet_on_a_clean_store(sstore, clock):
+    first, second = _two_due(sstore, clock)
+    sstore.renew([first, second])
+    assert not any("uncommitted" in e for e in sstore.doctor().errors)
