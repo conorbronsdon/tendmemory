@@ -284,10 +284,13 @@ a capture to supply.
     twice is not a single match.
 28. **Linear-time regex.** Python's `re` backtracks, so `regex` selectors run
     on a Thompson NFA (Pike VM) in `selectors.py`, with leftmost-first
-    semantics that agree with `re` on the supported subset: literals, `.`,
+    semantics that otherwise agree with `re` on the supported subset: literals, `.`,
     classes, `\d \w \s` and their negations, groups and `(?:...)`,
     alternation, greedy and lazy `* + ? {m,n}` with counts up to 100, and
-    `^ $` as line anchors. Backreferences, lookaround, flags, other `(?`
+    `^ $` as line anchors. It differs from `re` in two places, so that a
+    match never runs past its line or depends on the script digits are in:
+    a negated class such as `[^x]` never matches a newline, and `\d` is
+    ASCII `0-9` only. Backreferences, lookaround, flags, other `(?`
     forms and patterns with no capture group are refused at capture and by
     lint.
 29. **Read states.** A source is checkable when it is local, has a selector
@@ -373,7 +376,9 @@ a capture to supply.
 37. **`check` and `impact`.** Both read the source repository with git
     (`rev-parse --verify --end-of-options`, then the resolved commit id, so a
     ref cannot pass as an option; `diff --name-only -z --no-renames`;
-    `cat-file` for content, as bytes). The head is the repository's `HEAD`
+    `cat-file` for content, as bytes). The source root may be a subdirectory
+    of the repository: changed paths and file reads are taken relative to
+    it, and changes outside it are not candidates. The head is the repository's `HEAD`
     commit. A candidate is an active record with a checkable source in a
     changed file; it is affected only when a selected span differs between
     the two commits. A file missing at one end is a failed read: the record

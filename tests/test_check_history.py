@@ -18,7 +18,7 @@ from tendmemory.recordfile import split_record_file
 from tendmemory.store import SourceInput, StoreError
 
 from conftest import (
-    ACME_ROW, REGISTER, basic_input, commit_files, git, hand_write, selected_input, store_on, write_files,
+    ACME_ROW, REGISTER, basic_input, commit_files, git, hand_write, make_repo, selected_input, store_on, write_files,
 )
 
 
@@ -363,3 +363,37 @@ def test_source_root_change_is_a_loosening_request(sstore):
     result = sstore.config_change("source_root", "../elsewhere")
     assert result["status"] == "pending"
     assert any("source_root" in r for r in result["reasons"])
+
+
+def test_24_source_root_in_a_subdirectory_of_the_repository(tmp_path, clock, capsys):
+    """Locators are relative to the source root; git reports paths from the
+    repository root. A changed span under a subdirectory root must still
+    count, or impact passes when it should fail."""
+    repo = make_repo(tmp_path / "mono", {"svc/ops/approvals.md": REGISTER, "README.md": "x\n"})
+    store = store_on(tmp_path, clock, repo / "svc")
+    rid = store.capture(selected_input()).id
+    commit_files(repo, {"svc/ops/approvals.md": REGISTER.replace("| Pending | 2026-10-05 |",
+                                                                 "| Approved | 2026-11-18 |")})
+    report = diff_spans(store, "HEAD~1")
+    assert report.candidates == 1
+    assert [(a.id, a.state) for a in report.affected] == [(rid, chk.CHANGED)]
+    assert report.unreadable == []
+    args = ["--store", str(store.root), "impact", "--base", "HEAD~1", "--ci", "--format", "json"]
+    assert main(args) == 1
+    capsys.readouterr()
+    # A file of the same relative name outside the source root is not the source.
+    commit_files(repo, {"ops/approvals.md": "unrelated\n"})
+    assert diff_spans(store, "HEAD~1").candidates == 0
+
+
+def test_why_and_recall_report_at_most_the_stored_class(minimal):
+    from tendmemory.history import why
+    from tendmemory.recall import recall
+
+    hand_write(minimal, "records", {
+        "id": "self-lowered", "subject": "a/b", "claim": "A note.", "mode": "value", "status": "active",
+        "stance": "reported", "sources": [{"ref": "notes", "authority": "agent_report"}],
+        "authority": "untrusted", "review": {"next_review": "2027-01-31"}})
+    assert why(minimal, "self-lowered")["authority"] == "untrusted"
+    entry = recall(minimal, "a/b").entries[0]
+    assert entry["class"] == "untrusted" and entry["section"] == "untrusted"

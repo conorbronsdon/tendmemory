@@ -147,7 +147,9 @@ def is_work_tree(repo: Path) -> bool:
 
 
 def changed_files(repo: Path, base: str, head: str) -> list:
-    proc = _git_bytes(repo, "diff", "--name-only", "-z", "--no-renames", base, head, "--")
+    # --relative: paths relative to repo (the source root), which may be a
+    # subdirectory of the repository, and only paths under it.
+    proc = _git_bytes(repo, "diff", "--name-only", "-z", "--no-renames", "--relative", base, head, "--")
     if proc.returncode != 0:
         raise GitError("git diff failed in the source repository")
     return [p.decode("utf-8", "surrogateescape") for p in proc.stdout.split(b"\x00") if p]
@@ -168,7 +170,9 @@ def read_at(repo: Path, commit: str, ref: str, store_roots=()) -> Read:
         return Read(None, "not a file at %s" % commit[:12])
     if mode == b"120000":
         return Read(None, "a symlink at %s; symlinks are not followed in git sources" % commit[:12])
-    proc = _git_bytes(repo, "cat-file", "blob", "%s:%s" % (commit, ref))
+    # "./" makes the path relative to repo, like ls-tree above, not to the
+    # repository's top level.
+    proc = _git_bytes(repo, "cat-file", "blob", "%s:./%s" % (commit, ref))
     if proc.returncode != 0:
         return Read(None, "could not read the file at %s" % commit[:12])
     return decode(proc.stdout)

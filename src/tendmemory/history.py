@@ -235,6 +235,10 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
         recomputed = auth.recompute(record, store._parent, authority_on)
     except auth.AuthorityError:
         recomputed = "untrusted"
+    # The same rule as every read path: never more than the record claims.
+    stored = record.get("authority")
+    if isinstance(stored, str) and stored in auth.RANK:
+        recomputed = auth.weakest([recomputed, stored])
     classes = auth.source_classes(record, authority_on)
     out.update({
         "kind": kind_of(record, recomputed), "authority": recomputed, "subject": record.get("subject"),
