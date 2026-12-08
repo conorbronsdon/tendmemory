@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -36,7 +37,8 @@ from .eligibility import core_reasons, eligibility_reasons, with_recomputed_auth
 from . import selectors
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
-    RecordFileError, file_errors, read_text, render_record_file, split_record_file, write_text_lf,
+    RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file,
+    write_text_lf,
 )
 from .schema import RECORD_SCHEMA, record_errors
 from .spans import span_digest
@@ -53,6 +55,76 @@ _ALNUM = string.ascii_lowercase + string.digits
 
 class StoreError(Exception):
     """An operation was refused. The message says why."""
+
+
+_HELD_KEYS = {"confirmation", "claim_sha256"}
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+
+
+def held_confirmation_problems(entry) -> list:
+    """Why a confirmation held in a restore receipt cannot be written into a
+    record: the entry is projected onto exactly its two fields, the digest
+    must be a digest (or null, for a stub with no claim), and the
+    confirmation is exactly a by and an at, rescanned for credentials, local
+    paths and control characters. `by` is held to the core schema's rule for
+    a confirming principal, a non-empty string (an identifier on a
+    sensitive stub, which the schema check of the whole record enforces),
+    not to the scope pattern: export, restore planning and restore-confirm
+    all apply this one check."""
+    from .export import _LOCAL
+    from .credentials import find_credentials
+    from .textsafe import line
+
+    if not (isinstance(entry, dict) and set(entry) == _HELD_KEYS):
+        return ["it is not exactly a confirmation and a claim digest"]
+    problems = []
+    digest = entry["claim_sha256"]
+    if digest is not None and not (isinstance(digest, str) and _DIGEST.fullmatch(digest)):
+        problems.append("the claim digest is not a digest")
+    conf = entry["confirmation"]
+    if not (isinstance(conf, dict) and set(conf) == {"by", "at"}):
+        return problems + ["the confirmation is not exactly a by and an at"]
+    by, at = conf["by"], conf["at"]
+    if not (isinstance(at, str) and _STAMP.fullmatch(at)):
+        problems.append("at is not a UTC timestamp")
+    if not isinstance(by, str) or not by:
+        problems.append("by is not a non-empty principal name")
+    for value in (by, at):
+        if isinstance(value, str):
+            if line(value) != value:
+                problems.append("it holds control or line-break characters")
+            if _LOCAL.match(value):
+                problems.append("it names a place on a machine")
+            if find_credentials(value):
+                problems.append("it holds a credential shape")
+    return sorted(set(problems), key=problems.index)
+
+
+def claim_block(claim) -> str:
+    """A claim as the person confirming it sees it: an indented block, every
+    line prefixed and escaped, so no part of it can look like a prompt."""
+    from .textsafe import line
+
+    text = claim if isinstance(claim, str) else str(claim)
+    return "Claim:\n" + "\n".join("    | " + line(part) for part in text.split("\n"))
+
+
+def refuses_unfinished_restore(fn):
+    """For a read entry point whose first argument is the store: refuse while
+    a restore is unfinished, and refuse at the end when a restore started,
+    finished or rolled back while it ran: the restore epoch and the marker are
+    read when the read starts and checked again when it ends
+    (IMPLEMENTATION.md choice 50)."""
+
+    @functools.wraps(fn)
+    def guarded(store, *args, **kwargs):
+        epoch = store._read_begin()
+        result = fn(store, *args, **kwargs)
+        store._read_end(epoch)
+        return result
+
+    return guarded
 
 
 class CaptureRejected(StoreError):
@@ -748,7 +820,7 @@ class Store:
     # ------------------------------------------------------------------- git
 
     @contextlib.contextmanager
-    def _lock(self):
+    def _lock(self, unfinished_restore_ok: bool = False):
         lock = self.root / ".git" / "tendmem.lock"
         try:
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -756,6 +828,8 @@ class Store:
             raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
         os.close(fd)
         try:
+            if not unfinished_restore_ok:  # only restore-recover passes True
+                self._refuse_unfinished_restore()
             # Every write and config change works on the configuration as it
             # is now, re-read and re-verified under the lock, never on a copy
             # this instance loaded earlier.
@@ -772,13 +846,15 @@ class Store:
         stamp = "%s +0000" % self.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         return {"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
-    def _commit(self, paths, message: str) -> None:
+    def _commit(self, paths, message: str, dates=None) -> None:
+        """dates, when given, are the exact author and committer dates (a
+        restore records them in its marker before committing)."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
-             extra_env=self._commit_dates())
+             extra_env=dates or self._commit_dates())
 
     # --------------------------------------------------------------- records
 
@@ -793,11 +869,15 @@ class Store:
         return None, None
 
     def load(self, rid: str):
-        """(directory, record, body) or (None, None, None). Raises on a malformed file."""
+        """(directory, record, body) or (None, None, None). Raises on a malformed
+        file, and while a restore is unfinished or ran during the load."""
+        epoch = self._read_begin()
         d, p = self._record_path(rid)
         if p is None:
+            self._read_end(epoch)
             return None, None, None
         record, body = split_record_file(read_text(p))
+        self._read_end(epoch)
         return d, record, body
 
     def iter_record_files(self, dirs=RECORD_DIRS):
@@ -842,14 +922,16 @@ class Store:
         return None
 
     @staticmethod
-    def new_read_memo() -> dict:
+    def _new_read_memo() -> dict:
         """One read call's memo: each record file is read once and each
         record's eligibility and recomputed class are decided once, however
         many children share it. Without it, every level of a derived_from
         chain checks the whole chain above it again, which grows
-        exponentially. Each read entry point (get, iter_eligible, a direct
-        eligible call) makes its own and passes it down; it is never kept on
-        the store, so concurrent or overlapping reads never share one."""
+        exponentially. Each read entry point (get, iter_eligible, eligible)
+        makes its own and passes it down the private path; it is never kept
+        on the store and no public method accepts one, so concurrent or
+        overlapping reads never share one and no caller can pass one that
+        skips the restore checks."""
         return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}}
 
     @staticmethod
@@ -872,6 +954,8 @@ class Store:
         if memo is not None and pid in memo["parent"]:
             return memo["parent"][pid]
         try:
+            if self._unfinished_restore():
+                return None
             _, p = self._record_path(pid)
             record = split_record_file(self._read_record_text(p, memo))[0] if p is not None else None
         except (OSError, UnicodeDecodeError, RecordFileError):
@@ -1180,7 +1264,17 @@ class Store:
         problem = unsafe_id(rid)
         if problem:
             return GetResult(rid, None, None, None, ["id %s" % problem])
-        return self._get(rid, self.new_read_memo())
+        try:
+            epoch = self._read_begin()
+        except StoreError as exc:
+            return GetResult(rid, None, None, None, [str(exc)])
+        result = self._get(rid, self._new_read_memo())
+        # A restore that started, finished or rolled back while this read
+        # ran may have shown it a partial prefix: the read is refused.
+        problem = self._read_problem(epoch)
+        if problem:
+            return GetResult(rid, None, None, None, [problem])
+        return result
 
     def _get(self, rid: str, memo: dict) -> GetResult:
         seen, current, reasons = set(), rid, []
@@ -1189,7 +1283,7 @@ class Store:
             _, path = self._record_path(current)
             if path is None:
                 return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
-            found = self.eligible(current, path, memo=memo)
+            found = self._eligible_memo(current, path, frozenset(), memo)
             if found.record is None and found.unreadable:
                 return GetResult(rid, None, None, None, reasons + ["%s: %s" % (current, found.reasons[0])])
             if found.eligible:
@@ -1200,7 +1294,7 @@ class Store:
             current = nxt if isinstance(nxt, str) else None
         return GetResult(rid, None, None, None, reasons)
 
-    def eligible(self, rid: str, path, _seen=frozenset(), memo=None) -> "Eligibility":
+    def eligible(self, rid: str, path) -> "Eligibility":
         """The one eligibility check for every default read path (DESIGN
         section 5, Recall): get, recall, and pointer resolution all call it.
 
@@ -1210,14 +1304,21 @@ class Store:
         file name rule. A record that passes the core but falls short of the
         profile in force is served with a `below profile` label and queued.
 
-        Within one read call (memo, see new_read_memo) a record's result is
-        decided once. That is sound under cycle detection: a record only
-        reports a derived_from cycle when it lies on one, and then it is
-        ineligible however it is reached. Without a memo the call makes its
-        own.
+        A direct call is its own read, guarded like one: it refuses while a
+        restore is unfinished and when one ran while it did. It takes no
+        memo; the reads that share one go through _eligible_memo.
         """
-        if memo is None:
-            memo = self.new_read_memo()
+        epoch = self._read_begin()
+        found = self._eligible_memo(rid, path, frozenset(), self._new_read_memo())
+        self._read_end(epoch)
+        return found
+
+    def _eligible_memo(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
+        """eligible() within one read call: a record's result is decided once
+        (see _new_read_memo). That is sound under cycle detection: a record
+        only reports a derived_from cycle when it lies on one, and then it is
+        ineligible however it is reached. Only private callers that have
+        already started a guarded read reach it."""
         key = (rid, str(path))
         if key not in memo["eligible"]:
             memo["eligible"][key] = self._eligible(rid, path, _seen, memo)
@@ -1273,7 +1374,7 @@ class Store:
             if ppath is None:
                 reasons.append("parent %s not found" % pid)
                 continue
-            if not self.eligible(pid, ppath, seen, memo).eligible:
+            if not self._eligible_memo(pid, ppath, seen, memo).eligible:
                 reasons.append("parent %s is not eligible" % pid)
         return reasons
 
@@ -1283,12 +1384,14 @@ class Store:
         Scans every directory that can hold an active record and lets the
         predicate decide, so a file put in the wrong directory by hand is
         still judged by its content, never by where it sits."""
-        memo, judged = self.new_read_memo(), []
+        epoch = self._read_begin()
+        memo, judged = self._new_read_memo(), []
         for d, p in self.iter_record_files(RECORD_DIRS):
             rid = p.stem
             if not valid_id(rid) or unsafe_id(rid):
                 continue
-            judged.append((rid, self.eligible(rid, p, memo=memo)))
+            judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
+        self._read_end(epoch)
         for rid, found in judged:
             if found.eligible:
                 yield rid, found
@@ -1423,6 +1526,143 @@ class Store:
             })
             self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
 
+    # ------------------------------------------- restore state on read paths
+
+    def _unfinished_restore(self):
+        from .restore import unfinished
+
+        return unfinished(self.root)
+
+    def _refuse_unfinished_restore(self) -> None:
+        problem = self._unfinished_restore()
+        if problem:
+            raise StoreError(problem)
+
+    def _read_problem(self, epoch=None):
+        """Why a read cannot stand: a restore is unfinished, or (given the
+        epoch the read started at) a restore started, finished or rolled back
+        since. None when it can. The marker is checked before the epoch: a
+        restore moves the epoch before it removes the marker, so a marker
+        gone by the first check means the epoch has already moved."""
+        from .restore import restore_epoch
+
+        problem = self._unfinished_restore()
+        if problem:
+            return problem
+        if epoch is not None and restore_epoch(self.root) != epoch:
+            return ("a restore ran during this read, so what it read may be a partial restore "
+                    "that was rolled back; read again")
+        return None
+
+    def _read_begin(self) -> int:
+        """Start a read: the restore epoch now, after refusing an unfinished
+        restore. The epoch is read first, so a restore that starts between
+        the two checks still changes it."""
+        from .restore import restore_epoch
+
+        epoch = restore_epoch(self.root)
+        self._refuse_unfinished_restore()
+        return epoch
+
+    def _read_end(self, epoch: int) -> None:
+        problem = self._read_problem(epoch)
+        if problem:
+            raise StoreError(problem)
+
+    def _held_confirmations(self) -> dict:
+        """{id: entry} for every confirmation this store's restore receipts
+        hold. Only export, doctor and confirm_restored read it; no read path
+        that serves records consults receipts."""
+        out = {}
+        for p in self._receipt_paths():
+            if not p.name.endswith("-restore.json"):
+                continue
+            try:
+                data = json.loads(read_text(p))
+            except (OSError, ValueError):
+                continue
+            held = data.get("inert_confirmations") if isinstance(data, dict) else None
+            if isinstance(held, dict):
+                out.update((k, v) for k, v in held.items() if isinstance(k, str))
+        return out
+
+    def pending_restore_confirmations(self) -> dict:
+        """{id: True for a rule} for each held confirmation whose record is
+        here without one: a person has yet to run restore-confirm on it. A
+        rule (procedural) is withheld until then, and an export would carry
+        it without the confirmation it needs."""
+        out = {}
+        for rid in sorted(self._held_confirmations()):
+            if not valid_id(rid) or unsafe_id(rid):
+                continue
+            _, path = self._record_path(rid)
+            if path is None:
+                continue
+            try:
+                record, _ = split_record_file(read_text(path))
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                continue
+            if isinstance(record, dict) and "confirmation" not in record:
+                out[rid] = record.get("type") == "procedural"
+        return out
+
+    def confirm_restored(self, rid: str, confirm_as_person: bool) -> None:
+        """A person confirms, in this store, a confirmation that arrived by
+        restore. Restore kept it out of the record, in its receipt, with the
+        digest of the claim it was bound to. This writes it into the record,
+        after checking the claim still has that digest, in one commit with a
+        restore-confirm receipt. A missing receipt means nothing to confirm."""
+        from .export import claim_digest
+        from .person import require_person
+
+        with self._lock():
+            self._require_receipted_config()
+            name = rid if valid_id(rid) and not unsafe_id(rid) else None
+            d, path = self._record_path(name) if name else (None, None)
+            try:
+                record, body = split_record_file(read_text(path)) if path else (None, None)
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                record = None
+            held = self._held_confirmations().get(name) if name else None
+            if not isinstance(record, dict) or held is None or "confirmation" in record:
+                raise StoreError("%s has no restored confirmation waiting for a person"
+                                 % (name or "that id"))
+            if record.get("id") != name or path.stem != name:
+                raise StoreError("%s: the record's id does not equal its file name and the id asked "
+                                 "for; nothing changed" % name)
+            problems = held_confirmation_problems(held)
+            if problems:
+                raise StoreError("%s: the restore receipt's held confirmation is refused (%s); "
+                                 "nothing changed" % (name, "; ".join(problems)))
+            if claim_digest(record.get("claim")) != held["claim_sha256"]:
+                raise StoreError("%s: the claim is not the one the restored confirmation was bound to; "
+                                 "nothing changed" % name)
+            confirmed = dict(record, confirmation=dict(held["confirmation"]))
+            errors = record_errors(confirmed, "minimal", authority=False)
+            if errors:
+                raise StoreError("%s: the record with its confirmation fails the core schema (%s); "
+                                 "nothing changed" % (name, "; ".join(errors)))
+            detail = None if record.get("sensitive") else claim_block(record.get("claim"))
+            require_person(confirm_as_person, name, "Confirming the restored confirmation on %s" % name,
+                           detail=detail)
+            before = path.read_bytes()
+            # Never written in place: a temporary file, fsync, os.replace.
+            replace_file(path, render_record_file(confirmed, body).encode("utf-8"))
+            receipt = None
+            try:
+                receipt = self._write_receipt({"kind": "restore-confirm", "by": self.config["principal"],
+                                               "id": name, "claim_sha256": held["claim_sha256"],
+                                               "file_sha256": sha256_bytes(path.read_bytes())})
+                self._commit([path, receipt], "tendmem restore-confirm: %s\n\nreceipt: %s"
+                             % (name, receipt.name))
+            except BaseException:
+                self._unstage([path] + ([receipt] if receipt else []))
+                replace_file(path, before)
+                if receipt is not None:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(receipt)
+                raise
+
     def _queue_below_profile(self, rid: str) -> None:
         """Queue a below-profile record for a person.
 
@@ -1446,6 +1686,55 @@ class Store:
         except OSError:
             pass  # The label is the control; the queue is a convenience.
 
+    # ------------------------------------------------------- export, restore
+
+    def export(self, out=None) -> bytes:
+        """The store as one deterministic bundle (tendmemory.export). Writes
+        it to ``out`` when given, and returns its bytes either way."""
+        from .export import ExportError, export_store, serialize
+        from .restore import RestoreRefused, plan, read_bundle
+
+        epoch = self._read_begin()
+        pending = self.pending_restore_confirmations()
+        if pending:
+            # A bundle now would carry these records without the confirmation
+            # the receipt holds for them: a rule would be refused by restore,
+            # and any other record would lose its confirmation for good.
+            rules = sorted(r for r, rule in pending.items() if rule)
+            raise ExportError(
+                "restored confirmations wait for a person (%s%s). Run %s, then export" % (
+                    ", ".join(sorted(pending)), "; rules: %s" % ", ".join(rules) if rules else "",
+                    "; ".join("`tendmem restore-confirm %s --confirm-as-person`" % r for r in sorted(pending))))
+        bundle = export_store(self)
+        try:
+            # Never produce a bundle restore will reject: check it the way a
+            # restore would, against this store's configuration.
+            plan(read_bundle(copy.deepcopy(bundle)), self.config, "1970-01-01T00:00:00Z")
+        except RestoreRefused as exc:
+            raise ExportError("restore would refuse this store's bundle, so none was produced: %s"
+                              % exc) from None
+        data = serialize(bundle)
+        self._read_end(epoch)
+        if out is not None:
+            replace_file(Path(out), data)
+        return data
+
+    def restore(self, bundle, confirm_as_person: bool = False):
+        """Restore a bundle (bytes, a file path, or a parsed dict) into this
+        store, which must be empty. Tier 3: a person confirms at an
+        interactive terminal, as for `config confirm`. All or nothing, one
+        commit (tendmemory.restore). Returns a RestoreResult."""
+        from .restore import restore
+
+        return restore(self, bundle, confirm_as_person=confirm_as_person)
+
+    def restore_recover(self, confirm_as_person: bool = False) -> list:
+        """A person clears a restore that did not finish and whose marker
+        stayed (tendmemory.restore.recover). Returns a RecoverResult."""
+        from .restore import recover
+
+        return recover(self, confirm_as_person=confirm_as_person)
+
     # ------------------------------------------------------------------ lint
 
     def _module_lists(self, report: Report) -> None:
@@ -1461,6 +1750,11 @@ class Store:
 
     def lint(self) -> Report:
         report = Report()
+        try:
+            epoch = self._read_begin()
+        except StoreError as exc:
+            report.errors.append(str(exc))
+            return report
         if self.config_warning:
             report.errors.append(self.config_warning)
         active_subjects = {}
@@ -1480,6 +1774,10 @@ class Store:
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
         self._module_lists(report)
+        problem = self._read_problem(epoch)
+        if problem:
+            # A restore ran during this lint: what it read may be partial.
+            return Report(errors=[problem])
         return report
 
     def _lint_file(self, d, p, rel, report, active_subjects) -> None:
@@ -1569,7 +1867,32 @@ class Store:
                 report.errors.append("%s: %s" % (rel, selectors.RESTATES))
 
     def doctor(self) -> Report:
+        from .restore import restore_epoch
+
         report = Report()
+        epoch = restore_epoch(self.root)
+        unfinished = self._unfinished_restore()
+        if unfinished:
+            report.errors.append(unfinished)
+        else:
+            from .restore import leftover_staging
+
+            from .restore import foreign_staging
+
+            for name in leftover_staging(self.root):
+                report.warnings.append(
+                    ".git/%s: a restore's staging directory was left behind; it is harmless, and "
+                    "`tendmem restore-recover --confirm-as-person` removes it" % name)
+            for name in foreign_staging(self.root):
+                report.warnings.append(
+                    ".git/%s looks like a restore's staging directory but has no staging manifest "
+                    "naming it, so restore-recover leaves it alone; remove it yourself if it is "
+                    "not yours to keep" % name)
+            for rid, rule in self.pending_restore_confirmations().items():
+                report.warnings.append(
+                    "%s: a restored confirmation waits for a person (tendmem restore-confirm %s "
+                    "--confirm-as-person)%s" % (rid, rid, "; this rule is withheld and export refuses "
+                                                "until then" if rule else ""))
         if self.config_warning:
             report.errors.append(self.config_warning)
         if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
@@ -1599,4 +1922,7 @@ class Store:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
         self._module_lists(report)
+        late = self._read_problem(epoch)
+        if late and late not in report.errors:
+            report.errors.append(late)
         return report

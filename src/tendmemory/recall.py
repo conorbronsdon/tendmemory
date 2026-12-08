@@ -25,7 +25,7 @@ from . import checks as chk
 from . import selectors as sel
 from .textsafe import invisible_characters, visible
 from .reader import is_local_ref
-from .store import Store, _ts
+from .store import Store, _ts, refuses_unfinished_restore
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
 RESOLVED_CLASS = "untrusted"  # no source registry: nothing a pointer reads borrows a class
@@ -214,6 +214,7 @@ def render(entry: dict) -> str:
     return visible("\n".join(lines) + "\n")
 
 
+@refuses_unfinished_restore
 def recall(store: Store, query: str, resolve_pointers: bool = False,
            token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET) -> RecallResult:
     if not isinstance(query, str) or not words(query):
