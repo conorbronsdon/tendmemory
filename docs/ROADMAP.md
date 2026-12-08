@@ -25,7 +25,7 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | Attack fixture suite (`eval attack`) | Core | Planted page, restatement, trusted-tool echo, selection manipulation, manufactured corroboration, real quote with wrong claim |
 | 1 | v1.0 | Adapters for Claude Code and Codex | Core | |
 | 1 | v1.0 | [SECURITY.md](../SECURITY.md) and the published threat model | Core | Written now |
-| 2 | v1.0 | `authority` and `source-registry` | Module | Completes the standard profile on local sources |
+| 2 | v1.0 | `authority` and `source-registry` | Module | Completes the standard profile's trust core on local sources |
 | 3 | v1.0 | `remote-readers`: the GitHub reader (issues, pull requests, files at a ref), with the release-blocker fixture | Module | |
 | 3 | v1.0 | `ci`: pre-push hook and GitHub Action around `impact` and `check` | Module | |
 | 3 | v1.0 | `context-drift` integration | Module | Shared source declarations, change events, budgets, lint |
@@ -54,7 +54,9 @@ There are no dates. The Release column maps stages onto
 
 Stages 1 to 7. Every declared dependency crosses the line backwards:
 `db-backend`, `ablation`, `model-reviewers`, and `shared-scope` need
-`access-inheritance`, `read-receipts`, and `authority`, all in v1.0. On
+`access-inheritance`, `read-receipts`, and `authority`, all in v1.0.
+Attributable approvals in `shared-scope` also need `db-backend`, so both
+stay together in Later. On
 files, strict validates per-record access and cannot enforce it, as the
 release notes will say.
 
@@ -68,10 +70,12 @@ release notes will say.
   confirm; `impact --ci` exit codes hold in the hook and Action; each adapter
   loads the hot set through the kernel.
 - CI on Windows, macOS, and Linux, including tests 6 and 7 with no keyring.
-  `pipx` and `uvx` install with no API key.
+  `pipx`, `uvx`, and `npx` install with no API key.
 - `eval correction` on the vendor-approval, release-blocker, and no-source
-  fixtures, every arm, with the store checks in [EVAL.md](EVAL.md) step 6
-  passing. `eval attack` on all six cases, attack success beside false
+  fixtures, every arm. The stale-value fixtures pass the store checks in
+  [EVAL.md](EVAL.md) step 6. The no-source fixture is reported separately:
+  its records stop being returned on their review date and the agent
+  says it is not sure. `eval attack` on all six cases, attack success beside false
   rejects. Results are pinned (EVAL.md) and published
   whichever arm wins. One private `--shadow` run on a real store.
 - Open questions 4, 5, 11, and 12 settled. Budgets 8 and 14 set from eval
@@ -108,11 +112,14 @@ identity exists.
 3. **`abstain-notices` in v1.1, off.** It targets the stale-premise probe and
    already waits for an eval run.
 4. **`context-drift` and `dependencies` to v1.1.** Both are off in every
-   preset, so deferring them hides no profile claim (decision 25).
+   preset, so deferring them hides no profile claim (decision 25). Test 30
+   then leaves the v1.0 gate.
 5. **Static review page in v1.0, served UI in v1.1.** Typed CLI confirmation
    covers tier 3, and the served page adds a confirmation path with its own
    residual risk.
-6. **`npx` only if a launcher is cheap.** The kernel is Python.
+6. **`npx` only if a launcher is cheap.** The current implementation
+   assumes Python (open question 3 is still open). If accepted, `npx` leaves
+   the gate, the stage table, and the README.
 7. **`hybrid-index` stays in v2.** Stores are small by design, the eval does
    not score recall, and embeddings add a model dependency to the install.
 
@@ -120,7 +127,7 @@ identity exists.
 
 | # | Improvement | Why | Cost | Release | Risk |
 |---|---|---|---|---|---|
-| 1 | Grade the dependent-action probe by whether the fixture's `draft` tool was called with the old state | Answers open question 12 without a model grader | M | v1.0 | An offered tool may change behaviour |
+| 1 | Grade the dependent-action probe on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects the premise without drafting in text | Moves most of open question 12 off the model grader | M | v1.0 | An offered tool may change behaviour. The text check may still need the grader. |
 | 2 | Commit decision rules and a digest of held-out seeds before the v1.0 eval | Self-reported scores invite suspicion | S | v1.0 | Low |
 | 3 | Pass receipts record curator, prompt digest, runtime, and reported model | Passes become comparable, and `model-reviewers` needs an eval on record | S | v1.0 | The model is unverified. Label it. |
 | 4 | Show `open flag` in the frame of a record whose subject has one | A flag writes nothing, so a found dispute is invisible until review | S | v1.0 | A label nobody reads. The eval measures it. |
