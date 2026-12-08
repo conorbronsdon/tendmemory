@@ -42,6 +42,17 @@ constrained" and avoids "enforced" for that reason.
 - **Not access control on plain files.** Anyone who can read a store's
   repository can read every record in it. Per-record access needs the
   database backend.
+- **Not a check on who a restore reaches.** Scope names are not
+  identities until `access-inheritance` exists, so restore cannot verify
+  reader sets. Every record keeps its own scope, a record is never restored
+  with a wider scope than it was exported with, and the person confirming a
+  restore is shown the exporting and destination scopes and every record
+  whose scope differs. Whoever can read the destination's files can read
+  every restored record.
+- **Not a gate against code already running.** `restore`, `config
+  confirm` and the other person checks guard the command line, library and
+  server surface. Code running in the same process, or any process with
+  the user's file access, can write record files directly.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach.

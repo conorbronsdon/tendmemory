@@ -734,6 +734,7 @@ class Store:
             raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
         os.close(fd)
         try:
+            self._refuse_unfinished_restore()
             # Every write and config change works on the configuration as it
             # is now, re-read and re-verified under the lock, never on a copy
             # this instance loaded earlier.
@@ -819,7 +820,7 @@ class Store:
             _, record, _ = self.load(pid)
         except (OSError, UnicodeDecodeError, RecordFileError):
             return None
-        return record
+        return self._as_read(record)
 
     def _generate_id(self, subject: str) -> str:
         base = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:70].strip("-")
@@ -1041,8 +1042,12 @@ class Store:
         problem = unsafe_id(rid)
         if problem:
             return GetResult(rid, None, None, None, ["id %s" % problem])
+        unfinished = self._unfinished_restore()
+        if unfinished:
+            return GetResult(rid, None, None, None, [unfinished])
         today = self.today()
         authority_on = bool(self.config["modules"].get("authority"))
+        state = self._confirmation_state()
         seen, current, reasons = set(), rid, []
         while current and valid_id(current) and not unsafe_id(current) and current not in seen:
             seen.add(current)
@@ -1055,20 +1060,27 @@ class Store:
             except (OSError, UnicodeDecodeError, RecordFileError) as exc:
                 return GetResult(rid, None, None, None,
                                  reasons + ["%s: unreadable record file: %s" % (current, type(exc).__name__)])
-            found = eligibility_reasons(record, today, self._parent, authority_on)
+            inert = self._confirmation_inert(record, state)
+            judged = self._as_read(record, state)
+            found = eligibility_reasons(judged, today, self._parent, authority_on)
+            if inert:
+                self._queue("restored-confirmation", current)
+                if found:
+                    found.append("its confirmation arrived by restore and is not confirmed by a "
+                                 "person in this store (tendmem restore-confirm %s)" % current)
             if file_errors(text):
                 found.append("fails the file rules")
             if record.get("id") != current:
                 found.append("filename stem does not equal id")
             if not found:
-                _, authority = with_recomputed_authority(record, self._parent, authority_on)
+                _, authority = with_recomputed_authority(judged, self._parent, authority_on)
                 # Never report more than the record claims for itself: a record
                 # stored as untrusted stays untrusted even when its sources
                 # would allow more.
                 stored = record.get("authority")
                 if isinstance(stored, str) and stored in auth.RANK:
                     authority = auth.weakest([authority, stored])
-                labels = []
+                labels = ["restored confirmation not counted"] if inert else []
                 if self._validate_for_profile(record):
                     labels.append("below profile")
                     self._queue_below_profile(current)
@@ -1077,6 +1089,82 @@ class Store:
             nxt = record.get("superseded_by") if record.get("status") == "superseded" else None
             current = nxt if isinstance(nxt, str) else None
         return GetResult(rid, None, None, None, reasons)
+
+    # ------------------------------------------- restore state on read paths
+
+    def _unfinished_restore(self):
+        from .restore import unfinished
+
+        return unfinished(self.root)
+
+    def _refuse_unfinished_restore(self) -> None:
+        problem = self._unfinished_restore()
+        if problem:
+            raise StoreError(problem)
+
+    def _confirmation_state(self):
+        from .restore import confirmation_state
+
+        return confirmation_state(self)
+
+    def _confirmation_inert(self, record, state=None) -> bool:
+        from .restore import confirmation_is_inert
+
+        return confirmation_is_inert(record, self._confirmation_state() if state is None else state)
+
+    def _as_read(self, record, state=None):
+        """The record as reads judge it: a confirmation that arrived by
+        restore counts only once a person has confirmed it in this store."""
+        from .restore import without_inert_confirmation
+
+        return without_inert_confirmation(record, self._confirmation_state() if state is None else state)
+
+    def _queue(self, name: str, rid: str) -> None:
+        """Queue a record for a person in .derived/queue/<name>.json, which is
+        untracked, so a read changes no tracked file."""
+        path = self.root / ".derived" / "queue" / (name + ".json")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                queued = json.loads(read_text(path))
+            except (OSError, ValueError):
+                queued = {}
+            if not isinstance(queued, dict):
+                queued = {}
+            if rid in queued:
+                return
+            queued[rid] = self.config["profile"]
+            write_text_lf(path, json.dumps(queued, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            pass
+
+    def confirm_restored(self, rid: str, confirm_as_person: bool) -> None:
+        """A person confirms, in this store, a confirmation that arrived by
+        restore. Bound to the claim as it reads now."""
+        from .export import claim_digest
+        from .person import require_person
+
+        with self._lock():
+            self._require_receipted_config()
+            try:
+                _, record, _ = self.load(rid) if valid_id(rid) and not unsafe_id(rid) else (None, None, None)
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                record = None
+            if not isinstance(record, dict) or not self._confirmation_inert(record):
+                raise StoreError("%s has no restored confirmation waiting for a person"
+                                 % (rid if valid_id(rid) else "that id"))
+            detail = None if record.get("sensitive") else "Claim: %s" % record.get("claim")
+            require_person(confirm_as_person, rid, "Confirming the restored confirmation on %s" % rid,
+                           detail=detail)
+            receipt = self._write_receipt({"kind": "restore-confirm", "by": self.config["principal"],
+                                           "id": rid, "claim_sha256": claim_digest(record.get("claim"))})
+            try:
+                self._commit([receipt], "tendmem restore-confirm: %s\n\nreceipt: %s" % (rid, receipt.name))
+            except BaseException:
+                self._unstage([receipt])
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(receipt)
+                raise
 
     def _queue_below_profile(self, rid: str) -> None:
         """Queue a below-profile record for a person.
@@ -1108,18 +1196,20 @@ class Store:
         it to ``out`` when given, and returns its bytes either way."""
         from .export import export_store, serialize
 
+        self._refuse_unfinished_restore()
         data = serialize(export_store(self))
         if out is not None:
             Path(out).write_bytes(data)
         return data
 
-    def restore(self, bundle):
+    def restore(self, bundle, confirm_as_person: bool = False):
         """Restore a bundle (bytes, a file path, or a parsed dict) into this
-        store, which must be empty. All or nothing, one commit
-        (tendmemory.restore). Returns a RestoreResult."""
+        store, which must be empty. Tier 3: a person confirms at an
+        interactive terminal, as for `config confirm`. All or nothing, one
+        commit (tendmemory.restore). Returns a RestoreResult."""
         from .restore import restore
 
-        return restore(self, bundle)
+        return restore(self, bundle, confirm_as_person=confirm_as_person)
 
     # ------------------------------------------------------------------ lint
 
@@ -1136,6 +1226,10 @@ class Store:
 
     def lint(self) -> Report:
         report = Report()
+        unfinished = self._unfinished_restore()
+        if unfinished:
+            report.errors.append(unfinished)
+            return report
         if self.config_warning:
             report.errors.append(self.config_warning)
         active_subjects = {}
@@ -1179,7 +1273,11 @@ class Store:
             report.errors.append("%s: %s" % (rel, e))
         for where, shape in credential_findings(record, body):
             report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
-        core = core_reasons(record, self._parent, authority_on)
+        if self._confirmation_inert(record):
+            report.warnings.append("%s: its confirmation arrived by restore and is not counted until "
+                                   "a person confirms it here (tendmem restore-confirm %s)"
+                                   % (rel, record.get("id")))
+        core = core_reasons(self._as_read(record), self._parent, authority_on)
         report.errors += ["%s: %s" % (rel, e) for e in core]
         if "fails the core schema" in core:
             # The kernel checks below assume the core shape. Reported, skipped.
@@ -1211,6 +1309,9 @@ class Store:
 
     def doctor(self) -> Report:
         report = Report()
+        unfinished = self._unfinished_restore()
+        if unfinished:
+            report.errors.append(unfinished)
         if self.config_warning:
             report.errors.append(self.config_warning)
         if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":

@@ -200,15 +200,10 @@ def cmd_export(args) -> int:
 
 
 def cmd_restore(args) -> int:
-    from .person import require_person
-    from .restore import read_bundle
-
     store = _store(args)
-    bundle = read_bundle(args.bundle)
-    # Restore is tier 3 (DESIGN section 5): a person, typed confirmation.
-    require_person(args.confirm_as_person, "restore",
-                   "Restoring %d records into %s" % (len(bundle["files"]), store.root))
-    result = store.restore(bundle)
+    # Restore is tier 3 (DESIGN section 5): a person, shown the scopes
+    # involved, types the confirmation.
+    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person)
     print("restored %d records in one commit %s" % (len(result.restored), result.commit[:12]))
     print("checked against the bundle's evidence (basis: export): %d" % len(result.checked))
     if result.not_checked:
@@ -217,8 +212,18 @@ def cmd_restore(args) -> int:
         print("sensitive stubs, basis: unchecked: %s" % ", ".join(result.sensitive_unchecked))
     if result.below_profile:
         print("below the %s profile: %s" % (store.config["profile"], ", ".join(result.below_profile)))
+    if result.inert_confirmations:
+        print("confirmations not counted until a person confirms them here: %s"
+              % ", ".join(result.inert_confirmations))
     for rid, reasons in sorted(result.withheld().items()):
         print("withheld at read now: %s: %s" % (rid, "; ".join(reasons)))
+    return 0
+
+
+def cmd_restore_confirm(args) -> int:
+    store = _store(args)
+    store.confirm_restored(args.id, args.confirm_as_person)
+    print("confirmed the restored confirmation on %s" % args.id)
     return 0
 
 
@@ -284,6 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("bundle", metavar="BUNDLE")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_restore)
+    s = sub.add_parser("restore-confirm", help="a person confirms a restored record's confirmation here")
+    s.add_argument("id")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore_confirm)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)

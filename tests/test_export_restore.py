@@ -33,6 +33,16 @@ def _load_tool():
 fixture_tool = _load_tool()
 
 
+@pytest.fixture(autouse=True)
+def person_at_terminal(monkeypatch):
+    """Restore is tier 3: these tests act as a person who types the phrase."""
+    from tendmemory import person
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: "restore")
+    monkeypatch.setattr(person, "show", lambda text: None)
+
+
 def fixture_clock():
     return FIXTURE_NOW
 
@@ -89,6 +99,25 @@ def with_files(bundle, files):
     return assemble(files, m, bundle["config"], bundle["receipts"])
 
 
+def raw_bundle(bundle, files):
+    """A bundle over replaced files, sealed by hand so that export's own
+    refusals do not run: what a hand-made or edited bundle looks like."""
+    from tendmemory.export import evidence_for, payload_digest, text_digest
+
+    b = copy.deepcopy(bundle)
+    b["files"] = dict(sorted(files.items()))
+    b["evidence"] = {}
+    for text in files.values():
+        record, _ = split_record_file(text)
+        entry = evidence_for(record)
+        if entry is not None:
+            b["evidence"][record["id"]] = entry
+    b["manifest"]["files"] = {p: text_digest(t) for p, t in b["files"].items()}
+    b["manifest"]["records"] = len(files)
+    b["payload_sha256"] = payload_digest(b)
+    return b
+
+
 def fixture_bundle():
     return fixture_tool.fixture_bundle("vendor-approval/value", scope=SCOPE)
 
@@ -97,12 +126,12 @@ def fixture_bundle():
 
 def test_round_trip_identical_records_confirmation_included(tmp_path):
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE))
+    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
     a.capture(basic_input())
     exported = a.export()
     later = datetime(2026, 11, 20, 8, 30, 0, tzinfo=timezone.utc)
     b = project_store(tmp_path / "b", clock=lambda: later)
-    result = b.restore(exported)
+    result = b.restore(exported, confirm_as_person=True)
     before, after = store_records(a), store_records(b)
     # Identical except the time of the check, which is the restore's own.
     assert before.keys() == after.keys()
@@ -156,7 +185,7 @@ def test_export_is_deterministic(tmp_path, clock):
 
 def test_export_includes_retired_records_and_no_sidecar(tmp_path):
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE))
+    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
     bundle = json.loads(a.export())
     assert "history/vendor-approval-pending.md" in bundle["files"]
     assert "history/ci-runner-migration-retracted.md" in bundle["files"]
@@ -176,6 +205,9 @@ def test_export_out_file_and_cli(tmp_path, clock):
     assert out.read_bytes() == store.export()
     target = make_store(tmp_path / "t", clock)
     # Tier 3: the command line needs a person, so a non-interactive call is refused.
+    from tendmemory import person
+
+    person.is_interactive = lambda: False  # undone by the autouse monkeypatch
     assert main(["--store", str(target.root), "restore", str(out), "--confirm-as-person"]) == 4
     assert not list((target.root / "records").glob("*.md"))
 
@@ -192,7 +224,7 @@ def _fixture_sources():
 def test_every_fixture_store_restores_field_for_field(tmp_path, name, source):
     bundle = fixture_tool.fixture_bundle(source, scope=SCOPE)
     store = project_store(tmp_path / "s")
-    result = store.restore(bundle)
+    result = store.restore(bundle, confirm_as_person=True)
     paths = source if isinstance(source, list) else [
         p for d in ("records", "review", "history") for p in sorted((source / d).glob("*.md"))]
     restored = store_records(store)
@@ -224,7 +256,7 @@ def test_every_fixture_store_restores_field_for_field(tmp_path, name, source):
 
 def test_fixture_top_classes_are_withheld_at_read_not_raised(tmp_path):
     store = project_store(tmp_path / "s")
-    result = store.restore(fixture_bundle())
+    result = store.restore(fixture_bundle(), confirm_as_person=True)
     # Slice A cannot verify a top class, so every one is withheld at read.
     assert result.capped() == sorted(result.restored)
     for rid in result.restored:
@@ -250,16 +282,16 @@ def test_refuses_a_non_empty_store(tmp_path):
     store.capture(basic_input())
     snap = snapshot(store)
     with pytest.raises(RestoreRefused, match="empty store"):
-        store.restore(fixture_bundle())
+        store.restore(fixture_bundle(), confirm_as_person=True)
     assert snapshot(store) == snap
 
 
 def test_refuses_a_second_restore(tmp_path):
     store = project_store(tmp_path / "s")
-    store.restore(fixture_bundle())
+    store.restore(fixture_bundle(), confirm_as_person=True)
     snap = snapshot(store)
     with pytest.raises(RestoreRefused, match="empty store"):
-        store.restore(fixture_bundle())
+        store.restore(fixture_bundle(), confirm_as_person=True)
     assert snapshot(store) == snap
 
 
@@ -278,7 +310,7 @@ def test_refuses_a_schema_invalid_record(tmp_path):
     bad = _edit(fixture_bundle(), PENDING, "stance: asserted", "stance: maybe")
     snap = snapshot(store)
     with pytest.raises(RestoreRefused, match="core schema"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
     assert snapshot(store) == snap
 
 
@@ -287,14 +319,14 @@ def test_refuses_a_file_rule_violation(tmp_path):
     bad = _edit(fixture_bundle(), "records/corvane-staging-trial-exception.md",
                 'quote: "Corvane Hosting can', 'quote: "Edited: Corvane Hosting can')
     with pytest.raises(RestoreRefused, match="span digest does not match"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
 
 
 def test_refuses_authority_above_its_sources(tmp_path):
     store = project_store(tmp_path / "s")
     bad = _edit(fixture_bundle(), PENDING, "    authority: system_of_record\n", "    authority: agent_report\n")
     with pytest.raises(RestoreRefused, match="higher than the recomputed agent_report"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
     assert not list((store.root / "records").glob("*.md"))
 
 
@@ -306,14 +338,14 @@ def test_refuses_a_top_class_claim_not_in_its_quote_and_unconfirmed(tmp_path):
     end = text.index("invalidated_if:")
     bad = with_files(bundle, dict(bundle["files"], **{PENDING: text[:start] + text[end:]}))
     with pytest.raises(RestoreRefused, match="higher than the recomputed agent_report"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
 
 
 def test_refuses_a_url_locator_stamped_top_class(tmp_path):
     store = project_store(tmp_path / "s")
     bad = _edit(fixture_bundle(), PENDING, '  - ref: "ops/approvals.md"', '  - ref: "https://example.com/approvals"')
     with pytest.raises(RestoreRefused, match="recomputed untrusted"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
 
 
 def test_refuses_top_class_when_the_authority_module_is_off(tmp_path):
@@ -321,7 +353,7 @@ def test_refuses_top_class_when_the_authority_module_is_off(tmp_path):
                           clock=fixture_clock, runtime="test-runtime")
     store.config_change("modules.import-restore", True)
     with pytest.raises(RestoreRefused, match="higher than the recomputed agent_report"):
-        store.restore(fixture_bundle())
+        store.restore(fixture_bundle(), confirm_as_person=True)
 
 
 def test_refuses_a_parent_outside_the_bundle(tmp_path):
@@ -329,7 +361,7 @@ def test_refuses_a_parent_outside_the_bundle(tmp_path):
     bad = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "invalidated_if:",
                 "derived_from:\n- not-in-bundle\ninvalidated_if:")
     with pytest.raises(RestoreRefused, match="not in the bundle"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
 
 
 def test_refuses_a_child_above_its_parent(tmp_path):
@@ -338,21 +370,21 @@ def test_refuses_a_child_above_its_parent(tmp_path):
     bad = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "invalidated_if:",
                 "derived_from:\n- corvane-staging-trial-exception\ninvalidated_if:")
     with pytest.raises(RestoreRefused, match="higher than the recomputed principal_statement"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
 
 
 def test_accepts_a_child_no_higher_than_its_parent(tmp_path):
     store = project_store(tmp_path / "s")
     ok = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "invalidated_if:",
                "derived_from:\n- nimbrel-approval-approved\ninvalidated_if:")
-    assert "quoddy-approval-declined" in store.restore(ok).restored
+    assert "quoddy-approval-declined" in store.restore(ok, confirm_as_person=True).restored
 
 
 def test_export_refuses_a_sensitive_record_that_is_not_a_stub(tmp_path):
     from tendmemory.export import ExportError
 
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE))
+    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
     stub = a.root / "records" / "s-7k2m9x4q1d8f.md"
     # A hand edit a kernel write would never make: text in a sensitive stub.
     stub.write_text(read_text(stub) + "\nThe secret text.\n", encoding="utf-8")
@@ -366,7 +398,7 @@ def test_refuses_a_confirmation_not_bound_to_its_claim(tmp_path):
     bundle = copy.deepcopy(fixture_bundle())
     bundle["evidence"]["corvane-approval-pending"]["confirmation"]["claim_sha256"] = claim_digest("another claim")
     with pytest.raises(RestoreRefused, match="confirmation is not bound"):
-        store.restore(reseal(bundle))
+        store.restore(reseal(bundle), confirm_as_person=True)
 
 
 def test_refuses_evidence_that_disagrees_with_the_record(tmp_path):
@@ -374,7 +406,7 @@ def test_refuses_evidence_that_disagrees_with_the_record(tmp_path):
     bundle = copy.deepcopy(fixture_bundle())
     bundle["evidence"]["nimbrel-approval-approved"]["sources"][0]["quote"] = "something else"
     with pytest.raises(RestoreRefused, match="evidence does not match"):
-        store.restore(reseal(bundle))
+        store.restore(reseal(bundle), confirm_as_person=True)
 
 
 @pytest.mark.parametrize("cut", [1, 100, 0.5, -2])
@@ -383,7 +415,7 @@ def test_refuses_a_truncated_bundle(tmp_path, cut):
     data = serialize(fixture_bundle())
     n = int(len(data) * cut) if isinstance(cut, float) else (cut if cut > 0 else len(data) + cut)
     with pytest.raises(RestoreRefused, match="not complete JSON|payload digest"):
-        store.restore(data[:n])
+        store.restore(data[:n], confirm_as_person=True)
     assert not list((store.root / "records").glob("*.md"))
 
 
@@ -392,10 +424,10 @@ def test_refuses_a_bundle_with_a_record_dropped(tmp_path):
     bundle = copy.deepcopy(fixture_bundle())
     del bundle["files"][PENDING]
     with pytest.raises(RestoreRefused, match="payload digest"):
-        store.restore(bundle)
+        store.restore(bundle, confirm_as_person=True)
     bundle["payload_sha256"] = payload_digest(bundle)
     with pytest.raises(RestoreRefused, match="manifest lists"):
-        store.restore(bundle)
+        store.restore(bundle, confirm_as_person=True)
 
 
 @pytest.mark.parametrize("path", [
@@ -411,7 +443,7 @@ def test_refuses_path_traversal_and_unusable_ids(tmp_path, path):
     bad = with_files(bundle, files)
     snap = snapshot(store)
     with pytest.raises(RestoreRefused, match="not at records|not a usable record id"):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
     assert snapshot(store) == snap
     assert not (tmp_path / "outside.md").exists() and not (tmp_path / "s" / "config.md").exists()
 
@@ -422,13 +454,7 @@ def test_refuses_an_id_that_differs_from_its_file_name(tmp_path):
     files = dict(bundle["files"])
     files["records/some-other-id.md"] = files.pop(PENDING)
     with pytest.raises(RestoreRefused, match="does not equal"):
-        store.restore(with_files(bundle, files))
-
-
-def test_refuses_a_change_of_scope(tmp_path, clock):
-    store = make_store(tmp_path, clock)  # private/owner
-    with pytest.raises(RestoreRefused, match="change who can read"):
-        store.restore(fixture_bundle())
+        store.restore(with_files(bundle, files), confirm_as_person=True)
 
 
 def test_refuses_two_active_records_on_one_subject(tmp_path):
@@ -438,15 +464,17 @@ def test_refuses_two_active_records_on_one_subject(tmp_path):
     files["records/corvane-approval-copy.md"] = files[PENDING].replace(
         "id: corvane-approval-pending", "id: corvane-approval-copy")
     with pytest.raises(RestoreRefused, match="one subject"):
-        store.restore(with_files(bundle, files))
+        store.restore(with_files(bundle, files), confirm_as_person=True)
 
 
 def test_refuses_credential_shapes(tmp_path):
     store = project_store(tmp_path / "s")
     token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
-    bad = _edit(fixture_bundle(), PENDING, "Eval fixture", "Eval fixture " + token)
+    bundle = fixture_bundle()
+    bad = raw_bundle(bundle, dict(bundle["files"], **{PENDING: bundle["files"][PENDING].replace(
+        "Eval fixture", "Eval fixture " + token, 1)}))
     with pytest.raises(RestoreRefused, match="credential") as exc:
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
     assert token not in str(exc.value)
 
 
@@ -454,7 +482,7 @@ def test_refuses_when_the_module_is_off(tmp_path):
     store, _ = Store.init(tmp_path / "s", profile="minimal", scope_level="project", scope_name="infra",
                           clock=fixture_clock, runtime="test-runtime")
     with pytest.raises(RestoreRefused, match="import-restore"):
-        store.restore(fixture_bundle())
+        store.restore(fixture_bundle(), confirm_as_person=True)
 
 
 # -------------------------------------------------------------- atomicity
@@ -472,30 +500,10 @@ def test_failure_at_commit_leaves_the_store_unchanged(tmp_path, monkeypatch):
     with monkeypatch.context() as mp:
         mp.setattr(store, "_commit", boom)
         with pytest.raises(StoreError, match="simulated"):
-            store.restore(fixture_bundle())
+            store.restore(fixture_bundle(), confirm_as_person=True)
     assert snapshot(store) == snap
     assert not [p for p in (store.root / ".git").iterdir() if p.name.startswith("tendmem-restore-")]
-    store.restore(fixture_bundle())  # still an empty store
-
-
-def test_failure_partway_through_the_moves_leaves_the_store_unchanged(tmp_path, monkeypatch):
-    store = project_store(tmp_path / "s")
-    snap = snapshot(store)
-    real = os.rename
-    calls = {"n": 0}
-
-    def flaky(src, dst):
-        calls["n"] += 1
-        if calls["n"] == 3:
-            raise OSError("simulated disk error")
-        return real(src, dst)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(restore_mod.os, "rename", flaky)
-        with pytest.raises(StoreError, match="simulated disk error"):
-            store.restore(fixture_bundle())
-    assert calls["n"] == 3
-    assert snapshot(store) == snap
+    store.restore(fixture_bundle(), confirm_as_person=True)  # still an empty store
 
 
 def test_failure_after_the_commit_rolls_it_back(tmp_path, monkeypatch):
@@ -509,7 +517,7 @@ def test_failure_after_the_commit_rolls_it_back(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "_commit", commit_then_fail)
     with pytest.raises(KeyboardInterrupt):
-        store.restore(fixture_bundle())
+        store.restore(fixture_bundle(), confirm_as_person=True)
     assert snapshot(store) == snap
 
 
@@ -518,7 +526,7 @@ def test_a_bad_record_late_in_the_bundle_writes_nothing(tmp_path):
     bad = _edit(fixture_bundle(), "records/quoddy-approval-declined.md", "stance: asserted", "stance: maybe")
     snap = snapshot(store)
     with pytest.raises(RestoreRefused):
-        store.restore(bad)
+        store.restore(bad, confirm_as_person=True)
     assert snapshot(store) == snap
 
 

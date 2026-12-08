@@ -3,16 +3,20 @@
 A bundle is one JSON file that holds everything a restore needs, so a restore
 never reads the live sources (DESIGN decision 31):
 
-- ``files``: every record file in records/, review/ and history/, as its exact
-  text, keyed by its path in the store.
+- ``files``: every record file in records/, review/ and history/, keyed by
+  its path in the store. An ordinary record is its exact text. A sensitive
+  stub is rendered again from its validated fields, so nothing outside them
+  (a YAML comment, say) can leave the store.
 - ``evidence``: per record id, its sources' locators, quotes, selectors and
   span digests, and its ``confirmation`` with a digest of the claim it is
   bound to. Restore checks each record against this.
-- ``config`` and ``receipts``: the exporting store's config.yaml and receipts,
-  as text. Restore keeps them as digests on its own receipt; it never installs
-  them, so a bundle cannot change the destination's configuration.
-- ``manifest``: the exporting store's profile, scope (its audience on the file
-  backend), modules, record count and a digest of every file.
+- ``config``: the exporting store's configuration, projected onto the fields
+  listed in CONFIG_FIELDS. Pending requests and anything else are left out.
+- ``receipts``: the receipts that wrote records, which in this version are
+  ``restore`` receipts only (capture writes none, and config receipts write
+  no record), projected onto RECEIPT_FIELDS.
+- ``manifest``: the exporting store's profile, scope, modules, record count
+  and a digest of every file and receipt.
 - ``payload_sha256``: a digest over everything else, so a truncated or edited
   bundle is refused before anything is read from it. It is not a signature
   (SPEC section 5): anyone who can edit the bundle can recompute it.
@@ -20,18 +24,22 @@ never reads the live sources (DESIGN decision 31):
 The output is deterministic: keys are sorted, nothing depends on the clock,
 the host, or an absolute path, so the same store state gives the same bytes.
 
-Sensitive records are exported as their stubs alone, with no evidence entry.
-The sensitive-sidecar module is not in this version, so there is no
-``--with-sensitive`` and no sidecar content can be exported.
+Export refuses, naming the record: a sensitive record that is not a valid
+stub, a record that is not sensitive but derives from a sensitive one, a
+record with a local absolute or home-relative locator, and any credential
+shape anywhere in the bundle. There is no ``--with-sensitive``: the
+sensitive-sidecar module is not in this version.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
 from pathlib import Path
 
-from .recordfile import RecordFileError, file_errors, read_text, split_record_file
+from .credentials import find_credentials
+from .recordfile import RecordFileError, file_errors, read_text, render_record_file, split_record_file
 from .schema import record_errors
 from .spans import span_digest
 from .store import StoreError
@@ -40,6 +48,16 @@ FORMAT = "tendmemory-export"
 FORMAT_VERSION = 1
 RECORD_DIRS = ("records", "review", "history")
 _EVIDENCE_KEYS = ("ref", "quote", "select", "sha256")
+CONFIG_FIELDS = ("spec_version", "profile", "scope", "principal", "writers", "import", "modules",
+                 "review_days")
+RECEIPT_FIELDS = ("kind", "seq", "at", "by", "bundle_sha256", "exported_from", "bundle_files",
+                  "bundle_config_sha256", "bundle_receipts", "written", "rewritten",
+                  "inert_confirmations", "confirmations", "fixture")
+RECEIPT_PATH = re.compile(r"^receipts/[0-9]{6}-[0-9]{8}T[0-9]{6}Z-restore\.json$")
+# A locator that names a place on this machine: POSIX or home-relative
+# paths, drive letters, UNC paths and file URLs.
+_LOCAL = re.compile(r"^(?:/|~|\\\\|[A-Za-z]:[\\/]|file:)", re.IGNORECASE)
+_LOCATOR_KEYS = ("ref", "source_ref", "locator")
 
 
 class ExportError(StoreError, ValueError):
@@ -54,13 +72,58 @@ def text_digest(text: str) -> str:
     return _sha(text.encode("utf-8"))
 
 
+def canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def value_digest(value) -> str:
+    return _sha(canonical(value))
+
+
 def claim_digest(claim) -> str | None:
     """The digest a confirmation is bound to: the span digest of the claim."""
     return span_digest(claim) if isinstance(claim, str) else None
 
 
-def canonical(value) -> bytes:
-    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+# ------------------------------------------------------------- record rules
+
+def local_locators(record) -> list:
+    """Field paths of locators that name a place on this machine."""
+    found = []
+
+    def walk(value, path):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if k in _LOCATOR_KEYS and isinstance(v, str) and _LOCAL.match(v):
+                    found.append("/".join(path + (str(k),)))
+                walk(v, path + (str(k),))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, path + (str(i),))
+
+    walk(record, ())
+    return found
+
+
+def sensitive_descendants(records: dict) -> list:
+    """(id, parent id) for each record that is not sensitive but names a
+    sensitive record in derived_from. SPEC section 2, writer rule 6, makes
+    such a record sensitive; one that is not would carry derived text."""
+    out = []
+    for rid in sorted(records):
+        record = records[rid]
+        if record.get("sensitive"):
+            continue
+        parents = record.get("derived_from")
+        for pid in parents if isinstance(parents, list) else []:
+            parent = records.get(pid) if isinstance(pid, str) else None
+            if isinstance(parent, dict) and parent.get("sensitive"):
+                out.append((rid, pid))
+    return out
+
+
+def stub_problems(text: str, record: dict) -> list:
+    return file_errors(text) + record_errors(record, "minimal", authority=False)
 
 
 def evidence_for(record: dict) -> dict | None:
@@ -85,6 +148,97 @@ def evidence_for(record: dict) -> dict | None:
     return entry
 
 
+# ------------------------------------------------------- config, receipts
+
+def project_config(config) -> dict | None:
+    if not isinstance(config, dict):
+        return None
+    return {k: copy.deepcopy(config[k]) for k in CONFIG_FIELDS if k in config}
+
+
+def config_problems(config) -> list:
+    """Why a bundle's projected config is not one this version writes."""
+    from . import config as cfg
+
+    if config is None:
+        return []
+    if not isinstance(config, dict):
+        return ["config is not a mapping"]
+    problems = ["unknown config field"] if set(config) - set(CONFIG_FIELDS) else []
+    if "profile" in config and config["profile"] not in cfg.PROFILES:
+        problems.append("unknown profile")
+    scope = config.get("scope")
+    if scope is not None and not (isinstance(scope, dict) and set(scope) == {"level", "name"}
+                                  and all(isinstance(v, str) for v in scope.values())):
+        problems.append("scope must be a level and a name")
+    for key in ("principal", "spec_version"):
+        if key in config and not isinstance(config[key], str):
+            problems.append("%s must be a string" % key)
+    if "writers" in config and config["writers"] not in cfg.WRITERS:
+        problems.append("unknown writers value")
+    imp = config.get("import")
+    if imp is not None and not (isinstance(imp, dict) and set(imp) == {"mode"}
+                                and imp["mode"] in cfg.IMPORT_MODES):
+        problems.append("import must be a known mode")
+    mods = config.get("modules")
+    if mods is not None and not (isinstance(mods, dict) and set(mods) <= set(cfg.MODULES)
+                                 and all(isinstance(v, bool) for v in mods.values())):
+        problems.append("modules must be known names with true or false")
+    days = config.get("review_days")
+    if days is not None and not (isinstance(days, dict) and all(
+            isinstance(row, dict) and all(isinstance(n, int) and not isinstance(n, bool) for n in row.values())
+            for row in days.values())):
+        problems.append("review_days must hold whole numbers")
+    return problems
+
+
+def project_receipt(receipt) -> dict:
+    return {k: copy.deepcopy(receipt[k]) for k in RECEIPT_FIELDS if k in receipt}
+
+
+def receipt_problems(path, receipt) -> list:
+    if not (isinstance(path, str) and RECEIPT_PATH.match(path)):
+        return ["a receipt path is not receipts/<seq>-<time>-restore.json"]
+    if not isinstance(receipt, dict) or receipt.get("kind") != "restore":
+        return ["%s is not a restore receipt" % path]
+    if set(receipt) - set(RECEIPT_FIELDS):
+        return ["%s has fields a restore receipt does not have" % path]
+    if not isinstance(receipt.get("seq"), int) or not isinstance(receipt.get("at"), str):
+        return ["%s has no sequence number or time" % path]
+    return []
+
+
+# ------------------------------------------------------------- the bundle
+
+def strings_with_credentials(value, path=()) -> list:
+    """Top-level sections of the bundle where a credential shape appears in
+    any key or string. The match and the exact location are never named, as
+    a key can carry the credential itself."""
+    found = set()
+
+    def walk(v, top):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if isinstance(k, str) and find_credentials(k):
+                    found.add(top)
+                walk(x, top)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, top)
+        elif isinstance(v, str) and find_credentials(v):
+            found.add(top)
+
+    if isinstance(value, dict):
+        for k, v in value.items():
+            top = k if isinstance(k, str) and not find_credentials(k) else "a top-level key"
+            if top != k:
+                found.add(top)
+            walk(v, top)
+    else:
+        walk(value, "bundle")
+    return sorted(found)
+
+
 def serialize(bundle: dict) -> bytes:
     """The bundle's file form: sorted keys, ASCII, LF, a final newline."""
     return (json.dumps(bundle, sort_keys=True, ensure_ascii=True, indent=1) + "\n").encode("ascii")
@@ -94,13 +248,13 @@ def payload_digest(bundle: dict) -> str:
     return _sha(canonical({k: v for k, v in bundle.items() if k != "payload_sha256"}))
 
 
-def assemble(files: dict, manifest: dict, config_text, receipts: dict) -> dict:
+def assemble(files: dict, manifest: dict, config, receipts: dict) -> dict:
     """Build a bundle from record file texts keyed by store path.
 
     Every file must parse, since evidence is derived from it; a file that
     does not is an export error, not something to drop silently.
     """
-    evidence = {}
+    out_files, evidence, records = {}, {}, {}
     sensitive = 0
     for path in sorted(files):
         try:
@@ -110,36 +264,56 @@ def assemble(files: dict, manifest: dict, config_text, receipts: dict) -> dict:
         rid = record.get("id")
         if not isinstance(rid, str):
             raise ExportError("%s has no id" % path)
-        if record.get("sensitive") and (file_errors(files[path])
-                                        or record_errors(record, "minimal", authority=False)):
-            # A sensitive record that is not a clean stub may hold its text
-            # in the file. A default export never carries it (MODULES
-            # section 11), so the export stops instead. Nothing is echoed.
-            raise ExportError("%s is marked sensitive but is not a valid stub; a default export "
-                              "never carries sensitive text, so nothing was exported" % path)
-        entry = evidence_for(record)
-        if entry is None:
+        if record.get("sensitive"):
+            if stub_problems(files[path], record):
+                # A sensitive record that is not a clean stub may hold its
+                # text in the file. A default export never carries it.
+                raise ExportError("%s is marked sensitive but is not a valid stub; a default export "
+                                  "never carries sensitive text, so nothing was exported" % rid)
+            out_files[path] = render_record_file(record, "")
             sensitive += 1
         else:
-            evidence[rid] = entry
+            out_files[path] = files[path]
+            evidence[rid] = evidence_for(record)
+        local = local_locators(record)
+        if local:
+            raise ExportError("record %s has a locator that names a place on this machine (%s); "
+                              "nothing was exported" % (rid, ", ".join(local)))
+        records[rid] = record
+    for rid, pid in sensitive_descendants(records):
+        raise ExportError("record %s is not sensitive but derives from the sensitive parent %s; "
+                          "nothing was exported" % (rid, pid))
+    config = project_config(config)
+    problems = config_problems(config)
+    if problems:
+        raise ExportError("the configuration cannot be exported: %s" % "; ".join(problems))
+    receipts = {p: project_receipt(r) for p, r in sorted(receipts.items())}
+    for p, r in receipts.items():
+        problems = receipt_problems(p, r)
+        if problems:
+            raise ExportError("; ".join(problems))
     manifest = dict(manifest)
     manifest.update({
-        "records": len(files),
+        "records": len(out_files),
         "sensitive_stubs": sensitive,
         "with_sensitive": False,
-        "files": {p: text_digest(t) for p, t in sorted(files.items())},
-        "receipts": {p: text_digest(t) for p, t in sorted(receipts.items())},
-        "config_sha256": text_digest(config_text) if isinstance(config_text, str) else None,
+        "files": {p: text_digest(t) for p, t in sorted(out_files.items())},
+        "receipts": {p: value_digest(r) for p, r in receipts.items()},
+        "config_sha256": value_digest(config) if config is not None else None,
     })
     bundle = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "manifest": manifest,
-        "files": dict(sorted(files.items())),
+        "files": dict(sorted(out_files.items())),
         "evidence": evidence,
-        "config": config_text,
-        "receipts": dict(sorted(receipts.items())),
+        "config": config,
+        "receipts": receipts,
     }
+    where = strings_with_credentials(bundle)
+    if where:
+        raise ExportError("credential-shaped content in the bundle (%s); nothing was exported"
+                          % ", ".join(where))
     bundle["payload_sha256"] = payload_digest(bundle)
     return bundle
 
@@ -152,10 +326,14 @@ def export_store(store) -> dict:
     for d in RECORD_DIRS:
         for p in sorted((store.root / d).glob("*.md")):
             files["%s/%s" % (d, p.name)] = read_text(p).replace("\r\n", "\n")
-    receipts = {"receipts/" + p.name: read_text(p).replace("\r\n", "\n")
-                for p in sorted((store.root / "receipts").glob("*.json"))}
-    config_path = store.root / "config.yaml"
-    config_text = read_text(config_path).replace("\r\n", "\n") if config_path.is_file() else None
+    receipts = {}
+    for p in sorted((store.root / "receipts").glob("*.json")):
+        try:
+            data = json.loads(read_text(p))
+        except (OSError, ValueError):
+            raise ExportError("receipt %s is not readable JSON" % p.name) from None
+        if isinstance(data, dict) and data.get("kind") == "restore":
+            receipts["receipts/" + p.name] = data
     head = _git(store.root, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() or None
     cfg_ = store.config
     manifest = {
@@ -167,7 +345,7 @@ def export_store(store) -> dict:
         "head": head,
         "source": "store",
     }
-    return assemble(files, manifest, config_text, receipts)
+    return assemble(files, manifest, cfg_, receipts)
 
 
 def _fixture_path(record: dict, name: str) -> str:
@@ -178,15 +356,14 @@ def _fixture_path(record: dict, name: str) -> str:
 def bundle_from_files(paths, scope=None, profile="standard", modules=None) -> dict:
     """A restore bundle from record files on disk, touching no store.
 
-    For eval fixtures: ``paths`` is a directory (its records/, review/ and
-    history/ are read, or its own *.md files when it has none of those), or a
-    list of record files, such as a manifest variant's ``store`` list. An
-    active record goes to records/, any other to history/, unless it came
+    ``paths`` is a directory (its records/, review/ and history/ are read, or
+    its own *.md files when it has none of those), or a list of record files.
+    An active record goes to records/, any other to history/, unless it came
     from one of those directories already.
 
-    ``scope`` is the audience of the store the records are taken from, as
-    (level, name). Restore refuses a bundle whose scope differs from the
-    destination's. When it is not given, every record must share one scope.
+    ``scope`` is the scope of the store the records are taken from, as
+    (level, name). A record without its own scope keeps this one when it is
+    restored. When it is not given, every record must share one scope.
     """
     if isinstance(paths, (str, Path)):
         root = Path(paths)

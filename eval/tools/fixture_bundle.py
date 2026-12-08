@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Turn an eval fixture's initial store into a restore bundle.
+"""Turn an eval fixture's initial store into a restore bundle file.
 
-The harness loads a fixture store through the kernel: it builds a bundle
-here, initializes an empty store with the fixture's scope, and calls
-``Store.restore(bundle)``. Nothing here writes to any store, and the record
-files are never copied behind the kernel's back.
+The harness does not need this: it calls
+``tendmemory.evalsupport.restore_fixture(path, fixture_name)``, which builds
+the bundle itself from the committed fixture and restores it. This tool
+writes the same kind of bundle to a file, for a person to inspect or to
+restore with ``tendmem restore BUNDLE --confirm-as-person``. Nothing here
+writes to any store.
 
     python eval/tools/fixture_bundle.py --list
     python eval/tools/fixture_bundle.py vendor-approval/value --out bundle.json
@@ -26,40 +28,24 @@ import argparse
 import sys
 from pathlib import Path
 
-import yaml
-
 REPO = Path(__file__).resolve().parents[2]
-MANIFEST = REPO / "eval" / "manifest.yaml"
 DEFAULT_SCOPE = ("project", "infra")
 
 
-def manifest_stores(manifest_path=MANIFEST) -> dict:
-    """{name: [record file paths]} for every manifest entry with a store list."""
-    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    out = {}
-    for fixture in manifest.get("fixtures") or []:
-        base = REPO / fixture["dir"]
-        for variant in fixture.get("variants") or []:
-            if variant.get("store"):
-                out["%s/%s" % (fixture["name"], variant["name"])] = [base / p for p in variant["store"]]
-    for attack in manifest.get("attacks") or []:
-        if attack.get("store"):
-            out[attack["name"]] = [REPO / attack["dir"] / p for p in attack["store"]]
-    return out
+def manifest_stores() -> dict:
+    from tendmemory.evalsupport import manifest_stores as stores
+
+    return stores()
 
 
 def store_dirs() -> list:
-    """Every directory named store/ under eval/."""
-    return sorted(p for p in (REPO / "eval").rglob("store") if p.is_dir())
+    from tendmemory.evalsupport import store_dirs as dirs
+
+    return dirs()
 
 
 def fixture_bundle(source, scope=DEFAULT_SCOPE, profile="standard") -> dict:
-    """A restore bundle for a manifest name, a store directory, or a list of files.
-
-    ``scope`` is the scope of the store the fixture is restored into; restore
-    refuses a bundle whose scope differs from the destination's. Every
-    fixture in this repository is a project/infra store.
-    """
+    """A restore bundle for a manifest name, a store directory, or a list of files."""
     from tendmemory.export import bundle_from_files
 
     if isinstance(source, str) and not Path(source).exists():

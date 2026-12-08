@@ -29,11 +29,18 @@ def ask(prompt: str) -> str:
     return input(prompt)
 
 
-def require_person(confirm_as_person: bool, phrase: str, what: str) -> None:
+def show(text: str) -> None:
+    print(text)
+
+
+def require_person(confirm_as_person: bool, phrase: str, what: str, detail: str | None = None) -> None:
+    """detail, when given, is shown to the person before the prompt."""
     if not confirm_as_person:
         raise PersonRequired("%s needs a person: pass --confirm-as-person in an interactive terminal" % what)
     if not is_interactive():
         raise PersonRequired("%s needs a person at an interactive terminal" % what)
+    if detail:
+        show(detail)
     typed = ask("%s lowers protection. Type %s to confirm: " % (what, phrase))
     if typed.strip() != phrase:
         raise PersonRequired("confirmation text did not match; nothing changed")
