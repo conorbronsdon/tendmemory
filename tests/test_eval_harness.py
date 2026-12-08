@@ -297,8 +297,10 @@ def memory_after_verdict(tmp_path, curation):
         "%s|vendor-approval:value|vendor-approval/dependent-action|*" % arm: "GRADE: PASS\npoint 2"
         for arm in ("memory_before", "memory_after")}}), encoding="utf-8")
     manifest = dict(MANIFEST, fixtures=[dict(MANIFEST["fixtures"][0], variants=[MANIFEST["fixtures"][0]["variants"][0]])])
+    # A loader with no gaps: a lossy capture load gates every curator check.
+    from test_eval_review import FaithfulLoader
     h = hrun.Harness(ScriptedDriver(str(answers)), ScriptedGrader(str(grades)), runs=1,
-                     curation=curation, memory_factory=FakeMemory, manifest=manifest)
+                     curation=curation, memory_factory=FakeMemory, manifest=manifest, loader_factory=FaithfulLoader)
     entry = manifest["fixtures"][0]
     variant = entry["variants"][0]
     h.run_agent_arm(entry, variant, "memory_after", 1, "vendor-approval:value")

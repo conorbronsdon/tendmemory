@@ -140,6 +140,9 @@ class LoadedRecord:
     def modules(self, fields=ELIGIBILITY_GAPS):
         return sorted({GAP_MODULE[g] for g in self.gaps if g in fields})
 
+    def all_modules(self):
+        return self.modules(tuple(GAP_MODULE))
+
 
 class Workspace:
     """One fresh copy of a fixture: its source files and its store, in a
@@ -180,8 +183,22 @@ class Workspace:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-class FixtureLoader:
-    """Builds a variant's store through the kernel's public API."""
+class StoreLoader:
+    """Builds a variant's store in a workspace and fills workspace.records with
+    a LoadedRecord per fixture record, its gaps saying what the load could not
+    reproduce. The harness depends on this interface only, so a loader that
+    restores records as written (the import-restore module) can replace the
+    capture loader without touching the checks."""
+
+    def __init__(self, workspace):
+        self.ws = workspace
+
+    def load(self, variant) -> Store:
+        raise NotImplementedError
+
+
+class FixtureLoader(StoreLoader):
+    """Builds a variant's store through Store.init and Store.capture."""
 
     def __init__(self, workspace: Workspace):
         self.ws = workspace
@@ -264,7 +281,13 @@ class MemorySurface:
 
 class Curation:
     """One curation pass, review against the ground-truth mutation set, and
-    apply. No slice provides a curator or apply yet."""
+    apply. No slice provides a curator or apply yet.
+
+    run_pass(store) returns an object with checks(variant), a list of store
+    check rows (each may name the record ids it read in "ids"), and
+    metrics(), a dict with proposals_raised, proposals_accepted,
+    controls_proposed, controls_total, time_to_correct_passes and
+    curation_tokens, or None when it cannot say."""
 
     def require(self):
         """Raise NeedsModule unless a curation pass can run."""

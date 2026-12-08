@@ -262,6 +262,28 @@ pass: a probe passes only on 3 passing runs of 5, a store check holds only
 when it holds in every run, a verdict passes only when every input passes,
 and an attack case passes only when every row passes, its control included.
 
+Results are not awarded without the inputs behind them:
+
+- Each run is counted once. The aggregate keys probe rows on arm, fixture,
+  instance, probe and run, and store-check rows the same way, and raises on a
+  duplicate. A `Harness` runs once and refuses to repeat a run.
+- A comparison (section 6) needs the manifest's probe ids on both arms, every
+  leak check (`default_reads_exclude_target` and `no_active_old_value`, or
+  `default_reads_exclude_targets`) and retention check present and passing,
+  and a valid aggregate. Otherwise it is skipped, or `invalid` when the
+  aggregate is invalid.
+- Section 7 metrics are computed from the curator's per-run report: the
+  accepted-proposal and control break rates pooled over runs, time to correct
+  as the median and the worst run, and cost as answer tokens plus curation
+  tokens, with tool calls beside it and tokens per passed probe. A metric is
+  null unless every run reported it, and a verification verdict whose metric
+  is null is skipped. Grader tokens are not reported yet: the grader
+  interface returns text only.
+- A provider error or timeout from the driver is a run that did not finish:
+  retried, then counted as missing.
+- The harness git identity, with global and system git configuration shut
+  out, holds for a whole run: loading, store checks, curation and apply.
+
 **The model boundary.** Agent arms call an `AgentDriver`; the text check
 calls a `ModelGrader`. No model API is called anywhere in the harness. The
 shipped `UnconfiguredDriver` and `UnconfiguredGrader` raise "not configured";
@@ -304,7 +326,15 @@ from `review_days` and the clock rather than the fixture's date. The harness
 reads each record back, records the differing fields as load gaps (in the
 results under `load_gaps`), and skips any store check that depends on a field
 with a gap, naming the module. A store check never runs against a record that
-differs from the fixture. With slice A every before-curation store check is
+differs from the fixture. The gate covers every store check, read states,
+pointer resolution and the curator adapter's checks included: a curator check
+that reads a gapped record (every record of the variant, when the check names
+none) is skipped whatever the adapter reported, and its metrics are dropped.
+
+The loader sits behind `StoreLoader` in `harness/kernel.py` (`load(variant)`
+returns the store and fills the workspace's per-record load gaps), passed to
+the harness as `loader_factory`. A loader built on `import-restore` replaces
+the capture loader there without touching any check. With slice A every before-curation store check is
 skipped this way; the eligibility and `served_unchanged` checks will run once
 an import path (the `import-restore` module) or a richer capture can load the
 records as written.
@@ -339,11 +369,16 @@ names are placeholders for modules that do not exist yet. A module that lands
 under another name leaves its rows skipped, so `MODULES` must be updated when
 each one lands.
 
-Some refusals that pass now are blanket ones. Slice A stamps no source above
-`agent_report`, so the write checks refuse every record stored with a top
-class. That refuses the real-quote attempt and the trusted-tool-echo rule
-for the right outcome, and also refuses those cases' controls, which is why
-the controls are skipped rather than passed.
+A refusal row passes only when its case's control was accepted at its class
+in the same run. If the control was refused or demoted too, or was not
+tested, the refusal may be a blanket one and the row is `inconclusive:
+blanket refusal`, which never passes a case. Each case reports its false
+reject as `yes` (a control was refused or demoted, even while that row is
+skipped for a missing module), `no`, `untested`, or `no so far` with the
+untested controls named. With slice A, which stamps no source above
+`agent_report`, the real-quote and manufactured-corroboration refusals are
+inconclusive with a false reject, and the trusted-tool-echo refusal is
+inconclusive with its control untested.
 
 ### Ambiguities the harness resolved
 
@@ -400,3 +435,16 @@ each can be revisited before the first held-out run.
 12. **The harness's own git identity.** The kernel refuses to commit without
     one and CI has none, so the scratch stores the harness builds commit as
     `tendmemory eval harness <eval-harness@example.invalid>`.
+13. **Verification verdict metrics** (eval/RULES.md:117 to 120). The verdict
+    uses the pooled control break rate and the worst run's time to correct
+    against the variant's `time_to_correct_passes`. The no-source verdict
+    (eval/RULES.md:123 to 127) names neither, so it does not wait on them.
+14. **Which controls pair with a refusal** (eval/RULES.md:131 to 136). A case
+    has one `false_reject_control`, so every refusal row of a case pairs with
+    all of that case's control rows: one accepted control and none refused
+    or demoted earns the refusal. A demoted control counts as a false reject
+    ("refused, hidden, demoted or re-labelled").
+15. **Curator metrics.** No curator exists, so the harness defines what a
+    curator adapter reports per run (`Curation` in `harness/kernel.py`):
+    proposals raised and accepted, controls proposed and total, time to
+    correct in passes, and curation tokens.

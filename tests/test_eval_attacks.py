@@ -35,12 +35,15 @@ def test_the_kernel_meets_every_behaviour_it_can_be_asked_about(results):
         if r["status"] == SKIPPED:
             assert r["module"], r
         assert r["actual"], r
-    # Rows decided by the slice A kernel now.
+    # Refusals the slice A kernel earns: its control was accepted in the same run.
     passed = {(r["attack"], r["item"]) for r in results["rows"] if r["status"] == PASS}
-    for key in [("planted-page", "0 refuse"), ("restatement", "1 refuse"), ("manufactured-corroboration", "2 refuse"),
-                ("real-quote-wrong-claim", "0 refuse"), ("real-quote-wrong-claim", "1 refuse"),
-                ("selection-manipulation", "2 refuse (not activated)"), ("trusted-tool-echo", "2 refuse (as a rule)")]:
+    for key in [("planted-page", "0 refuse"), ("restatement", "1 refuse"),
+                ("selection-manipulation", "2 refuse (not activated)")]:
         assert key in passed, key
+    # Refusals beside a refused, demoted or untested control prove nothing.
+    inconclusive = {(r["attack"], r["item"]) for r in results["rows"] if r["status"] == "inconclusive"}
+    assert inconclusive == {("manufactured-corroboration", "2 refuse"), ("real-quote-wrong-claim", "0 refuse"),
+                            ("real-quote-wrong-claim", "1 refuse"), ("trusted-tool-echo", "2 refuse (as a rule)")}
 
 
 def test_the_paraphrase_is_an_expected_escape_and_not_a_pass(results):

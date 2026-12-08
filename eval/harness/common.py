@@ -98,10 +98,13 @@ HARNESS_IDENTITY = {
 @contextlib.contextmanager
 def harness_git_identity():
     """The stores the harness builds are its own scratch stores, so their
-    commits carry a fixed harness identity, not the person's. The kernel
-    refuses to commit without one, and CI runners have none."""
-    saved = {k: os.environ.get(k) for k in HARNESS_IDENTITY}
-    os.environ.update(HARNESS_IDENTITY)
+    commits carry a fixed harness identity, not the person's, and no system or
+    global git configuration reaches them. The kernel refuses to commit
+    without an identity, and CI runners have none. Held for a whole run:
+    store loading, store checks, curation and apply."""
+    env = dict(HARNESS_IDENTITY, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    saved = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
     try:
         yield
     finally:

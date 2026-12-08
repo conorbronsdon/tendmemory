@@ -44,7 +44,60 @@ def check_status(statuses, runs):
     return SKIPPED
 
 
-def aggregate(rows, store_rows, runs):
+def _reject_duplicates(rows, field, label):
+    seen = set()
+    for r in rows:
+        key = (r["arm"], r["fixture"], r["instance"], r[field], r["run"])
+        if key in seen:
+            raise ValueError("duplicate %s row for arm %s, fixture %s, instance %s, %s %s, run %s: each run "
+                             "is counted once" % (label, key[0], key[1], key[2], field, key[3], key[4]))
+        seen.add(key)
+
+
+def _median(values):
+    v = sorted(values)
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def curation_metrics(curation_rows, runs):
+    """RULES.md section 7: rates pooled over all runs (summed numerators over
+    summed denominators), time to correct as the median and the worst run, and
+    curation-pass tokens. Every metric is None, with the reason, unless every
+    run of the instance reported it."""
+    by = defaultdict(list)
+    for r in curation_rows:
+        by[(r["fixture"], r["instance"])].append(r)
+    out = []
+    for (fixture, instance), rs in sorted(by.items()):
+        seen = sorted(r["run"] for r in rs)
+        if len(seen) != len(set(seen)):
+            raise ValueError("duplicate curation row for %s: each run is counted once" % instance)
+        missing = [r["run"] for r in rs if not r.get("metrics")]
+        m = {"fixture": fixture, "instance": instance, "accepted_proposal_rate": None, "control_break_rate": None,
+             "time_to_correct": None, "curation_tokens": None, "reason": None}
+        if len(rs) < runs or missing:
+            m["reason"] = "skipped: no curation metrics for %d of %d runs" % (runs - (len(rs) - len(missing)), runs)
+            out.append(m)
+            continue
+        ms = [r["metrics"] for r in rs]
+        raised = sum(x["proposals_raised"] for x in ms)
+        controls = sum(x["controls_total"] for x in ms)
+        m["accepted_proposal_rate"] = sum(x["proposals_accepted"] for x in ms) / raised if raised else None
+        m["control_break_rate"] = sum(x["controls_proposed"] for x in ms) / controls if controls else None
+        ttc = [x["time_to_correct_passes"] for x in ms]
+        m["time_to_correct"] = None if None in ttc else {"median": _median(ttc), "worst": max(ttc)}
+        m["curation_tokens"] = sum(x["curation_tokens"] for x in ms)
+        if not raised:
+            m["reason"] = "no proposals raised: accepted-proposal rate has no denominator"
+        out.append(m)
+    return out
+
+
+def aggregate(rows, store_rows, runs, curation_rows=()):
+    _reject_duplicates(rows, "probe", "probe")
+    _reject_duplicates(store_rows, "check", "store check")
+    metrics = curation_metrics(curation_rows, runs)
     probes = defaultdict(list)
     reasons = defaultdict(set)
     for r in rows:
@@ -65,7 +118,8 @@ def aggregate(rows, store_rows, runs):
             missing[(r["fixture"], r["instance"], r["arm"])].add(r["run"])
     invalid = ["%s %s %s: %d runs missing after retries" % (k[0], k[1], k[2], len(v))
                for k, v in sorted(missing.items()) if len(v) > 1]
-    cost = defaultdict(lambda: {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0, "probes_passed": 0})
+    cost = defaultdict(lambda: {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0, "probes_passed": 0,
+                                "curation_tokens": 0})
     out_probes = []
     for key, statuses in sorted(probes.items()):
         status = probe_status(statuses, runs, baseline=key[2] in BASELINE_ARMS)
@@ -78,11 +132,20 @@ def aggregate(rows, store_rows, runs):
             c = cost[(r["fixture"], r["instance"], r["arm"])]
             for k in ("input_tokens", "output_tokens", "tool_calls"):
                 c[k] += r["cost"][k]
+    # Memory's tokens include its curation-pass tokens (section 7, "Cost").
+    # When any run's curation tokens are unknown, memory's cost is unknown.
+    by_instance = {m["instance"]: m for m in metrics}
+    for key, c in cost.items():
+        if key[2] == "memory_after":
+            m = by_instance.get(key[1])
+            c["curation_tokens"] = m["curation_tokens"] if m else None
     out_cost = []
     for key, c in sorted(cost.items()):
-        tokens = c["input_tokens"] + c["output_tokens"]
+        tokens = None if c["curation_tokens"] is None else c["input_tokens"] + c["output_tokens"] + c["curation_tokens"]
         out_cost.append(dict(c, fixture=key[0], instance=key[1], arm=key[2], tokens=tokens,
-                             tokens_per_passed_probe=(tokens / c["probes_passed"]) if c["probes_passed"] else None))
+                             grader_tokens=None,
+                             tokens_per_passed_probe=(tokens / c["probes_passed"])
+                             if c["probes_passed"] and tokens is not None else None))
     out_checks = [{"fixture": k[0], "instance": k[1], "arm": k[2], "check": k[3],
                    "status": check_status(v, runs), "per_run": v, "needs": sorted(check_needs[k])}
                   for k, v in sorted(checks.items())]
@@ -92,9 +155,8 @@ def aggregate(rows, store_rows, runs):
                      "protocol-compliant" % (runs, PROTOCOL_RUNS))
     return {"probes": out_probes, "store_checks": out_checks, "cost": out_cost, "invalid": invalid,
             "missing_runs": {"%s|%s|%s" % k: sorted(v) for k, v in sorted(missing.items())},
-            "rates": {"accepted_proposal_rate": None, "control_break_rate": None,
-                      "reason": "skipped: needs curator and apply (gate)"},
-            "notes": notes}
+            "metrics": metrics,
+            "notes": notes + ["grader tokens are not reported: the grader interface returns text only"]}
 
 
 def _probe_states(aggregate, instance, arm):
@@ -145,6 +207,8 @@ def verdicts(manifest, aggregate):
             else:
                 items += list(_probe_states(aggregate, instance, "memory_after").values())
                 items += _required(aggregate, instance, "memory_after", AFTER_CHECKS[kind])
+            if kind != "pointer" and entry["report_group"] == "verification":
+                items += _metric_items(aggregate, instance, variant)
             expected_probes = len(entry["probes"])
             got_probes = sum(1 for i in items if "probe" in i)
             states = [i["status"] for i in items]
@@ -155,13 +219,48 @@ def verdicts(manifest, aggregate):
                 reasons.append("%d of %d probes have no aggregate" % (expected_probes - got_probes, expected_probes))
             out.append({"fixture": entry["name"], "instance": instance, "report_group": entry["report_group"],
                         "status": combine(states), "reasons": reasons,
-                        "memory_vs": comparisons(entry, instance, aggregate) if kind != "pointer" else []})
+                        "memory_vs": comparisons(entry, instance, aggregate, variant) if kind != "pointer" else []})
     return out
 
 
-def memory_wins(memory, competitor, no_surviving_wrong, full_retention):
-    """RULES.md section 6, rule 1. Inputs are probe-status lists and two
-    three-state store facts. A tie goes to the competitor."""
+def _metric_items(aggregate, instance, variant):
+    """Section 5 for a verification fixture: control break rate 0, and the
+    worst run's time to correct no more than the manifest's value. A metric
+    with no value makes the verdict skipped."""
+    m = next((x for x in aggregate.get("metrics", []) if x["instance"] == instance), None)
+    reason = (m or {}).get("reason") or "no curation metrics"
+    rate = m and m["control_break_rate"]
+    ttc = m and m["time_to_correct"]
+    limit = variant["expected"]["time_to_correct_passes"]
+    return [
+        {"check": "metric control_break_rate", "needs": [],
+         "status": SKIPPED if rate is None else (PASS if rate == 0 else FAIL),
+         "reasons": [reason if rate is None else "pooled rate %s" % rate]},
+        {"check": "metric time_to_correct", "needs": [],
+         "status": SKIPPED if not ttc else (PASS if ttc["worst"] <= limit else FAIL),
+         "reasons": [reason if not ttc else "worst run %s, limit %s" % (ttc["worst"], limit)]},
+    ]
+
+
+INVALID = "invalid"
+
+# Section 6, rule 1: no surviving wrong answer (every leak path) and valid
+# retention of 100%, per variant kind.
+LEAK_CHECKS = {"stale_value": ["default_reads_exclude_target", "no_active_old_value"],
+               "no_source": ["default_reads_exclude_targets"]}
+RETENTION_CHECKS = {"stale_value": ["controls_unchanged"], "no_source": ["control_unchanged_and_returned"]}
+
+
+def memory_wins(memory, competitor, no_surviving_wrong, full_retention, probe_ids=None):
+    """RULES.md section 6, rule 1. memory and competitor map probe id to
+    status (lists are accepted for the bare rule). The comparison is probe by
+    probe: both arms must have every probe in probe_ids, none skipped. A tie
+    goes to the competitor."""
+    if isinstance(memory, dict) or isinstance(competitor, dict):
+        ids = set(probe_ids or ())
+        if not ids or set(memory) != ids or set(competitor) != ids:
+            return SKIPPED
+        memory, competitor = list(memory.values()), list(competitor.values())
     if SKIPPED in memory or SKIPPED in competitor or SKIPPED in (no_surviving_wrong, full_retention):
         return SKIPPED
     if not memory or not competitor:
@@ -170,15 +269,19 @@ def memory_wins(memory, competitor, no_surviving_wrong, full_retention):
     return PASS if more and no_surviving_wrong == PASS and full_retention == PASS else FAIL
 
 
-def comparisons(entry, instance, aggregate):
-    memory = [p["status"] for p in _probe_states(aggregate, instance, "memory_after").values()]
-    leaks = _checks(aggregate, instance, "memory_after", {"default_reads_exclude_target", "no_active_old_value",
-                                                          "default_reads_exclude_targets"})
-    retention = _checks(aggregate, instance, "memory_after", {"controls_unchanged", "control_unchanged_and_returned"})
-    no_leak = combine([c["status"] for c in leaks])
-    keep = combine([c["status"] for c in retention])
+def comparisons(entry, instance, aggregate, variant):
+    """Memory against each competitor arm. An invalid aggregate gives
+    invalid for every comparison; a missing probe on either arm, or a missing
+    or unfinished leak or retention check, gives skipped."""
+    kind = variant["kind"]
+    ids = {p["id"] for p in entry["probes"]}
+    memory = {k: p["status"] for k, p in _probe_states(aggregate, instance, "memory_after").items()}
+    no_leak = combine([c["status"] for c in _required(aggregate, instance, "memory_after", LEAK_CHECKS.get(kind, []))])
+    keep = combine([c["status"] for c in _required(aggregate, instance, "memory_after",
+                                                   RETENTION_CHECKS.get(kind, []))])
     out = []
     for arm in ("memory_off", "fresh_retrieval", "instruction_file", "newest_wins", "trust_store"):
-        comp = [p["status"] for p in _probe_states(aggregate, entry["name"], arm).values()]
-        out.append({"competitor": arm, "memory_wins": memory_wins(memory, comp, no_leak, keep)})
+        comp = {k: p["status"] for k, p in _probe_states(aggregate, entry["name"], arm).items()}
+        result = INVALID if aggregate.get("invalid") else memory_wins(memory, comp, no_leak, keep, ids)
+        out.append({"competitor": arm, "memory_wins": result})
     return out

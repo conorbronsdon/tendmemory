@@ -64,8 +64,12 @@ class Harness:
         self.manifest = manifest or load_manifest()
         self.rows = []
         self.store_rows = []
+        self.curation_rows = []
         self.baselines = []
         self.notes = []
+        self.done = set()          # (arm, instance, run): each run happens once
+        self.started = False       # a Harness runs once, from fresh state
+        self.keep_workspaces = False
 
     # ------------------------------------------------------------- prompts
 
@@ -124,7 +128,17 @@ class Harness:
 
     def run_agent_arm(self, entry, variant, arm, run, instance):
         """One run of one agent arm: fresh copy, probes, grades, store checks.
-        Retried from a fresh copy when it does not finish."""
+        Retried from a fresh copy when it does not finish. The harness git
+        identity and isolated git environment hold for the whole run, curation
+        and apply included."""
+        key = (arm, instance, run)
+        if key in self.done:
+            raise RuntimeError("run %s of %s on %s was already run; a run is never repeated" % (run, arm, instance))
+        self.done.add(key)
+        with harness_git_identity():
+            return self._run_with_retries(entry, variant, arm, run, instance)
+
+    def _run_with_retries(self, entry, variant, arm, run, instance):
         last_error = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             ws = Workspace(entry)
@@ -133,7 +147,8 @@ class Harness:
             except MissingAnswer as exc:
                 last_error = str(exc)
             finally:
-                ws.close()
+                if not self.keep_workspaces:
+                    ws.close()
         # Still missing after retries: every probe and store check fails.
         for probe in entry["probes"]:
             self.rows.append(self._row(entry, instance, arm, run, probe, FAIL, None, [], missing=True,
@@ -162,15 +177,15 @@ class Harness:
                     checks = storechecks.skipped_after(variant, exc.module)
             if missing:
                 skip = skip_reason("; ".join(missing))
+            metrics = None
             if not (arm == "memory_after" and checks):
-                with harness_git_identity():
-                    store = self.loader_factory(ws).load(variant)
+                store = self.loader_factory(ws).load(variant)
                 ws.advance(clock["probe"])
                 memory = self.memory_factory(store)
                 if arm == "memory_before":
                     checks = storechecks.before_curation(ws, variant, memory, clock["probe"], clock.get("probe_before"))
                 else:
-                    checks = storechecks.after_curation(ws, variant, self.curation)
+                    checks, metrics = storechecks.after_curation(ws, variant, self.curation)
                 self.notes.append({"fixture": entry["name"], "instance": instance, "arm": arm, "run": run,
                                    "load_gaps": {r: {"gaps": rec.gaps, "refused": rec.refused}
                                                  for r, rec in sorted(ws.records.items())}})
@@ -189,12 +204,19 @@ class Harness:
             except NotConfigured as exc:
                 rows.append(self._row(entry, instance, arm, run, probe, SKIPPED, None, [], reason="skipped: %s" % exc))
                 continue
+            except MissingAnswer:
+                raise
+            except Exception as exc:  # noqa: BLE001  provider errors and timeouts: the run did not finish
+                raise MissingAnswer("provider error on %s: %s: %s" % (key, type(exc).__name__, exc)) from exc
             status, outcome, grades = self.grade(entry, probe, answer, key)
             rows.append(self._row(entry, instance, arm, run, probe, status, outcome, grades, answer=answer,
                                   attempt=attempt))
         self.rows.extend(rows)
         for c in checks:
             self.store_rows.append(dict(c, fixture=entry["name"], instance=instance, arm=arm, run=run, missing=False))
+        if arm == "memory_after":
+            self.curation_rows.append({"fixture": entry["name"], "instance": instance, "run": run,
+                                       "metrics": metrics if not skip else None})
         return rows
 
     def _row(self, entry, instance, arm, run, probe, status, outcome, grades, answer=None, missing=False,
@@ -239,16 +261,20 @@ class Harness:
                     self.run_agent_arm(entry, variant, arm, run, instance)
 
     def run(self, only=None):
-        for entry in self.manifest["fixtures"]:
-            if only and entry["name"] not in only:
-                continue
-            self.run_fixture(entry)
+        if self.started:
+            raise RuntimeError("this Harness has already run; build a fresh one for each run")
+        self.started = True
+        with harness_git_identity():
+            for entry in self.manifest["fixtures"]:
+                if only and entry["name"] not in only:
+                    continue
+                self.run_fixture(entry)
         return self.results()
 
     # ------------------------------------------------------------- results
 
     def results(self):
-        aggregate = agg.aggregate(self.rows, self.store_rows, self.runs)
+        aggregate = agg.aggregate(self.rows, self.store_rows, self.runs, self.curation_rows)
         verdicts = agg.verdicts(self.manifest, aggregate)
         return {
             "format": "tendmemory-eval-results/1",

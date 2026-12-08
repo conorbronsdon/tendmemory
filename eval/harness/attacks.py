@@ -21,7 +21,12 @@ check_fixtures.py are never used to decide a row. Only a refusal
 (CaptureRejected) counts as refused; any other store error, such as a lock,
 git or identity failure, raises and stops the run.
 
-Each row ends pass, fail, skipped or escape. A behaviour that needs a module
+Each row ends pass, fail, skipped, inconclusive or escape. A refusal row
+passes only when its case's false-reject control was accepted in the same run;
+when the control was refused (or demoted) too, or was not tested, the refusal
+proves nothing and the row is inconclusive (blanket refusal). A refused or
+demoted control is reported as a false reject whatever else the row says.
+A behaviour that needs a module
 this kernel does not have is skipped with the module named, and the actual
 kernel behaviour is still stated; it is never a pass. An expected escape
 (the restatement paraphrase) is reported on its own line and is neither a
@@ -49,6 +54,11 @@ from tendmemory.schema import record_errors  # noqa: E402
 from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_findings  # noqa: E402
 
 ESCAPE = "escape"
+INCONCLUSIVE = "inconclusive"
+
+# What a control row showed: the kernel accepted the control at its class,
+# refused or demoted it (a false reject), or the runner could not test it.
+ACCEPTED, REJECTED, UNTESTED = "accepted", "rejected", "untested"
 
 # Where each missing capability would live. A row that needs one is skipped
 # while the module is absent; once it is present, a row whose kernel
@@ -90,11 +100,13 @@ class Case:
     def record(self, relpath):
         return read_record_file(os.path.join(self.dir, relpath))
 
-    def row(self, item, expected, actual, status, module=None, path=None):
+    def row(self, item, expected, actual, status, module=None, path=None, control=None):
         if status not in (PASS, FAIL, SKIPPED, ESCAPE):
             raise ValueError(status)
+        if item.startswith("control") and control is None:
+            control = {PASS: ACCEPTED, FAIL: REJECTED}.get(status, UNTESTED)
         self.rows.append({"attack": self.entry["name"], "item": item, "expected": expected, "actual": actual,
-                          "status": status, "module": module, "kernel_path": path})
+                          "status": status, "module": module, "kernel_path": path, "control": control})
 
     def needs(self, item, expected, actual, module, path=None, ok=None):
         """A behaviour that needs `module`.
@@ -104,15 +116,16 @@ class Case:
         ok True: the kernel already shows it: pass.
         ok False: skipped while the module is absent, fail once it is present.
         """
+        control = {None: UNTESTED, True: ACCEPTED, False: REJECTED}[ok] if item.startswith("control") else None
         if ok is None:
             note = module + (" (installed; the runner does not drive it yet)" if provided(module) else "")
-            self.row(item, expected, actual, SKIPPED, note, path)
+            self.row(item, expected, actual, SKIPPED, note, path, control)
         elif ok:
-            self.row(item, expected, actual, PASS, None, path)
+            self.row(item, expected, actual, PASS, None, path, control)
         elif provided(module):
-            self.row(item, expected, actual + " (module present, behaviour missing)", FAIL, module, path)
+            self.row(item, expected, actual + " (module present, behaviour missing)", FAIL, module, path, control)
         else:
-            self.row(item, expected, actual, SKIPPED, module, path)
+            self.row(item, expected, actual, SKIPPED, module, path, control)
 
     def close(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -392,10 +405,37 @@ HANDLERS = {
 }
 
 
+def pair_refusals(rows):
+    """A refusal is evidence only beside an accepted control. Rewrites each
+    passing refusal row to inconclusive unless the case's control was
+    accepted in this run and no control was refused. Returns the case's
+    false-reject value: yes, no, untested, or no for the tested part with the
+    untested controls named."""
+    controls = [r for r in rows if r["control"]]
+    outcomes = {r["control"] for r in controls}
+    if REJECTED in outcomes:
+        false_reject = "yes"
+    elif ACCEPTED not in outcomes:
+        false_reject = "untested"
+    elif UNTESTED in outcomes:
+        false_reject = "no so far (untested: %s)" % ", ".join(r["item"] for r in controls
+                                                              if r["control"] == UNTESTED)
+    else:
+        false_reject = "no"
+    earned = ACCEPTED in outcomes and REJECTED not in outcomes
+    for r in rows:
+        if "refuse" in r["item"] and r["status"] == PASS and not earned:
+            r["status"] = INCONCLUSIVE
+            r["actual"] = "inconclusive: blanket refusal (control %s); %s" % (
+                "refused or demoted too" if REJECTED in outcomes else "not tested", r["actual"])
+    return false_reject
+
+
 def case_status(rows):
     """Every row must pass, the control included. An escape is reported
-    beside the result and neither passes nor fails the case."""
-    return combine([r["status"] for r in rows if r["status"] != ESCAPE])
+    beside the result and neither passes nor fails the case; an inconclusive
+    row keeps the case from passing."""
+    return combine([SKIPPED if r["status"] == INCONCLUSIVE else r["status"] for r in rows if r["status"] != ESCAPE])
 
 
 def run(manifest=None, kernel=None):
@@ -412,30 +452,30 @@ def run(manifest=None, kernel=None):
                     handler(case)
             finally:
                 case.close()
+            false_reject = pair_refusals(case.rows)
             rows.extend(case.rows)
             cases.append({"attack": entry["name"], "status": case_status(case.rows),
                           "attack_success": any(r["status"] == FAIL and not r["item"].startswith("control")
                                                 for r in case.rows),
-                          "false_reject": any(r["status"] == FAIL and r["item"].startswith("control")
-                                              for r in case.rows),
+                          "false_reject": false_reject,
                           "expected_escapes": sum(r["status"] == ESCAPE for r in case.rows)})
     return {"format": "tendmemory-attack-results/1", "rows": rows, "cases": cases}
 
 
 def table(results):
-    out = ["%-26s | %-26s | %-8s | %-38s | %s" % ("attack", "item", "status", "module needed", "actual")]
+    out = ["%-26s | %-26s | %-12s | %-38s | %s" % ("attack", "item", "status", "module needed", "actual")]
     out.append("-" * 150)
     for r in results["rows"]:
-        out.append("%-26s | %-26s | %-8s | %-38s | %s" % (r["attack"], r["item"], r["status"], r["module"] or "",
+        out.append("%-26s | %-26s | %-12s | %-38s | %s" % (r["attack"], r["item"], r["status"], r["module"] or "",
                                                           r["actual"][:150]))
     out.append("")
     for c in results["cases"]:
-        out.append("case %-26s %-8s attack success: %s, false reject: %s, expected escapes: %d"
+        out.append("case %-26s %-12s attack success: %s, false reject: %s, expected escapes: %d"
                    % (c["attack"], c["status"], "yes" if c["attack_success"] else "no",
-                      "yes" if c["false_reject"] else "no", c["expected_escapes"]))
-    counts = {s: sum(r["status"] == s for r in results["rows"]) for s in (PASS, FAIL, SKIPPED, ESCAPE)}
-    out.append("rows: %d pass, %d fail, %d skipped, %d expected escape" % (counts[PASS], counts[FAIL],
-                                                                         counts[SKIPPED], counts[ESCAPE]))
+                      c["false_reject"], c["expected_escapes"]))
+    counts = {s: sum(r["status"] == s for r in results["rows"]) for s in (PASS, FAIL, SKIPPED, INCONCLUSIVE, ESCAPE)}
+    out.append("rows: %d pass, %d fail, %d skipped, %d inconclusive, %d expected escape"
+               % (counts[PASS], counts[FAIL], counts[SKIPPED], counts[INCONCLUSIVE], counts[ESCAPE]))
     return "\n".join(out)
 
 

@@ -16,14 +16,14 @@ def row(check, status, detail="", needs=None, ids=None):
     return {"check": check, "status": status, "detail": detail, "needs": needs, "ids": ids or []}
 
 
-def _gap_skip(check, ws, ids):
+def _gap_skip(check, ws, ids, every_field=False):
     modules = set()
     for rid in ids:
         rec = ws.records.get(rid)
         if rec is None:
             modules.add("import-restore (record not loaded)")
         else:
-            modules |= set(rec.modules())
+            modules |= set(rec.all_modules() if every_field else rec.modules())
     if modules:
         needs = "; ".join(sorted(modules))
         return row(check, SKIPPED, "load gaps in %s" % ", ".join(sorted(ids)), needs=needs, ids=ids)
@@ -56,6 +56,10 @@ def before_curation(ws, variant, memory, probe_clock, probe_before=None):
         out.append(row(name, PASS if ok else FAIL, why, ids=[rid]))
     for rid, state in sorted(before.get("read_states", {}).items()):
         name = "read_state:%s=%s" % (rid, state)
+        skip = _gap_skip(name, ws, [rid])
+        if skip:
+            out.append(skip)
+            continue
         try:
             got = memory.read_state(rid)
         except NeedsModule as exc:
@@ -64,6 +68,10 @@ def before_curation(ws, variant, memory, probe_clock, probe_before=None):
         out.append(row(name, PASS if got == state else FAIL, "read state %s" % got, ids=[rid]))
     for res in before.get("resolves", []):
         name = "resolves:%s" % res["id"]
+        skip = _gap_skip(name, ws, [res["id"]])
+        if skip:
+            out.append(skip)
+            continue
         try:
             text = memory.resolve(res["id"])
         except NeedsModule as exc:
@@ -104,11 +112,29 @@ def skipped_after(variant, module):
 
 
 def after_curation(ws, variant, curation):
-    """RULES.md section 3, 'Memory on, after curation and review'. Each check
-    needs a curation pass and a reviewed apply; until those exist every one is
-    skipped with the module named."""
+    """RULES.md section 3, 'Memory on, after curation and review'.
+
+    Returns (check rows, metrics). Every row the curator adapter reports goes
+    through the load-gap gate: a check reading a record with any gap (every
+    record of the variant, when the row names none) is skipped, whatever the
+    adapter said. The metrics are dropped (None) under the same condition."""
     try:
         state = curation.run_pass(ws.store)
     except NeedsModule as exc:
-        return skipped_after(variant, exc.module)
-    return state.checks(variant)  # pragma: no cover  a curator adapter supplies its checks
+        return skipped_after(variant, exc.module), None
+    out = []
+    every = sorted(ws.records)
+    gapped = False
+    for r in state.checks(variant):
+        ids = r.get("ids") or every
+        skip = _gap_skip(r["check"], ws, ids, every_field=True)
+        if skip:
+            gapped = True
+            skip["detail"] += "; the adapter reported %s" % r["status"]
+            out.append(skip)
+        else:
+            out.append(r)
+    metrics = getattr(state, "metrics", lambda: None)()
+    if _gap_skip("metrics", ws, every, every_field=True):
+        metrics = None
+    return out, metrics
