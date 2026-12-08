@@ -36,6 +36,9 @@ MANIFEST = load_manifest()
 SITES = ("input", "stored", "return")
 KINDS = ("body text", "nested deadline", "list element", "source field", "nulled record", "recall entries")
 LEAF_KINDS = KINDS[:4]
+# Records a forced target left gapped because a change altered what was
+# stored (see _fixture_target).
+FORCED_KEPT_GAPS = []
 DEADLINE_KEYS = {"date", "valid_to", "valid_from", "next_review", "until"}
 WRAPPED = ("capture", "stamp_authority", "get", "load")
 # Slice B's module functions the harness calls: (module, name, index of the
@@ -276,18 +279,30 @@ def _attack_target(entry):
 
 
 def _fixture_target(entry, variant_index, forced=False):
-    """One fixture variant's store checks. Forced: every load gap cleared, so
-    the checks that are gap-skipped in a real run (the slice B ones
-    included) run and are mutated too."""
+    """One fixture variant's store checks. Forced: the load gaps of the
+    unmutated run are cleared, so the checks that are gap-skipped in a real
+    run (the slice B ones included) run and are mutated too. A record is
+    forced only while what the loader read back for it (the persisted record,
+    its body and any refusal) equals the unmutated run's: a change that alters
+    what was stored keeps that record's gaps, as a real run would, rather
+    than having the gap check it exists to trip switched off."""
     variant = entry["variants"][variant_index]
+    unmutated = {}
 
     def run():
         ws = Workspace(entry)
         try:
             store = FixtureLoader(ws).load(variant)
             if forced:
-                for rec in ws.records.values():
-                    rec.gaps = []
+                first = not unmutated
+                for rid, rec in ws.records.items():
+                    state = copy.deepcopy((rec.loaded, rec.loaded_body, rec.refused))
+                    if first:
+                        unmutated[rid] = state
+                    if unmutated.get(rid) == state:
+                        rec.gaps = []
+                    else:
+                        FORCED_KEPT_GAPS.append((entry["name"], variant_index, rid))
             ws.advance(entry["clock"]["probe"])
             checks = storechecks.before_curation(ws, variant, MemorySurface(store), entry["clock"]["probe"],
                                                  entry["clock"].get("probe_before"))
@@ -366,16 +381,22 @@ def test_no_kernel_mutation_turns_a_non_pass_into_a_pass(monkeypatch, tmp_path, 
             baseline[key] = run()
             calls[key] = plan.calls
             assert calls[key] > 0, key
+        assert not FORCED_KEPT_GAPS, FORCED_KEPT_GAPS
         applied, problems, by_site, by_kind, by_target = [], [], {}, {}, {}
+        forced_runs = fully_forced = 0
         attempts = 0
         while len(applied) < MIN_MUTATIONS and attempts < MIN_MUTATIONS * 3:
             key, run = all_targets[attempts % len(all_targets)]
             attempts += 1
             plan.__init__(target=rng.randrange(calls[key]), site=rng.choice(SITES), kind=rng.choice(KINDS),
                           rng=rng)
+            kept = len(FORCED_KEPT_GAPS)
             got = run()
             if plan.applied is None:
                 continue
+            if key[1].endswith(" forced"):
+                forced_runs += 1
+                fully_forced += len(FORCED_KEPT_GAPS) == kept
             applied.append((key, plan.applied))
             by_site[plan.applied[0]] = by_site.get(plan.applied[0], 0) + 1
             by_kind[plan.applied[2]] = by_kind.get(plan.applied[2], 0) + 1
@@ -383,8 +404,9 @@ def test_no_kernel_mutation_turns_a_non_pass_into_a_pass(monkeypatch, tmp_path, 
             for v in violations(baseline[key], got, plan.applied):
                 problems.append("%s, %s: %s" % (key, plan.applied, v))
         with capsys.disabled():
-            print("\nadversarial kernel: %d mutations applied in %d runs; by site %s; by kind %s; violations %d"
-                  % (len(applied), attempts, by_site, by_kind, len(problems)))
+            print("\nadversarial kernel: %d mutations applied in %d runs; by site %s; by kind %s; "
+                  "forced targets %d, every record forced in %d; violations %d"
+                  % (len(applied), attempts, by_site, by_kind, forced_runs, fully_forced, len(problems)))
         assert len(applied) >= MIN_MUTATIONS
         assert set(by_site) == set(SITES), by_site
         assert set(by_kind) == set(KINDS), by_kind
