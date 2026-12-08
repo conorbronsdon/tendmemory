@@ -2,7 +2,8 @@
 
 Status: slice A, the kernel's foundation. It covers the record model, the
 store contract's first operations on the file backend, authority stamping,
-span digests, configuration, capture, `get`, `lint` and `doctor`. The design
+span digests, configuration, capture, `get`, `lint` and `doctor`, plus
+`export` and `restore` from the `import-restore` module. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -20,6 +21,9 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
 | `src/tendmemory/eligibility.py` | The one eligibility check for default reads |
 | `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, receipts and commits |
+| `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
+| `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
+| `eval/tools/fixture_bundle.py` | Turns an eval fixture's store into a restore bundle, by manifest name or path |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 
 ## Running the tests
@@ -46,6 +50,20 @@ tendmem get ID [--json]
 tendmem lint
 tendmem doctor
 tendmem config get [KEY] | set KEY VALUE | profile NAME | confirm [REQUEST] --confirm-as-person
+tendmem export [--out FILE]
+tendmem restore BUNDLE --confirm-as-person
+```
+
+The library calls are `Store.export(out=None)`, which returns the bundle's
+bytes, and `Store.restore(bundle)`, which takes bytes, a path or a parsed
+bundle and returns a `RestoreResult` (restored ids, rewritten fields, which
+records were checked, and what a default read does with each one now). To
+load an eval fixture through the kernel:
+
+```
+from fixture_bundle import fixture_bundle        # eval/tools on sys.path
+store, _ = Store.init(path, scope_level="project", scope_name="infra")
+store.restore(fixture_bundle("vendor-approval/value"))
 ```
 
 `tendmem capture --help` lists the optional fields that stricter profiles ask
@@ -235,11 +253,106 @@ a capture to supply.
     `.gitattributes` are still trusted: a filter defined there runs when
     records are added (SECURITY.md, "What it is not").
 
+## Export and restore
+
+These are the export and restore half of the `import-restore` module
+(MODULES section 11). Importers are not here yet.
+
+24. **A bundle is one JSON file, not a directory.** DESIGN section 9 and
+    MODULES section 11 write `export <dir>` and `restore <dir>`. One file is
+    easier to hand to a harness and to check whole. It holds every record
+    file in `records/`, `review/` and `history/` as its exact text, an
+    evidence entry per record, the exporting store's `config.yaml` and
+    receipts as text, a manifest (profile, scope, modules, `HEAD`, record
+    count, the digest of every file), and a digest over all of it. Keys are
+    sorted and nothing depends on the clock, the host or an absolute path,
+    so the same store state gives the same bytes. Inbox drafts and proposals
+    are not records and are not exported.
+25. **Evidence.** For each record that is not a sensitive stub, its
+    sources' locators, quotes, selectors and digests, and its `confirmation`
+    with the digest of the claim it is bound to. This version has no apply
+    receipts, so that digest is computed at export from the stored claim
+    (the span digest of the claim). It proves the bundle is consistent, not
+    that a person confirmed this wording; nothing in this version can.
+26. **Sensitive records.** Exported as their stubs alone, with no evidence
+    entry. The sidecar module is not in this version, so there is no
+    `--with-sensitive` and no sidecar content can be exported. Restore writes
+    a stub with `last_verified: {basis: unchecked}` and keeps its
+    `confirmation` unverified; a read withholds it as before.
+27. **Restore checks the whole bundle first.** The shape, the payload
+    digest, the record count and every file's digest are checked before any
+    record is read, so a truncated or edited bundle is refused. The digest is
+    not a signature (SPEC section 5): anyone who can edit the bundle can
+    recompute it. Then every record is checked in memory, as a read checks
+    a file: the file rules, the core schema, the id equal to the file name,
+    real dates, and the directory matching the status. Restore adds: the
+    path must be `records|review|history/<id>.md` with a usable id (a bad
+    path is named by a digest, never echoed), no credential shapes, the
+    evidence entry equal to what the record carries, a confirmation bound to
+    the claim, one active record per subject and scope, and every
+    `derived_from` parent in the bundle.
+28. **The authority guard.** A bundle's stamps are the most a record can
+    claim. For each source the guard takes the stored stamp and lowers it by
+    everything the kernel can check from the bundle alone, with the capture
+    function (`authority.stamp_source`): a URL locator is untrusted, a top
+    class needs the destination's authority module, its quote, and a claim
+    verbatim in the quote or confirmed. The record's stored authority must
+    not be higher than the weakest of those classes and of its parents
+    (each capped by its own stored value), and the record must pass the core
+    schema with those classes written in. Otherwise the restore is refused.
+    A record that passes is written with its stored fields unchanged, and the
+    read path recomputes its class exactly as for a hand-written file
+    (choice 19). So a restored `system_of_record` or `principal_statement`
+    record is withheld by `get` in this version, and a restore can never
+    make a record read higher than the same file on disk would.
+29. **Refuse, not hold.** MODULES section 11 and DESIGN test 20 hold a
+    record that fails its checks, or that would widen its audience, in
+    `review/`. In this version `get` serves active records from `review/`,
+    so a hold there would not hold anything. Restore refuses the whole
+    bundle instead and writes nothing.
+30. **Audience.** On the file backend a store's audience is its boundary,
+    and this version has no reader set or `access` enforcement. The manifest
+    carries the exporting store's scope, and restore refuses a bundle whose
+    scope differs from the destination's, since nothing can show that a
+    different store is no wider. Records keep their own `scope` fields.
+31. **What restore writes.** Only `review.last_verified` changes (DESIGN
+    section 4, the restore row). A record whose every source carries a
+    quote whose span digest restore recomputes gets `{at: <restore time>,
+    basis: export}`. A record with a source it cannot recompute (no quote,
+    or a selector digest over a span the bundle does not carry) gets no
+    `last_verified`; a `basis: live` from the export is dropped, never
+    carried over. A sensitive stub gets `{basis: unchecked}`. `next_review`,
+    `confirmation`, pointers, selectors, `hot`, `valid_to` and `scope` are
+    kept as exported. The "checked at export" recall label waits for the
+    recall slice.
+32. **An empty store, all or nothing.** The target is an initialized store
+    with no record files, an empty `inbox/` and `proposals/`, only config
+    receipts, and no uncommitted changes in those directories. Its own
+    receipted configuration stays in force: a bundle's config and receipts
+    are never installed (a copied config receipt would become the store's
+    configuration), and the restore receipt keeps their digests. The
+    `import-restore` module must be on. Under the store lock, files are
+    staged in a fresh directory inside `.git`, moved into place, a `restore`
+    receipt is written, and everything is committed as one commit. Any
+    failure, including one after the commit lands, resets `HEAD`, unstages
+    and deletes what restore put in place, and removes the staging
+    directory, so the store is as it was.
+33. **Who confirms.** Restore is tier 3 (DESIGN section 7). `tendmem
+    restore` asks for a person with `--confirm-as-person`, an interactive
+    terminal and the typed word `restore`, like `config confirm`.
+    `Store.restore` does not, so the eval harness can load fixtures; it
+    writes only into an empty store and enforces every check above.
+34. **Fixtures.** `eval/tools/fixture_bundle.py` builds a bundle from a
+    manifest entry's `store` list (which can include control records
+    outside `store/`), a store directory, or record files, touching no store.
+    Its scope defaults to `project/infra`, the scope of every fixture store.
+    Inbox drafts and `rejections.jsonl` do not travel this way.
+
 ## Not in this slice
 
 Pointers and selectors beyond quote digests, recall and read states,
-curators, review and apply, the sensitive sidecar and erase, importers, the
-MCP server and the UI. Also deferred: restatement taint (MODULES section 4
+curators, review and apply, the sensitive sidecar and erase, importers (export
+and restore are here), the MCP server and the UI. Also deferred: restatement taint (MODULES section 4
 puts it in the core, and it needs a transcript reader), the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and

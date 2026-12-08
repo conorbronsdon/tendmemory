@@ -1101,6 +1101,26 @@ class Store:
         except OSError:
             pass  # The label is the control; the queue is a convenience.
 
+    # ------------------------------------------------------- export, restore
+
+    def export(self, out=None) -> bytes:
+        """The store as one deterministic bundle (tendmemory.export). Writes
+        it to ``out`` when given, and returns its bytes either way."""
+        from .export import export_store, serialize
+
+        data = serialize(export_store(self))
+        if out is not None:
+            Path(out).write_bytes(data)
+        return data
+
+    def restore(self, bundle):
+        """Restore a bundle (bytes, a file path, or a parsed dict) into this
+        store, which must be empty. All or nothing, one commit
+        (tendmemory.restore). Returns a RestoreResult."""
+        from .restore import restore
+
+        return restore(self, bundle)
+
     # ------------------------------------------------------------------ lint
 
     def _module_lists(self, report: Report) -> None:

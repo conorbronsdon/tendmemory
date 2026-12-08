@@ -182,6 +182,46 @@ def cmd_config(args) -> int:
     raise AssertionError(args.config_cmd)
 
 
+def cmd_export(args) -> int:
+    store = _store(args)
+    data = store.export()
+    if args.out:
+        try:
+            with open(args.out, "xb") as fh:
+                fh.write(data)
+        except FileExistsError:
+            raise StoreError("%s already exists; export never overwrites a file" % args.out) from None
+        print("exported %s to %s" % (store.root, args.out), file=sys.stderr)
+    else:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    return 0
+
+
+def cmd_restore(args) -> int:
+    from .person import require_person
+    from .restore import read_bundle
+
+    store = _store(args)
+    bundle = read_bundle(args.bundle)
+    # Restore is tier 3 (DESIGN section 7): a person, typed confirmation.
+    require_person(args.confirm_as_person, "restore",
+                   "Restoring %d records into %s" % (len(bundle["files"]), store.root))
+    result = store.restore(bundle)
+    print("restored %d records in one commit %s" % (len(result.restored), result.commit[:12]))
+    print("checked against the bundle's evidence (basis: export): %d" % len(result.checked))
+    if result.not_checked:
+        print("not checked, no digest restore can recompute: %s" % ", ".join(result.not_checked))
+    if result.sensitive_unchecked:
+        print("sensitive stubs, basis: unchecked: %s" % ", ".join(result.sensitive_unchecked))
+    if result.below_profile:
+        print("below the %s profile: %s" % (store.config["profile"], ", ".join(result.below_profile)))
+    for rid, reasons in sorted(result.withheld().items()):
+        print("withheld at read now: %s: %s" % (rid, "; ".join(reasons)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tendmem", description="Agent memory that stays true.")
     p.add_argument("--version", action="version", version="tendmem " + __version__)
@@ -236,6 +276,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("export", help="write the store as one bundle")
+    s.add_argument("--out", metavar="FILE", help="write to FILE, which must not exist (default: stdout)")
+    s.set_defaults(func=cmd_export)
+    s = sub.add_parser("restore", help="restore a bundle into an empty store (a person confirms)")
+    s.add_argument("bundle", metavar="BUNDLE")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_restore)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)
