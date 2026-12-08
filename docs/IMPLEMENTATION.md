@@ -297,14 +297,15 @@ a capture to supply.
     twice is not a single match. YAML values JSON cannot encode keep the
     text the file gives them: a date or timestamp (`2026-12-08`) and a
     `!!binary` value are strings of their source text, so the span is the
-    selected source text and a date-like key is addressed by its text. A
-    `!!set` is a mapping whose values are null. Every other YAML scalar is
-    hashed as its canonical value, not its source text: `0x10` hashes as
-    `16`, `1_000` as `1000`, `yes` as `true` and `~` as `null`. Mapping
-    keys are written as JSON writes them and sorted by that text (keys of
-    equal text in the order null, bool, int, float, str), so a YAML mapping
-    that mixes key types has one span; for JSON documents this is exactly
-    `json.dumps` with sorted keys. A YAML document that uses an alias
+    selected source text (a date used as a key is refused, below). A
+    `!!set` of strings is a mapping whose values are null. Every other YAML
+    scalar is hashed as its canonical value, not its source text: `0x10`
+    hashes as `16`, `1_000` as `1000`, `yes` as `true` and `~` as `null`.
+    Only string keys are read: a YAML mapping or `!!set` with any other key
+    (`2`, `true`, `null`, a date, a sequence) is refused at load ("the YAML
+    document has a non-string key (2); only string keys are read"), so `2`
+    and `"2"` never share a span and every span is plain `json.dumps` with
+    sorted keys. A YAML document that uses an alias
     (`*name`, including a `<<: *base` merge) is refused before anything is
     expanded, so nested aliases cannot exhaust memory. The eval checker
     passes each locator to the kernel's selectors, so it parses YAML

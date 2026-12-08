@@ -33,16 +33,16 @@ span_conventions:
     or recursive descent, because a path names one value. A file whose locator
     ends in .yaml or .yml is read as YAML, any other as JSON. A path that passes
     through a key given twice in one object matches nothing. A YAML document
-    that uses an alias (*name, including a <<: *base merge) matches nothing.
-    A YAML date, timestamp or !!binary value is the string the file gives
-    it, and a !!set is a mapping whose values are null. The span of a string
-    value is the string itself. Any other value is its JSON encoding with no
-    spaces and non-ASCII characters escaped as \uXXXX, each mapping's keys
-    written as JSON writes them (a string as itself, 2 as "2", true as
-    "true", null as "null") and sorted by that text, with keys of equal text
-    ordered null, bool, int, float, str. For a JSON document that is what
-    Python's json.dumps(value, sort_keys=True, separators=(",", ":"))
-    produces. Other YAML scalars are hashed as their canonical value, not
+    that uses an alias (*name, including a <<: *base merge) matches nothing,
+    and so does a YAML document with a mapping or !!set key that is not a
+    string (2, true, null, a date, a sequence): only string keys are read,
+    as in JSON, so 2 and "2" never share a span. A YAML date, timestamp or
+    !!binary value is the string the file gives it, and a !!set of strings
+    is a mapping whose values are null. The span of a string value is the
+    string itself. Any other value is its JSON encoding with sorted keys, no
+    spaces, and non-ASCII characters escaped as \uXXXX: what Python's
+    json.dumps(value, sort_keys=True, separators=(",", ":")) produces.
+    Other YAML scalars are hashed as their canonical value, not
     their source text: 0x10 is 16, 1_000 is 1000, yes is true, ~ is null.
   heading: >-
     Headings are ATX headings, one to six # characters, outside fenced code

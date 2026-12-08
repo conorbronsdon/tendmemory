@@ -285,6 +285,20 @@ class YamlAliasRefused(yaml.YAMLError):
     pass
 
 
+class YamlKeyRefused(yaml.YAMLError):
+    pass
+
+
+_STR_TAG = "tag:yaml.org,2002:str"
+
+
+def _node_text(node) -> str:
+    mark, end = node.start_mark, node.end_mark
+    if mark is not None and end is not None and mark.buffer is not None:
+        return mark.buffer[mark.index:end.index].strip()
+    return str(node.value)
+
+
 class _DupLoader(yaml.SafeLoader):
     """The safe loader with aliases refused. An alias (`*name`, including a
     `<<: *base` merge) is expanded in memory, so a few lines of nested
@@ -299,7 +313,15 @@ class _DupLoader(yaml.SafeLoader):
 
 
 def _construct_mapping(loader, node, deep=False):
+    """A mapping (or !!set, whose items are its keys) with string keys only.
+    A key of any other type (2, true, null, a date, a sequence) is refused:
+    JSON has string keys only, so 2 and "2" would otherwise share one span
+    and a key could change type unnoticed."""
     loader.flatten_mapping(node)
+    for key, _ in node.value:
+        if key.tag != _STR_TAG:
+            raise YamlKeyRefused("the YAML document has a non-string key (%s); only string keys are read"
+                                 % _node_text(key))
     pairs = [(loader.construct_object(k, deep=True), loader.construct_object(v, deep=True)) for k, v in node.value]
     return _Dup(pairs)
 
@@ -310,10 +332,10 @@ def _scalar_text(loader, node):
 
 _DupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 # The safe loader turns some scalars into values JSON has no form for: dates
-# and datetimes (implicit or !!timestamp) and !!binary bytes. Each stays the
-# text the file gives it, so its span is the selected source text, and a
-# date-like key is addressed by that text. A !!set is a mapping whose values
-# are null, which is how YAML defines it.
+# and datetimes (implicit or !!timestamp) and !!binary bytes. As values, each
+# stays the text the file gives it, so its span is the selected source text;
+# as keys they are refused like every other non-string key. A !!set is a
+# mapping whose values are null, which is how YAML defines it.
 _DupLoader.add_constructor("tag:yaml.org,2002:timestamp", _scalar_text)
 _DupLoader.add_constructor("tag:yaml.org,2002:binary", _scalar_text)
 _DupLoader.add_constructor("tag:yaml.org,2002:set", _construct_mapping)
@@ -359,7 +381,7 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             doc = load_yaml(text)
         else:
             doc = json.loads(text, object_pairs_hook=_Dup)
-    except YamlAliasRefused as exc:
+    except (YamlAliasRefused, YamlKeyRefused) as exc:
         return _no(str(exc))
     except (ValueError, yaml.YAMLError):
         return _no("the document does not parse as %s" % ("YAML" if is_yaml else "JSON"))
@@ -375,31 +397,11 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             if isinstance(value, _Dup) and step in value.dups:
                 return _no("json_path matched a key given more than once")
             value = value[step]
-    span = value if isinstance(value, str) else canonical_json(value)
+    if isinstance(value, str):
+        span = value
+    else:
+        span = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return Selection(OK, span, span)
-
-
-_KEY_ORDER = {type(None): 0, bool: 1, int: 2, float: 3, str: 4}
-
-
-def _key_text(key) -> str:
-    return key if isinstance(key, str) else json.dumps(key, default=str)
-
-
-def canonical_json(value) -> str:
-    """JSON with no spaces, non-ASCII escaped, and each mapping's keys
-    written as JSON writes them (a string as itself, 2 as "2", true as
-    "true", null as "null") and sorted by that text; two keys with the same
-    text (1 and "1") are ordered null, bool, int, float, str. For a document
-    with only string keys, which every JSON document has, this is exactly
-    json.dumps(value, sort_keys=True, separators=(",", ":")). YAML mappings
-    may mix key types, which json.dumps cannot sort."""
-    if isinstance(value, dict):
-        items = sorted(value.items(), key=lambda kv: (_key_text(kv[0]), _KEY_ORDER.get(type(kv[0]), 5)))
-        return "{" + ",".join(json.dumps(_key_text(k)) + ":" + canonical_json(v) for k, v in items) + "}"
-    if isinstance(value, (list, tuple)):
-        return "[" + ",".join(canonical_json(v) for v in value) + "]"
-    return json.dumps(value, default=str)
 
 
 # ------------------------------------------------------------------ regex

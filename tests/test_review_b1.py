@@ -559,10 +559,10 @@ def test_b3_01_a_yaml_set_selects_as_a_mapping():
     sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
 
 
-def test_b3_01_a_date_key_is_addressed_by_its_text():
+def test_b3_01_a_date_key_is_refused():
     doc = "2026-12-08: shipped\n"
     found = sel_mod.select(doc, {"kind": "json_path", "path": '$["2026-12-08"]'}, "cfg/release.yaml")
-    assert found.status == sel_mod.OK and found.span == "shipped"
+    assert not found.ok and "non-string key (2026-12-08)" in found.reason
 
 
 @pytest.mark.parametrize("name,doc,source_text", YAML_SCALARS, ids=[s[0] for s in YAML_SCALARS])
@@ -622,18 +622,67 @@ def test_b3_01_every_other_safe_yaml_value_selects_without_error(doc):
 # Round 4 ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("doc,span", [
-    ("state: !!set {one, 2}\n", '{"2":null,"one":null}'),
-    ("state: {b: 1, 2: x, true: y, null: z, 1.5: w}\n", '{"1.5":"w","2":"x","b":1,"null":"z","true":"y"}'),
-    ("state: {10: a, 9: b}\n", '{"10":"a","9":"b"}'),
-    ("state: {1: int, '1': str}\n", '{"1":"int","1":"str"}'),
-    ("state: [{b: 1, 2: x}]\n", '[{"2":"x","b":1}]'),
+# Round 5: only string keys are read, so no two typed keys share a span.
+
+
+@pytest.mark.parametrize("doc,key", [
+    ("state: !!set {one, 2}\n", "2"),
+    ("state: {b: 1, 2: x}\n", "2"),
+    ("state: {1: x}\n", "1"),
+    ("state: {true: x}\n", "true"),
+    ("state: {null: x}\n", "null"),
+    ("state: {~: x}\n", "~"),
+    ("state: {1.5: x}\n", "1.5"),
+    ("state: {10: a, 9: b}\n", "10"),
+    ("state: {1: int, '1': str}\n", "1"),
+    ("state: [{b: 1, 2: x}]\n", "2"),
+    ("other: {2026-12-08: x}\nstate: open\n", "2026-12-08"),
+    ("state: {? [a, b] : x}\n", "[a, b]"),
 ])
-def test_b4_01_mixed_key_mappings_have_one_canonical_span(doc, span):
+def test_b5_01_a_non_string_key_is_refused(doc, key):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
-    assert found.status == sel_mod.OK, found.reason
-    assert found.span == span
+    assert not found.ok
+    assert found.reason == "the YAML document has a non-string key (%s); only string keys are read" % key
     sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+
+
+@pytest.mark.parametrize("a,b", [("state: {'1': x}\n", "state: {1: x}\n"),
+                                 ("state: {'true': x}\n", "state: {true: x}\n"),
+                                 ("state: {'null': x}\n", "state: {null: x}\n")])
+def test_b5_01_a_quoted_key_is_read_and_its_typed_twin_is_not(a, b):
+    sel = {"kind": "json_path", "path": "$.state"}
+    assert sel_mod.select(a, sel, "cfg/release.yaml").ok
+    assert not sel_mod.select(b, sel, "cfg/release.yaml").ok
+
+
+def test_b5_01_a_set_of_strings_still_reads_as_a_mapping_to_nulls():
+    found = sel_mod.select("state: !!set {open, '2'}\n", {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert found.ok and found.span == '{"2":null,"open":null}'
+
+
+def test_b5_02_a_deep_json_array_selects_again():
+    doc = "[" * 500 + "]" * 500
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$"}, "cfg/deep.json")
+    assert found.ok and found.span == doc
+
+
+def test_b5_03_json_spans_are_json_dumps_on_every_fixture_document():
+    count = 0
+    for p in sorted((REPO / "eval").rglob("*.json")):
+        text = p.read_text(encoding="utf-8")
+        doc = _json.loads(text)
+        stack = [("$", doc)]
+        while stack:
+            path, node = stack.pop()
+            found = sel_mod.select(text, {"kind": "json_path", "path": path}, p.name)
+            want = node if isinstance(node, str) else _json.dumps(node, sort_keys=True, separators=(",", ":"))
+            assert found.ok and found.span == want, (p, path)
+            count += 1
+            if isinstance(node, dict):
+                stack += [('%s[%s]' % (path, _json.dumps(k)), v) for k, v in node.items()]
+            elif isinstance(node, list):
+                stack += [("%s[%d]" % (path, i), v) for i, v in enumerate(node)]
+    assert count > 100
 
 
 def test_b4_01_string_keys_still_match_json_dumps():
