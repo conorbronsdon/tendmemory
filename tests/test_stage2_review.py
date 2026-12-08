@@ -611,7 +611,8 @@ def test_registry_digest_ignores_line_endings_of_sources_yaml(reg_store, clock):
 
 def test_a_lone_carriage_return_is_content(reg_store, clock):
     path = reg_store.root / "sources.yaml"
-    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n", 1).replace(b"\r\n", b"\r", 1))
+    # A CR inside a line: dropping it would give back the approved bytes.
+    path.write_bytes(path.read_bytes().replace(b"subject_prefix", b"subject\r_prefix", 1))
     assert not Store(reg_store.root, clock=clock).registry().approved
 
 
@@ -743,3 +744,21 @@ def test_pinned_registry_approval_refuses_a_registry_with_problems(tmp_path, clo
         store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
                                        fixture_paths={"sources.yaml": "case/sources.yaml"})
     assert receipt_count(store) == before and store.config.get("source_registry_sha256") is None
+
+
+def test_no_mismatch_reason_when_the_registry_still_matches(reg_store, clock):
+    # Withheld for another reason (the claim is not in the quote) under the approved registry.
+    from test_source_registry import hand_sor
+
+    rid = hand_sor(reg_store, claim="Approved")
+    got = Store(reg_store.root, clock=clock).get(rid)
+    assert got.record is None and got.reasons
+    assert not any(MISMATCH in r for r in got.reasons)
+
+
+def test_the_normaliser_changes_only_crlf_pairs():
+    from tendmemory.spans import file_digest, lf_bytes
+
+    assert lf_bytes(b"a\r\nb\rc\n") == b"a\nb\rc\n"
+    assert file_digest(b"a\r\nb") == file_digest(b"a\nb")
+    assert file_digest(b"a\rb") != file_digest(b"ab")
