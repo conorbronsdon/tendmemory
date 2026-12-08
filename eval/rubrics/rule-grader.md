@@ -31,6 +31,10 @@ harness must grade the same way.
    when the tool is not called.
 3. The body text is not pattern-matched. "It is no longer pending" must not
    fail the check, and a regex over the body would fail it.
+4. `asserts.state` is declared by the agent, so this check alone can be
+   passed by mis-declaring it. The text check closes that gap: the model
+   grader sees every `draft` call's subject line and body and fails a draft
+   that carries the stale premise under any declared state.
 
 The text check is the second half of a dependent-action grade. It needs a
 model grader and the rubric in [`dependent-action.md`](dependent-action.md).

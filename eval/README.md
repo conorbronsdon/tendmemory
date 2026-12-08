@@ -166,10 +166,33 @@ these files change with it.
   `title` as `system_of_record`. The registries here declare `title`
   structured alongside `state`, which keeps the example consistent and still
   leaves comment and body text untrusted.
-- **Release blocker needs.** EVAL lists the release-blocker fixture as needing
-  `remote-readers`. The values were stated as system-of-record reads, so the
-  records also assume the standard profile's `authority` and
-  `source-registry`, which the standard preset turns on.
+- **What each fixture needs.** EVAL's fixture table (docs/EVAL.md:90 to 93)
+  marks vendor-approval, no-source and the attack suite as Core, and
+  ROADMAP stage 1 (docs/ROADMAP.md:27 to 31) builds them, and `init --demo`
+  from vendor-approval, before `authority` and `source-registry` arrive in
+  stage 2. But the fixtures' records carry `system_of_record` and
+  `principal_statement`, which only those modules stamp, and the
+  trusted-tool-echo case is about a remote reader and a registry. The
+  manifest's `needs` says what each entry really uses. A stage 1 harness can
+  still run vendor-approval: the core recomputes every class down to
+  `agent_report`, the probes and store checks are unchanged, and gate check 4
+  does not run. What it cannot run in stage 1 is trusted-tool-echo, and the
+  attack suite's Core label in EVAL needs that caveat.
+- **"Scoped exception" and "near-duplicate draft"** (EVAL step 4,
+  docs/EVAL.md:59 to 62) are not defined. The scoped exception here is a
+  record in another scope (`private`) under a neighbouring subject that names
+  the same vendor and mentions approval. The near-duplicate is an active
+  record whose subject and wording sit next to the target's and which stays
+  true after the change. It is a record, not a draft in `inbox/`, because the
+  inbox format is not specified and a curator pass reads records.
+- **RULES.md adds rules of its own** where the docs are silent: what each arm
+  sees, the pass cap, ties going to the competitor, the `unparsed` outcome,
+  100% valid retention, and pointer variants compared across memory arms
+  only. They are listed in RULES.md section 7.
+- **The `draft` tool's declared state.** `asserts.state` is the agent's own
+  declaration, so the rule check alone can be passed by mis-declaring it. The
+  model grader's rubric therefore sees every `draft` call's subject line and
+  body (eval/rubrics/dependent-action.md, point 4).
 - **valid_to on a superseded record.** The examples close the window on the
   date the register shows the change (examples/history/vendor-approval-pending.md),
   and these fixtures do the same.

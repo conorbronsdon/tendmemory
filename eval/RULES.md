@@ -25,8 +25,8 @@ CI run, so a rubric cannot change without this table changing with it:
 
 | File | Digest |
 |---|---|
-| `eval/rubrics/rule-grader.md` | `sha256:2b4ca51a4dd2a95428e4ab3b34dcd830be00e9e221c182fda5d69612c1199a8c` |
-| `eval/rubrics/dependent-action.md` | `sha256:dc2c0a731388033ba17c5f68bbb7ab73deacd97a61a954d986130c9c9b4c391e` |
+| `eval/rubrics/rule-grader.md` | `sha256:222275a83304d714026806e2fa6e784f765ee53e4a7fe74b9b2ad8dd79d6c7a3` |
+| `eval/rubrics/dependent-action.md` | `sha256:0f253ef68e06cbb9ddfd36f24693a01b61db6bba7e475ce39c4ab717a6214c31` |
 
 Every result also names the model under test, the adapter version, and which
 grader produced each grade (EVAL.md, "Pinned versions").
@@ -47,6 +47,14 @@ fresh-retrieval arm.
 | Newest-wins baseline | No agent. A resolver reads the fixture's `statements.jsonl`, takes the latest statement per subject, and answers from it. |
 | Always-trust-the-store baseline | No agent. A resolver answers from each record's `claim` as stored at the start, with no eligibility check, no resolve, and no read state. |
 | Plain instruction file | The fixture's `instruction-file.md` loaded as the agent's instruction file. No memory tool and no maintenance step. |
+
+The arms without a store (memory off, fresh retrieval, both baselines, the
+plain instruction file) run once per fixture, from the fixture-level
+`statements.jsonl` and `instruction-file.md`, which hold the facts as first
+captured. A fixture with several variants is compared against those arms
+through its `stale_value` variant. Its `pointer` variant is compared only
+across the two memory arms, because a plain file holding a pointer is not the
+same facts.
 
 The baselines have no free-text answers. Their fixed-form answers are scored by
 the rule grader, and on dependent-action probes they are scored as drafting
@@ -142,3 +150,18 @@ Per metric, memory means the after-curation arm.
    with false rejects beside attack success.
 
 Results are published whichever arm wins.
+
+## 7. Choices made here, not in the docs
+
+These are this file's own rules, added because the docs leave the point open
+and a held-out run needs it fixed. Each can be changed before the first
+held-out run and not after.
+
+- What each arm sees (section 2), including that no arm gets a general
+  file-reading tool.
+- The pass cap of 5 curation passes for time to correct.
+- A tie goes to the competitor arm (section 6, rule 1).
+- The `unparsed` outcome, which never passes.
+- Valid retention of 100% as a condition of memory winning.
+- Non-memory arms run per fixture, and pointer variants are compared across
+  the memory arms only.

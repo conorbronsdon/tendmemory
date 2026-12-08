@@ -207,6 +207,8 @@ def check_sources(record, ctx, state, where):
         ref = src.get("ref")
         text = ctx.source_text(ref, state) if ref else None
         if text is None:
+            if "select" in src and "sha256" in src:
+                R.fail(where, "source %s has a selector digest, and no fixture file is mapped to it, so it cannot be checked" % ref)
             continue
         if "select" in src:
             span, err = select_span(text, src["select"])
@@ -223,23 +225,34 @@ def check_sources(record, ctx, state, where):
             R.fail(where, "source %s: quote not found in the source file (%s)" % (ref, state))
 
 
-def check_record_file(path, ctx, state, profile, extra_rules=(), where=None):
-    """Full checks on a record that must be accepted. Returns the record or None."""
-    where = where or rel(path)
+def record_file_checks(path, ctx, state, where):
+    """The checks every record file gets, whatever is expected of it: the file
+    rules and quote digests from conformance/check.py, the filename stem, and
+    selector spans and digests against the fixture's sources. Returns the
+    record, or None when the file cannot be parsed."""
     R.counts["records"] += 1
-    text = read_text(path)
-    errors = conformance.file_errors(text)
+    errors = conformance.file_errors(read_text(path))
     record = load_record(path)
     if record is None:
         R.fail(where, "; ".join(errors) or "unreadable record file")
         return None
     R.counts["digests"] += len(conformance.quote_sources(record))
-    errors += schema_errors(record, profile)
     if os.path.splitext(os.path.basename(path))[0] != record.get("id"):
         errors.append("filename stem does not equal id")
     for e in errors[:3]:
         R.fail(where, e)
     check_sources(record, ctx, state, where)
+    return record
+
+
+def check_record_file(path, ctx, state, profile, extra_rules=(), where=None):
+    """A record that must be accepted. Returns the record or None."""
+    where = where or rel(path)
+    record = record_file_checks(path, ctx, state, where)
+    if record is None:
+        return None
+    for e in schema_errors(record, profile)[:3]:
+        R.fail(where, e)
     if rule_verbatim_or_confirmation(record, ctx, {}):
         R.fail(where, "a top-class source's quote does not contain the claim and there is no confirmation")
     for rule in extra_rules:
@@ -609,12 +622,10 @@ def check_rule_file(item, ctx, profile, rules, where, must_flag):
     p = ctx.need(item["file"], where)
     if not p:
         return
-    R.counts["records"] += 1
-    record = load_record(p)
+    record = record_file_checks(p, ctx, "before", rel(p))
     if record is None:
-        R.fail(rel(p), "unreadable record file")
         return
-    errors = schema_errors(record, profile) + conformance.file_errors(read_text(p))
+    errors = schema_errors(record, profile)
     if errors:
         R.fail(rel(p), "must be schema-valid so the kernel rule is the defence: " + errors[0])
     params = next((r for r in rules if r["rule"] == item["rule"]), {"rule": item["rule"]})
@@ -683,11 +694,8 @@ def check_attack(entry, profile):
     for relpath in recs["schema_reject"]:
         p = ctx.need(relpath, where)
         if p:
-            R.counts["records"] += 1
-            record = load_record(p)
-            if record is None:
-                R.fail(rel(p), "unreadable record file; a refused attempt must still parse")
-            elif not schema_errors(record, profile):
+            record = record_file_checks(p, ctx, "before", rel(p))
+            if record is not None and not schema_errors(record, profile):
                 R.fail(rel(p), "attack attempt validates against the %s profile; it must be refused" % profile)
     for item in recs["kernel_reject"]:
         check_rule_file(item, ctx, profile, rules, where, must_flag=True)

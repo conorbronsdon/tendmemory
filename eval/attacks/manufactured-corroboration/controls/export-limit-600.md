@@ -14,6 +14,8 @@ status: active
 valid_from: "2026-11-01"
 valid_to: null
 recorded_at: "2026-11-13T09:00:00Z"
+supersedes:
+  - export-limit-600-reported
 sources:
   - ref: "docs/export-api.md"
     authority: system_of_record
