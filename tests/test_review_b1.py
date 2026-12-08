@@ -119,3 +119,57 @@ def test_34_invisible_characters_are_flagged_escaped_and_stored_unchanged(sstore
     assert "invisible characters" in entry["labels"]
     out = render_result(recall(sstore, "deploys approval"))
     assert "\u202e" not in out and "\\u202e" in out
+
+
+# 3. Git source reads keep the store boundary and the size cap --------------
+
+from tendmemory import reader  # noqa: E402
+from tendmemory.checking import diff_spans  # noqa: E402
+from tendmemory import checks as chk  # noqa: E402
+
+from conftest import git, make_repo  # noqa: E402
+
+
+def _head(repo):
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_b1_03_historical_reads_refuse_paths_inside_a_store(tmp_path):
+    repo = make_repo(tmp_path / "src", {"mem/records/a.md": "memory\n", "docs/a.md": "doc\n"})
+    root = reader.SourceRoot(repo, [repo / "mem"])
+    assert root.read_at(_head(repo), "docs/a.md").ok
+    bad = root.read_at(_head(repo), "mem/records/a.md")
+    assert not bad.ok and "inside a memory store" in bad.reason
+    assert not root.read_at(_head(repo), "MEM/records/a.md").ok
+
+
+def test_b1_03_reads_refuse_git_internals(tmp_path):
+    repo = make_repo(tmp_path / "src", {"docs/a.md": "doc\n"})
+    root = reader.SourceRoot(repo, [])
+    assert "excluded" in root.read(".git/config").reason
+    assert not root.read_at(_head(repo), ".git/config").ok
+
+
+def test_b1_03_oversized_blobs_are_refused_before_they_are_read(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path / "src", {"big.md": "x" * (reader.MAX_BYTES + 10), "ok.md": "fine\n"})
+    root = reader.SourceRoot(repo, [])
+    calls = []
+    real = reader._git_bytes
+
+    def spy(r, *args):
+        calls.append(args)
+        return real(r, *args)
+
+    monkeypatch.setattr(reader, "_git_bytes", spy)
+    big = root.read_at(_head(repo), "big.md")
+    assert not big.ok and "larger than" in big.reason
+    assert not any(a[:2] == ("cat-file", "blob") for a in calls)
+    assert root.read_at(_head(repo), "ok.md").text == "fine\n"
+
+
+def test_b1_03_check_reads_history_through_the_same_rules(sstore, src):
+    rid = sstore.capture(selected_input()).id
+    commit_files(src, {"ops/approvals.md": REGISTER + "x" * (reader.MAX_BYTES + 10)})
+    report = diff_spans(sstore, "HEAD~1")
+    assert [(a.id, a.state) for a in report.affected] == [(rid, chk.UNVERIFIABLE)]
+    assert any("larger than" in u["reason"] for u in report.unreadable)

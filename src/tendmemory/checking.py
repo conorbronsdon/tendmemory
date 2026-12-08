@@ -98,7 +98,7 @@ class DiffReport:
         return out
 
 
-def _repo(store: Store, repo) -> Path:
+def _repo(store: Store, repo) -> "reader.SourceRoot":
     if repo is not None:
         root = reader.SourceRoot(repo, [store.root])
     else:
@@ -108,12 +108,13 @@ def _repo(store: Store, repo) -> Path:
         raise ConfigProblem(problem)
     if not reader.is_work_tree(root.root):
         raise ConfigProblem("the source root is not a git work tree")
-    return root.root
+    return root
 
 
 def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffReport:
     """Records whose selected spans differ between two commits."""
-    path = _repo(store, repo)
+    root = _repo(store, repo)
+    path = root.root
     try:
         base_c = reader.resolve_commit(path, base)
         head_c = reader.resolve_commit(path, head)
@@ -129,10 +130,10 @@ def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffRe
         diffs, states = [], []
         for _, s in cs:
             if s["ref"] in changed:
-                at_base = span_at(reader.read_at(path, base_c, s["ref"]), s)
-                at_head = span_at(reader.read_at(path, head_c, s["ref"]), s)
+                at_base = span_at(root.read_at(base_c, s["ref"]), s)
+                at_head = span_at(root.read_at(head_c, s["ref"]), s)
             else:
-                at_head = span_at(reader.read_at(path, head_c, s["ref"]), s)
+                at_head = span_at(root.read_at(head_c, s["ref"]), s)
                 at_base = at_head
             for end, result in (("base", at_base), ("head", at_head)):
                 if result[0] == "failed":

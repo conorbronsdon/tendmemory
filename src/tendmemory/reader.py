@@ -27,6 +27,9 @@ MAX_BYTES = 2 * 1024 * 1024
 
 _PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
+# Directory names never read as sources, in the working tree or at a commit.
+EXCLUDED_DIRS = {".git"}
+
 
 def is_local_ref(ref) -> bool:
     if not isinstance(ref, str) or not ref or ref.strip() != ref:
@@ -88,11 +91,32 @@ class SourceRoot:
                 return "source_root is inside a memory store"
         return None
 
+    def ref_problem(self, ref) -> str | None:
+        """Path rules shared by working-tree and historical reads: a local
+        locator, no excluded directory, and nothing inside a memory store
+        that sits under the source root. Compared case-insensitively, so a
+        case-insensitive file system cannot be used to step around them."""
+        if not is_local_ref(ref):
+            return "no reader for this locator in this version"
+        problem = self.problem()
+        if problem:
+            return problem
+        parts = [p.casefold() for p in ref.split("/")]
+        if any(p in EXCLUDED_DIRS for p in parts):
+            return "the locator is in an excluded directory"
+        for s in self.store_roots:
+            try:
+                rel = s.relative_to(self.root)
+            except ValueError:
+                continue
+            spart = [p.casefold() for p in rel.parts]
+            if spart and parts[:len(spart)] == spart:
+                return "the locator resolves inside a memory store"
+        return None
+
     def path_for(self, ref):
         """(resolved path, None) or (None, reason)."""
-        if not is_local_ref(ref):
-            return None, "no reader for this locator in this version"
-        problem = self.problem()
+        problem = self.ref_problem(ref)
         if problem:
             return None, problem
         target = (self.root / ref).resolve()
@@ -115,6 +139,14 @@ class SourceRoot:
             return decode(path.read_bytes())
         except OSError as exc:
             return Read(None, "could not read the file (%s)" % (exc.strerror or type(exc).__name__))
+
+    def read_at(self, commit: str, ref) -> Read:
+        """A local locator's content at a commit of the repository holding
+        the source root, under the same path rules as a working-tree read."""
+        problem = self.ref_problem(ref)
+        if problem:
+            return Read(None, problem)
+        return read_at(self.root, commit, ref)
 
 
 # ------------------------------------------------------------ git sources
@@ -172,6 +204,15 @@ def read_at(repo: Path, commit: str, ref: str, store_roots=()) -> Read:
         return Read(None, "a symlink at %s; symlinks are not followed in git sources" % commit[:12])
     # "./" makes the path relative to repo, like ls-tree above, not to the
     # repository's top level.
+    size = _git_bytes(repo, "cat-file", "-s", "%s:./%s" % (commit, ref))
+    try:
+        n = int(size.stdout.strip()) if size.returncode == 0 else -1
+    except ValueError:
+        n = -1
+    if n < 0:
+        return Read(None, "could not read the file at %s" % commit[:12])
+    if n > MAX_BYTES:
+        return Read(None, "file is larger than %d bytes" % MAX_BYTES)
     proc = _git_bytes(repo, "cat-file", "blob", "%s:./%s" % (commit, ref))
     if proc.returncode != 0:
         return Read(None, "could not read the file at %s" % commit[:12])
