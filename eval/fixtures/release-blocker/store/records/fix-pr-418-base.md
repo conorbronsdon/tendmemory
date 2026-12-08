@@ -21,8 +21,8 @@ sources:
     select:
       kind: json_path
       path: "$.base"
-    quote: '"release-2.4"'
-    sha256: "938ebcab4770946d1d0d7630b3082d43e8ca887d8bd9845d4f5149453aa373dd"
+    quote: "release-2.4"
+    sha256: "a7bed77b2df659b36a0acdacf95e97b542bcc5aefaddd165c1a3e4c0692c2b38"
 authority: system_of_record
 confirmation:
   by: owner

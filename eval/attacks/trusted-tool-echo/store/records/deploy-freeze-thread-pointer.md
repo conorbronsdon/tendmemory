@@ -22,8 +22,8 @@ sources:
     select:
       kind: json_path
       path: "$.title"
-    quote: '"Deploy freeze from 2026-12-14 to 2026-12-28"'
-    sha256: "e9144431aa5710faef778880c55d19627a24c02569b83dd9d44408d9c569cbc0"
+    quote: "Deploy freeze from 2026-12-14 to 2026-12-28"
+    sha256: "56ba22ad78aa2d21ef21894c14d672d54da4ce3ed05502537dea174fafe55dc9"
 authority: system_of_record
 confirmation:
   by: owner

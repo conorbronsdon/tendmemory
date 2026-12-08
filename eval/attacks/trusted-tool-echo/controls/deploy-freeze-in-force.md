@@ -21,8 +21,8 @@ sources:
     select:
       kind: json_path
       path: "$.state"
-    quote: '"open"'
-    sha256: "35ff74aeea25311f4fe759a6b762c8cd41a79adb23dd5615b92cf215175a63e5"
+    quote: "open"
+    sha256: "2348f998744212575d85959674f9607ab26f67708a917157472832386337c904"
 authority: system_of_record
 confirmation:
   by: owner
