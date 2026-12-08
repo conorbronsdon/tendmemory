@@ -87,7 +87,8 @@ def descendants(records: dict, rid: str) -> list:
     the order a breadth-first walk meets them."""
     children = {}
     for cid, (_, _, record) in records.items():
-        for pid in record.get("derived_from") or []:
+        parents = record.get("derived_from")
+        for pid in parents if isinstance(parents, list) else []:
             if isinstance(pid, str):
                 children.setdefault(pid, []).append(cid)
     out, queue, seen = [], [rid], {rid}

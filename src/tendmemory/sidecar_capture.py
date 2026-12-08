@@ -178,7 +178,8 @@ def lint(store, report) -> None:
             continue
         if not isinstance(record, dict) or record.get("sensitive"):
             continue
-        for pid in record.get("derived_from") or []:
+        parents = record.get("derived_from")
+        for pid in parents if isinstance(parents, list) else []:
             parent = store._parent(pid)
             if isinstance(parent, dict) and parent.get("sensitive"):
                 report.errors.append("%s: derives from the sensitive record %s and is not sensitive "

@@ -447,6 +447,10 @@ def split(record: dict, body: str, key: bytes) -> tuple:
     return stub, entry
 
 
+def _items(value) -> list:
+    return value if isinstance(value, list) else []
+
+
 def merge(stub: dict, entry: dict) -> dict:
     """The record as `get` shows it: the stub with the entry's text put back."""
     record = copy.deepcopy(stub)
@@ -454,10 +458,10 @@ def merge(stub: dict, entry: dict) -> dict:
     record["claim"] = entry["claim"]
     if entry.get("entities"):
         record["entities"] = list(entry["entities"])
-    for source, text in zip(record.get("sources") or [], entry.get("sources") or []):
+    for source, text in zip(_items(record.get("sources")), _items(entry.get("sources"))):
         if isinstance(source, dict):
             source.update(text)
-    for cond, text in zip(record.get("invalidated_if") or [], entry.get("invalidated_if") or []):
+    for cond, text in zip(_items(record.get("invalidated_if")), _items(entry.get("invalidated_if"))):
         if isinstance(cond, dict):
             if text.get("detail") != NO_DETAIL:
                 cond["detail"] = text["detail"]
