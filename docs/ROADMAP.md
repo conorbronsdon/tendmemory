@@ -53,7 +53,7 @@ There are no dates. The Release column maps stages onto
 | 8 | v1.5 (as v1.1) | `abstain-notices` | Module, risk | Off by default. Needs an eval run to turn on. Targets the stale-premise probe. |
 | 8 | v1.5 | Adapters run `check --since` at session start and print one line naming records whose source changed | Core | Reuses `check`. A cue alone did little in arXiv 2608.25553, so the eval measures it. |
 | 8 | v1.5 | When a claim names a path, make target, script, or variable, capture proposes a selector on its definition | Core | Moves records such as "the fast tests are `make test-fast`" from expiry-only to verified. A person accepts each selector. |
-| 8 | v1.5 | An `npx` launcher | Core | Runs the published package through `uvx` or `pipx`; no second implementation. [Issue #2](https://github.com/conorbronsdon/tendmemory/issues/2) |
+| 8 | v1.5 | An `npx` launcher | Core | Runs the published package through `uvx`; no second implementation. [Issue #2](https://github.com/conorbronsdon/tendmemory/issues/2) |
 | 8 | v1.5 | A recall number on the LongMemEval benchmark for this system alone | Module (`eval-adapters`) | With the model, date, harness commit, and method. Comparison arms against other systems stay in v2. |
 | 8 | v1.5 | `migrate`: move a store between spec minor versions, as a proposal batch | Core | Needed before an SDK can promise compatibility. Never changes a claim, source, or authority. |
 | 8 | v1.5 | Scale budgets: a generated 10,000-record store in CI, with recall, `check --since`, and `lint` held to published time budgets | Core | Sets budgets from measurement instead of guesses |
