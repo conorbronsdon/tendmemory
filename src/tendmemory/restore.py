@@ -587,17 +587,45 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
     return result
 
 
+def publish_temp(dst: Path) -> Path:
+    """The temporary file restore writes dst through: beside it, named after
+    it, so rollback and restore-recover can find it from the marker."""
+    return dst.parent / (".%s.tendmem-restore" % dst.name)
+
+
 def _publish(dst: Path, data: bytes, created: list) -> None:
-    """Create dst exclusively. It is tracked as ours from the moment the
-    exclusive create succeeds, before a byte is written, and never before."""
+    """Publish dst atomically and exclusively: the complete bytes are written
+    and fsynced to a temporary file beside it, which is then moved into place
+    with a primitive that never replaces (a hard link then unlink on POSIX,
+    os.rename on Windows, which fails if the target exists). So dst never
+    exists half-written and is never overwritten. The temporary file is
+    tracked as ours once its exclusive create succeeds, and dst once the
+    move succeeds."""
+    from .recordfile import _write_fd
+
+    tmp = publish_temp(dst)
     try:
-        fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    except FileExistsError:
+        raise StoreError("%s appeared in the store during restore; nothing was overwritten"
+                         % tmp.name) from None
+    created.append(tmp)
+    try:
+        _write_fd(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        if os.name == "nt":
+            os.rename(tmp, dst)
+        else:
+            os.link(tmp, dst)
     except FileExistsError:
         raise StoreError("%s appeared in the store during restore; nothing was overwritten"
                          % dst.name) from None
     created.append(dst)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    if os.name != "nt":
+        os.remove(tmp)
 
 
 def _write_all(store, bundle, texts, inert, fixture) -> None:
@@ -610,9 +638,10 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     moves just before the marker is created and again just before it is
     removed, at the finish or at rollback, so a read that began before a
     restore and ends after it refuses too. A failure to move it at the end
-    rolls the restore back. Each file is published by exclusive creation and
-    tracked before it is written. One commit follows, and the marker is
-    removed last. Any failure inside the process resets HEAD, unstages and
+    rolls the restore back. Each file is published atomically and
+    exclusively through a temporary file beside it (_publish). One commit
+    follows, its id is recorded in the marker, and the marker is removed
+    last. Any failure inside the process resets HEAD, unstages and
     removes exactly the files this restore created, then removes the marker.
     A process killed partway leaves the marker, so a partial prefix is never
     read as a store.
@@ -646,12 +675,20 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
             receipt["fixture"] = fixture
         outputs = [("%s/%s.md" % (p.dir, p.id), t.encode("utf-8")) for p, t in texts]
         outputs.append((receipt_rel, (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")))
+        # What restore-recover needs: the commit to return to, each file's
+        # digest, and the staging directory that proves what restore wrote;
+        # the restore commit is added the moment it lands.
+        marker_info = {"head": head, "paths": [rel for rel, _ in outputs],
+                       "files": {rel: sm.sha256_bytes(data) for rel, data in outputs},
+                       "staging": staging.name}
         _checkpoint("staging")
         for rel, data in outputs:
             staged = staging / rel
             staged.parent.mkdir(exist_ok=True)
             with open(staged, "xb") as fh:
                 fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
             _checkpoint("staged")
         _checkpoint("marker")
         # The epoch moves before the marker appears, and again before the
@@ -664,9 +701,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         with os.fdopen(fd, "wb") as fh:
             # What restore-recover needs: the commit to return to and each
             # file's digest, so it removes only files nobody has changed.
-            fh.write((json.dumps({"head": head, "paths": [rel for rel, _ in outputs],
-                                  "files": {rel: sm.sha256_bytes(data) for rel, data in outputs}},
-                                 indent=2) + "\n").encode("utf-8"))
+            fh.write(_marker_bytes(marker_info))
         _checkpoint("marked")
         for rel, _ in outputs:
             _checkpoint("publish")
@@ -677,6 +712,13 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
                % (len(texts), len(texts), bundle["payload_sha256"], Path(receipt_rel).name))
         store._commit(["records", "review", "history", receipt_rel], msg)
         _checkpoint("committed")
+        # The restore commit, recorded at once, so recovery can tell it from
+        # any other commit.
+        from .recordfile import replace_file
+
+        marker_info["commit"] = sm._git(root, "rev-parse", "HEAD").stdout.strip()
+        replace_file(marker, _marker_bytes(marker_info))
+        _checkpoint("recorded")
         # A failure here rolls the commit back like any other.
         bump_epoch(root)
         os.remove(marker)
@@ -690,7 +732,14 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
                                 "stays and the store is refused until a person clears it")) from exc
         raise
     finally:
-        _rmtree(staging)
+        # A kept marker keeps the staging directory: it is what proves to
+        # restore-recover which files this restore wrote.
+        if not os.path.lexists(marker):
+            _rmtree(staging)
+
+
+def _marker_bytes(info: dict) -> bytes:
+    return (json.dumps(info, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def _roll_back(store, head, created, marker) -> bool:
@@ -727,30 +776,104 @@ def _roll_back(store, head, created, marker) -> bool:
 
 
 _COMMIT = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_STAGING = re.compile(r"^tendmem-restore-[A-Za-z0-9_]+$")
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: a junction or a symlink on Windows
+
+
+def _git_bytes(root, *args):
+    """A git command's raw stdout, for blob content compared byte for byte."""
+    import subprocess
+
+    sm = _store_mod()
+    proc = subprocess.run(["git", "-C", str(root), *sm._store_git_args(root), *args], cwd=str(root),
+                          capture_output=True, env=sm.git_env(), stdin=subprocess.DEVNULL)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _link_problem(base: Path, rel: str):
+    """Why rel under base cannot be trusted as a plain path, or None. Every
+    component is checked with lstat: none may be a symlink or a junction,
+    every parent must be a directory, and the whole must resolve inside
+    base. A component that does not exist ends the walk: nothing below it
+    exists either."""
+    cur = base
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return "%s cannot be checked (%s)" % (rel, type(exc).__name__)
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+            return "%s passes through a link or junction at %s" % (rel, "/".join(parts[: i + 1]))
+        if i < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            return "%s: %s is not a directory" % (rel, "/".join(parts[: i + 1]))
+        if i == len(parts) - 1 and not stat.S_ISREG(st.st_mode):
+            return "%s is not a regular file" % rel
+    real_base = os.path.realpath(base)
+    real = os.path.realpath(base / rel)
+    if os.path.commonpath([real_base, real]) != real_base:
+        return "%s resolves outside the store" % rel
+    return None
+
+
+def _plain_dir(path: Path) -> bool:
+    """path is a directory, itself no link or junction."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def _plain_bytes(base: Path, rel: str):
+    """The bytes at base/rel, or None if it does not exist. Raises
+    ValueError if any component is a link or junction (_link_problem)."""
+    problem = _link_problem(base, rel)
+    if problem:
+        raise ValueError(problem)
+    p = base / rel
+    if not os.path.lexists(p):
+        return None
+    return p.read_bytes()
 
 
 def recover(store, confirm_as_person: bool = False) -> list:
     """Clear a restore that did not finish and whose marker stayed, without
-    letting a read that overlapped it pass. Tier 3: a person confirms. Under
-    the store lock, in order:
+    letting a read that overlapped it pass, and without trusting the marker
+    alone. Tier 3: a person confirms. Under the store lock, in order:
 
-    1. read the marker: the commit before the restore and the digest of
-       every file the restore was to publish;
-    2. check each of those files that exists still has that digest, so a
-       file anyone changed since is never removed (refuses otherwise);
-    3. move HEAD back to the commit before the restore if the restore commit
-       landed (only when HEAD is that one restore commit);
-    4. unstage and remove exactly those files;
-    5. move the restore epoch;
-    6. remove the marker, last.
+    1. read the marker: the commit before the restore, each file's digest,
+       the staging directory, and the restore commit once it landed;
+    2. prove the restore's own write set independently of the marker. If
+       HEAD is the commit before the restore, the commit did not land: the
+       write set is the staging directory restore wrote, each file with the
+       marker's digest. Otherwise HEAD must be the recorded restore commit
+       on top of the commit before it; or, if none was recorded (the
+       process died between the commit and recording it), HEAD's parent
+       must be the commit before the restore and HEAD must add exactly the
+       marker's files with the marker's digests and change nothing else.
+       Anything else is refused. Every file the marker lists must be in
+       that set;
+    3. check every path component of every file and its temporary file for
+       links and junctions, and that each file still present has its
+       digest and each temporary file holds a prefix of its bytes;
+    4. move HEAD back if the restore commit landed;
+    5. unstage and remove exactly those files and their temporary files;
+    6. remove the staging directory and move the restore epoch;
+    7. remove the marker, last.
 
-    If any step fails, the marker stays and the error names the step.
-    Returns the paths removed."""
+    Steps 1 to 3 change nothing. If any step fails, the marker stays and
+    the error names the step. Returns the paths removed."""
     from .person import require_person
     from .export import RECEIPT_PATH
 
     sm = _store_mod()
     root = store.root
+    git_dir = root / ".git"
     marker = marker_path(root)
 
     def stop(step, why):
@@ -760,57 +883,99 @@ def recover(store, confirm_as_person: bool = False) -> list:
     with store._lock(unfinished_restore_ok=True):
         if not os.path.lexists(marker):
             raise StoreError("no unfinished restore to recover: %s is not present" % marker)
+
         step = "step 1, reading the marker"
         try:
             info = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             stop(step, "it cannot be read (%s)" % type(exc).__name__)
-        head = info.get("head") if isinstance(info, dict) else None
-        files = info.get("files") if isinstance(info, dict) else None
+        if not isinstance(info, dict):
+            stop(step, "it is not a restore marker")
+        head, files = info.get("head"), info.get("files")
+        recorded, staging_name = info.get("commit"), info.get("staging")
         if not (isinstance(head, str) and _COMMIT.fullmatch(head)):
             stop(step, "it does not name the commit before the restore")
-        if not isinstance(files, dict) or not all(
+        if recorded is not None and not (isinstance(recorded, str) and _COMMIT.fullmatch(recorded)):
+            stop(step, "the restore commit it records is not a commit id")
+        if not (isinstance(files, dict) and files and all(
                 isinstance(rel, str) and (_PATH.fullmatch(rel) or RECEIPT_PATH.fullmatch(rel))
-                and isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for rel, d in files.items()):
+                and isinstance(d, str) and _DIGEST.fullmatch(d) for rel, d in files.items())):
             stop(step, "it does not list the restore's files with their digests, so they cannot be "
-                 "checked; this marker predates restore-recover")
+                 "checked; it predates restore-recover or was not written by a restore")
         paths = sorted(files)
+
+        step = "step 2, proving what the restore wrote"
+        now = sm._git(root, "rev-parse", "HEAD", check=False).stdout.strip()
+        expected = {}  # rel -> the exact bytes the restore wrote
+        if now == head:
+            # The commit did not land: the staging directory is the proof.
+            if not (isinstance(staging_name, str) and _STAGING.fullmatch(staging_name)):
+                stop(step, "the restore commit did not land and the marker names no staging directory")
+            if not _plain_dir(git_dir / staging_name):
+                stop(step, "the staging directory is missing or not a plain directory")
+            for rel in paths:
+                try:
+                    data = _plain_bytes(git_dir / staging_name, rel)
+                except (ValueError, OSError) as exc:
+                    stop(step, str(exc))
+                if data is None or sm.sha256_bytes(data) != files[rel]:
+                    stop(step, "%s is not in the staging set the restore wrote" % rel)
+                expected[rel] = data
+        else:
+            parent = sm._git(root, "rev-parse", "HEAD^", check=False).stdout.strip()
+            if parent != head:
+                stop(step, "HEAD is neither the commit before the restore nor a commit on top of it")
+            if recorded is not None and now != recorded:
+                stop(step, "HEAD is %s, not the restore commit %s the marker recorded" % (now, recorded))
+            diff = sm._git(root, "diff", "--no-renames", "--name-status", head, now, check=False)
+            changes = [line.split("\t", 1) for line in diff.stdout.splitlines() if line]
+            if diff.returncode != 0 or any(len(c) != 2 for c in changes):
+                stop(step, "git could not compare HEAD with the commit before the restore")
+            added = {path for kind, path in changes if kind == "A"}
+            if recorded is None and (len(added) != len(changes) or added != set(paths)):
+                stop(step, "no restore commit was recorded, and HEAD does not add exactly the "
+                     "marker's files and nothing else")
+            for rel in paths:
+                if rel not in added:
+                    stop(step, "%s is not among the files the restore commit added" % rel)
+                data = _git_bytes(root, "cat-file", "blob", "%s:%s" % (now, rel))
+                if data is None or sm.sha256_bytes(data) != files[rel]:
+                    stop(step, "%s in HEAD does not have the digest the marker records" % rel)
+                expected[rel] = data
+
+        step = "step 3, checking the files"
+        temps = []
+        for rel in paths:
+            try:
+                data = _plain_bytes(root, rel)
+            except (ValueError, OSError) as exc:
+                stop(step, str(exc))
+            if data is not None and data != expected[rel]:
+                stop(step, "%s changed since the restore published it" % rel)
+            temp_rel = publish_temp(Path(rel)).as_posix()
+            try:
+                partial = _plain_bytes(root, temp_rel)
+            except (ValueError, OSError) as exc:
+                stop(step, str(exc))
+            if partial is not None:
+                if not expected[rel].startswith(partial):
+                    stop(step, "%s does not hold part of what the restore wrote" % temp_rel)
+                temps.append(temp_rel)
+
         require_person(confirm_as_person, "recover",
                        "Recovering an unfinished restore in %s" % root,
-                       detail="Removes these files if unchanged, and returns HEAD to %s:\n%s"
-                       % (head, "\n".join("    " + rel for rel in paths)))
+                       detail="Removes these files the restore wrote, and returns HEAD to %s:\n%s"
+                       % (head, "\n".join("    " + rel for rel in paths + temps)))
 
-        step = "step 2, checking the restored files"
-        changed = []
-        for rel in paths:
-            p = root / rel
-            if not os.path.lexists(p):
-                continue
-            try:
-                same = (not p.is_symlink() and p.is_file()
-                        and sm.sha256_bytes(p.read_bytes()) == files[rel])
-            except OSError:
-                same = False
-            if not same:
-                changed.append(rel)
-        if changed:
-            stop(step, "changed since the restore published them: %s" % ", ".join(changed))
+        step = "step 4, moving HEAD back"
+        if now != head and sm._git(root, "update-ref", "-m", "tendmem restore-recover", "HEAD", head, now,
+                                   check=False).returncode != 0:
+            stop(step, "git could not move HEAD")
 
-        step = "step 3, moving HEAD back"
-        now = sm._git(root, "rev-parse", "HEAD", check=False).stdout.strip()
-        if now != head:
-            parent = sm._git(root, "rev-parse", "HEAD^", check=False).stdout.strip()
-            subject = sm._git(root, "log", "-1", "--format=%s", "HEAD", check=False).stdout.strip()
-            if parent != head or not subject.startswith("tendmem restore:"):
-                stop(step, "HEAD is not the restore commit on top of %s" % head)
-            if sm._git(root, "update-ref", "-m", "tendmem restore-recover", "HEAD", head, now,
-                       check=False).returncode != 0:
-                stop(step, "git could not move HEAD")
-
-        step = "step 4, removing the restored files"
+        step = "step 5, removing the restored files"
         store._unstage([root / rel for rel in paths])
         failed = []
-        for rel in reversed(paths):
+        for rel in temps + paths:
             try:
                 os.remove(root / rel)
             except FileNotFoundError:
@@ -820,15 +985,18 @@ def recover(store, confirm_as_person: bool = False) -> list:
         if failed:
             stop(step, "could not remove %s" % ", ".join(failed))
 
-        step = "step 5, moving the restore epoch"
+        step = "step 6, moving the restore epoch"
+        if (isinstance(staging_name, str) and _STAGING.fullmatch(staging_name)
+                and _plain_dir(git_dir / staging_name)):
+            _rmtree(git_dir / staging_name)
         try:
             bump_epoch(root)
         except OSError as exc:
             stop(step, exc.strerror or str(exc))
 
-        step = "step 6, removing the marker"
+        step = "step 7, removing the marker"
         try:
             os.remove(marker)
         except OSError as exc:
             stop(step, exc.strerror or str(exc))
-    return paths
+    return paths + temps

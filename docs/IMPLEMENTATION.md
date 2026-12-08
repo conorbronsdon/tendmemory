@@ -659,17 +659,22 @@ These are the export and restore half of the `import-restore` module
     receipted configuration stays in force; a bundle's config and receipts
     are never installed, and the restore receipt keeps their digests. The
     `import-restore` module must be on. Under the store lock:
-    1. every file, the receipt included, is written to a fresh staging
-       directory inside `.git`;
+    1. every file, the receipt included, is written and fsynced to a fresh
+       staging directory inside `.git`;
     2. the restore epoch moves, then a marker,
        `.git/tendmem-restore.marker`, is created exclusively, listing every
-       path about to appear;
-    3. each file is published by exclusive creation (`O_EXCL`), tracked as
-       created the moment the create succeeds and before any byte is written,
-       so a file that appears meanwhile is never overwritten or removed;
-    4. one commit;
+       path about to appear with its digest, the commit before the restore
+       and the staging directory;
+    3. each file is published atomically and exclusively: its complete
+       bytes are written and fsynced to a temporary file beside it, named
+       after it, created with `O_EXCL` and tracked from that moment, then
+       moved into place with a primitive that never replaces (a hard link
+       and unlink on POSIX, `os.rename` on Windows), so a file never exists
+       half-written and one that appears meanwhile is never overwritten or
+       removed;
+    4. one commit, whose id is written into the marker at once;
     5. the epoch moves again;
-    6. the marker is removed last.
+    6. the marker is removed last, and with it the staging directory.
 
     Any failure inside the process, including one after the commit lands
     and a failure to move the epoch in step 5, moves `HEAD` back (with
@@ -698,14 +703,27 @@ These are the export and restore half of the `import-restore` module
     A kept marker is never removed by hand, since that would skip the
     epoch and let an overlapping read pass. `tendmem restore-recover
     --confirm-as-person` (`Store.restore_recover`), tier 3 like restore,
-    clears it under the store lock. The marker records the commit before
-    the restore and the digest of every file it publishes. Recovery
-    checks that every one of those files still present has its digest
-    (refusing if any changed, before touching anything), moves `HEAD` back
-    if it is exactly the restore commit on that one, unstages and removes
-    exactly those files, moves the epoch, and removes the marker last. If a
-    step fails, the marker stays and the error names the step. `doctor`
-    and every refused read name this command.
+    clears it under the store lock. It never trusts the marker alone: a
+    file is removed only if the marker lists it with a digest and it is in
+    the restore's own write set, proven independently. If `HEAD` is still
+    the commit before the restore, that set is the staging directory, kept
+    while the marker stays, each file with the marker's digest. If the
+    restore commit landed, `HEAD` must be the exact commit the marker
+    recorded, on top of the commit before it, and the file must be one that
+    commit added with that digest; if the process died before the commit id
+    was recorded, `HEAD`'s parent must be the commit before the restore and
+    `HEAD` must add exactly the marker's files with their digests and
+    change nothing else. Every path component of every file, and of its
+    temporary file, is checked with `lstat`: a symlink, a junction, a parent
+    that is not a directory, or a path resolving outside the store is
+    refused. Each file still present must have its digest, and a temporary
+    file must hold a prefix of the bytes restore meant to write. Only then,
+    after the person check, does recovery move `HEAD` back, unstage and
+    remove exactly those files and temporary files, remove the staging
+    directory, move the epoch, and remove the marker last. If a step fails,
+    the marker stays and the error names the step; a crafted marker that
+    names anything else changes nothing. `doctor` and every refused read
+    name this command.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an

@@ -53,6 +53,9 @@ constrained" and avoids "enforced" for that reason.
   confirm` and the other person checks guard the command line, library and
   server surface. Code running in the same process, or any process with
   the user's file access, can write record files directly.
+- **Not authentication of a person.** The person gate checks for an
+  interactive terminal and a typed phrase, so an agent that controls a TTY
+  can satisfy it. It is a speed bump, not authentication.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach.
