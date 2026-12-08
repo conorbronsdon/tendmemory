@@ -431,12 +431,13 @@ a capture to supply.
     configuration error: no source root, not a git work tree, a bad ref.
     `--ci` output holds ids, read states, counts and unreadable ids, with no
     locator or record text.
-38. **History.** `history` takes an optional id and the date flags
-    `--valid-at` and `--believed-at`, which run across the whole store (an id
-    with a flag narrows the result to that record); it needs at least one of
-    the three, and has no `--as-of` (decision 36). An id alone gives the record and its
-    supersession chain. `--valid-at` returns records whose validity window
-    holds the date, leaving out retracted and erased records. `--believed-at`
+38. **History.** `history` takes an optional id and one of the date flags
+    `--valid-at` or `--believed-at`, which run across the whole store; an id
+    with a flag narrows the result to that record's chain. It needs an id or
+    a flag, and has no `--as-of` (decision 36). An id alone gives the record
+    and its supersession chain. `--valid-at` returns every record, active or
+    retired, whose validity window holds the date, except records retracted
+    as `never_true` (and retractions of unknown kind, which fail closed). `--believed-at`
     reads the store's git history: the active records at the last commit on
     or before the end of that day (UTC). For that, commits now carry the
     kernel clock as author and committer date. Every record block carries

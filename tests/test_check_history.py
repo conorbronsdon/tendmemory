@@ -422,3 +422,39 @@ def test_renew_leaves_last_verified_untouched(sstore, clock, at_terminal):
     sstore.renew_by_person(rid, "2028-06-01", confirm_as_person=True)
     after = sstore.load(rid)[1]["review"]
     assert after["next_review"] == "2028-06-01" and after["last_verified"] == confirmed
+
+
+def _retracted(rid, kind):
+    return {"id": rid, "subject": "project/infra/" + rid, "mode": "value", "status": "retracted",
+            "claim": "Retracted claim %s." % rid, "valid_from": "2026-08-04",
+            "sources": [{"ref": "session:s/turn-1"}], "review": {"next_review": "2027-06-01"},
+            "retraction": {"at": "2026-09-01T00:00:00Z", "kind": kind, "reason": "Retracted.",
+                           "evidence": [{"ref": "session:s/turn-9"}]}}
+
+
+def test_history_valid_at_leaves_out_only_never_true_retractions(sstore):
+    """DESIGN section 6, read_history: valid_at returns every record, active
+    or retired, whose window covers the date, except never_true retractions."""
+    hand_write(sstore, "history", _retracted("withdrawn-claim", "withdrawn"))
+    hand_write(sstore, "history", _retracted("never-true-claim", "never_true"))
+    found = [r["id"] for r in history(sstore, valid_at_date="2026-08-20")["records"]]
+    assert "withdrawn-claim" in found and "never-true-claim" not in found
+
+
+def test_history_an_id_narrows_a_date_query_to_its_chain(sstore):
+    current = sstore.capture(selected_input()).id
+    hand_write(sstore, "history", {
+        "id": "acme-old", "subject": "vendor/acme-hosting/approval-status", "mode": "value",
+        "status": "superseded", "claim": "Older Acme claim.", "valid_from": "2026-04-20",
+        "valid_to": "2026-12-31", "superseded_by": current,
+        "sources": [{"ref": "session:old/turn-1"}], "review": {"next_review": "2027-06-01"}})
+    hand_write(sstore, "history", _retracted("unrelated-withdrawn", "withdrawn"))
+    found = {r["id"] for r in history(sstore, current, valid_at_date="2026-12-07")["records"]}
+    assert found == {current, "acme-old"}
+
+
+def test_history_date_flags_are_one_or_the_other(sstore, capsys):
+    with pytest.raises(StoreError):
+        history(sstore, valid_at_date="2026-08-20", believed_at_date="2026-08-20")
+    with pytest.raises(SystemExit):
+        main(["--store", str(sstore.root), "history", "--valid-at", "2026-08-20", "--believed-at", "2026-08-20"])

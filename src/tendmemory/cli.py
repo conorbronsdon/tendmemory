@@ -427,8 +427,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("history", help="history reads: a record id, --valid-at, or --believed-at")
     s.add_argument("id", nargs="?")
-    s.add_argument("--valid-at", metavar="DATE", help="what was true on DATE")
-    s.add_argument("--believed-at", metavar="DATE", help="what the store held on DATE")
+    when = s.add_mutually_exclusive_group()
+    when.add_argument("--valid-at", metavar="DATE", help="what was true on DATE, across the store")
+    when.add_argument("--believed-at", metavar="DATE", help="what the store held on DATE, across the store")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_history)
 

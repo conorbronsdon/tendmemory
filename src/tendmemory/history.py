@@ -125,13 +125,14 @@ def believed_at(store: Store, day) -> tuple:
 
 
 def valid_at(store: Store, day) -> list:
-    """Records whose validity window holds `day`. Retracted and erased
-    records are left out: a retraction says the claim was never true, or was
-    withdrawn on request."""
+    """Every record, active or retired, whose validity window holds `day`,
+    except records retracted as never_true, which were never valid and
+    appear only in belief history (DESIGN section 6, read_history)."""
     out = []
     for _, record, _ in _all_records(store):
-        if record.get("status") in ("retracted", "erased"):
-            continue
+        retraction = record.get("retraction") if isinstance(record.get("retraction"), dict) else {}
+        if record.get("status") == "retracted" and retraction.get("kind") != "withdrawn":
+            continue  # never_true, or a retraction of unknown kind: fail closed
         try:
             start = datetime.strptime(record.get("valid_from") or "", "%Y-%m-%d").date()
         except ValueError:
@@ -151,6 +152,8 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
         raise StoreError("history needs a record id, --valid-at DATE, or --believed-at DATE")
     if rid is not None and (not valid_id(rid) or unsafe_id(rid)):
         raise StoreError("not a usable record id")
+    if valid_at_date is not None and believed_at_date is not None:
+        raise StoreError("give --valid-at or --believed-at, not both: they answer different questions")
     notes, records = [], None
     if believed_at_date is not None:
         records, more = believed_at(store, _date(believed_at_date, "--believed-at"))
@@ -167,7 +170,9 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
         if not records:
             raise StoreError("no record %s" % rid)
     elif rid is not None:
-        records = [r for r in records if r.get("id") == rid]
+        # An id narrows a store-wide date query to that record's chain.
+        chain = {r.get("id") for r in _chain(store, rid)}
+        records = [r for r in records if r.get("id") in chain]
     return {"class": "history", "evidence": False, "notice": NOT_EVIDENCE,
             "query": {"id": rid, "valid_at": valid_at_date, "believed_at": believed_at_date},
             "records": [_summary(r) for r in records], "notes": notes}
