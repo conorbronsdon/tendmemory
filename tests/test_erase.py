@@ -244,11 +244,17 @@ def test_an_erase_whose_commit_failed_finishes_when_run_again(standard, person, 
         standard.erase(rid, confirm_as_person=True)
     assert sidecar.key_store(standard.root).get("rec-" + rid) is None
     monkeypatch.setattr(st.Store, "_commit", real)
-    git(standard.root, "checkout", "--", ".")
-    git(standard.root, "clean", "-fdq", "--", "history", "receipts")
-    standard.erase(rid, confirm_as_person=True)
-    stub, _ = split_record_file(read_text(standard.root / "history" / (rid + ".md")))
-    assert stub["status"] == "erased"
+    head = git(standard.root, "rev-parse", "HEAD").strip()
+    # The working tree is left as the failed erase left it: no cleanup.
+    result = standard.erase(rid, confirm_as_person=True)
+    assert git(standard.root, "rev-list", "--count", head + "..HEAD").strip() == "1"
+    assert git(standard.root, "status", "--porcelain").strip() == ""
+    stub, _ = split_record_file(git(standard.root, "show", "HEAD:history/%s.md" % rid))
+    assert stub["status"] == "erased" and "sidecar" not in stub
+    assert git(standard.root, "ls-files", "--", "records/%s.md" % rid).strip() == ""
+    assert json.loads(read_text(result.receipt))["kind"] == "erase"
+    with pytest.raises(StoreError, match="already erased"):
+        standard.erase(rid, confirm_as_person=True)
 
 
 def test_cli_erase(standard, person, capsys):

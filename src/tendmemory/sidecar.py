@@ -127,7 +127,7 @@ class DirKeys:
     def _file(self, kid) -> Path:
         return self.path / (_check_kid(kid) + ".key")
 
-    def get(self, kid):
+    def get(self, kid, strict: bool = False):
         try:
             text = self._file(kid).read_text(encoding="ascii").strip()
         except FileNotFoundError:
@@ -187,10 +187,16 @@ class KeyringKeys:
     def __init__(self, module):
         self.module = module
 
-    def get(self, kid):
+    def get(self, kid, strict: bool = False):
+        """A read for hydration treats a keyring failure as no key, so the
+        record shows as not available. strict (create, destroy, and the check
+        after a destroy) raises instead: a locked or failing keyring must
+        never read as a destroyed key."""
         try:
             value = self.module.get_password(SERVICE, _check_kid(kid))
-        except Exception:  # noqa: BLE001 - any keyring failure reads as no key
+        except Exception as exc:  # noqa: BLE001
+            if strict:
+                raise SidecarError("the keyring could not be read (%s)" % type(exc).__name__) from None
             return None
         if not value:
             return None
@@ -201,19 +207,19 @@ class KeyringKeys:
         return key if len(key) == 32 else None
 
     def create(self, kid) -> bytes:
-        if self.get(kid) is not None:
+        if self.get(kid, strict=True) is not None:
             raise SidecarError("a key already exists for this key id; keys are never replaced")
         key = secrets.token_bytes(32)
         try:
             self.module.set_password(SERVICE, _check_kid(kid), key.hex())
         except Exception as exc:  # noqa: BLE001
             raise SidecarError("the keyring refused the key (%s)" % type(exc).__name__) from None
-        if self.get(kid) != key:
+        if self.get(kid, strict=True) != key:
             raise SidecarError("the keyring did not keep the key")
         return key
 
     def destroy(self, kid) -> bool:
-        if self.get(kid) is None:
+        if self.get(kid, strict=True) is None:
             return False
         try:
             self.module.delete_password(SERVICE, _check_kid(kid))
@@ -231,27 +237,27 @@ class Keys:
     primary: object
     backends: list
 
-    def get(self, kid):
+    def get(self, kid, strict: bool = False):
         for backend in self.backends:
-            key = backend.get(kid)
+            key = backend.get(kid, strict=strict)
             if key is not None:
                 return key
         return None
 
     def create(self, kid) -> bytes:
-        if self.get(kid) is not None:
+        if self.get(kid, strict=True) is not None:
             raise SidecarError("a key already exists for this key id; keys are never replaced")
         return self.primary.create(kid)
 
     def get_or_create(self, kid) -> bytes:
-        key = self.get(kid)
+        key = self.get(kid, strict=True)
         return key if key is not None else self.primary.create(kid)
 
     def destroy(self, kid) -> bool:
         found = False
         for backend in self.backends:
             found = backend.destroy(kid) or found
-        if self.get(kid) is not None:
+        if self.get(kid, strict=True) is not None:
             raise SidecarError("a key is still present after it was destroyed")
         return found
 

@@ -64,11 +64,13 @@ def events(store) -> list:
     return out
 
 
-def ledger_state(store) -> list:
+def ledger_state(store, pending=()) -> list:
     """One entry per remote the store has had: name, url, added_at,
-    removed_at (None while it is configured), in the order first seen."""
+    removed_at (None while it is configured), in the order first seen.
+    pending adds events not yet written, so a caller can show the state
+    before it decides to append them."""
     out = []
-    for e in events(store):
+    for e in events(store) + list(pending):
         open_ = [x for x in out if x["name"] == e["name"] and x["url"] == e["url"] and x["removed_at"] is None]
         if e["event"] == "added" and not open_:
             out.append({"name": e["name"], "url": e["url"], "added_at": e.get("at"), "removed_at": None})

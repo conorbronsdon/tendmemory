@@ -116,6 +116,51 @@ def store_key_id(store) -> str:
 
 
 def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = False) -> EraseResult:
+    from .store import StoreError
+
+    try:
+        return _erase(store, rid, confirm_as_person, block_recapture)
+    except sidecar.SidecarError as exc:
+        raise StoreError("erase stopped: %s" % exc) from None
+
+
+def _pending_receipt(store, rid: str):
+    """The uncommitted receipt of an erase of rid whose commit failed, or
+    None. Only an untracked receipt of kind erase for this id counts."""
+    from .store import _git
+
+    out = _git(store.root, "ls-files", "--others", "--exclude-standard", "--", "receipts").stdout
+    for rel in sorted(out.splitlines()):
+        path = store.root / rel
+        try:
+            payload = json.loads(read_text(path))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("kind") == "erase" and payload.get("id") == rid:
+            return path, payload
+    return None
+
+
+def _finish(store, rid: str, receipt, payload) -> EraseResult:
+    """Commit an erase whose text and keys are gone but whose commit failed:
+    exactly the files its receipt names, the records it moved to history/,
+    and the receipt. Nothing is destroyed or rewritten again."""
+    from .store import _git
+
+    targets = [rid] + [t for t in payload.get("cascade") or [] if isinstance(t, str)]
+    paths = [store.root / rel for rel in list(payload.get("files") or {}) + list(payload.get("purged") or [])]
+    for tid in targets:
+        moved = "records/%s.md" % tid
+        if not (store.root / moved).exists() and _git(store.root, "ls-files", "--", moved).stdout.strip():
+            paths.append(store.root / moved)
+    paths.append(receipt)
+    store._commit(paths, "tendmem erase: %s\n\nrecords: %d\nreceipt: %s\nfinished after a failed commit"
+                  % (rid, len(targets), receipt.name))
+    return EraseResult(rid, targets[1:], receipt, list(payload.get("residue") or RESIDUE),
+                       sorted(payload.get("purged") or []), bool(payload.get("block_recapture")))
+
+
+def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> EraseResult:
     from .person import require_person
     from .store import StoreError, _ts, sha256_bytes, unsafe_id, valid_id
 
@@ -131,7 +176,10 @@ def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = Fals
             raise StoreError("%s is not sensitive. Erase applies to sensitive records only; retract "
                              "it, or use break-glass `tendmem scrub` if its text must leave git" % rid)
         if record.get("status") == "erased":
-            raise StoreError("%s is already erased" % rid)
+            pending = _pending_receipt(store, rid)
+            if pending is None:
+                raise StoreError("%s is already erased" % rid)
+            return _finish(store, rid, *pending)
         cascade = descendants(records, rid)
         plain = [c for c in cascade if not records[c][2].get("sensitive")]
         if plain:
@@ -141,6 +189,12 @@ def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = Fals
                 % (", ".join(plain), rid, " ".join(plain), rid))
         targets = [rid] + [c for c in cascade if records[c][2].get("status") != "erased"]
         keys = sidecar.key_store(store.root)
+        # Every key store must answer before anything is destroyed: a locked
+        # or failing keyring stops the erase here, with the text intact.
+        for tid in targets:
+            block = records[tid][2].get("sidecar")
+            block = block if isinstance(block, dict) else {}
+            keys.get(block.get("key_id") or sidecar.record_key_id(tid), strict=True)
         recapture = {}
         if block_recapture:
             for tid in targets:
@@ -175,7 +229,7 @@ def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = Fals
             kid = block.get("key_id") or sidecar.record_key_id(tid)
             entry_gone = sidecar.delete_entry(store.root, tid)
             key_gone = keys.destroy(kid)
-            if sidecar.entry_path(store.root, tid).exists() or keys.get(kid) is not None:
+            if sidecar.entry_path(store.root, tid).exists() or keys.get(kid, strict=True) is not None:
                 raise StoreError("the entry or key of %s is still present; nothing was committed" % tid)
             destroyed[tid] = {"entry_deleted": entry_gone, "key_destroyed": key_gone}
         at = _ts(store.clock())

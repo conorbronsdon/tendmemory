@@ -107,6 +107,9 @@ def test_21_scrub_removes_the_paths_from_every_commit_and_lists_every_remote(sta
     assert reopened.config_warning is None
     assert reopened.get(y).record is not None
     assert git(standard.root, "status", "--porcelain").strip() == ""
+    # The remote added outside the tool is now in the committed ledger.
+    assert "side" in {e["name"] for e in remotes.ledger_state(reopened)}
+    assert '"side"' in git(standard.root, "show", "HEAD:remotes.jsonl")
     assert reopened.doctor().errors == []
 
 
@@ -124,6 +127,14 @@ def test_scrub_needs_a_person(standard, leaked, monkeypatch):
     with pytest.raises(PersonRequired):
         standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
     assert git(standard.root, "rev-parse", "HEAD") == head
+    # A declined scrub leaves the store as it was, ledger included, so the
+    # next attempt is not refused for uncommitted changes.
+    assert git(standard.root, "status", "--porcelain").strip() == ""
+    monkeypatch.setattr(p, "is_interactive", lambda: True)
+    monkeypatch.setattr(p, "ask", lambda prompt: "rewrite-history")
+    monkeypatch.setattr(p, "show", lambda text: None)
+    result = standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert {r["name"] for r in result.remotes} == {"origin", "old", "side"}
 
 
 def test_scrub_refuses_with_uncommitted_changes(standard, leaked, person):

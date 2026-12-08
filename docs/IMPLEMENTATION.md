@@ -827,7 +827,13 @@ N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
     still destroyed after the setting changes. A key file is overwritten
     before it is deleted; the erase receipt says that does not reach copies
     a journaling or copy-on-write file system or an SSD keeps. CI and the
-    tests use a temporary key directory and never the machine's keyring.
+    tests use a temporary key directory and never the machine's keyring;
+    the keyring path is tested through a fake `keyring` module. A keyring
+    that fails reads as "no key" only for display, where the record shows
+    as not available. Creating, destroying, and the check after a destroy
+    raise instead, and erase asks every key store before it destroys
+    anything, so a locked keyring stops an erase with the text intact and
+    never reads as a destroyed key.
     This answers DESIGN open question 5 for this version: the key directory
     is the fallback, and a backup that captures it is on the residue list.
 N+3 (lane s4). **The keyed claim digest** is computed over the claim after
@@ -876,7 +882,10 @@ N+8 (lane s4). **Erase.** One id per call, tier 3: `--confirm-as-person`,
     rewritten in `history/` with `status: erased`, an `erasure` block (the
     store's principal, the time) and no `sidecar` block, then the receipt
     and one commit (`tendmem erase: <id>`). If the commit fails the text is
-    already gone, and running erase again finishes. Erase does not require
+    already gone and the erased stubs and receipt sit uncommitted; running
+    erase again finds that untracked erase receipt for the id and commits
+    exactly the files it names, without destroying or rewriting anything
+    again. Erase does not require
     the module to be on: it only removes. The receipt holds ids, file
     digests, what was destroyed, what was cleaned and the residue list, never
     text or key material.
@@ -928,7 +937,11 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     fragment, and a URL that still holds a credential shape is recorded as
     its digest. `tendmem remote add` refuses a URL with a user name or a
     credential. `doctor` appends what git's remotes show and the ledger
-    lacks, and commits it; scrub does the same before its receipt.
+    lacks, and commits it; scrub does the same before its receipt, but
+    appends only after the person confirms, so a declined scrub leaves the
+    store unchanged. A failure after the rewrite (gc, the check that the
+    old objects are gone) says history is already rewritten and no receipt
+    was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
     written by `Store._write_receipt` and committed by `Store._commit`, the
     same path as config receipts, with subjects `tendmem erase:` and

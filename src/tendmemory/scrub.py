@@ -349,8 +349,10 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         if worktrees.is_dir() and any(worktrees.iterdir()):
             raise StoreError("the store has linked worktrees, whose HEADs would keep the old history")
         the_plan = plan(store, ids)
-        remotes.sync(store, "scrub")
-        ledger = remotes.ledger_state(store)
+        # The ledger is appended only after the person confirms: a declined
+        # scrub leaves the store as it was.
+        pending = remotes.differences(store, "scrub")
+        ledger = remotes.ledger_state(store, pending)
         outcomes = [dict(e, outcome="removed_before_scrub", needs=REMOVED_NEEDS) if e["removed_at"]
                     else dict(e, outcome="not_updated", needs=PUSH_NEEDS % (e["name"], e["name"]))
                     for e in ledger]
@@ -367,24 +369,31 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         detail += ["Not reached:"] + ["  - " + r for r in RESIDUE]
         require_person(confirm_as_person, "rewrite-history", "Scrubbing %d paths" % len(the_plan.paths),
                        "\n".join(detail), consequence="rewrites this store's git history")
+        remotes.append(store, pending)
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         result = _rewrite(store, the_plan.paths)
-        for path in the_plan.paths:
-            target = store.root / path
-            if target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                os.remove(target)
-        _git(store.root, "reset", "-q")
-        for name in _SPECIAL_HEADS:
-            special = store.root / ".git" / name
-            if special.is_file():
-                os.remove(special)
-        _git(store.root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
-        _git(store.root, "gc", "--prune=now", "--quiet")
-        problems, kept = _verify(store, the_plan.paths, result["removed"])
-        if problems:
-            raise StoreError("the rewrite left scrubbed content reachable: %s" % "; ".join(problems))
+        try:
+            for path in the_plan.paths:
+                target = store.root / path
+                if target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    os.remove(target)
+            _git(store.root, "reset", "-q")
+            for name in _SPECIAL_HEADS:
+                special = store.root / ".git" / name
+                if special.is_file():
+                    os.remove(special)
+            _git(store.root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+            _git(store.root, "gc", "--prune=now", "--quiet")
+            problems, kept = _verify(store, the_plan.paths, result["removed"])
+            if problems:
+                raise StoreError("the rewrite left scrubbed content reachable: %s" % "; ".join(problems))
+        except (StoreError, OSError) as exc:
+            raise StoreError("history is already rewritten (the old HEAD was %s), but the cleanup after it "
+                             "failed and no receipt was written: %s. Nothing was pushed. Check the store "
+                             "with `git count-objects -v` and `tendmem doctor` before you push anything"
+                             % (old_head, exc)) from None
         purge_derived(store, set(the_plan.ids))
         new_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         payload = {
