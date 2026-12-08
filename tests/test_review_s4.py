@@ -154,3 +154,109 @@ def test_scrub_refuses_when_an_untracked_file_sits_in_a_path_it_would_remove(sta
     assert draft.read_text(encoding="utf-8") == "unsaved work"
     assert git(standard.root, "rev-parse", "HEAD") == head
     assert PHONE_CLAIM in json.dumps(read_text(standard.root / "proposals" / leaked["run"] / "proposals.json"))
+
+
+# ------------------------------------ round 2, 1: erase with the key locator lost
+
+
+def receipt_of(result):
+    return json.loads(read_text(result.receipt))
+
+
+def drop_locator(store, rid):
+    (store.root / ".sidecar" / (rid + ".where")).unlink()
+
+
+def test_lost_locator_key_found_in_a_reachable_store_is_destroyed_and_verified(standard, person):
+    rid = standard.capture(sensitive_input()).id
+    key_file = sidecar.key_store(standard.root).primary.path / ("rec-%s.key" % rid)
+    drop_locator(standard, rid)
+    result = standard.erase(rid, confirm_as_person=True)
+    assert not key_file.exists() and not entry_exists(standard, rid)
+    assert receipt_of(result)["destroyed"][rid]["key_destroyed"] == "verified"
+
+
+def test_lost_locator_key_in_the_default_key_dir_is_found(standard, person, monkeypatch, tmp_path):
+    rid = standard.capture(sensitive_input()).id
+    made = sidecar.key_store(standard.root).primary.path
+    monkeypatch.setattr(sidecar, "default_key_dir", lambda: made)
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "elsewhere"))
+    drop_locator(standard, rid)
+    result = standard.erase(rid, confirm_as_person=True)
+    assert not (made / ("rec-%s.key" % rid)).exists()
+    assert receipt_of(result)["destroyed"][rid]["key_destroyed"] == "verified"
+
+
+def test_lost_locator_key_not_found_with_the_entry_here_is_refused(standard, person, monkeypatch, tmp_path):
+    rid = standard.capture(sensitive_input()).id
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "elsewhere"))
+    drop_locator(standard, rid)
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError) as info:
+        standard.erase(rid, confirm_as_person=True)
+    message = str(info.value)
+    assert "elsewhere" in message and "--key-unverified" in message
+    assert entry_exists(standard, rid) and git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_lost_locator_key_not_found_proceeds_with_key_unverified(standard, person, monkeypatch, tmp_path,
+                                                                 capsys):
+    from tendmemory.cli import main
+
+    rid = standard.capture(sensitive_input()).id
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "elsewhere"))
+    drop_locator(standard, rid)
+    capsys.readouterr()
+    assert main(["--store", str(standard.root), "erase", rid, "--key-unverified", "--confirm-as-person"]) == 0
+    out = capsys.readouterr().out
+    assert "erased %s\n" % rid not in out and "not verified" in out and "stays readable" in out
+    stub, _ = split_record_file(read_text(standard.root / "history" / (rid + ".md")))
+    assert stub["status"] == "erased" and not entry_exists(standard, rid)
+    receipt = json.loads(read_text(sorted((standard.root / "receipts").glob("*-erase.json"))[-1]))
+    assert receipt["destroyed"][rid]["key_destroyed"] == "unverified"
+
+
+def test_no_entry_and_no_key_here_proceeds_and_says_other_copies_need_erase(standard, person, monkeypatch,
+                                                                           tmp_path, capsys):
+    from tendmemory.cli import main
+
+    rid = standard.capture(sensitive_input()).id
+    # A fresh clone: the stub is in git, the sidecar and key are not.
+    (standard.root / ".sidecar" / (rid + ".enc")).unlink()
+    drop_locator(standard, rid)
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "elsewhere"))
+    capsys.readouterr()
+    assert main(["--store", str(standard.root), "erase", rid, "--confirm-as-person"]) == 0
+    out = capsys.readouterr().out
+    assert "erased %s\n" % rid not in out and "other clone" in out
+    receipt = json.loads(read_text(sorted((standard.root / "receipts").glob("*-erase.json"))[-1]))
+    assert receipt["destroyed"][rid]["key_destroyed"] == "not_present_here"
+
+
+# --------------------------------- round 2, 2: strict profile with readers in the payload
+
+
+def test_a_strict_sensitive_capture_round_trips_with_readers_in_the_sidecar(tmp_path, clock):
+    from conftest import make_store
+
+    strict = make_store(tmp_path, clock, "strict")
+    rid = strict.capture(sensitive_input(readers=["role:night-desk"])).id
+    raw = committed(strict, "records/%s.md" % rid)
+    assert "access" not in raw and "night-desk" not in raw
+    assert strict.get(rid).record["access"]["readers"] == ["role:night-desk"]
+    assert not [e for e in strict.lint().errors if rid in e]
+    with pytest.raises(CaptureRejected, match="access"):
+        strict.capture(sensitive_input(subject="owner/contact/other-phone",
+                                       claim="The owner's other phone is 555-0111."))
+
+
+def test_sealing_in_strict_needs_readers_in_the_entry(tmp_path, clock):
+    from conftest import make_store
+    from tendmemory import sidecar_capture
+
+    strict = make_store(tmp_path, clock, "strict")
+    record, body, _ = strict._build(sensitive_input())
+    record["id"] = "s-abcdefghij12"
+    with pytest.raises(CaptureRejected, match="needs readers"):
+        sidecar_capture.seal(strict, record, body)
+    assert not (strict.root / ".sidecar" / "s-abcdefghij12.enc").exists()

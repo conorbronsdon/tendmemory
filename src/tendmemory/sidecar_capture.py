@@ -79,7 +79,10 @@ def profile_errors(store, record: dict) -> list:
     validator = record_validator(store.config["profile"], authority=store.config["modules"].get("authority"))
     for e in validator.iter_errors(record):
         where = "/".join(str(p) for p in e.absolute_path) or "record"
-        if e.validator in ("maxLength", "minLength", "maxItems", "minItems") and hasattr(e.instance, "__len__"):
+        if e.validator == "required" and isinstance(e.instance, dict):
+            missing = [k for k in e.validator_value if k not in e.instance]
+            out.append("%s: missing %s" % (where, ", ".join(missing)))
+        elif e.validator in ("maxLength", "minLength", "maxItems", "minItems") and hasattr(e.instance, "__len__"):
             out.append("%s: %s %s, length %d" % (where, e.validator, e.validator_value, len(e.instance)))
         else:
             out.append("%s: fails %s" % (where, e.validator))
@@ -119,6 +122,9 @@ def seal(store, record: dict, body: str) -> tuple:
     try:
         sidecar.write_locator(store.root, rid, keys.primary.locator())
         stub, entry = sidecar.split(record, body, key)
+        if store.config["profile"] == "strict" and not (entry.get("access") or {}).get("readers"):
+            raise CaptureRejected("the strict profile needs readers (access.readers); a sensitive record "
+                                  "keeps them in its sidecar entry")
         errors = record_errors(stub, store.config["profile"],
                                authority=store.config["modules"].get("authority"))
         if errors:

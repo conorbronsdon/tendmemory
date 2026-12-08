@@ -38,6 +38,8 @@ def isolated_git(tmp_path_factory, monkeypatch):
     from tendmemory import sidecar
 
     monkeypatch.setattr(sidecar, "_import_keyring", lambda: None)
+    default_dir = tmp_path_factory.mktemp("default-keys")
+    monkeypatch.setattr(sidecar, "default_key_dir", lambda: default_dir)
 
 
 @pytest.fixture

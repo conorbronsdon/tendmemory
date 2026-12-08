@@ -64,6 +64,32 @@ class EraseResult:
     residue: list
     purged: list = field(default_factory=list)
     block_recapture: bool = False
+    # Per record: verified (the key was found here and destroyed),
+    # unverified (--key-unverified: no key found here while its entry was),
+    # not_present_here (neither entry nor key on this machine).
+    key_status: dict = field(default_factory=dict)
+
+    @property
+    def verified(self) -> bool:
+        return bool(self.key_status) and all(v == "verified" for v in self.key_status.values())
+
+    @property
+    def warnings(self) -> list:
+        return key_warnings(self.key_status)
+
+
+def key_warnings(key_status: dict) -> list:
+    out = []
+    unverified = sorted(t for t, v in key_status.items() if v == "unverified")
+    absent = sorted(t for t, v in key_status.items() if v == "not_present_here")
+    if unverified:
+        out.append("the key of %s was not verified destroyed (--key-unverified): any other copy of its "
+                   "entry together with its key stays readable" % ", ".join(unverified))
+    if absent:
+        out.append("neither the entry nor the key of %s is on this machine, so no key was destroyed "
+                   "here: every other clone or backup that holds the sidecar must run erase there too"
+                   % ", ".join(absent))
+    return out
 
 
 # ------------------------------------------------------------- the records
@@ -115,11 +141,12 @@ def store_key_id(store) -> str:
 # ------------------------------------------------------------------- erase
 
 
-def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = False) -> EraseResult:
+def erase(store, rid: str, confirm_as_person: bool, block_recapture: bool = False,
+          key_unverified: bool = False) -> EraseResult:
     from .store import StoreError
 
     try:
-        return _erase(store, rid, confirm_as_person, block_recapture)
+        return _erase(store, rid, confirm_as_person, block_recapture, key_unverified)
     except sidecar.SidecarError as exc:
         raise StoreError("erase stopped: %s" % exc) from None
 
@@ -163,11 +190,14 @@ def _finish(store, rid: str, receipt, payload) -> EraseResult:
     _git(store.root, "reset", "-q", "--", *[p.relative_to(store.root).as_posix() for p in paths])
     store._commit(paths, "tendmem erase: %s\n\nrecords: %d\nreceipt: %s\nfinished after a failed commit"
                   % (rid, len(targets), receipt.name))
+    status = {t: (d.get("key_destroyed") if isinstance(d, dict) else None)
+              for t, d in (payload.get("destroyed") or {}).items()}
     return EraseResult(rid, targets[1:], receipt, list(payload.get("residue") or RESIDUE),
-                       sorted(payload.get("purged") or []), bool(payload.get("block_recapture")))
+                       sorted(payload.get("purged") or []), bool(payload.get("block_recapture")), status)
 
 
-def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> EraseResult:
+def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
+           key_unverified: bool = False) -> EraseResult:
     from .person import require_person
     from .store import StoreError, _ts, sha256_bytes, unsafe_id, valid_id
 
@@ -196,26 +226,32 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
                 % (", ".join(plain), rid, " ".join(plain), rid))
         targets = [rid] + [c for c in cascade if records[c][2].get("status") != "erased"]
         keys = sidecar.key_store(store.root, everywhere=True)
-        # Each key is destroyed where capture made it: that key store must be
-        # reachable now, or nothing is destroyed.
+        # Each key is destroyed where capture made it. With a locator, that key
+        # store must be reachable now. Without one (lost, or a clone that never
+        # had it), every reachable key store is searched. Every store must
+        # answer before anything is destroyed: a locked or failing keyring
+        # stops the erase here, with the text intact.
+        key_here, unverified = {}, []
         for tid in targets:
+            block = records[tid][2].get("sidecar")
+            block = block if isinstance(block, dict) else {}
+            kid = block.get("key_id") or sidecar.record_key_id(tid)
             where = sidecar.read_locator(store.root, tid)
-            if where is None:
-                if sidecar.entry_path(store.root, tid).exists():
-                    raise StoreError("%s has a sidecar entry but no record of which key store holds its "
-                                     "key; nothing was destroyed" % tid)
-                continue
-            if keys.find(where) is None:
+            if where is not None and keys.find(where) is None:
                 raise StoreError(
                     "the key of %s was made in the %s recorded at its capture, which is not reachable with "
                     "the current TENDMEM_KEYS and TENDMEM_KEY_DIR; nothing was destroyed. Restore that "
                     "setting and run erase again" % (tid, sidecar.KIND_NAMES[where["kind"]]))
-        # Every key store must answer before anything is destroyed: a locked
-        # or failing keyring stops the erase here, with the text intact.
-        for tid in targets:
-            block = records[tid][2].get("sidecar")
-            block = block if isinstance(block, dict) else {}
-            keys.get(block.get("key_id") or sidecar.record_key_id(tid), strict=True)
+            key_here[tid] = keys.get(kid, strict=True) is not None
+            if not key_here[tid] and where is None and sidecar.entry_path(store.root, tid).exists():
+                if not key_unverified:
+                    raise StoreError(
+                        "%s has its encrypted entry here, no record of which key store made its key, and "
+                        "its key is in none of the places checked: %s. Nothing was destroyed. Point "
+                        "TENDMEM_KEYS or TENDMEM_KEY_DIR at the key and run erase again, or pass "
+                        "--key-unverified to erase without destroying the key; any other copy of the "
+                        "entry together with the key then stays readable" % (tid, keys.describe()))
+                unverified.append(tid)
         recapture = {}
         if block_recapture:
             for tid in targets:
@@ -234,6 +270,10 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
         ] + ["  - " + r for r in RESIDUE]
         if block_recapture:
             detail.append("Cost: " + RECAPTURE_COST)
+        absent = [t for t in targets if not key_here[t]]
+        if absent:
+            detail.append("No key for %s is on this machine, so this erase cannot verify that a key was "
+                          "destroyed." % ", ".join(absent))
         require_person(confirm_as_person, rid, "Erasing %s" % rid, "\n".join(detail),
                        consequence="destroys text that cannot be recovered")
         recapture_digests = {}
@@ -252,7 +292,8 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
             key_gone = keys.destroy(kid)
             if sidecar.entry_path(store.root, tid).exists() or keys.get(kid, strict=True) is not None:
                 raise StoreError("the entry or key of %s is still present; nothing was committed" % tid)
-            destroyed[tid] = {"entry_deleted": entry_gone, "key_destroyed": key_gone}
+            status = ("verified" if key_gone else "unverified" if tid in unverified else "not_present_here")
+            destroyed[tid] = {"entry_deleted": entry_gone, "key_destroyed": status}
         at = _ts(store.clock())
         written, removed = [], []
         for tid in targets:
@@ -280,6 +321,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
             "files": {p.relative_to(store.root).as_posix(): sha256_bytes(p.read_bytes()) for p in written},
             "purged": sorted(p.relative_to(store.root).as_posix() for p in purged["tracked"]),
             "residue": list(RESIDUE),
+            "key_warnings": key_warnings({t: d["key_destroyed"] for t, d in destroyed.items()}),
             "no_history_rewrite": "Nothing committed ever held the text; the stub's digest was keyed "
                                   "with the destroyed key.",
         }
@@ -295,7 +337,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool) -> E
                              "`tendmem erase %s` again to finish" % (", ".join(targets), exc, rid)) from None
         return EraseResult(rid, targets[1:], receipt, list(RESIDUE),
                            sorted(p.relative_to(store.root).as_posix() for p in purged["tracked"]),
-                           bool(block_recapture))
+                           bool(block_recapture), {t: d["key_destroyed"] for t, d in destroyed.items()})
 
 
 # -------------------------------------------------- recapture after an erase

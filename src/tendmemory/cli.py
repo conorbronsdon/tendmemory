@@ -283,8 +283,15 @@ def cmd_get(args) -> int:
 
 def cmd_erase(args) -> int:
     result = _store(args).erase(args.id, confirm_as_person=args.confirm_as_person,
-                                block_recapture=args.block_recapture)
-    print("erased %s%s" % (result.id, " and %s" % ", ".join(result.cascade) if result.cascade else ""))
+                                block_recapture=args.block_recapture, key_unverified=args.key_unverified)
+    names = "%s%s" % (result.id, " and %s" % ", ".join(result.cascade) if result.cascade else "")
+    if result.verified:
+        print("erased %s" % names)
+    else:
+        # Never an unqualified "erased" unless every key was destroyed here.
+        print("marked %s erased; key destruction not verified on this machine" % names)
+        for warning in result.warnings:
+            print("warning: " + warning)
     print("receipt: %s" % result.receipt.name)
     print("not reached by this erase:")
     for item in result.residue:
@@ -560,6 +567,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--block-recapture", action="store_true",
                    help="keep a store-keyed digest so the same claim cannot be captured again")
+    s.add_argument("--key-unverified", action="store_true",
+                   help="erase although no key for the record's local entry was found; any other copy "
+                        "of the entry together with its key stays readable")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_erase)
 

@@ -362,10 +362,15 @@ def key_store(store_root, everywhere: bool = False) -> Keys:
     if choice == "keyring" and module is None and not everywhere:
         raise SidecarError("TENDMEM_KEYS=keyring, but no usable OS keyring is available (install "
                            "the `keyring` package, or set TENDMEM_KEYS=dir)")
+    dirs = [dir_keys]
+    if everywhere:
+        default = Path(os.path.abspath(Path(default_key_dir()).expanduser()))
+        if os.path.normcase(str(default)) != os.path.normcase(str(key_dir)) and not _inside(default, root):
+            dirs.append(DirKeys(default))
     if module is None:
-        return Keys(dir_keys, [dir_keys])
+        return Keys(dir_keys, dirs)
     ring = KeyringKeys(module)
-    return Keys(ring if choice != "dir" else dir_keys, [ring, dir_keys])
+    return Keys(ring if choice != "dir" else dir_keys, [ring] + dirs)
 
 
 def record_key_id(rid: str) -> str:

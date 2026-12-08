@@ -840,8 +840,17 @@ N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
     store reachable now (the keyring whenever one is usable, whatever
     `TENDMEM_KEYS` says), refuses with the text intact unless the store the
     locator names is among them, destroys the key there and any copy in
-    another reachable store, and checks it is gone. An entry with no
-    locator is refused too.
+    another reachable store, and checks it is gone. Without a locator (lost,
+    or a clone that never had one) erase searches every reachable store: a
+    usable keyring, `TENDMEM_KEY_DIR`, and the default key directory. A key
+    found there is destroyed and checked (`key_destroyed: verified`). If
+    none is found while the encrypted entry is here, erase refuses and lists
+    the places it checked, unless `--key-unverified` is passed
+    (`key_destroyed: unverified`, with a warning that another copy of the
+    entry and key stays readable). With no entry and no key here it goes on
+    (`key_destroyed: not_present_here`) and warns that every other clone or
+    backup holding the sidecar must run erase too. The CLI prints a plain
+    "erased" only when every key was destroyed and checked here.
     This answers DESIGN open question 5 for this version: the key directory
     is the fallback, and a backup that captures it is on the residue list.
 N+3 (lane s4). **The keyed claim digest** is computed over the claim after
@@ -857,7 +866,10 @@ N+4 (lane s4). **The stub split.** The stub is built from an allowlist
     pointer's target, selector and note, and the readers go to the entry
     (the sidecar schema gained an optional `access` for the readers, which
     are caller-supplied names; the record schema still allows identifier
-    names there, so this is stricter than the schema). The sidecar schema needs a detail for every invalidation, so
+    names there, so this is stricter than the schema). The strict profile
+    accepts a sensitive stub without `access` (record-schema.json, with a
+    conformance case), and sealing in strict refuses an entry with no
+    readers. The sidecar schema needs a detail for every invalidation, so
     a condition with none (a `date_reached`, say) gets `(no detail)` in the
     entry, which is never shown. A capture's `run_id` is caller input and is
     not written on a stub; the runtime and principal names must match the

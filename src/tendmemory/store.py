@@ -1745,12 +1745,14 @@ class Store:
             replace_file(Path(out), data)
         return data
 
-    def erase(self, rid: str, confirm_as_person: bool = False, block_recapture: bool = False):
+    def erase(self, rid: str, confirm_as_person: bool = False, block_recapture: bool = False,
+              key_unverified: bool = False):
         """Erase a sensitive record and its descendants (tendmemory.erase).
         Tier 3: a person, one record, typed confirmation. Returns an EraseResult."""
         from .erase import erase
 
-        return erase(self, rid, confirm_as_person=confirm_as_person, block_recapture=block_recapture)
+        return erase(self, rid, confirm_as_person=confirm_as_person, block_recapture=block_recapture,
+                     key_unverified=key_unverified)
 
     def scrub(self, ids, confirm_as_person: bool = False, rewrite_history: bool = False):
         """Break-glass history rewrite of the named records' paths
