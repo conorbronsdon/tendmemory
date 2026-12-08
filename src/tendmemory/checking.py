@@ -73,6 +73,7 @@ class Affected:
     id: str
     state: str
     sources: list = field(default_factory=list)   # [{"ref", "base", "head"}]
+    complete: bool = True   # every checkable source was read at head
 
 
 @dataclass
@@ -148,7 +149,7 @@ def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffRe
                 state = chk.UNVERIFIABLE
             else:
                 state = chk.VERIFIED
-            report.affected.append(Affected(rid, state, diffs))
+            report.affected.append(Affected(rid, state, diffs, "failed" not in states))
     return report
 
 
@@ -161,8 +162,9 @@ def check_since(store: Store, since: str, repo=None) -> DiffReport:
         at = _ts(store.clock())
         records = dict(active_records(store))
         for a in report.affected:
-            if a.state in (chk.VERIFIED, chk.CHANGED):
-                checks.record(a.id, chk.digests_key(records[a.id]), a.state, at)
+            # Only a completed check is kept: every source read and compared.
+            if a.complete and a.state in (chk.VERIFIED, chk.CHANGED):
+                checks.record(a.id, chk.source_key(records[a.id]), a.state, at)
         checks.save()
         report.wrote_checks = True
     return report

@@ -12,9 +12,13 @@ Four states, all words, never a score:
 A source is checkable when its locator is local, it has a selector, and it
 stores a span digest. The state describes this read only. The last
 completed check (its outcome and date) is a separate field, kept in
-`.derived/checks.json` and keyed to the record's stored digests, so an
-amended record never inherits an old `verified`, and a failed or skipped
-read never overwrites the last completed check.
+`.derived/checks.json` and keyed to the full identity of every checkable
+source (locator, selector and stored digest), so an amended or retargeted
+record never inherits an old `verified`. Only a completed check is kept:
+one where every checkable source was read and compared. A failed or skipped
+read never writes or overwrites it. The file is disposable: if it is lost,
+corrupt or rebuilt, every record's last check is absent, which reads as
+`never checked` when the budget skips it.
 
 Nothing here changes a record. The read path labels and queues; it never acts.
 """
@@ -51,8 +55,12 @@ def checkable_sources(record) -> list:
     return out
 
 
-def digests_key(record) -> list:
-    return [s["sha256"] for _, s in checkable_sources(record)]
+def source_key(record) -> list:
+    """The identity a last check is bound to: [locator, selector, digest] for
+    every checkable source, in order. A change to any of them is a different
+    check."""
+    return [[s["ref"], json.dumps(s["select"], sort_keys=True, separators=(",", ":")), s["sha256"]]
+            for _, s in checkable_sources(record)]
 
 
 @dataclass
@@ -113,16 +121,17 @@ def combine(outcomes) -> str:
 class ChecksFile:
     """`.derived/checks.json`: the last completed check per record.
 
-    {"version": 1, "records": {id: {"digests": [...], "outcome": ..., "at": ...}}}
+    {"version": 2, "records": {id: {"sources": [[ref, selector, sha256], ...],
+                                    "outcome": ..., "at": ...}}}
     A corrupt or unreadable file counts as empty. Writes are atomic.
     """
 
     def __init__(self, store_root: Path):
         self.path = Path(store_root) / ".derived" / "checks.json"
         self.queue_path = Path(store_root) / ".derived" / "queue" / "source-changed.json"
-        self.data = self._load(self.path, {"version": 1, "records": {}})
-        if not isinstance(self.data.get("records"), dict):
-            self.data = {"version": 1, "records": {}}
+        self.data = self._load(self.path, {"version": 2, "records": {}})
+        if self.data.get("version") != 2 or not isinstance(self.data.get("records"), dict):
+            self.data = {"version": 2, "records": {}}
         self.queue = self._load(self.queue_path, {})
 
     @staticmethod
@@ -133,16 +142,16 @@ class ChecksFile:
             return empty
         return data if isinstance(data, dict) else empty
 
-    def last(self, rid: str, digests: list):
+    def last(self, rid: str, key: list):
         entry = self.data["records"].get(rid)
-        if not isinstance(entry, dict) or entry.get("digests") != digests:
+        if not isinstance(entry, dict) or entry.get("sources") != key:
             return None
         if entry.get("outcome") not in (VERIFIED, CHANGED) or not isinstance(entry.get("at"), str):
             return None
         return {"outcome": entry["outcome"], "at": entry["at"]}
 
-    def record(self, rid: str, digests: list, outcome: str, at: str) -> None:
-        self.data["records"][rid] = {"digests": digests, "outcome": outcome, "at": at}
+    def record(self, rid: str, key: list, outcome: str, at: str) -> None:
+        self.data["records"][rid] = {"sources": key, "outcome": outcome, "at": at}
         if outcome == CHANGED:
             self.queue[rid] = at
         else:
@@ -167,8 +176,8 @@ def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: Ch
     """
     rid = record.get("id")
     cs = checkable_sources(record)
-    digests = [s["sha256"] for _, s in cs]
-    last = checks.last(rid, digests) if cs else None
+    key = source_key(record)
+    last = checks.last(rid, key) if cs else None
     if not cs:
         return ReadState(UNVERIFIABLE, None, [], "no source the kernel can read and compare")
     if not budget.take(len(cs)):
@@ -182,7 +191,7 @@ def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: Ch
         outcomes.append(o)
     state = combine(outcomes)
     if all(o.outcome in (VERIFIED, CHANGED) for o in outcomes):
-        checks.record(rid, digests, state, at)
+        checks.record(rid, key, state, at)
         last = {"outcome": state, "at": at}
     reason = "; ".join("%s: %s" % (o.ref, o.reason) for o in outcomes if o.reason) or None
     return ReadState(state, last, outcomes, reason)

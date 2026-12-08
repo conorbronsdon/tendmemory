@@ -277,3 +277,68 @@ def test_b1_06_why_reads_within_its_budget(sstore, src, monkeypatch):
     assert reads == []
     assert w["sources"][0]["now"]["status"] == "unreadable"
     assert "read budget" in w["sources"][0]["now"]["reason"]
+
+
+# 7. checks.json: keyed on full source identity; only completed checks ------
+
+import json as _json  # noqa: E402
+
+from tendmemory.checking import check_since  # noqa: E402
+from tendmemory.recordfile import render_record_file, split_record_file  # noqa: E402
+
+from conftest import ACME_ROW  # noqa: E402
+
+
+def test_b1_07_a_retargeted_record_inherits_no_last_check(sstore, src):
+    commit_files(src, {"ops/copy.md": REGISTER})
+    rid = sstore.capture(selected_input()).id
+    assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
+    # Same digest, same selector, another file: a different source.
+    _, path = sstore._record_path(rid)
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record["sources"][0]["ref"] = "ops/copy.md"
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    entry = recall(sstore, "acme", read_budget=0).entries[0]
+    assert entry["last_check"] is None and entry["read_state"] == chk.NEVER
+
+
+def test_b1_07_a_retargeted_selector_inherits_no_last_check(sstore, src):
+    rid = sstore.capture(selected_input()).id
+    recall(sstore, "acme")
+    _, path = sstore._record_path(rid)
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record["sources"][0]["select"] = dict(ACME_ROW, key_column="Vendor ")  # another selector
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    assert recall(sstore, "acme", read_budget=0).entries[0]["last_check"] is None
+
+
+def test_b1_07_check_since_with_an_unreadable_source_records_no_completed_check(sstore, src):
+    commit_files(src, {"ops/b.md": "second source\n"})
+    rid = sstore.capture(selected_input(sources=[
+        SourceInput(ref="ops/approvals.md", select=dict(ACME_ROW)),
+        SourceInput(ref="ops/b.md", select={"kind": "whole"})])).id
+    (src / "ops" / "b.md").unlink()
+    commit_files(src, {"ops/approvals.md": REGISTER.replace("| Pending | 2026-10-05 |", "| Approved | 2026-11-18 |")})
+    report = check_since(sstore, "HEAD~1")
+    assert [a.id for a in report.affected] == [rid]
+    data = _json.loads((sstore.root / ".derived" / "checks.json").read_text(encoding="utf-8"))
+    assert rid not in data["records"]
+
+
+@pytest.mark.parametrize("damage", ["delete", "corrupt", "old-version"])
+def test_b1_07_checks_json_is_disposable(sstore, src, damage):
+    sstore.capture(selected_input())
+    assert recall(sstore, "acme").entries[0]["last_check"] is not None
+    path = sstore.root / ".derived" / "checks.json"
+    if damage == "delete":
+        path.unlink()
+    elif damage == "corrupt":
+        path.write_text("{not json", encoding="utf-8")
+    else:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        data["version"] = 1
+        path.write_text(_json.dumps(data), encoding="utf-8")
+    entry = recall(sstore, "acme", read_budget=0).entries[0]
+    assert entry["read_state"] == chk.NEVER and entry["last_check"] is None
+    # A read with budget rebuilds it.
+    assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
