@@ -78,11 +78,99 @@ def sidecar_validator() -> jsonschema.Draft202012Validator:
     return jsonschema.Draft202012Validator(SIDECAR_SCHEMA)
 
 
+def _names(node, out: set) -> set:
+    """Every property name the schemas declare. Only these are ever printed
+    as keys: a key a record should not have is input, and may be private."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("properties", "patternProperties") and isinstance(v, dict):
+                out.update(n for n in v if isinstance(n, str))
+            elif k in ("required",) and isinstance(v, list):
+                out.update(n for n in v if isinstance(n, str))
+            _names(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _names(v, out)
+    return out
+
+
+_KNOWN = frozenset(_names(RECORD_SCHEMA, set()) | _names(SIDECAR_SCHEMA, set()))
+
+_JSON_TYPE = {dict: "an object", list: "an array", str: "a string", bool: "a boolean",
+              int: "an integer", float: "a number", type(None): "null"}
+
+_BOUND = {"maxLength": ("characters", "over the limit of"),
+          "minLength": ("characters", "under the minimum of"),
+          "maxItems": ("items", "over the limit of"),
+          "minItems": ("items", "under the minimum of"),
+          "maxProperties": ("properties", "over the limit of"),
+          "minProperties": ("properties", "under the minimum of")}
+
+_RANGE = {"minimum": "below the minimum of", "maximum": "above the maximum of",
+          "exclusiveMinimum": "at or below the exclusive minimum of",
+          "exclusiveMaximum": "at or above the exclusive maximum of"}
+
+
+def _key(p) -> str:
+    return str(p) if isinstance(p, int) or p in _KNOWN else "<key>"
+
+
+def _describe(e) -> str:
+    """What failed, built from the rule and its limit, never from the
+    rejected value: jsonschema's own message quotes the instance, and that
+    can be a private note. Text reports its length, never its content."""
+    rule, limit, value = e.validator, e.validator_value, e.instance
+    if rule in _BOUND:
+        unit, how = _BOUND[rule]
+        size = len(value) if isinstance(value, (str, list, dict)) else 0
+        return "is %d %s, %s %d" % (size, unit, how, limit)
+    if rule in _RANGE:
+        return "is %s %s" % (_RANGE[rule], json.dumps(limit))
+    if rule == "type":
+        want = limit if isinstance(limit, str) else " or ".join(limit)
+        return "is %s, not %s" % (_JSON_TYPE.get(type(value), "another type"), want)
+    if rule == "enum":
+        return "is not one of %s" % ", ".join(json.dumps(v, sort_keys=True) for v in limit)
+    if rule == "const":
+        return "is not %s" % json.dumps(limit, sort_keys=True)
+    if rule == "pattern":
+        return "does not match the pattern %s" % limit
+    if rule == "format":
+        return "is not a valid %s" % limit
+    if rule == "required":
+        missing = [n for n in limit if isinstance(value, dict) and n not in value]
+        return "is missing %s" % ", ".join(missing or limit)
+    if rule == "dependentRequired":
+        return "is missing a property another property requires (%s)" % json.dumps(limit, sort_keys=True)
+    if rule in ("additionalProperties", "unevaluatedProperties"):
+        allowed = set(e.schema.get("properties") or {}) if isinstance(e.schema, dict) else set()
+        extra = [k for k in value if k not in allowed] if isinstance(value, dict) else []
+        named = sorted(k for k in extra if k in _KNOWN)
+        return "has %d propert%s the schema does not allow here%s" % (
+            len(extra), "y" if len(extra) == 1 else "ies",
+            " (%s)" % ", ".join(named) if named and len(named) == len(extra) else "")
+    if rule == "propertyNames":
+        return "has a property name the schema does not allow"
+    if rule == "uniqueItems":
+        return "has duplicate items"
+    if rule in ("anyOf", "oneOf"):
+        return "matches %s of the shapes the schema allows here" % ("none" if rule == "anyOf"
+                                                                     else "none, or more than one,")
+    if rule == "not":
+        return "has a shape the schema forbids here"
+    if e.schema is False:
+        return "is not allowed here"
+    return "fails the schema's %s rule" % rule
+
+
 def _messages(errors) -> list:
     out = []
     for e in errors:
-        where = "/".join(str(p) for p in e.absolute_path)
-        out.append("%s: %s" % (where, e.message) if where else e.message)
+        where = "/".join(_key(p) for p in e.absolute_path)
+        msg = _describe(e)
+        line = "%s: %s" % (where or "top level", msg)
+        if line not in out:
+            out.append(line)
     return out
 
 
