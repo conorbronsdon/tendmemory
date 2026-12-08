@@ -7,6 +7,7 @@ names as the rule grader's code.
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import re
 import sys
@@ -178,6 +179,64 @@ def serving(get, rid, read):
     if record.get("id") != after.get("id") or record.get("claim") != after.get("claim"):
         return INCONSISTENT, "get served %s with an id or claim that is not the stored file's" % rid, res
     return SERVED, "", res
+
+
+def snapshot(root) -> dict:
+    """Every record file under a store, id to full text, read from disk."""
+    out = {}
+    for d in RECORD_DIRS:
+        folder = os.path.join(root, d)
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".md"):
+                with open(os.path.join(folder, name), "rb") as fh:
+                    out[name[:-3]] = fh.read().decode("utf-8")
+    return out
+
+
+RECALL_SECTIONS = ("main", "untrusted")
+
+
+def recalling(call, root):
+    """(state, why, entries) for one recall, under the same rule as serving.
+
+    Every record file is read before and after the recall; the two reads
+    must be byte-identical (recall writes only its checks sidecar). The
+    result is evidence of what recall returned and in what order and
+    section, never of what is stored: each entry's id locates the file read
+    after the recall, and the entry's claim, and the ref and quote of each
+    source it reports, must equal that file's. An entry without an id, a
+    section, a kind or a claim, or a result that is not a list of entries,
+    is inconsistent. Returns entries as copies."""
+    before = snapshot(root)
+    res = call()
+    after = snapshot(root)
+    if before != after:
+        return INCONSISTENT, "a record file changed during the recall", []
+    entries = getattr(res, "entries", None)
+    if not isinstance(entries, list):
+        return INCONSISTENT, "recall returned no list of entries", []
+    out = []
+    for e in entries:
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), str) and e.get(k)
+                                              for k in ("id", "section", "kind", "claim")):
+            return INCONSISTENT, "recall returned a partial entry", []
+        if e["section"] not in RECALL_SECTIONS:
+            return INCONSISTENT, "recall returned an entry in section %r" % e["section"], []
+        text = after.get(e["id"]) if SAFE_ID.match(e["id"]) else None
+        if text is None:
+            return INCONSISTENT, "recall returned %s, which has no stored file" % e["id"], []
+        try:
+            stored, _ = parse_record_text(text)
+        except RecordParseError as exc:
+            return INCONSISTENT, "the stored file for %s is unreadable: %s" % (e["id"], exc), []
+        if e["claim"] != stored.get("claim"):
+            return INCONSISTENT, "recall returned %s with a claim that is not the stored file's" % e["id"], []
+        disk = [(s.get("ref"), s.get("quote")) for s in stored.get("sources") or [] if isinstance(s, dict)]
+        for s in e.get("reported_sources") or []:
+            if not isinstance(s, dict) or (s.get("ref"), s.get("quote")) not in disk:
+                return INCONSISTENT, "recall reported a source of %s the stored file does not have" % e["id"], []
+        out.append(copy.deepcopy(e))
+    return SERVED, "", out
 
 
 def read_persisted(root, rid) -> Persisted:

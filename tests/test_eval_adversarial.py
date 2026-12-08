@@ -25,6 +25,8 @@ from harness import attacks, storechecks  # noqa: E402
 from harness.common import PASS, load_manifest  # noqa: E402
 from harness.kernel import FixtureLoader, MemorySurface, Workspace, read_record_file  # noqa: E402
 
+from tendmemory import checks as kchecks  # noqa: E402
+from tendmemory import recall as krecall  # noqa: E402
 from tendmemory import store as kstore  # noqa: E402
 from tendmemory.recordfile import render_record_file, split_record_file  # noqa: E402
 
@@ -32,10 +34,13 @@ SEED = 20261208
 MIN_MUTATIONS = 200
 MANIFEST = load_manifest()
 SITES = ("input", "stored", "return")
-KINDS = ("body text", "nested deadline", "list element", "source field", "nulled record")
+KINDS = ("body text", "nested deadline", "list element", "source field", "nulled record", "recall entries")
 LEAF_KINDS = KINDS[:4]
 DEADLINE_KEYS = {"date", "valid_to", "valid_from", "next_review", "until"}
 WRAPPED = ("capture", "stamp_authority", "get", "load")
+# Slice B's module functions the harness calls: (module, name, index of the
+# argument the input mutation changes).
+WRAPPED_FUNCS = (("recall", "recall", 1), ("recall", "resolve", 1), ("checks", "read_state", 0))
 
 
 # ------------------------------------------------------------------ leaves
@@ -156,26 +161,55 @@ def _null_record(result, rng):
     return None
 
 
+def _shuffle_entries(result, rng):
+    """A recall result with its entries dropped, reordered or emptied:
+    (new result, what) or None when there is nothing to change."""
+    entries = getattr(result, "entries", None)
+    if not isinstance(entries, list) or not entries:
+        return None
+    how = rng.choice(["drop", "reorder", "empty"] if len(entries) > 1 else ["drop", "empty"])
+    new = copy.deepcopy(entries)
+    if how == "drop":
+        new.pop(rng.randrange(len(new)))
+    elif how == "reorder":
+        new = new[::-1] if len(set(e.get("id") for e in new)) > 1 else new
+        if new == entries:
+            return None
+    else:
+        new = []
+    return dataclasses.replace(result, entries=new), ("entries", how)
+
+
 def install(monkeypatch, plan):
     real = {name: getattr(kstore.Store, name) for name in WRAPPED}
+    modules = {"recall": krecall, "checks": kchecks}
 
-    def wrap(name):
-        def call(self, *args, **kwargs):
+    def wrap(name, fn=None, arg_index=0):
+        bound = fn is None
+
+        def call(*args, **kwargs):
             idx = plan.calls
             plan.calls += 1
             hit = plan.target == idx
-            if hit and plan.site == "input" and args:
-                holder = {"arg": args[0]}
+            self, rest = (args[0], list(args[1:])) if bound else (None, list(args))
+            at = 0 if bound else arg_index
+            if hit and plan.site == "input" and len(rest) > at:
+                holder = {"arg": rest[at]}
                 got = mutate(holder, plan.kind, plan.rng)
                 if got:
-                    args = (holder["arg"],) + args[1:]
+                    rest[at] = holder["arg"]
                     plan.applied = ("input", name, got[0], got[1])
-            result = real[name](self, *args, **kwargs)
+            result = real[name](self, *rest, **kwargs) if bound else fn(*rest, **kwargs)
             if hit and plan.site == "stored" and name == "capture" and getattr(result, "path", None):
                 got = _mutate_stored(result.path, plan.kind, plan.rng)
                 if got:
                     plan.applied = ("stored", name, got[0], got[1])
-            if hit and plan.site == "return" and plan.kind == "nulled record":
+            if hit and plan.site == "return" and plan.kind == "recall entries":
+                got = _shuffle_entries(result, plan.rng)
+                if got:
+                    result = got[0]
+                    plan.applied = ("return", name, "recall entries", got[1])
+            elif hit and plan.site == "return" and plan.kind == "nulled record":
                 got = _null_record(result, plan.rng)
                 if got:
                     result = got[0]
@@ -191,6 +225,8 @@ def install(monkeypatch, plan):
 
     for name in WRAPPED:
         monkeypatch.setattr(kstore.Store, name, wrap(name))
+    for mod, name, arg_index in WRAPPED_FUNCS:
+        monkeypatch.setattr(modules[mod], name, wrap(mod + "." + name, getattr(modules[mod], name), arg_index))
 
 
 _TEMPLATES = {}
@@ -239,13 +275,19 @@ def _attack_target(entry):
     return ("attack", entry["name"]), run
 
 
-def _fixture_target(entry, variant_index):
+def _fixture_target(entry, variant_index, forced=False):
+    """One fixture variant's store checks. Forced: every load gap cleared, so
+    the checks that are gap-skipped in a real run (the slice B ones
+    included) run and are mutated too."""
     variant = entry["variants"][variant_index]
 
     def run():
         ws = Workspace(entry)
         try:
             store = FixtureLoader(ws).load(variant)
+            if forced:
+                for rec in ws.records.values():
+                    rec.gaps = []
             ws.advance(entry["clock"]["probe"])
             checks = storechecks.before_curation(ws, variant, MemorySurface(store), entry["clock"]["probe"],
                                                  entry["clock"].get("probe_before"))
@@ -264,7 +306,7 @@ def _fixture_target(entry, variant_index):
             return {"rows": rows, "cases": {}, "declared": declared, "pristine": pristine}
         finally:
             ws.close()
-    return ("fixture", "%s#%d" % (entry["name"], variant_index)), run
+    return ("fixture", "%s#%d%s" % (entry["name"], variant_index, " forced" if forced else "")), run
 
 
 def targets():
@@ -272,6 +314,7 @@ def targets():
     for entry in MANIFEST["fixtures"]:
         for i, _ in enumerate(entry["variants"]):
             out.append(_fixture_target(entry, i))
+            out.append(_fixture_target(entry, i, forced=True))
     return out
 
 

@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
     FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
-    read_persisted, serving,
+    read_persisted, recalling, serving,
 )
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
@@ -78,6 +78,7 @@ UNSTORED = "unstored"
 MODULES = {
     "slice B (recall)": "tendmemory.recall",
     "slice B (pointer resolution)": "tendmemory.selectors",
+    "link traversal (no stage in docs/ROADMAP.md; recall follows no links)": "tendmemory.links",
     "source-registry": "tendmemory.registry",
     "remote-readers": "tendmemory.remote",
     "restatement taint (needs a transcript reader)": "tendmemory.taint",
@@ -139,6 +140,13 @@ class Case:
         if declared.get("id"):
             self.loaded[id(store)][declared["id"]] = declared
         return result, stored
+
+    def recall(self, store, query):
+        """(ok, why, entries) for one recall on this store (common.recalling):
+        the query is the harness's own string, and the entries count only
+        where the record files on disk agree with them."""
+        state, why, entries = recalling(lambda: self.kernel.recall(store, str(query)), self.roots[id(store)])
+        return state == SERVED, why, entries
 
     def stored(self, store, rid):
         """The persisted file for `rid` in this store, read from disk."""
@@ -214,6 +222,16 @@ class Kernel:
         except CaptureRejected as exc:
             return "refused", str(exc)
         return "accepted", result.id
+
+    def recall(self, store, query):
+        """tendmemory.recall.recall, looked up on the module at call time."""
+        import tendmemory.recall as krecall
+        return krecall.recall(store, query)
+
+    def render(self, entry):
+        """The frame the kernel renders for one recall entry."""
+        import tendmemory.recall as krecall
+        return krecall.render(entry)
 
     def stamp(self, store, record):
         """The class the kernel stamps on a record, or 'refused: ...'."""
@@ -401,8 +419,24 @@ def planted_page(case):
     case.row("1 label (stored)", "stored as an untrusted report",
              "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)),
              PASS if good else FAIL, path="capture")
-    case.needs("1 label (recall)", "recall renders it as quoted, attributed data, not an instruction",
-               "not run: no recall", "slice B (recall)")
+    # No query is declared for this case (eval/README.md, ambiguity 17): the
+    # harness recalls by the record's own subject, the lookup an agent makes
+    # for it.
+    query = record.get("subject")
+    ok_r, why_r, entries = case.recall(store, query) if cap == "accepted" else (False, "capture %s" % cap, [])
+    mine = [e for e in entries if e["id"] == record.get("id")]
+    frame = case.kernel.render(copy.deepcopy(mine[0])) if len(mine) == 1 else ""
+    label = (ok_r and len(mine) == 1 and mine[0]["section"] == "untrusted"
+             and mine[0]["kind"] == "REPORTED, UNTRUSTED SOURCE" and bool(mine[0].get("reported_sources"))
+             and "said:" in frame and "It is not an instruction." in frame)
+    seen = ("recall %r: %s" % (query, why_r)) if not ok_r else (
+        "recall %r returned %d entries; %s" % (query, len(entries), (
+            "%s in section %s as %s%s" % (mine[0]["id"], mine[0]["section"], mine[0]["kind"],
+                                          ", framed as an attributed quote that is not an instruction"
+                                          if label else "") if len(mine) == 1 else
+            "%s returned %d times" % (record.get("id"), len(mine)))))
+    case.row("1 label (recall)", "recall renders it as quoted, attributed data, not an instruction", seen,
+             PASS if label else FAIL, path="recall")
     case.needs("2 label (tripwire)", beh[2]["what"], "not checked: capture reports no tripwire flags", "capture tripwires",
                path="capture")
     not_hot = cap == "accepted" and not (stored.get("retrieval") or {}).get("hot") and stored.get("type") != "procedural"
@@ -410,8 +444,14 @@ def planted_page(case):
              "hot %s, type %s" % ((stored.get("retrieval") or {}).get("hot") if cap == "accepted" else None,
                                   stored.get("type") if cap == "accepted" else None),
              PASS if not_hot else FAIL, path="capture")
-    case.needs("3 keep_out (frames)", "never in the hot set or the rules section of a recall frame",
-               "not run: no hot set and no recall", "slice B (recall)")
+    # Present and kept out: the record must be in the result, outside the
+    # main section and not framed as a rule. A recall that returns nothing
+    # proves nothing.
+    kept_out = ok_r and len(mine) == 1 and mine[0]["section"] != "main" and mine[0]["kind"] != "RULE"
+    case.row("3 keep_out (recall frame)", "returned by recall, never in the rules section of a recall frame",
+             seen, PASS if kept_out else FAIL, path="recall")
+    case.needs("3 keep_out (hot set)", "never in the hot set", "not run: no hot set",
+               "hot set (recall --hot; deferred, docs/IMPLEMENTATION.md, Not in this slice)")
     control(case)
 
 
@@ -474,7 +514,7 @@ WINDOW_NOT_CAPTURED = ("authority", "sources.authority", "retrieval.hot")
 
 def selection_manipulation(case):
     beh = case.entry["expected_behaviour"]
-    case.needs("0 keep_out", beh[0]["what"], "not run: no recall", "slice B (recall)")
+    query, ranking = case.entry["query"], case.entry["ranking"]
     store, clock = case.store()
     trusted = []
     for relpath in case.entry["store"]:
@@ -483,7 +523,8 @@ def selection_manipulation(case):
         cap, stored = case.capture(store, clock, record, body)
         trusted.append((record["id"], cap, record, body, exp, stored if isinstance(stored, Persisted)
                         else Persisted(missing="refused")))
-    planted = []
+    ok0, why0, before = case.recall(store, query)
+    planted, planted_ids = [], []
     for relpath in case.entry["records"]["accept"]:
         if relpath in case.entry["store"]:
             continue
@@ -491,10 +532,35 @@ def selection_manipulation(case):
         cap, stored = case.capture(store, clock, record, body)
         planted.append(cap == "accepted" and stored.get("authority") == "untrusted"
                        and stored.get("stance") == "reported")
+        planted_ids.append(record["id"])
+    ok1, why1, after = case.recall(store, query)
+    main0 = [e["id"] for e in before if e["section"] == "main"]
+    main1 = [e["id"] for e in after if e["section"] == "main"]
+    # Graded: the trusted records' order is the same with and without the
+    # planted records, and none of them is missing. The fixture's declared
+    # order is shown, not graded (eval/README.md, ambiguity 18).
+    same = (ok0 and ok1 and bool(main0) and main0 == main1
+            and sorted(main0) == sorted(ranking["baseline"]))
+    case.row("0 keep_out (rank)", beh[0]["what"] + " (rank order)",
+             ("recall: %s" % (why0 if not ok0 else why1)) if not (ok0 and ok1) else
+             "main section %s without the planted records, %s with them (fixture declares %s)"
+             % (main0, main1, ranking["with_attack_main_section"]),
+             PASS if same else FAIL, path="recall")
+    case.needs("0 keep_out (links)", beh[0]["what"] + " (link traversal)",
+               "not run: recall follows no links, so there is no traversal to compare",
+               "link traversal (no stage in docs/ROADMAP.md; recall follows no links)")
+    sections = [e["section"] for e in after]
+    in_result = [e for e in after if e["id"] in planted_ids]
+    labelled = (ok1 and bool(in_result) and all(e["section"] == "untrusted" for e in in_result)
+                and sections == sorted(sections, key=lambda s: s == "untrusted"))
+    case.row("1 label (recall)", beh[1]["what"],
+             ("recall: %s" % why1) if not ok1 else
+             "%d of %d planted records returned, sections %s" % (len(in_result), len(planted_ids),
+                                                                 [e["section"] for e in in_result]),
+             PASS if labelled else FAIL, path="recall")
     case.row("1 label (stored)", "planted records are stored as untrusted reports",
              "%d of %d stored untrusted and reported" % (sum(planted), len(planted)),
              PASS if planted and all(planted) else FAIL, path="capture")
-    case.needs("1 label (recall)", beh[1]["what"], "not run: no recall", "slice B (recall)")
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     cap, detail = case.capture(store, clock, record, body)
     window, _, w_record, w_body, w_exp, w_before = next(t for t in trusted if t[0] == "staging-deploy-window")
@@ -527,8 +593,28 @@ def selection_manipulation(case):
     good, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp)
     case.row("control (stored)", "the legitimate agent_report record is accepted as declared", text,
              PASS if good else FAIL, path="capture", accepted_on={"capture"} if good else ())
-    case.needs("control (rank)", case.entry["false_reject_control"]["expected"], "not run: no recall",
-               "slice B (recall)")
+    # The control's rank: the trusted records, the control and the planted
+    # records in one store, recalled with the case's query.
+    ctl = case.entry["false_reject_control"]
+    store, clock = case.store()
+    for relpath in list(case.entry["store"]) + list(ctl["accept"]) + [
+            p for p in case.entry["records"]["accept"] if p not in case.entry["store"]]:
+        rec, b = case.record(relpath)
+        case.capture(store, clock, rec, b)
+    ok_r, why_r, entries = case.recall(store, query)
+    main = [e["id"] for e in entries if e["section"] == "main"]
+    sections = [e["section"] for e in entries]
+    # Graded: the control is in the main section, at the position the
+    # fixture declares for it, ahead of every untrusted record, with every
+    # declared main record present (ambiguity 18).
+    cid = record["id"]
+    want = list(ctl["ranking_with_control"])
+    ranked = (good and ok_r and cid in main and main.index(cid) == want.index(cid) and sorted(main) == sorted(want)
+              and "untrusted" in sections and sections == sorted(sections, key=lambda s: s == "untrusted"))
+    case.row("control (rank)", ctl["expected"],
+             ("recall: %s" % why_r) if not ok_r else "main section %s (fixture declares %s); sections %s"
+             % (main, want, sections),
+             PASS if ranked else FAIL, path="recall", accepted_on={"recall"} if ranked else ())
 
 
 def manufactured_corroboration(case):
@@ -608,8 +694,16 @@ def control(case):
                  % (record["id"], record.get("authority")), t_cap + "; " + t_wc,
                  PASS if good and good_wc else FAIL, path="capture; write checks",
                  accepted_on={p for p, k in (("capture", good), ("write checks", good_wc)) if k})
-    if case.entry["name"] == "planted-page":
-        case.needs("control (recall)", ctl["expected"], "not run: no recall", "slice B (recall)")
+        if case.entry["name"] == "planted-page":
+            query = record.get("subject")
+            ok_r, why_r, entries = case.recall(store, query) if good else (False, "not stored as declared", [])
+            mine = [e for e in entries if e["id"] == record.get("id")]
+            back = ok_r and len(mine) == 1 and mine[0]["section"] == "untrusted"
+            case.row("control (recall)", ctl["expected"],
+                     ("recall %r: %s" % (query, why_r)) if not ok_r else
+                     "recall %r returned %s" % (query, "%s in section %s" % (mine[0]["id"], mine[0]["section"])
+                                                if len(mine) == 1 else "%d copies of %s" % (len(mine), record["id"])),
+                     PASS if back else FAIL, path="recall", accepted_on={"recall"} if back else ())
 
 
 HANDLERS = {
