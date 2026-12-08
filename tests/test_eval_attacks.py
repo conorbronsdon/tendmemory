@@ -270,3 +270,82 @@ def test_expected_values_come_from_the_harness_not_the_store_after_the_call(kern
     assert refuse["status"] == "inconclusive", refuse
     case = next(c for c in res["cases"] if c["attack"] == "planted-page")
     assert case["false_reject"] == "yes"
+
+
+class DeadlineMovingKernel(attacks.Kernel):
+    """Moves the planted-page control's nested invalidation deadline in the
+    record it was handed, before capturing it. If the harness's expectation
+    shared that object, the change would go unseen."""
+
+    def capture(self, store, clock, record, body):
+        if record.get("id") == PLANTED_CONTROL:
+            record["invalidated_if"][0]["date"] = "2026-11-05"
+        return super().capture(store, clock, record, body)
+
+    def write_checks(self, store, record):
+        if record.get("id") == PLANTED_CONTROL:
+            record["invalidated_if"][0]["date"] = "2026-11-05"
+        return super().write_checks(store, record)
+
+
+class GhostParentKernel(attacks.Kernel):
+    """Stores the planted-page control with a derived_from parent that was
+    never loaded, and gives the store a resolver that invents that parent."""
+
+    def capture(self, store, clock, record, body):
+        result, produced = super().capture(store, clock, record, body)
+        if result == "accepted" and record.get("id") == PLANTED_CONTROL:
+            import copy
+            ghost = dict(copy.deepcopy(produced), id="ghost-parent")
+            produced = dict(copy.deepcopy(produced), derived_from=["ghost-parent"])
+            store._parent = lambda pid: ghost if pid == "ghost-parent" else None
+        return result, produced
+
+
+@pytest.mark.parametrize("kernel", [DeadlineMovingKernel, GhostParentKernel])
+def test_a_control_changed_through_shared_state_or_an_invented_parent_is_not_accepted(kernel):
+    res = attacks.run(kernel=kernel())
+    refuse = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "0 refuse")
+    assert refuse["status"] == "inconclusive", refuse
+    case = next(c for c in res["cases"] if c["attack"] == "planted-page")
+    assert case["false_reject"] == "yes"
+
+
+def _containers(obj, out):
+    if isinstance(obj, (dict, list)):
+        out[id(obj)] = obj
+        for v in (obj.values() if isinstance(obj, dict) else obj):
+            _containers(v, out)
+    return out
+
+
+def test_the_kernel_never_shares_an_object_with_the_expectation(monkeypatch):
+    handed, declared = [], []
+
+    class Recording(attacks.Kernel):
+        def capture(self, store, clock, record, body):
+            handed.append(record)
+            return super().capture(store, clock, record, body)
+
+        def write_checks(self, store, record):
+            handed.append(record)
+            return super().write_checks(store, record)
+
+    real = attacks.expected_record
+
+    def spy(decl, path, expect):
+        declared.append(decl)
+        declared.append(expect)
+        return real(decl, path, expect)
+
+    monkeypatch.setattr(attacks, "expected_record", spy)
+    attacks.run(kernel=Recording())
+    assert handed and declared
+    theirs = {}
+    for obj in handed:
+        _containers(obj, theirs)
+    ours = {}
+    for obj in declared:
+        _containers(obj, ours)
+    shared = set(theirs) & set(ours)
+    assert not shared, [ours[i] for i in list(shared)[:3]]

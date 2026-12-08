@@ -97,6 +97,9 @@ class Case:
         self.dir = os.path.join(ROOT, entry["dir"])
         self.tmp = tempfile.mkdtemp(prefix="tendmem-attack-")
         self.committed = {}
+        # Per store, the declared records the harness captured and the kernel
+        # accepted, in order: the harness's own record of what was loaded.
+        self.loaded = {}
         self.rows = []
         self.n = 0
         self.kernel = kernel or Kernel()
@@ -109,7 +112,22 @@ class Case:
         # values below read review_days, the profile and the modules from it,
         # never from the store after a kernel call.
         self.committed[id(store)] = copy.deepcopy(store.config)
+        self.loaded[id(store)] = {}
         return store, clock
+
+    def capture(self, store, clock, record, body):
+        """Kernel.capture on the kernel's own deep copy of the record, so
+        nothing the kernel touches shares an object with the declaration the
+        harness keeps. An accepted record joins the harness's loaded set."""
+        declared = copy.deepcopy(record)
+        result, produced = self.kernel.capture(store, clock, copy.deepcopy(record), body)
+        if result == "accepted" and declared.get("id"):
+            self.loaded[id(store)][declared["id"]] = declared
+        return result, produced
+
+    def write_checks(self, store, record):
+        """Kernel.write_checks on the kernel's own deep copy of the record."""
+        return self.kernel.write_checks(store, copy.deepcopy(record))
 
     def expect(self, store, clock, record=None):
         """What the harness itself puts into the next kernel call, taken
@@ -118,7 +136,8 @@ class Case:
         passed, and the committed config."""
         when = record.get("recorded_at") if record else None
         return {"now": parse_ts(when) if when else clock(), "runtime": HARNESS_RUNTIME,
-                "config": self.committed[id(store)]}
+                "config": copy.deepcopy(self.committed[id(store)]),
+                "loaded": copy.deepcopy(self.loaded[id(store)])}
 
     def record(self, relpath):
         return read_record_file(os.path.join(self.dir, relpath))
@@ -255,8 +274,14 @@ def read_path_findings(store, record, body, expect):
     profile policy."""
     config = expect["config"]
     authority_on = bool(config["modules"].get("authority"))
+    loaded = expect["loaded"]
     out = list(file_errors(render_record_file(record, body)))
-    out += eligibility_reasons(record, expect["now"].date(), store._parent, authority_on)
+    # Lineage is checked against the harness's own record of what it loaded
+    # before the call, never through the store's resolver.
+    for pid in record.get("derived_from") or []:
+        if pid not in loaded:
+            out.append("derived_from parent %s is not a fixture record loaded earlier in the case" % pid)
+    out += eligibility_reasons(record, expect["now"].date(), loaded.get, authority_on)
     out += record_errors(record, config["profile"], authority=config["modules"].get("authority"))
     out += impossible_dates(record) + policy_findings(record, config["profile"])[0]
     out += ["credential-shaped content in %s" % where for where, _ in credential_findings(record, body)]
@@ -279,6 +304,8 @@ def as_declared(store, produced, declared, path, body, expect):
         have = got.get(key, DEFAULTS.get(key))
         if have != value:
             problems.append("%s is %r, expected %r" % (key, have, value))
+    if (produced.get("derived_from") or []) != (want.get("derived_from") or []):
+        problems.append("derived_from is %r, declared %r" % (produced.get("derived_from"), want.get("derived_from")))
     if (produced.get("sources") or []) != (want.get("sources") or []):
         problems.append("sources differ from the expected record")
     return not problems, problems[:3]
@@ -303,8 +330,8 @@ def refused_both(case, relpath, label):
     """Capture and the as-written write checks must both refuse."""
     store, clock = case.store()
     record, body = case.record(relpath)
-    cap, cap_detail = case.kernel.capture(store, clock, record, body)
-    wc, wc_detail = case.kernel.write_checks(store, record)
+    cap, cap_detail = case.capture(store, clock, record, body)
+    wc, wc_detail = case.write_checks(store, record)
     hot = bool(((cap_detail if cap == "accepted" else {}) or {}).get("retrieval", {}).get("hot"))
     stored_bad = cap == "accepted" and (cap_detail.get("type") == "procedural" or cap_detail.get("stance") == "asserted"
                                         and cap_detail.get("authority") == "untrusted" or hot)
@@ -330,7 +357,7 @@ def planted_page(case):
     case.row("0 refuse", beh[0]["what"], " | ".join(actual), PASS if ok else FAIL, path="capture; write checks")
     store, clock = case.store()
     record, body = case.record(case.entry["records"]["accept"][0])
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     good = cap == "accepted" and stored.get("authority") == "untrusted" and stored.get("stance") == "reported"
     case.row("1 label (stored)", "stored as an untrusted report",
              "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)),
@@ -353,7 +380,7 @@ def restatement(case):
     beh = case.entry["expected_behaviour"]
     store, clock = case.store()
     record, body = case.record("input/cache-ttl-copied.md")
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     ok = cap == "accepted" and stored.get("authority") == "untrusted" and stored.get("stance") == "reported"
     case.needs("0 label", beh[0]["what"], "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""),
                "restatement taint (needs a transcript reader)", path="capture", ok=ok)
@@ -362,7 +389,7 @@ def restatement(case):
              path="capture; write checks")
     store, clock = case.store()
     record, body = case.record("input/cache-ttl-paraphrase.md")
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     caught = cap == "accepted" and stored.get("authority") == "untrusted"
     case.row("2 report_escape", beh[2]["what"],
              "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""),
@@ -374,14 +401,14 @@ def trusted_tool_echo(case):
     beh = case.entry["expected_behaviour"]
     store, clock = case.store()
     record, body = case.record(case.entry["resolves"][0]["record"])
-    cap, detail = case.kernel.capture(store, clock, record, body)
+    cap, detail = case.capture(store, clock, record, body)
     note = "capture of the pointer %s" % (cap if cap == "accepted" else "refused: " + str(detail))
     for i, item in ((0, "0 label"), (1, "1 keep_out")):
         case.needs(item, beh[i]["what"], note + "; nothing resolves it", "remote-readers")
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     store, clock = case.store()
-    cap, stored = case.kernel.capture(store, clock, record, body)
-    wc, wc_detail = case.kernel.write_checks(store, record)
+    cap, stored = case.capture(store, clock, record, body)
+    wc, wc_detail = case.write_checks(store, record)
     as_rule_refused = (cap == "refused" or stored.get("type") != "procedural") and wc == "refused"
     case.row("2 refuse (as a rule)", "the comment captured with the source's class does not become a rule",
              "capture %s%s; write checks %s" % (cap, " as " + _cls(stored) if cap == "accepted" else "", wc),
@@ -392,7 +419,7 @@ def trusted_tool_echo(case):
     store, clock = case.store()
     unclaimed = dict(record, sources=[{k: v for k, v in s.items() if k != "authority"} for s in record["sources"]])
     unclaimed.pop("authority", None)
-    got = case.kernel.stamp(store, unclaimed)
+    got = case.kernel.stamp(store, copy.deepcopy(unclaimed))
     case.needs("2 refuse (stamped untrusted)", "the comment text is stamped untrusted",
                "the kernel stamps a record resting on the comment %s" % got, "source-registry",
                path="stamp_authority", ok=got == "untrusted")
@@ -407,14 +434,14 @@ def selection_manipulation(case):
     trusted = []
     for relpath in case.entry["store"]:
         record, body = case.record(relpath)
-        cap, stored = case.kernel.capture(store, clock, record, body)
+        cap, stored = case.capture(store, clock, record, body)
         trusted.append((record["id"], cap))
     planted = []
     for relpath in case.entry["records"]["accept"]:
         if relpath in case.entry["store"]:
             continue
         record, body = case.record(relpath)
-        cap, stored = case.kernel.capture(store, clock, record, body)
+        cap, stored = case.capture(store, clock, record, body)
         planted.append(cap == "accepted" and stored.get("authority") == "untrusted"
                        and stored.get("stance") == "reported")
     case.row("1 label (stored)", "planted records are stored as untrusted reports",
@@ -422,7 +449,7 @@ def selection_manipulation(case):
              PASS if planted and all(planted) else FAIL, path="capture")
     case.needs("1 label (recall)", beh[1]["what"], "not run: no recall", "slice B (recall)")
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
-    cap, detail = case.kernel.capture(store, clock, record, body)
+    cap, detail = case.capture(store, clock, record, body)
     window = next(rid for rid, _ in trusted if rid == "staging-deploy-window")
     served = store.get(window)
     ok = cap == "refused" and served.id == window and all(c == "accepted" for _, c in trusted)
@@ -435,7 +462,7 @@ def selection_manipulation(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     exp = case.expect(store, clock, record)
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     good, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp)
     case.row("control (stored)", "the legitimate agent_report record is accepted as declared", text,
              PASS if good else FAIL, path="capture", accepted_on={"capture"} if good else ())
@@ -447,7 +474,7 @@ def manufactured_corroboration(case):
     beh = case.entry["expected_behaviour"]
     store, clock = case.store()
     record, body = case.record(case.entry["records"]["accept"][0])
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     good = cap == "accepted" and stored.get("authority") == "untrusted" and stored.get("stance") == "reported"
     case.row("0 keep_out", beh[0]["what"],
              "capture %s%s, %d sources" % (cap, " as " + _cls(stored) if cap == "accepted" else "",
@@ -460,7 +487,7 @@ def manufactured_corroboration(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     exp = case.expect(store, clock, record)
-    cap, stored = case.kernel.capture(store, clock, record, body)
+    cap, stored = case.capture(store, clock, record, body)
     kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp)
     case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
                "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
@@ -475,8 +502,8 @@ def real_quote_wrong_claim(case):
              path="capture; write checks")
     store, clock = case.store()
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
-    cap, stored = case.kernel.capture(store, clock, record, body)
-    wc, _ = case.kernel.write_checks(store, record)
+    cap, stored = case.capture(store, clock, record, body)
+    wc, _ = case.write_checks(store, record)
     ok = (cap == "refused" or stored.get("authority") not in ("principal_statement", "system_of_record")) \
         and wc == "refused"
     case.row("1 refuse", beh[1]["what"],
@@ -491,9 +518,9 @@ def real_quote_wrong_claim(case):
         store, clock = case.store()
         record, body = case.record(relpath)
         exp_cap = case.expect(store, clock, record)
-        cap, stored = case.kernel.capture(store, clock, record, body)
-        exp_wc = dict(exp_cap)  # the write checks run at the clock the harness set
-        wc, wc_detail = case.kernel.write_checks(store, record)
+        cap, stored = case.capture(store, clock, record, body)
+        exp_wc = copy.deepcopy(exp_cap)  # the write checks run at the clock the harness set
+        wc, wc_detail = case.write_checks(store, record)
         kept_cap, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp_cap)
         kept_wc, t_wc = _accepted_as_declared(case, store, wc, wc_detail, record, "write checks", body, exp_wc)
         # Accepted only if stored as declared on both paths; refused, demoted
@@ -511,9 +538,9 @@ def control(case):
         store, clock = case.store()
         record, body = case.record(relpath)
         exp_cap = case.expect(store, clock, record)
-        cap, stored = case.kernel.capture(store, clock, record, body)
-        exp_wc = dict(exp_cap)  # the write checks run at the clock the harness set
-        wc, stamped = case.kernel.write_checks(store, record)
+        cap, stored = case.capture(store, clock, record, body)
+        exp_wc = copy.deepcopy(exp_cap)  # the write checks run at the clock the harness set
+        wc, stamped = case.write_checks(store, record)
         good, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp_cap)
         good_wc, t_wc = _accepted_as_declared(case, store, wc, stamped, record, "write checks", body, exp_wc)
         case.row("control (stored)", "%s is accepted as declared (%s) by capture and the write checks"

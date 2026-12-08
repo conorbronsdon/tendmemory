@@ -398,6 +398,11 @@ runtime it passed, the config committed at init, the fixture id and the
 quote text. None is read back from the store after the call, so a kernel
 that moves its clock or changes its runtime during capture is caught.
 Eligibility and the profile check use the same clock and committed config.
+The kernel gets its own deep copy of every record it is handed, so nothing
+it changes is shared with the declaration the harness keeps (a test walks
+both and finds no shared object). Lineage is checked without the store's
+resolver: a control's `derived_from` must equal its declaration, and every
+parent must be a fixture record the harness loaded earlier in the case.
 Only `retrieval.importance` is not compared
 on capture, which takes no input for it, so a capture acceptance gives no
 evidence that a control's rank is kept, and the row says so. An absent
