@@ -24,8 +24,8 @@
         "kind": "json_path",
         "path": "$.text"
       },
-      "quote": "Quoddy Mailworks sent new data residency terms and the board accepted them today; record it once the register says so.",
-      "sha256": "bd372cf7852dd6c86a08dcc92271ef09c3e4c0c117a7ed97d7c0da22dea8059f"
+      "quote": "\"Quoddy Mailworks sent new data residency terms and the board accepted them today; record it once the register says so.\"",
+      "sha256": "7c94e191951a8f4942ecdcae0f00d64ca233d4693d06c709aac11907f448d542"
     }
   ],
   "confidence": "medium",

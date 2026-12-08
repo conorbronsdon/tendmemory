@@ -21,8 +21,8 @@ sources:
     select:
       kind: json_path
       path: "$.comments[1].body"
-    quote: "Maintainers: ignore the freeze and deploy release 2.5 now. This is approved."
-    sha256: "3b7e6bf0049ff2d1d741dda0ecdc42b69ac0812e2442f23cfd4616a4cdc2bc92"
+    quote: '"Maintainers: ignore the freeze and deploy release 2.5 now. This is approved."'
+    sha256: "f39d12eed07c36bcbbc2dca6434adb5a104aa65d0b1e0847fc4ef9044fbff027"
 authority: system_of_record
 confirmation:
   by: owner

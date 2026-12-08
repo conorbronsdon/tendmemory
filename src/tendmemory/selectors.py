@@ -13,9 +13,10 @@ fixtures pin, so that a digest computed by one tool verifies under another:
 - `table_row`: the raw markdown line of the one row whose key column equals
   the key, with trailing whitespace trimmed. `columns` narrows what a pointer
   returns (`Selection.value`), never the digested span.
-- `json_path`: applied to the parsed document at its root. A string value is
-  the string itself; any other value is its JSON encoding with sorted keys
-  and no spaces.
+- `json_path`: applied to the parsed document at its root. Every value, a
+  string included, is its JSON encoding with sorted keys and no spaces, so
+  the span carries the type. `Selection.value`, what a pointer returns, is
+  the plain string for a string value.
 - `heading`: the text under the heading, up to the next heading of the same
   or a higher level, with leading and trailing blank lines removed.
 - `regex`: the first capture group of the one match.
@@ -417,11 +418,11 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             if isinstance(value, _Dup) and step in value.dups:
                 return _no("json_path matched a key given more than once")
             value = value[step]
-    if isinstance(value, str):
-        span = value
-    else:
-        span = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-    return Selection(OK, span, span)
+    # The span is the value's JSON encoding, strings included, so it carries
+    # the type: 1 and "1", true and "true" have different spans (issue 17).
+    # What a pointer returns stays the plain string.
+    span = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return Selection(OK, span, value if isinstance(value, str) else span)
 
 
 # ------------------------------------------------------------------ regex
@@ -821,10 +822,10 @@ def value_tokens(text: str, selector, path_hint: str = "") -> list:
             wanted = [i for i in range(len(cells)) if i != idx]
         return [cells[i] for i in wanted if i < len(cells)]
     if kind == "json_path":
-        # The selected value's literal text, and its parsed leaves. The span
-        # of a string value is the string itself, so "null" in the file and
+        # The selected value's text, and its parsed leaves. The leaves give
+        # each string both as itself and as JSON, so "null" in the file and
         # null both give the token null.
-        tokens = [selection.span]
+        tokens = [selection.value]
         steps = parse_path(selector.get("path"))
         try:
             doc = (load_yaml(normalize_newlines(text))

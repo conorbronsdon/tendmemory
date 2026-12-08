@@ -122,14 +122,16 @@ def test_regex_is_linear_on_a_catastrophic_pattern():
 
 def test_json_path_on_json_and_yaml():
     doc = '{"state": "open", "labels": [{"name": "blocker"}], "n": 3, "meta": {"b": 1, "a": [true, null]}}'
-    assert sel.select(doc, {"kind": "json_path", "path": "$.state"}).span == "open"
-    assert sel.select(doc, {"kind": "json_path", "path": "$.labels[0].name"}).span == "blocker"
+    # A string's span is its JSON text (issue 17); what a pointer returns is the string.
+    assert sel.select(doc, {"kind": "json_path", "path": "$.state"}).span == '"open"'
+    assert sel.select(doc, {"kind": "json_path", "path": "$.state"}).value == "open"
+    assert sel.select(doc, {"kind": "json_path", "path": "$.labels[0].name"}).span == '"blocker"'
     assert sel.select(doc, {"kind": "json_path", "path": "$.n"}).span == "3"
     assert sel.select(doc, {"kind": "json_path", "path": "$.meta"}).span == '{"a":[true,null],"b":1}'
-    assert sel.select(doc, {"kind": "json_path", "path": '$["state"]'}).span == "open"
+    assert sel.select(doc, {"kind": "json_path", "path": '$["state"]'}).span == '"open"'
     assert sel.select(doc, {"kind": "json_path", "path": "$.nope"}).status == sel.NO_MATCH
     y = "release:\n  state: closed\n  number: 412\n"
-    assert sel.select(y, {"kind": "json_path", "path": "$.release.state"}, "x.yaml").span == "closed"
+    assert sel.select(y, {"kind": "json_path", "path": "$.release.state"}, "x.yaml").span == '"closed"'
     assert sel.select("{not json", {"kind": "json_path", "path": "$.a"}).status == sel.NO_MATCH
     assert sel.select(doc, {"kind": "json_path", "path": "$..state"}).status == sel.INVALID
 
@@ -166,7 +168,7 @@ def test_windows_line_endings_select_the_same_span(selector):
 
 def test_json_path_with_windows_line_endings():
     doc = '{\r\n  "state": "open"\r\n}\r\n'
-    assert sel.select(doc, {"kind": "json_path", "path": "$.state"}).span == "open"
+    assert sel.select(doc, {"kind": "json_path", "path": "$.state"}).span == '"open"'
 
 
 def test_non_utf8_files_are_failed_reads_with_a_clean_reason(tmp_path):

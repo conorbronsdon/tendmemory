@@ -118,7 +118,7 @@ these files change with it.
    digest covers the span a selector picks out but does not define the span
    for each kind. Here: `table_row` is the raw row line, as the proposal
    example quotes it (docs/DESIGN.md:709); `json_path` applies at the root of
-   the reader's result, a string's span is the string, and anything else is
+   the reader's result, and every value's span, a string's included, is
    compact sorted JSON; `heading` is the section text without its heading
    line and with leading and trailing blank (or whitespace-only) lines
    removed. A `columns` list narrows what a pointer returns and not the

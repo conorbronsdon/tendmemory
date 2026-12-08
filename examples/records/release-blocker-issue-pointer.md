@@ -23,7 +23,7 @@ sources:
     select:
       kind: json_path
       path: "$.title"
-    quote: "Release 2.4 blocker: migration script fails on empty tables"
+    quote: '"Release 2.4 blocker: migration script fails on empty tables"'
     sha256: "c2a4e6081b3d5f7092a4c6e8f0b1d3a5c7e9f1b3d5a7c9e0f2b4d6a8c0e2f4a6"
 authority: system_of_record
 confirmation:

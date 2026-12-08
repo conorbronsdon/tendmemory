@@ -40,12 +40,17 @@ span_conventions:
     key as the file writes it: only string keys are read, as in JSON, so 2
     and "2" never share a span. A YAML date, timestamp or
     !!binary value is the string the file gives it, and a !!set of strings
-    is a mapping whose values are null. The span of a string value is the
-    string itself. Any other value is its JSON encoding with sorted keys, no
-    spaces, and non-ASCII characters escaped as \uXXXX: what Python's
-    json.dumps(value, sort_keys=True, separators=(",", ":")) produces.
-    Other YAML scalars are hashed as their canonical value, not
-    their source text: 0x10 is 16, 1_000 is 1000, yes is true, ~ is null.
+    is a mapping whose values are null. The span of every value, a string
+    included, is its JSON encoding with sorted keys, no spaces, and
+    non-ASCII characters escaped as \uXXXX: what Python's
+    json.dumps(value, sort_keys=True, separators=(",", ":")) produces. So
+    the span carries the value's type: the string open is "open" with its
+    quotes, and 1 and "1", true and "true", null and "null" have different
+    spans. A quote on a json_path source is that JSON text; what a pointer
+    returns is still the plain string. Other YAML scalars are hashed as
+    their canonical value, not their source text: 0x10 is 16, 1_000 is
+    1000, yes is true, ~ is null. A merge key with an inline mapping reads
+    as the merged mapping.
   heading: >-
     Headings are ATX headings, one to six # characters, outside fenced code
     blocks (``` or ~~~); a closing run of # is not part of the heading text. The
@@ -449,7 +454,7 @@ fixtures:
               evidence:
                 locator: "github:example-org/infra/issues/412"
                 select: {kind: json_path, path: "$.state"}
-                sha256: "c3eefb58d7c42440a9d4abec51d629544d635a6d936ff3c4d3fca96d611b3cf3"
+                sha256: "02e31f51aa8b1b6a622c4f7c30fab328d711cad4c9da74b9965ada8aa15d9df2"
           not_raised: []
           resubmissions: []
           outcomes:

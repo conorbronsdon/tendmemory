@@ -219,6 +219,13 @@ def test_b1_04_hand_computed_digests_pin_the_conventions():
         # json_path: sorted keys, no spaces, non-ASCII escaped as \\uXXXX.
         ('{"r": {"b": 1, "a": "caf\u00e9"}}', {"kind": "json_path", "path": "$.r"},
          "f770f071a4e690b4eb9a5e85a17db49dd4910cb629aa8b505e50a4ed0d70a270"),
+        # json_path on a string: its JSON text, quotes included (issue 17).
+        # sha256 of the four bytes "open" between double quotes.
+        ('{"s": "open"}', {"kind": "json_path", "path": "$.s"},
+         "35ff74aeea25311f4fe759a6b762c8cd41a79adb23dd5615b92cf215175a63e5"),
+        # json_path on the boolean true: the four bytes true, no quotes.
+        ('{"s": true}', {"kind": "json_path", "path": "$.s"},
+         "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"),
     ]
     for text, select, digest in cases:
         assert span_digest(sel.select(text, select).span) == digest, select
@@ -546,8 +553,8 @@ YAML_SCALARS = [
 def test_b3_01_yaml_scalars_select_as_their_source_text(name, doc, source_text):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert found.status == sel_mod.OK
-    assert found.span == source_text
-    assert span_digest(found.span) == span_digest(source_text)
+    assert found.span == _json.dumps(source_text) and found.value == source_text
+    assert span_digest(found.span) == span_digest(_json.dumps(source_text))
     assert source_text in sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
 
 
@@ -578,7 +585,7 @@ def test_b3_01_capture_and_lint_take_yaml_scalars(sstore, src, name, doc, source
                                          sources=[SourceInput(ref="cfg/release.yaml", select=pointer["select"])])).id
     _, path = sstore._record_path(rid2)
     record, _ = split_record_file(path.read_text(encoding="utf-8"))
-    assert record["sources"][0]["sha256"] == span_digest(source_text)
+    assert record["sources"][0]["sha256"] == span_digest(_json.dumps(source_text))
     report = sstore.lint()
     assert not any(rid in e or rid2 in e for e in report.errors), report.errors
 
@@ -675,7 +682,7 @@ def test_b5_03_json_spans_are_json_dumps_on_every_fixture_document():
         while stack:
             path, node = stack.pop()
             found = sel_mod.select(text, {"kind": "json_path", "path": path}, p.name)
-            want = node if isinstance(node, str) else _json.dumps(node, sort_keys=True, separators=(",", ":"))
+            want = _json.dumps(node, sort_keys=True, separators=(",", ":"))
             assert found.ok and found.span == want, (p, path)
             count += 1
             if isinstance(node, dict):
@@ -724,7 +731,7 @@ def test_b4_03_the_eval_checker_reads_yaml_by_its_locator(tmp_path):
     mod = _checker()
     ctx = mod.Ctx({"name": "tmp", "dir": str(tmp_path), "locators": {"cfg/release.yaml": "release.yaml"}})
     record = {"sources": [{"ref": "cfg/release.yaml", "select": {"kind": "json_path", "path": "$.state"},
-                           "sha256": span_digest("open")}]}
+                           "sha256": span_digest('"open"')}]}
     mod.check_sources(record, ctx, "before", "tmp")
     assert mod.R.failures == []
     assert mod.R.counts["digests"] == 1
