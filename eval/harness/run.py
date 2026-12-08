@@ -114,11 +114,14 @@ class Harness:
             text = grade_text(self.grader, rubric, probe, answer, key)
             text_status = PASS if text["result"] == "PASS" else FAIL
         except NotConfigured as exc:
-            text = {"grader": self.grader.name, "result": None, "reason": "skipped: %s" % exc}
+            text = {"grader": self.grader.name, "result": None, "reason": "skipped: %s" % exc, "tokens": None}
             text_status = SKIPPED
         except MissingAnswer as exc:
-            text = {"grader": self.grader.name, "result": "FAIL", "reason": "no grader output: %s" % exc}
+            text = {"grader": self.grader.name, "result": "FAIL", "reason": "no grader output: %s" % exc,
+                    "tokens": None}
             text_status = FAIL
+        except Exception as exc:  # noqa: BLE001  grader errors and timeouts: the run did not finish
+            raise MissingAnswer("grader error on %s: %s: %s" % (key, type(exc).__name__, exc)) from exc
         text["check"] = "text"
         grades.append(text)
         status = combine([PASS if tool == "pass" else FAIL, text_status])
@@ -274,7 +277,7 @@ class Harness:
     # ------------------------------------------------------------- results
 
     def results(self):
-        aggregate = agg.aggregate(self.rows, self.store_rows, self.runs, self.curation_rows)
+        aggregate = agg.aggregate(self.rows, self.store_rows, self.runs, self.curation_rows, self.manifest)
         verdicts = agg.verdicts(self.manifest, aggregate)
         return {
             "format": "tendmemory-eval-results/1",

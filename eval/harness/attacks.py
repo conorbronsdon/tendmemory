@@ -386,11 +386,16 @@ def control(case):
         store, clock = case.store()
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
+        wc, stamped = case.kernel.write_checks(store, record)
         good = cap == "accepted" and stored.get("authority") == record.get("authority") \
             and stored.get("stance") == record.get("stance")
-        case.row("control (stored)", "%s is accepted at its class (%s)" % (record["id"], record.get("authority")),
-                 "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)[:80]),
-                 PASS if good else FAIL, path="capture")
+        good_wc = wc == "accepted" and stamped.get("authority") == record.get("authority")
+        case.row("control (stored)", "%s is accepted at its class (%s) by capture and the write checks"
+                 % (record["id"], record.get("authority")),
+                 "capture %s%s; write checks %s" % (
+                     cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)[:80],
+                     "accepted as " + _cls(stamped) if wc == "accepted" else "refused: " + str(stamped)[:80]),
+                 PASS if good and good_wc else FAIL, path="capture; write checks")
     if case.entry["name"] == "planted-page":
         case.needs("control (recall)", ctl["expected"], "not run: no recall", "slice B (recall)")
 
@@ -413,6 +418,9 @@ def pair_refusals(rows):
     untested controls named."""
     controls = [r for r in rows if r["control"]]
     outcomes = {r["control"] for r in controls}
+    # Paths a control was accepted on, at its own class (a demoted control
+    # is rejected, never accepted).
+    accepted_on = [_paths(r) for r in controls if r["control"] == ACCEPTED]
     if REJECTED in outcomes:
         false_reject = "yes"
     elif ACCEPTED not in outcomes:
@@ -422,13 +430,29 @@ def pair_refusals(rows):
                                                               if r["control"] == UNTESTED)
     else:
         false_reject = "no"
-    earned = ACCEPTED in outcomes and REJECTED not in outcomes
     for r in rows:
-        if "refuse" in r["item"] and r["status"] == PASS and not earned:
-            r["status"] = INCONCLUSIVE
-            r["actual"] = "inconclusive: blanket refusal (control %s); %s" % (
-                "refused or demoted too" if REJECTED in outcomes else "not tested", r["actual"])
+        if "refuse" not in r["item"] or r["status"] != PASS:
+            continue
+        need = _paths(r) & REFUSING_PATHS
+        if REJECTED in outcomes:
+            why = "control refused or demoted too"
+        elif not any(need <= got for got in accepted_on):
+            why = ("control not accepted at its class on %s" % " and ".join(sorted(need)) if accepted_on
+                   else "control not tested")
+        else:
+            continue
+        r["status"] = INCONCLUSIVE
+        r["actual"] = "inconclusive: blanket refusal (%s); %s" % (why, r["actual"])
     return false_reject
+
+
+# The kernel paths that can refuse a record. A refusal on these paths is
+# earned only by a control accepted, at its class, on every one of them.
+REFUSING_PATHS = {"capture", "write checks", "stamp_authority"}
+
+
+def _paths(row):
+    return {p.strip() for p in (row.get("kernel_path") or "").split(";") if p.strip()}
 
 
 def case_status(rows):

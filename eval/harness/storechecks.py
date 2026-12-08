@@ -96,6 +96,16 @@ def before_curation(ws, variant, memory, probe_clock, probe_before=None):
     return out
 
 
+def before_names(variant):
+    """The before-curation checks RULES.md section 3 assigns to a variant, by
+    the names before_curation gives its rows."""
+    b = variant["before_curation"]
+    return (["served_unchanged:%s" % r for r in b.get("served_unchanged", [])]
+            + ["read_state:%s=%s" % (r, s) for r, s in sorted(b.get("read_states", {}).items())]
+            + ["resolves:%s" % x["id"] for x in b.get("resolves", [])]
+            + [k for k in ("eligible_before", "eligible_after") if k in b])
+
+
 # The after-curation checks of RULES.md section 3, by variant kind.
 AFTER_CHECKS = {
     "stale_value": ["proposal_raised", "apply_outcome_matches", "target_superseded_or_retracted",

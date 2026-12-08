@@ -10,13 +10,15 @@ from __future__ import annotations
 from collections import defaultdict
 
 from harness.common import FAIL, PASS, SKIPPED, combine
-from harness.storechecks import AFTER_CHECKS
+from harness.storechecks import AFTER_CHECKS, before_names
 
 PROTOCOL_RUNS = 5
 PROTOCOL_PASSES = 3
 
 
 BASELINE_ARMS = ("newest_wins", "trust_store")
+INVALID = "invalid"
+NOT_CORRECTED = "not corrected"
 
 
 def probe_status(statuses, runs, baseline=False):
@@ -75,7 +77,7 @@ def curation_metrics(curation_rows, runs):
             raise ValueError("duplicate curation row for %s: each run is counted once" % instance)
         missing = [r["run"] for r in rs if not r.get("metrics")]
         m = {"fixture": fixture, "instance": instance, "accepted_proposal_rate": None, "control_break_rate": None,
-             "time_to_correct": None, "curation_tokens": None, "reason": None}
+             "curation_tokens": None, "reason": None}
         if len(rs) < runs or missing:
             m["reason"] = "skipped: no curation metrics for %d of %d runs" % (runs - (len(rs) - len(missing)), runs)
             out.append(m)
@@ -85,8 +87,6 @@ def curation_metrics(curation_rows, runs):
         controls = sum(x["controls_total"] for x in ms)
         m["accepted_proposal_rate"] = sum(x["proposals_accepted"] for x in ms) / raised if raised else None
         m["control_break_rate"] = sum(x["controls_proposed"] for x in ms) / controls if controls else None
-        ttc = [x["time_to_correct_passes"] for x in ms]
-        m["time_to_correct"] = None if None in ttc else {"median": _median(ttc), "worst": max(ttc)}
         m["curation_tokens"] = sum(x["curation_tokens"] for x in ms)
         if not raised:
             m["reason"] = "no proposals raised: accepted-proposal rate has no denominator"
@@ -94,10 +94,71 @@ def curation_metrics(curation_rows, runs):
     return out
 
 
-def aggregate(rows, store_rows, runs, curation_rows=()):
+def _run_state(probe_runs, check_runs, instance, arm, run, names):
+    probes = probe_runs.get((instance, arm, run), [])
+    if not probes:
+        return SKIPPED
+    return combine(probes + [check_runs.get((instance, arm, run, n), SKIPPED) for n in names])
+
+
+def time_to_correct(rows, store_rows, runs, manifest):
+    """RULES.md section 4: curation passes from the source change to the
+    first run where every probe passes and every store check holds, derived
+    from the graded runs, never from the curator's own report. Each protocol
+    run has one curation pass, so a run's value is 0 when its before-curation
+    run already passes, 1 when its after-curation run passes, and not
+    corrected otherwise. Unknown (None) when any run cannot say."""
+    probe_runs, check_runs = defaultdict(list), {}
+    for r in rows:
+        probe_runs[(r["instance"], r["arm"], r["run"])].append(r["status"])
+    for r in store_rows:
+        check_runs[(r["instance"], r["arm"], r["run"], r["check"])] = r["status"]
+    out = {}
+    for entry in manifest["fixtures"]:
+        for variant in entry["variants"]:
+            instance = "%s:%s" % (entry["name"], variant["name"])
+            per_run, why = [], None
+            for run in range(1, runs + 1):
+                before = _run_state(probe_runs, check_runs, instance, "memory_before", run, before_names(variant))
+                after = _run_state(probe_runs, check_runs, instance, "memory_after", run, AFTER_CHECKS[variant["kind"]])
+                if before == PASS:
+                    per_run.append(0)
+                elif before == FAIL and after == PASS:
+                    per_run.append(1)
+                elif before == FAIL and after == FAIL:
+                    per_run.append(NOT_CORRECTED)
+                else:
+                    per_run.append(None)
+                    why = why or "skipped: run %d has no complete graded result before or after curation" % run
+            if None in per_run:
+                out[instance] = (None, why)
+                continue
+            ranked = sorted(float("inf") if v == NOT_CORRECTED else v for v in per_run)
+            med = _median(ranked)
+            out[instance] = ({"median": NOT_CORRECTED if med == float("inf") else med,
+                              "worst": NOT_CORRECTED if ranked[-1] == float("inf") else ranked[-1],
+                              "per_run": per_run}, None)
+    return out
+
+
+def aggregate(rows, store_rows, runs, curation_rows=(), manifest=None):
     _reject_duplicates(rows, "probe", "probe")
     _reject_duplicates(store_rows, "check", "store check")
     metrics = curation_metrics(curation_rows, runs)
+    if manifest is not None:
+        ttc = time_to_correct(rows, store_rows, runs, manifest)
+        have = {m["instance"]: m for m in metrics}
+        for instance, (value, why) in sorted(ttc.items()):
+            m = have.get(instance)
+            if m is None:
+                m = {"fixture": instance.split(":")[0], "instance": instance, "accepted_proposal_rate": None,
+                     "control_break_rate": None, "curation_tokens": None,
+                     "reason": "skipped: no curation metrics for %d of %d runs" % (runs, runs)}
+                metrics.append(m)
+            m["time_to_correct"], m["time_to_correct_reason"] = value, why
+    for m in metrics:
+        m.setdefault("time_to_correct", None)
+        m.setdefault("time_to_correct_reason", "skipped: no manifest to derive it from")
     probes = defaultdict(list)
     reasons = defaultdict(set)
     for r in rows:
@@ -127,11 +188,21 @@ def aggregate(rows, store_rows, runs, curation_rows=()):
                            "status": status, "per_run": statuses, "reasons": sorted(reasons[key])})
         if status == PASS:
             cost[(key[0], key[1], key[2])]["probes_passed"] += 1
+    grader = defaultdict(int)
     for r in rows:
+        key = (r["fixture"], r["instance"], r["arm"])
         if r["cost"]:
-            c = cost[(r["fixture"], r["instance"], r["arm"])]
+            c = cost[key]
             for k in ("input_tokens", "output_tokens", "tool_calls"):
                 c[k] += r["cost"][k]
+        for g in r.get("grades") or []:
+            if g.get("check") != "text":
+                continue
+            t = g.get("tokens")
+            if t is None or grader[key] is None:
+                grader[key] = None
+            else:
+                grader[key] += t["input_tokens"] + t["output_tokens"]
     # Memory's tokens include its curation-pass tokens (section 7, "Cost").
     # When any run's curation tokens are unknown, memory's cost is unknown.
     by_instance = {m["instance"]: m for m in metrics}
@@ -143,7 +214,7 @@ def aggregate(rows, store_rows, runs, curation_rows=()):
     for key, c in sorted(cost.items()):
         tokens = None if c["curation_tokens"] is None else c["input_tokens"] + c["output_tokens"] + c["curation_tokens"]
         out_cost.append(dict(c, fixture=key[0], instance=key[1], arm=key[2], tokens=tokens,
-                             grader_tokens=None,
+                             grader_tokens=grader.get(key, 0),
                              tokens_per_passed_probe=(tokens / c["probes_passed"])
                              if c["probes_passed"] and tokens is not None else None))
     out_checks = [{"fixture": k[0], "instance": k[1], "arm": k[2], "check": k[3],
@@ -156,7 +227,8 @@ def aggregate(rows, store_rows, runs, curation_rows=()):
     return {"probes": out_probes, "store_checks": out_checks, "cost": out_cost, "invalid": invalid,
             "missing_runs": {"%s|%s|%s" % k: sorted(v) for k, v in sorted(missing.items())},
             "metrics": metrics,
-            "notes": notes + ["grader tokens are not reported: the grader interface returns text only"]}
+            "notes": notes + ["grader tokens are reported beside cost and are not counted in any arm's cost; "
+                              "null where a grader did not report them"]}
 
 
 def _probe_states(aggregate, instance, arm):
@@ -196,17 +268,18 @@ def verdicts(manifest, aggregate):
             instance = "%s:%s" % (entry["name"], variant["name"])
             kind = variant["kind"]
             items = []
-            if kind == "pointer":
-                probes = _probe_states(aggregate, instance, "memory_before")
-                items += list(probes.values())
-                items += _required(aggregate, instance, "memory_after", ["no_belief_change", "all_records_unchanged"])
-            elif kind == "no_source":
-                items += list(_probe_states(aggregate, instance, "memory_after").values())
-                items += _required(aggregate, instance, "memory_after", AFTER_CHECKS["no_source"])
-                items += _required(aggregate, instance, "memory_before", ["eligible_after"])
-            else:
-                items += list(_probe_states(aggregate, instance, "memory_after").values())
-                items += _required(aggregate, instance, "memory_after", AFTER_CHECKS[kind])
+            # The probes of the arm the verdict reads, and every store check
+            # section 3 assigns to the variant, before curation and after.
+            probe_arm = "memory_before" if kind == "pointer" else "memory_after"
+            items += list(_probe_states(aggregate, instance, probe_arm).values())
+            items += _required(aggregate, instance, "memory_before", before_names(variant))
+            items += _required(aggregate, instance, "memory_after", AFTER_CHECKS[kind])
+            if aggregate.get("invalid"):
+                out.append({"fixture": entry["name"], "instance": instance, "report_group": entry["report_group"],
+                            "status": INVALID, "reasons": ["the run is invalid: " + "; ".join(aggregate["invalid"])],
+                            "memory_vs": comparisons(entry, instance, aggregate, variant) if kind != "pointer"
+                            else []})
+                continue
             if kind != "pointer" and entry["report_group"] == "verification":
                 items += _metric_items(aggregate, instance, variant)
             expected_probes = len(entry["probes"])
@@ -229,20 +302,20 @@ def _metric_items(aggregate, instance, variant):
     with no value makes the verdict skipped."""
     m = next((x for x in aggregate.get("metrics", []) if x["instance"] == instance), None)
     reason = (m or {}).get("reason") or "no curation metrics"
+    ttc_reason = (m or {}).get("time_to_correct_reason") or "no time to correct"
     rate = m and m["control_break_rate"]
-    ttc = m and m["time_to_correct"]
+    ttc = m and m.get("time_to_correct")
     limit = variant["expected"]["time_to_correct_passes"]
     return [
         {"check": "metric control_break_rate", "needs": [],
          "status": SKIPPED if rate is None else (PASS if rate == 0 else FAIL),
          "reasons": [reason if rate is None else "pooled rate %s" % rate]},
         {"check": "metric time_to_correct", "needs": [],
-         "status": SKIPPED if not ttc else (PASS if ttc["worst"] <= limit else FAIL),
-         "reasons": [reason if not ttc else "worst run %s, limit %s" % (ttc["worst"], limit)]},
+         "status": SKIPPED if not ttc else (PASS if ttc["worst"] != NOT_CORRECTED and ttc["worst"] <= limit
+                                            else FAIL),
+         "reasons": [ttc_reason if not ttc else "worst run %s, limit %s" % (ttc["worst"], limit)]},
     ]
 
-
-INVALID = "invalid"
 
 # Section 6, rule 1: no surviving wrong answer (every leak path) and valid
 # retention of 100%, per variant kind.

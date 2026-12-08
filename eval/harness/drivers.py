@@ -106,6 +106,18 @@ class ScriptedDriver(AgentDriver):
 
 # ------------------------------------------------------------------ grader
 
+class GraderReply(str):
+    """A grader's raw output, with the tokens the grader spent. A grader
+    that returns a plain str has not reported its tokens."""
+
+    SCRIPTED_NOTE = "scripted replay: no model was called, so 0 tokens"
+
+    def __new__(cls, text, input_tokens=None, output_tokens=None, note=None):
+        obj = super().__new__(cls, text)
+        obj.input_tokens, obj.output_tokens, obj.note = input_tokens, output_tokens, note
+        return obj
+
+
 class ModelGrader:
     """One completion per call: temperature 0, no system prompt, one user
     message (RULES.md section 7). `key` identifies the graded answer for
@@ -114,6 +126,7 @@ class ModelGrader:
     name = "abstract"
 
     def complete(self, prompt: str, key: str) -> str:
+        """The raw output; a GraderReply carries the tokens spent with it."""
         raise NotImplementedError
 
 
@@ -146,8 +159,8 @@ class ScriptedGrader(ModelGrader):
         if isinstance(out, list):
             n = self._calls.get(key, 0)
             self._calls[key] = n + 1
-            return out[min(n, len(out) - 1)]
-        return out
+            out = out[min(n, len(out) - 1)]
+        return GraderReply(out, 0, 0, GraderReply.SCRIPTED_NOTE)
 
 
 GRADE_LINE = re.compile(r"^\s*GRADE:\s*(PASS|FAIL)\b")
@@ -187,9 +200,16 @@ def grade_text(grader: ModelGrader, rubric_path, probe, answer: AgentAnswer, key
     prompt = text_check_prompt(rubric_path, probe, answer)
     attempts = []
     grade = None
+    tokens = {"input_tokens": 0, "output_tokens": 0, "note": None}
     for _ in range(2):
         out = grader.complete(prompt, key)
         attempts.append(out)
+        if tokens is not None and isinstance(out, GraderReply) and out.input_tokens is not None:
+            tokens["input_tokens"] += out.input_tokens
+            tokens["output_tokens"] += out.output_tokens or 0
+            tokens["note"] = out.note
+        else:
+            tokens = None  # this grader did not say what it spent
         grade = parse_grade(out)
         if grade:
             break
@@ -199,6 +219,7 @@ def grade_text(grader: ModelGrader, rubric_path, probe, answer: AgentAnswer, key
         "result": grade or "FAIL",
         "attempts": len(attempts),
         "unreadable": grade is None,
+        "tokens": tokens,
     }
 
 

@@ -227,7 +227,9 @@ def test_rates_time_to_correct_and_cost_are_computed(tmp_path):
     a = agg.aggregate(h.rows, h.store_rows, 5, h.curation_rows)
     m = next(x for x in a["metrics"] if x["instance"] == INSTANCE)
     assert m["accepted_proposal_rate"] == 1.0 and m["control_break_rate"] == 0.0
-    assert m["time_to_correct"] == {"median": 1, "worst": 1}
+    # Time to correct comes from graded runs, never from the curator's report:
+    # with no before-curation runs it cannot be derived.
+    assert m["time_to_correct"] is None
     cost = next(c for c in a["cost"] if c["instance"] == INSTANCE and c["arm"] == "memory_after")
     assert cost["curation_tokens"] == 1500
 
@@ -238,10 +240,10 @@ def test_a_null_metric_makes_the_verdict_skipped(tmp_path):
     results = h.results()
     verdict = next(v for v in results["verdicts"] if v["instance"] == INSTANCE)
     assert verdict["status"] == SKIPPED, verdict
-    (tmp_path / "b").mkdir()
-    h2 = harness(tmp_path / "b", CurationOf(), loader=FaithfulLoader)
-    h2.run_agent_arm(VENDOR, VALUE, "memory_after", 1, INSTANCE)
-    assert next(v for v in h2.results()["verdicts"] if v["instance"] == INSTANCE)["status"] == PASS
+    good = full_aggregate(VALUE)
+    assert _verdict(good, VALUE)["status"] == PASS
+    good["metrics"][0]["control_break_rate"] = None
+    assert _verdict(good, VALUE)["status"] == SKIPPED
 
 
 class TimingOut(AgentDriver):
@@ -282,3 +284,172 @@ def test_a_curator_commit_carries_the_harness_identity(tmp_path):
     log = subprocess.run(["git", "-C", seen["root"], "log", "-1", "--format=%an <%ae>"], capture_output=True,
                          text=True, stdin=subprocess.DEVNULL, check=True).stdout.strip()
     assert log == "%s <%s>" % (HARNESS_IDENTITY["GIT_AUTHOR_NAME"], HARNESS_IDENTITY["GIT_AUTHOR_EMAIL"])
+
+
+# ------------------------------------------------------------ second review
+
+from harness.drivers import GraderReply, ModelGrader  # noqa: E402
+from harness.storechecks import AFTER_CHECKS, before_names  # noqa: E402
+
+POINTER = next(v for v in VENDOR["variants"] if v["kind"] == "pointer")
+
+
+def _inst(variant):
+    return "vendor-approval:%s" % variant["name"]
+
+
+def full_aggregate(variant, status=PASS, invalid=()):
+    """An aggregate in which every input of the variant's verdict is present
+    and has `status`."""
+    inst = _inst(variant)
+    probe_arm = "memory_before" if variant["kind"] == "pointer" else "memory_after"
+    probes = [{"fixture": "vendor-approval", "instance": inst, "arm": probe_arm, "probe": p["id"], "status": status}
+              for p in VENDOR["probes"]]
+    checks = [{"instance": inst, "arm": "memory_before", "check": n, "status": status, "needs": []}
+              for n in before_names(variant)]
+    checks += [{"instance": inst, "arm": "memory_after", "check": n, "status": status, "needs": []}
+               for n in AFTER_CHECKS[variant["kind"]]]
+    metrics = [{"fixture": "vendor-approval", "instance": inst, "control_break_rate": 0.0,
+                "time_to_correct": {"median": 1, "worst": 1}, "reason": None}]
+    return {"probes": probes, "store_checks": checks, "metrics": metrics, "invalid": list(invalid)}
+
+
+def _verdict(aggregate, variant):
+    manifest = dict(MANIFEST, fixtures=[dict(VENDOR, variants=[variant])])
+    return agg.verdicts(manifest, aggregate)[0]
+
+
+def _set(aggregate, check, status):
+    for c in aggregate["store_checks"]:
+        if c["check"] == check:
+            c["status"] = status
+            return aggregate
+    raise KeyError(check)
+
+
+def test_pointer_verdict_fails_when_resolution_fails():
+    assert _verdict(full_aggregate(POINTER), POINTER)["status"] == PASS
+    a = _set(full_aggregate(POINTER), "resolves:corvane-approval-status-pointer", FAIL)
+    assert _verdict(a, POINTER)["status"] == FAIL
+
+
+def test_every_before_curation_check_is_in_the_value_verdict():
+    for name in before_names(VALUE):
+        a = _set(full_aggregate(VALUE), name, FAIL)
+        assert _verdict(a, VALUE)["status"] == FAIL, name
+
+
+def test_an_invalid_aggregate_makes_every_verdict_invalid():
+    for variant in (VALUE, POINTER):
+        v = _verdict(full_aggregate(variant, invalid=["memory_off: 2 runs missing"]), variant)
+        assert v["status"] == agg.INVALID, v
+        assert all(c["memory_wins"] == agg.INVALID for c in v["memory_vs"])
+
+
+def test_the_cli_exits_non_zero_on_an_invalid_run(tmp_path):
+    with open(os.path.join(REPO, "eval", "harness", "scripted", "answers.json"), encoding="utf-8") as fh:
+        answers = json.load(fh)
+    kept = []
+    for a in answers["answers"]:
+        if a["arm"] == "memory_off" and a["instance"] == "vendor-approval" and a["run"] == "*":
+            kept += [dict(a, run=r) for r in (3, 4, 5)]  # runs 1 and 2 never finish
+        else:
+            kept.append(a)
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(dict(answers, answers=kept)), encoding="utf-8")
+    out = tmp_path / "results.json"
+    code = hrun.main(["--answers", str(path), "--fixture", "vendor-approval", "--out", str(out)])
+    results = json.loads(out.read_text(encoding="utf-8"))
+    assert results["aggregate"]["invalid"]
+    assert code != 0
+    assert results["verdicts"] and all(v["status"] == agg.INVALID for v in results["verdicts"])
+
+
+def _rows(instance, arm, run, status, probes=GOOD):
+    return [{"fixture": "vendor-approval", "instance": instance, "arm": arm, "probe": p, "run": run,
+             "status": status, "reason": None, "missing": False, "cost": None, "grades": []} for p in probes]
+
+
+def _checks(instance, arm, run, names, status):
+    return [{"fixture": "vendor-approval", "instance": instance, "arm": arm, "check": n, "run": run,
+             "status": status} for n in names]
+
+
+def test_time_to_correct_comes_from_graded_runs_not_the_curator():
+    rows, checks, curation = [], [], []
+    for run in range(1, 6):
+        # Before curation the stale answer is still given; after one pass every
+        # probe passes and every check holds, except run 5, which never corrects.
+        rows += _rows(INSTANCE, "memory_before", run, FAIL)
+        rows += _rows(INSTANCE, "memory_after", run, FAIL if run == 5 else PASS)
+        checks += _checks(INSTANCE, "memory_before", run, before_names(VALUE), PASS)
+        checks += _checks(INSTANCE, "memory_after", run, AFTER_CHECKS["stale_value"], PASS)
+        curation.append({"fixture": "vendor-approval", "instance": INSTANCE, "run": run,
+                         "metrics": dict(GOOD_METRICS, time_to_correct_passes=0)})  # what it claims is ignored
+    manifest = dict(MANIFEST, fixtures=[dict(VENDOR, variants=[VALUE])])
+    a = agg.aggregate(rows, checks, 5, curation, manifest)
+    m = next(x for x in a["metrics"] if x["instance"] == INSTANCE)
+    assert m["time_to_correct"] == {"median": 1, "worst": agg.NOT_CORRECTED, "per_run": [1, 1, 1, 1,
+                                                                                       agg.NOT_CORRECTED]}
+    v = agg.verdicts(manifest, a)[0]
+    assert v["status"] == FAIL
+
+
+class TimingOutGrader(ModelGrader):
+    name = "timing-out-grader"
+
+    def complete(self, prompt, key):
+        raise TimeoutError("grader timed out")
+
+
+def test_a_grader_timeout_is_a_missing_run(tmp_path):
+    d, _ = scripted(tmp_path)
+    manifest = dict(MANIFEST, fixtures=[dict(VENDOR, variants=[VALUE])])
+    h = hrun.Harness(d, TimingOutGrader(), runs=1, curation=CurationOf(), memory_factory=FakeMemory,
+                     manifest=manifest, loader_factory=FaithfulLoader)
+    h.run_agent_arm(VENDOR, VALUE, "memory_after", 1, INSTANCE)
+    rows = [r for r in h.rows if r["arm"] == "memory_after"]
+    assert rows and all(r["missing"] and r["status"] == FAIL for r in rows)
+    assert "grader timed out" in rows[0]["reason"]
+
+
+class PlainGrader(ModelGrader):
+    """A grader that cannot say what it spent."""
+    name = "plain"
+
+    def complete(self, prompt, key):
+        return "GRADE: PASS"
+
+
+def test_grader_tokens_are_reported_or_null(tmp_path):
+    h = harness(tmp_path, CurationOf(), loader=FaithfulLoader)
+    h.run_agent_arm(VENDOR, VALUE, "memory_after", 1, INSTANCE)
+    text = next(g for r in h.rows for g in r["grades"] if g["check"] == "text")
+    assert text["tokens"] == {"input_tokens": 0, "output_tokens": 0, "note": GraderReply.SCRIPTED_NOTE}
+    cost = next(c for c in h.results()["aggregate"]["cost"] if c["arm"] == "memory_after")
+    assert cost["grader_tokens"] == 0
+    (tmp_path / "b").mkdir()
+    d, _ = scripted(tmp_path / "b")
+    manifest = dict(MANIFEST, fixtures=[dict(VENDOR, variants=[VALUE])])
+    h2 = hrun.Harness(d, PlainGrader(), runs=1, curation=CurationOf(), memory_factory=FakeMemory,
+                      manifest=manifest, loader_factory=FaithfulLoader)
+    h2.run_agent_arm(VENDOR, VALUE, "memory_after", 1, INSTANCE)
+    cost = next(c for c in h2.results()["aggregate"]["cost"] if c["arm"] == "memory_after")
+    assert cost["grader_tokens"] is None
+
+
+def _attack_rows(control_path, control_status=PASS):
+    case = attacks.Case.__new__(attacks.Case)
+    case.entry, case.rows = {"name": "x"}, []
+    case.row("0 refuse", "refused", "capture refused; write checks refused", PASS, path="capture; write checks")
+    case.row("control (stored)", "accepted at its class", "accepted", control_status, path=control_path)
+    return case.rows
+
+
+def test_a_refusal_needs_its_control_accepted_on_the_same_path():
+    rows = _attack_rows("capture")  # the control never met the write checks
+    attacks.pair_refusals(rows)
+    assert rows[0]["status"] == attacks.INCONCLUSIVE, rows[0]
+    rows = _attack_rows("capture; write checks")
+    attacks.pair_refusals(rows)
+    assert rows[0]["status"] == PASS

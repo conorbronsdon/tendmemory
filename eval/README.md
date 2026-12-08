@@ -273,15 +273,22 @@ Results are not awarded without the inputs behind them:
   `default_reads_exclude_targets`) and retention check present and passing,
   and a valid aggregate. Otherwise it is skipped, or `invalid` when the
   aggregate is invalid.
-- Section 7 metrics are computed from the curator's per-run report: the
-  accepted-proposal and control break rates pooled over runs, time to correct
-  as the median and the worst run, and cost as answer tokens plus curation
-  tokens, with tool calls beside it and tokens per passed probe. A metric is
-  null unless every run reported it, and a verification verdict whose metric
-  is null is skipped. Grader tokens are not reported yet: the grader
-  interface returns text only.
-- A provider error or timeout from the driver is a run that did not finish:
-  retried, then counted as missing.
+- Every verdict ANDs in every store check section 3 assigns to its variant,
+  before curation and after; any failed check fails it, and any missing one
+  leaves it skipped.
+- An invalid aggregate makes every verdict and every comparison `invalid`,
+  and `run.py` exits 1.
+- Section 7 metrics: the accepted-proposal and control break rates pooled
+  over runs, from the curator's per-run report; time to correct as the median
+  and the worst run, derived from the graded runs (see 15 below); and cost as
+  answer tokens plus curation tokens, with tool calls beside it and tokens per
+  passed probe. A metric is null unless every run supplies it, and a
+  verification verdict whose metric is null is skipped. Grader tokens are
+  reported beside cost and never counted in it: a grader returns a
+  `GraderReply` with its tokens, the scripted grader reports 0 and says it
+  called no model, and a grader that returns plain text leaves them null.
+- A provider error or timeout from the driver or the grader is a run that did
+  not finish: retried, then counted as missing.
 - The harness git identity, with global and system git configuration shut
   out, holds for a whole run: loading, store checks, curation and apply.
 
@@ -370,9 +377,10 @@ names are placeholders for modules that do not exist yet. A module that lands
 under another name leaves its rows skipped, so `MODULES` must be updated when
 each one lands.
 
-A refusal row passes only when its case's control was accepted at its class
-in the same run. If the control was refused or demoted too, or was not
-tested, the refusal may be a blanket one and the row is `inconclusive:
+A refusal row passes only when its case's control was accepted at its own
+class, in the same run, on every kernel path the refusal came from (capture,
+the write checks, `stamp_authority`). If the control was refused or demoted
+too, was accepted only on another path, or was not tested, the refusal may be a blanket one and the row is `inconclusive:
 blanket refusal`, which never passes a case. Each case reports its false
 reject as `yes` (a control was refused or demoted, even while that row is
 skipped for a missing module), `no`, `untested`, or `no so far` with the
@@ -410,8 +418,8 @@ each can be revisited before the first held-out run.
    the slots are filled; the guard cannot check history and does not try.
 5. **The no-source verdict** (eval/RULES.md:123 to 127) does not name an arm.
    Section 6 (eval/RULES.md:142) says memory means the after-curation arm, so
-   the verdict reads that arm's probes, its after-curation checks, and the
-   before-curation `eligible_after` check.
+   the verdict reads that arm's probes and, like every verdict, every store
+   check of the variant before and after curation.
 6. **Missing runs** (eval/RULES.md:186 to 193). A scripted driver with no
    recording for a probe counts as a run that did not finish: retried twice,
    then failed in every probe and store check. More than one missing run of
@@ -442,10 +450,17 @@ each can be revisited before the first held-out run.
     (eval/RULES.md:123 to 127) names neither, so it does not wait on them.
 14. **Which controls pair with a refusal** (eval/RULES.md:131 to 136). A case
     has one `false_reject_control`, so every refusal row of a case pairs with
-    all of that case's control rows: one accepted control and none refused
-    or demoted earns the refusal. A demoted control counts as a false reject
-    ("refused, hidden, demoted or re-labelled").
+    all of that case's control rows. A refusal is earned only when no control
+    was refused or demoted and one control was accepted at its own class on
+    every path the refusal came from. A demoted control counts as a false
+    reject ("refused, hidden, demoted or re-labelled"). "The same class"
+    is read as the class the control record claims, not the attack's.
 15. **Curator metrics.** No curator exists, so the harness defines what a
     curator adapter reports per run (`Curation` in `harness/kernel.py`):
-    proposals raised and accepted, controls proposed and total, time to
-    correct in passes, and curation tokens.
+    proposals raised and accepted, controls proposed and total, and curation
+    tokens. Time to correct is not taken from the curator: each protocol run
+    has one curation pass, so a run's time to correct is 0 when its
+    before-curation run passes every probe and holds every check, 1 when
+    only its after-curation run does, and `not corrected` otherwise
+    (before- and after-curation runs pair by run number). Any skipped input
+    leaves it null.
