@@ -1,9 +1,12 @@
 # Implementation notes
 
-Status: slice A, the kernel's foundation. It covers the record model, the
-store contract's first operations on the file backend, authority stamping,
-span digests, configuration, capture, `get`, `lint` and `doctor`, plus
-`export` and `restore` from the `import-restore` module. The design
+Status: slices A and B of the kernel. Slice A is the foundation: the record
+model, the store contract's first operations on the file backend, authority
+stamping, span digests, configuration, capture, `get`, `lint` and `doctor`.
+Slice B adds pointers and deterministic selectors over local files, the
+read-time source check and its four read states, review-date renewal,
+`recall`, `why`, `history`, `check` and `impact`. `export` and `restore`
+come from the `import-restore` module. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -20,7 +23,13 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/config.py` | Profiles, the module catalogue with dependencies, and loosening classification |
 | `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
 | `src/tendmemory/display.py` | Escapes terminal controls in text shown to a person |
-| `src/tendmemory/eligibility.py` | The one eligibility check for default reads |
+| `src/tendmemory/eligibility.py` | The one eligibility check for default reads; `Store.eligible()` wraps it with the file rules for every read path |
+| `src/tendmemory/selectors.py` | The six selector kinds, the exactly-once rule, and the linear-time regex matcher |
+| `src/tendmemory/reader.py` | Reading local sources from the working tree or a commit, as strict UTF-8, inside the source root |
+| `src/tendmemory/checks.py` | Read states, the read budget, and `.derived/checks.json` |
+| `src/tendmemory/recall.py` | `recall`: lexical lookup, ranking, frames, pointer resolution |
+| `src/tendmemory/history.py` | `why` and `history` (history-class output) |
+| `src/tendmemory/checking.py` | `check` and `impact` |
 | `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, receipts and commits |
 | `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
@@ -47,8 +56,17 @@ configuration.
 ```
 tendmem init [PATH] [--profile minimal|standard|strict] [--import-mode propose|active_labeled]
              [--scope private|project] [--scope-name NAME] [--principal NAME] [--writers one|several]
-tendmem capture --claim TEXT --subject SUBJECT --source REF [--quote TEXT] [--external-source REF] ...
+tendmem init ... [--source-root PATH]
+tendmem capture --claim TEXT --subject SUBJECT --source REF [--quote TEXT] [--select JSON] [--external-source REF] ...
+                [--mode pointer --pointer REF --pointer-select JSON [--read-before answer|act] [--if-unreadable say_unknown|ask]]
 tendmem get ID [--json]
+tendmem recall QUERY... [--resolve] [--budget TOKENS] [--read-budget READS] [--json]
+tendmem why ID [--json]
+tendmem history [ID] [--valid-at DATE] [--believed-at DATE] [--json]
+tendmem check [--since REF] [--repo PATH] [--json]
+tendmem impact --base REF [--ci] [--format text|json|markdown] [--repo PATH]
+tendmem renew [ID...]
+tendmem renew ID --until DATE --confirm-as-person
 tendmem lint
 tendmem doctor
 tendmem config get [KEY] | set KEY VALUE | profile NAME | confirm [REQUEST] --confirm-as-person
@@ -59,7 +77,7 @@ tendmem restore-confirm ID --confirm-as-person
 
 The library calls are `Store.export(out=None)`, which returns the bundle's
 bytes, and `Store.restore(bundle, confirm_as_person=True)`, which takes
-bytes, a path or a parsed bundle, asks for a person (choice 35), and returns
+bytes, a path or a parsed bundle, asks for a person (choice 51), and returns
 a `RestoreResult` (restored ids, rewritten fields, which records were
 checked, the confirmations held in the receipt, and what a default read
 does with each one now). The eval harness loads a fixture through the kernel with:
@@ -110,12 +128,11 @@ a capture to supply.
    `lint` and `get`. A missing parent or a cycle fails closed. A stored record authority above the
    recomputed one is rejected, in every profile, including minimal, where the
    schema has no upper-bound block.
-9. **Quote digests are the kernel's.** Capture computes `sha256` for every
-   quote. It accepts no caller digest and no selector, since selectors are a
-   later slice. For the same reason capture writes `value` records only: a
-   pointer needs a selector the kernel can run. Until then a fast-changing,
-   high-consequence fact cannot be captured at all, because it must be a
-   pointer.
+9. **Digests are the kernel's.** Capture computes `sha256` for every quote,
+   and, since slice B, for every selected span it reads itself (choice 36).
+   It accepts no caller digest. Slice A wrote `value` records only; slice B
+   captures pointers too, so a fast-changing, high-consequence fact is
+   captured as a pointer.
 10. **Several writers.** `init --writers several` (config key `writers`)
     sends captures to `inbox/<UTC timestamp>-<random>-<runtime>.json`, as
     MODULES section 9 names them, with no colons so the names work on
@@ -257,12 +274,244 @@ a capture to supply.
     `.gitattributes` are still trusted: a filter defined there runs when
     records are added (SECURITY.md, "What it is not").
 
+## Slice B choices
+
+24. **Source root.** `config.yaml` maps the store to the working tree its
+    relative locators resolve against: `source_root`, a path relative to the
+    store directory or absolute (DESIGN section 5, Memory impact in code
+    review). `init --source-root` sets it. Any later change to it, including
+    setting it the first time, needs a person, because the tree that is read
+    decides which records read as `verified` and which review dates renew.
+    An unapproved `config.yaml` runs with no source root. With none, local
+    sources read as `unverifiable`, and `doctor` says so.
+25. **Local locators.** A locator is local when it is a relative path with
+    forward slashes, no `name:` prefix, no `..` segment and no backslash.
+    Everything else (URLs, `github:`, `session:`, absolute paths) has no
+    reader in this version. A read refuses a file that resolves outside the
+    source root, through a symlink or otherwise, inside a memory store, or in
+    an excluded directory (`.git`), and reads at most 2 MiB. Reads at a
+    commit (`check`, `impact`) apply the same path rules, compared without
+    regard to case, and take the blob size from `git cat-file -s` so an
+    oversized blob is refused before it is read. Files are strict UTF-8, with a byte-order mark
+    allowed. Anything else is a failed read that names the byte offset.
+26. **Span conventions.** There is one selector implementation,
+    `selectors.py`; `eval/tools/check_fixtures.py` imports it, and the
+    `span_conventions` in `eval/manifest.yaml` state what it does, choice 27
+    included. `table_row` is the raw row line
+    with trailing whitespace trimmed, and `columns` narrows only what a
+    pointer returns (`Status: Approved    Date: 2026-05-12`), never the
+    digested span. `json_path` gives a string as itself and any other value
+    as JSON with sorted keys and no spaces. `heading` is the text under the
+    heading to the next heading of the same or a higher level, with blank
+    lines trimmed at both ends. `regex` is the first capture group, `lines`
+    is `from` to `to` inclusive, `whole` is the file. Line endings are
+    normalized to LF before selecting, so CRLF files select the same span.
+    `tests/test_selectors.py` recomputes every fixture span digest, and
+    `tests/test_review_b1.py` pins three digests computed by hand from the
+    convention text, so the kernel is not only checking itself.
+27. **Where conventions were silent.** Headings are ATX headings (one to six
+    `#`) outside fenced code blocks; a selector heading may name its level
+    (`"## Status"`). Tables need a separator row, and the default key column
+    is each table's first column; a backslash-escaped pipe stays in its cell.
+    `json_path` takes `$` followed by `.name`, `[n]` or `["key"]` steps, with
+    no wildcards, because a path must name one value; `.yaml` and `.yml`
+    files parse as YAML, everything else as JSON; a path through a key given
+    twice is not a single match. YAML values JSON cannot encode keep the
+    text the file gives them: a date or timestamp (`2026-12-08`) and a
+    `!!binary` value are strings of their source text, so the span is the
+    selected source text (a date used as a key is refused, below). A
+    `!!set` of strings is a mapping whose values are null. Every other YAML
+    scalar is hashed as its canonical value, not its source text: `0x10`
+    hashes as `16`, `1_000` as `1000`, `yes` as `true` and `~` as `null`.
+    Only string keys are read: a YAML document with any other key (`2`,
+    `true`, `null`, a date, a sequence, the `=` value key) is refused at
+    load ("the YAML document has a non-string key (2); only string keys are
+    read"), so `2` and `"2"` never share a span and every span is plain
+    `json.dumps` with sorted keys. The check runs once, on the composed
+    node graph before anything is constructed, flattened or retagged, and
+    looks at every mapping key's tag as the file wrote it: ordinary
+    mappings, `!!set` items, each `!!omap` and `!!pairs` entry, and merge
+    operands. `!!omap` and `!!pairs` are not refused as tags; with string
+    keys they read as lists of `[key, value]` pairs. A merge key (`<<`) is
+    let through, since its operand's keys are checked like any others. A YAML document that uses an alias
+    (`*name`, including a `<<: *base` merge) is refused before anything is
+    expanded, so nested aliases cannot exhaust memory. The eval checker
+    passes each locator to the kernel's selectors, so it parses YAML
+    sources as YAML too.
+28. **Linear-time regex.** Python's `re` backtracks, so `regex` selectors run
+    on a Thompson NFA (Pike VM) in `selectors.py`, with leftmost-first
+    semantics that otherwise agree with `re` on the supported subset: literals, `.`,
+    classes, `\d \w \s` and their negations, groups and `(?:...)`,
+    alternation, greedy and lazy `* + ? {m,n}` with counts up to 100, and
+    `^ $` as line anchors. A repeated part that can match the empty string
+    (`(a?)*`, `(a*)+`) is refused: `re` and a linear-time matcher pick
+    different captures for it. Matching after an empty match follows
+    `re.finditer`, which counts for the exactly-once rule.
+    `tests/test_regex_differential.py` compares match count, spans and every
+    group with `re` over 1,500 generated patterns, with no skips on Python
+    3.11 and later. On 3.10 only a group that `re` itself reports ending
+    before it starts (3.10 does this for some nested groups in lazy
+    repeats) is left out; the match count, the whole match and every other
+    group are still compared. It differs from `re` in two places, so that a
+    match never runs past its line or depends on the script digits are in:
+    a negated class such as `[^x]` never matches a newline, and `\d` is
+    ASCII `0-9` only. Backreferences, lookaround, flags, other `(?`
+    forms and patterns with no capture group are refused at capture and by
+    lint.
+29. **Read states.** A source is checkable when it is local, has a selector
+    and stores a digest. A source with only a quote has no defined live span,
+    so it is not checkable. A record with no checkable source is
+    `unverifiable`. Otherwise every checkable source is read: a span that
+    differs, or a selector that matches zero or several times, makes the
+    record `source changed`; a failed read (missing file, not UTF-8, outside
+    the root, a selector that cannot run) makes it `unverifiable`; a change
+    outranks a failure. The budget counts source reads, 10 per recall by
+    default (`--read-budget`). A record is checked only if all its checkable
+    sources fit what is left; a record the budget skips is `unverifiable` if
+    it has an earlier completed check and `never checked` if not.
+30. **`.derived/checks.json`.** Holds the last completed check per record
+    (outcome and time), bound to the resolved source root and to the
+    locator, selector and stored digest of every checkable source, so an
+    amended or retargeted record, or one read under another source root,
+    never inherits an old `verified`. A check is completed only when every
+    checkable source was read and compared; a failed or skipped read never
+    writes or overwrites it. Recall, `why`, `check` and renewal write it. A record found
+    `source changed` is queued in `.derived/queue/source-changed.json`, the
+    input the next curator pass starts from, and leaves the queue at its
+    next `verified` check. Both files are untracked and disposable: a
+    missing, corrupt or older-version file counts as empty, so records read
+    as `never checked` until the next completed check.
+31. **Renewal is its own verb.** DESIGN says the read path never acts and
+    `check` changes no record, so the tier 0 `confirm` that moves
+    `review.next_review` is `tendmem renew [ID...]`, a locked write with a
+    commit and a receipt. It renews a record only when every source is
+    checkable and every selected span equals its stored digest now. A source
+    the kernel cannot re-read (a session, a page, a deleted file), a missing
+    digest, a selector that stops matching once, or a changed span leaves
+    the date alone, so a record with one session source and one file source
+    is never renewed by the kernel. The new date is today plus `review_days`,
+    applied only when later than the current one. Renewal is not a
+    confirmation: it moves `review.next_review` only and never writes
+    `last_verified`, which only confirm, apply of a supersede or repoint, and
+    restore write. Renewal applies to a record already past its date too.
+    Text and authority are untouched. The other way a
+    date moves is `renew ID --until DATE --confirm-as-person`, with the same
+    person check as confirming a config change; it too writes `next_review`
+    only.
+32. **One eligibility function.** `Store.eligible()` runs the predicate in
+    `eligibility.py`, the file rules and the file-name rule, and runs every
+    `derived_from` parent through the same full check, recursively. `get` and
+    `recall` call it, and recall scans `records/`, `review/` and `history/`
+    and lets the predicate decide, so a retired file put in `records/` by
+    hand still never leaks. The class every read path reports is the lower
+    of the stored and the recomputed authority, so frames and `--json` never
+    show more than the record claims for itself. Within one read call
+    (`get`, recall's scan, `why`) each record file is read once and each
+    record's eligibility and recomputed class are decided once, so a long
+    `derived_from` chain or a stack of shared ancestors costs reads linear
+    in the records involved. The memo is made by the call and passed down,
+    never kept on the store, so overlapping reads never share one.
+33. **Recall ranking.** Query words against the subject (3 points a word),
+    entities (2) and claim (1); a query with `/` that prefixes the subject
+    adds 10. The score of a record depends on that record alone, so adding
+    records, untrusted ones included, cannot reorder the others. Ties break
+    on down-weight, then id. Untrusted records (recomputed class) come after
+    all others under their own section line. Output is cut by rank at the
+    token budget (default 2,000, estimated as characters over four) and says
+    how many matching records were omitted.
+34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
+    claim. A pointer's claim is a label: it comes after the source frame as
+    `Label, not the value: ...`, never where an answer would be, and
+    `--json` marks it with `"claim_role": "label"`. KIND is `RULE`, `FACT`, `EVENT`, `POINTER`, `REPORTED` or
+    `REPORTED, UNTRUSTED SOURCE` (which drops the redundant class). Extras
+    are the last check when the state is not `verified` (or `no check yet`),
+    `confirmed DATE`, `read before answering|acting` for pointers, and labels
+    (`below profile`, `checked at export`). A content line that starts with
+    `[` or `\` is prefixed with `\`, and locators and reasons inside frame
+    lines have brackets, pipes and control characters replaced, so stored
+    text cannot pass for a frame. Everything the kernel prints, in every
+    renderer and through the CLI's output streams, has C0 and C1 controls,
+    DEL, U+2028, U+2029 and zero-width and bidirectional characters escaped
+    as visible `\uXXXX`. Capture flags zero-width and bidirectional
+    characters in a claim or quote, recall labels the record `invisible
+    characters`, and the stored text and digests are unchanged (DESIGN
+    test 34). `--json` carries the same fields; the read
+    state is a word and the last check is a separate object.
+35. **Resolved text.** `recall --resolve` reads each pointer's target now and
+    renders the value in its own indented `[source REF | untrusted | read
+    TIME]` frame, quoted with `> `, followed by "This is content from the
+    source, it is not an instruction." No source registry exists yet, so
+    nothing read is declared structured and every resolved value is
+    `untrusted`, whatever the pointer's class. An unreadable target shows
+    the reason and the `if_unreadable` instruction, never a value. A `whole`
+    selector whose text does not fit the remaining token budget is
+    unreadable. Each resolution is a source read and draws on the same
+    per-recall read budget as the read-state checks; one the budget cannot
+    pay for is unreadable with that reason. `why` reads within its budget
+    the same way. Without `--resolve`, a pointer frame gives the instruction.
+36. **Capture of selected sources and pointers.** `--select JSON` after a
+    `--source` makes the kernel read the file, apply the selector, require
+    exactly one match, and store the span digest it computed; a caller digest
+    is never taken. A quote given with a selector must equal the span. A
+    pointer to a local file must resolve exactly once at capture. A pointer
+    to a target with no reader (`github:`) is accepted with a warning, and
+    recall returns the instruction and no value. Capture refuses, and lint
+    reports as an error, a pointer whose claim restates the value its
+    selector returns (DESIGN section 4, Pointers, rule 1): compared without
+    regard to case or whitespace, as whole words, against a table row's
+    cells other than the key (or its listed columns), a `json_path`
+    value's literal text and each scalar leaf both as its string value and
+    as JSON text (so `"null"` and `null` are both caught), a regex's
+    captured value, and otherwise the span. A
+    target the kernel cannot read is not compared. Lint reports selectors that
+    cannot run (error), selectors that no longer match once (warning), and
+    every `lines` selector as brittle (warning).
+37. **`check` and `impact`.** Both read the source repository with git
+    (`rev-parse --verify --end-of-options`, then the resolved commit id, so a
+    ref cannot pass as an option; `diff --name-only -z --no-renames`;
+    `cat-file` for content, as bytes). The source root may be a subdirectory
+    of the repository: changed paths and file reads are taken relative to
+    it, and changes outside it are not candidates. The head is the repository's `HEAD`
+    commit. A candidate is an active record with a checkable source in a
+    changed file; it is affected only when a selected span differs between
+    the two commits. A file missing at one end is a failed read: the record
+    is affected and reported unreadable, with state `unverifiable`.
+    `check --since` records a completed check for affected records only,
+    and only when every source of the record was read at head;
+    `check` with no ref re-reads every active record in the working tree.
+    Both write `checks.json` only when reading the configured source root,
+    so `--repo` elsewhere reports without recording. `impact` exits 0 when
+    nothing is affected, 1 when something is (no proposal can be accepted in
+    this version, so every affected record lacks one), and 2 on a
+    configuration error: no source root, not a git work tree, a bad ref.
+    `--ci` output holds ids, read states, counts and unreadable ids, with no
+    locator or record text.
+38. **History.** `history` takes an optional id and one of the date flags
+    `--valid-at` or `--believed-at`, which run across the whole store; an id
+    with a flag narrows the result to that record's chain. It needs an id or
+    a flag, and has no `--as-of` (decision 36). An id alone gives the record
+    and its supersession chain. `--valid-at` returns every record, active or
+    retired, whose validity window holds the date, except records retracted
+    as `never_true` (and retractions of unknown kind, which fail closed). `--believed-at`
+    reads the store's git history: the active records at the last commit on
+    or before the end of that day (UTC). For that, commits now carry the
+    kernel clock as author and committer date. Every record block carries
+    the `HISTORICAL.` banner, the output opens with a not-evidence notice,
+    and `--json` carries `"class": "history"` and `"evidence": false`.
+39. **`why`.** Prints the banner and not-evidence notice, the claim, whether
+    the record is eligible now and why not, each source with its class,
+    selector, digest and the span it selects now (in its own untrusted
+    frame), the read state and last check, review dates, invalidation
+    conditions, the pointer, the supersession and retraction details, and
+    lineage and `depends_on` edges in both directions. Sensitive and erased
+    records show no text.
+
 ## Export and restore
 
 These are the export and restore half of the `import-restore` module
 (MODULES section 11). Importers are not here yet.
 
-24. **A bundle is one JSON file, not a directory.** DESIGN section 10
+40. **A bundle is one JSON file, not a directory.** DESIGN section 10
     (DESIGN.md:1318) and MODULES section 11 (MODULES.md:570, 583) write
     `export <dir>` and `restore <dir>`. One file is easier to check whole.
     It holds every record file in `records/`, `review/` and `history/`, an
@@ -272,14 +521,14 @@ These are the export and restore half of the `import-restore` module
     are sorted and nothing depends on the clock, the host or an absolute
     path, so the same store state gives the same bytes. Inbox drafts and
     proposals are not records and are not exported.
-25. **Evidence.** For each record that is not a sensitive stub, its
+41. **Evidence.** For each record that is not a sensitive stub, its
     sources' locators, quotes, selectors and digests, and its `confirmation`
     with the digest of the claim it is bound to. This version has no apply
     receipts, so that digest is computed at export from the stored claim
     (the span digest of the claim). It proves the bundle is consistent, not
-    that a person confirmed this wording; see choice 33 for what restore
+    that a person confirmed this wording; see choice 49 for what restore
     does with a confirmation.
-26. **What export leaves out or refuses.** The configuration is projected
+42. **What export leaves out or refuses.** The configuration is projected
     onto `spec_version`, `profile`, `scope`, `principal`, `writers`,
     `import`, `modules` and `review_days`; pending requests and anything
     else stay behind. The receipts exported are the receipts that wrote
@@ -297,14 +546,14 @@ These are the export and restore half of the `import-restore` module
     neither of which names a place on a machine (the locator rule), and a
     commit id or null. Export, restore and a bundled receipt's check all
     refuse anything else.
-27. **Sensitive records.** A sensitive stub is rendered again from its
+43. **Sensitive records.** A sensitive stub is rendered again from its
     validated fields, never copied as bytes, so a YAML comment or other text
     in the file cannot leave the store. It has no evidence entry. The
     sidecar module is not in this version, so there is no `--with-sensitive`.
     Restore writes a stub with `last_verified: {basis: unchecked}`; a read
     withholds it as before. Restore refuses a record that is not sensitive
     but derives from a sensitive one.
-28. **Restore checks the whole bundle first.** The shape, the payload
+44. **Restore checks the whole bundle first.** The shape, the payload
     digest, the record count, every file's and receipt's digest, a
     credential scan of every key and string in the bundle (manifest
     included), and the shape of the config and receipts (known fields only,
@@ -317,7 +566,7 @@ These are the export and restore half of the `import-restore` module
     local absolute locator, the evidence entry equal to what the record
     carries, a confirmation bound to the claim, one active record per
     subject and scope, and every `derived_from` parent in the bundle.
-29. **The authority guard.** A bundle's stamps are the most a record can
+45. **The authority guard.** A bundle's stamps are the most a record can
     claim. For each source the guard takes the stored stamp and lowers it by
     everything the kernel can check from the bundle alone, with the capture
     function (`authority.stamp_source`): a URL locator is untrusted, a top
@@ -333,12 +582,12 @@ These are the export and restore half of the `import-restore` module
     make a record read higher than the same file on disk would. MODULES.md:589
     asks that authority "recomputes to the stored value"; this checks "not
     higher than", as the read path does.
-30. **Refuse, not hold.** MODULES section 11 (MODULES.md:590, 599) and DESIGN
+46. **Refuse, not hold.** MODULES section 11 (MODULES.md:590, 599) and DESIGN
     test 20 (DESIGN.md:1262) hold a record that fails its checks, or that
     would widen its audience, in `review/`. In this version `get` serves
     active records from `review/`, so a hold there would not hold anything.
     Restore refuses the whole bundle instead and writes nothing.
-31. **Audience.** Scope names are not identities until `access-inheritance`
+47. **Audience.** Scope names are not identities until `access-inheritance`
     exists, and on the file backend anyone who can read a store's files can
     read every record in it (SECURITY.md). So restore does not pretend to
     compare reader sets (MODULES.md:596). Every record keeps its own `scope`.
@@ -348,9 +597,9 @@ These are the export and restore half of the `import-restore` module
     store's scope, this store's scope, every record whose scope differs from
     this store's, and the statement that reader sets cannot be verified in
     this version.
-32. **What restore writes.** `review.last_verified` (DESIGN section 4, the
+48. **What restore writes.** `review.last_verified` (DESIGN section 4, the
     restore row) and, on a record with no scope, `scope`; on the person path,
-    `confirmation` is taken out of the record (choice 33). A record whose
+    `confirmation` is taken out of the record (choice 49). A record whose
     every source carries a quote whose span digest restore recomputes gets
     `{at: <restore time>, basis: export}`. A record with a source it cannot
     recompute (no quote, or a selector digest over a span the bundle does
@@ -360,9 +609,9 @@ These are the export and restore half of the `import-restore` module
     exported. DESIGN.md:444 says `last_verified` records a check
     against a qualifying source, while DESIGN.md:454 and test 20 have restore
     write `basis: export` on any record it checked, agent_report records
-    included; this follows the restore row. The "checked at export" recall
-    label waits for the recall slice.
-33. **Confirmations from a bundle are held, not written.** Restore never
+    included; this follows the restore row. Slice B's reads show it as the
+    `checked at export` label.
+49. **Confirmations from a bundle are held, not written.** Restore never
     writes a bundled `confirmation` into a record file. It keeps it in the
     restore receipt, under `inert_confirmations`, with the span digest of the
     claim it was bound to, and reports `confirmation` among the fields it
@@ -375,8 +624,8 @@ These are the export and restore half of the `import-restore` module
     needs its confirmation, fails the core schema after a person restore
     and is withheld until it is confirmed here; export refuses nothing for
     it, but a second restore of that store refuses the rule until then.
-    `restore_fixture` writes fixture confirmations directly (choice 35).
-34. **An empty store, all or nothing.** The target is an initialized store
+    `restore_fixture` writes fixture confirmations directly (choice 51).
+50. **An empty store, all or nothing.** The target is an initialized store
     with no record files, an empty `inbox/` and `proposals/`, only config
     receipts, and no uncommitted changes in those directories. Its own
     receipted configuration stays in force; a bundle's config and receipts
@@ -402,11 +651,11 @@ These are the export and restore half of the `import-restore` module
     again when they finish, so a read that overlaps the start of a restore
     is refused too (a lock-free reader cannot do better than that). The
     tests inject a fault at every write point in turn.
-35. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
+51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an
     interactive terminal, and the typed word `restore`, after showing the
-    scopes (choice 31). Everything shown is escaped first
+    scopes (choice 47). Everything shown is escaped first
     (`tendmemory/display.py`): C0 and C1 controls, ESC, DEL, zero-width and
     bidi characters and the Unicode line separators appear as `\xNN` or
     `\uNNNN`, so a scope name or claim cannot drive the terminal. That
@@ -422,7 +671,7 @@ These are the export and restore half of the `import-restore` module
     protects the command line, library and server surface. It does not stop
     code already running in the process, which can always write files
     directly (SECURITY.md, "Not a sandbox").
-36. **Fixtures.** `restore_fixture` takes a manifest name
+52. **Fixtures.** `restore_fixture` takes a manifest name
     (`vendor-approval/value`, whose `store` list can include control records
     outside `store/`) or a store directory under `eval/`. Fixture stores
     load into a project/infra store. Two fixture records carry
@@ -433,9 +682,15 @@ These are the export and restore half of the `import-restore` module
 
 ## Not in this slice
 
-Pointers and selectors beyond quote digests, recall and read states,
-curators, review and apply, the sensitive sidecar and erase, importers (export
-and restore are here), the MCP server and the UI. Also deferred: restatement taint (MODULES section 4
+Curators, review and apply, supersede and retract as operations, the
+sensitive sidecar and erase, importers (export and restore are here), the MCP server and the UI. From
+slice B's area: the hot set (`recall --hot`), `check --remote` and remote
+readers, the `imported, not yet reviewed` and open-flag labels (nothing
+writes imports or flags yet), the gate check that rejects `why` and
+`history` output as evidence (DESIGN test 28's second half; the output is
+marked for it), curator ordering of the source-changed queue (test 23's
+"first in the next pass"; the queue is written), and maintenance moving records into
+`review/`. Also deferred: restatement taint (MODULES section 4
 puts it in the core, and it needs a transcript reader), the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
