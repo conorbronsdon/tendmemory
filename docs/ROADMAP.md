@@ -1,9 +1,12 @@
 # Roadmap
 
 Status: in progress. Part of stage 1 exists: the kernel's foundation
-(slice A, which also carries the `authority` module's stamping from stage 2)
-and the eval fixtures with their validator. Recall, curators, the eval
-harness, adapters and everything else are not built yet.
+(slice A, which also carries the `authority` module's stamping from stage 2),
+pointers, the read-time check, recall, `why` and `history` (slice B), the
+`lint` and `rot` curators with proposals, review, a separate apply, budgets
+and `retract`, the `contradiction` curator, and the `open flag` label
+(slice C), and the eval fixtures with their validator. The eval harness,
+adapters and everything else are not built yet.
 [IMPLEMENTATION.md](IMPLEMENTATION.md) says what the code covers. This is the
 order things get built in, and it is the single list: [DESIGN.md section 14](DESIGN.md#14-build-order)
 summarizes it and [MODULES.md](MODULES.md) describes each module.
