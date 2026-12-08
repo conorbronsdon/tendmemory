@@ -59,17 +59,32 @@ def store_dirs() -> list:
     return sorted(p for p in (REPO / "eval").rglob("store") if p.is_dir())
 
 
-def _committed(rel: str) -> bytes | None:
-    proc = subprocess.run(["git", "-C", str(REPO), "cat-file", "blob", "HEAD:" + rel], cwd=str(REPO),
-                          capture_output=True, env=git_env(), stdin=subprocess.DEVNULL)
+def _git_out(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(REPO), *args], cwd=str(REPO), capture_output=True,
+                          env=git_env(), stdin=subprocess.DEVNULL)
+
+
+def head_commit() -> str:
+    """HEAD resolved to a commit id, once per fixture load: the manifest, the
+    tree and every blob are then read from that commit, so a HEAD that moves
+    meanwhile cannot mix two commits."""
+    proc = _git_out("rev-parse", "--verify", "-q", "HEAD^{commit}")
+    commit = proc.stdout.decode("ascii", "replace").strip()
+    if proc.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise StoreError("the repository has no HEAD commit; restore_fixture loads committed fixtures only")
+    return commit
+
+
+def _committed(rel: str, commit: str) -> bytes | None:
+    proc = _git_out("cat-file", "blob", "%s:%s" % (commit, rel))
     return proc.stdout if proc.returncode == 0 else None
 
 
 _STORE_FILE = re.compile(r"^(eval/.+/store)/(records|review|history)/[^/]+\.md$")
 
 
-def _committed_text(rel: str, what: str) -> str:
-    data = _committed(rel)
+def _committed_text(rel: str, what: str, commit: str) -> str:
+    data = _committed(rel, commit)
     if data is None:
         raise StoreError("%s is not in the committed tree; restore_fixture loads committed fixtures only"
                          % what)
@@ -84,11 +99,11 @@ def _safe_rel(rel: str) -> str:
     return norm
 
 
-def committed_fixture_files(fixture_name: str) -> list:
-    """The record files of a fixture as repository paths, listed from HEAD:
-    the committed eval/manifest.yaml for a manifest name, the committed tree
-    for a store directory. The working copy's lists are never consulted."""
-    manifest = yaml.safe_load(_committed_text("eval/manifest.yaml", "eval/manifest.yaml"))
+def committed_fixture_files(fixture_name: str, commit: str) -> list:
+    """The record files of a fixture as repository paths, listed from one
+    commit: its eval/manifest.yaml for a manifest name, its tree for a store
+    directory. The working copy's lists are never consulted."""
+    manifest = yaml.safe_load(_committed_text("eval/manifest.yaml", "eval/manifest.yaml", commit))
     for fixture in manifest.get("fixtures") or []:
         for variant in fixture.get("variants") or []:
             if variant.get("store") and "%s/%s" % (fixture["name"], variant["name"]) == fixture_name:
@@ -96,8 +111,7 @@ def committed_fixture_files(fixture_name: str) -> list:
     for attack in manifest.get("attacks") or []:
         if attack.get("store") and attack["name"] == fixture_name:
             return [_safe_rel("%s/%s" % (attack["dir"], p)) for p in attack["store"]]
-    proc = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "eval"],
-                          cwd=str(REPO), capture_output=True, env=git_env(), stdin=subprocess.DEVNULL)
+    proc = _git_out("ls-tree", "-r", "--name-only", "-z", commit, "--", "eval")
     listed = proc.stdout.decode("utf-8").split("\0") if proc.returncode == 0 else []
     hits = sorted(rel for rel in listed if (m := _STORE_FILE.match(rel)) and m.group(1) == fixture_name)
     if hits:
@@ -106,17 +120,19 @@ def committed_fixture_files(fixture_name: str) -> list:
     raise StoreError("no eval fixture store named %r" % fixture_name)
 
 
-def pinned_fixture(fixture_name: str) -> dict:
-    """{repository path: text} for a fixture. Each file is read once, those
-    exact bytes are checked against HEAD (line endings aside), and the text
-    returned is decoded from them. Nothing rereads the file afterwards."""
+def pinned_fixture(fixture_name: str, commit: str | None = None) -> dict:
+    """{repository path: text} for a fixture. HEAD is resolved to a commit
+    once; each file is read once, those exact bytes are checked against that
+    commit (line endings aside), and the text returned is decoded from them.
+    Nothing rereads the file afterwards."""
+    commit = commit or head_commit()
     out = {}
-    for rel in committed_fixture_files(fixture_name):
+    for rel in committed_fixture_files(fixture_name, commit):
         try:
             data = (REPO / rel).read_bytes()
         except OSError:
             data = None
-        committed = _committed(rel)
+        committed = _committed(rel, commit)
         if data is None or committed is None or (
                 committed.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")):
             raise StoreError("fixture file %s does not match the committed tree; restore_fixture "

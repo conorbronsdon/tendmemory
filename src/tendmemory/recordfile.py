@@ -11,6 +11,11 @@ File rules the schema cannot see (conformance/README.md):
 """
 from __future__ import annotations
 
+import contextlib
+import os
+import tempfile
+from pathlib import Path
+
 import yaml
 
 from .spans import span_digest
@@ -122,6 +127,56 @@ def render_record_file(record: dict, body: str = "") -> str:
     if parsed_body.strip() != body.strip():
         raise RecordFileError("body does not round-trip through its file form")
     return text
+
+
+def _write_fd(fd, data) -> None:
+    """Write all of data to fd. Tests inject a fault here."""
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _staged(path: Path, data: bytes) -> Path:
+    """data in a fresh temporary file beside path, fsynced and closed."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tendmem-", suffix=".tmp")
+    try:
+        try:
+            _write_fd(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    return Path(tmp)
+
+
+def replace_file(path, data: bytes) -> None:
+    """Replace path with data atomically: a temporary file in the same
+    directory, fsync, then os.replace. path is never written in place, so a
+    failure partway (a full disk, say) leaves it as it was."""
+    path = Path(path)
+    tmp = _staged(path, data)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def create_file(path, data: bytes) -> None:
+    """Create path with data, never overwriting it and never leaving it
+    partly written: a temporary file in the same directory, fsync, then a
+    hard link, which fails if path exists. Raises FileExistsError."""
+    path = Path(path)
+    tmp = _staged(path, data)
+    try:
+        os.link(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
 
 
 def write_text_lf(path, text: str) -> None:

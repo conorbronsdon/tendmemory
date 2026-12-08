@@ -347,9 +347,11 @@ def cmd_export(args) -> int:
     store = _store(args)
     data = store.export()
     if args.out:
+        from .recordfile import create_file
+
         try:
-            with open(args.out, "xb") as fh:
-                fh.write(data)
+            # Written whole or not at all, and never over an existing file.
+            create_file(args.out, data)
         except FileExistsError:
             raise StoreError("%s already exists; export never overwrites a file" % args.out) from None
         print("exported %s to %s" % (store.root, args.out), file=sys.stderr)

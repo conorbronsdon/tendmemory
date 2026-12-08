@@ -58,6 +58,11 @@ RECEIPT_PATH = re.compile(r"^receipts/[0-9]{6}-[0-9]{8}T[0-9]{6}Z-restore\.json$
 # paths, drive letters, UNC paths and file URLs.
 _LOCAL = re.compile(r"^(?:/|~|\\\\|[A-Za-z]:[\\/]|file:)", re.IGNORECASE)
 _LOCATOR_KEYS = ("ref", "source_ref", "locator")
+# A scope level or name, wherever a scope appears in a bundle, its manifest,
+# its config or a receipt: lowercase letters, digits, dot, underscore and
+# hyphen, starting with a letter or digit. Nothing else passes, so no
+# whitespace, separator, control character or path can ride in a scope.
+SCOPE_PART = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 class ExportError(StoreError, ValueError):
@@ -78,6 +83,23 @@ def canonical(value) -> bytes:
 
 def value_digest(value) -> str:
     return _sha(canonical(value))
+
+
+def scope_problems(scope, what="scope") -> list:
+    """Why a scope is not a level and a name that both match SCOPE_PART."""
+    if not (isinstance(scope, dict) and set(scope) == {"level", "name"}):
+        return ["%s must be exactly a level and a name" % what]
+    bad = [k for k in ("level", "name") if not (isinstance(scope[k], str) and SCOPE_PART.fullmatch(scope[k]))]
+    if bad:
+        return ["%s %s must match %s" % (what, " and ".join(bad), SCOPE_PART.pattern)]
+    return []
+
+
+def record_scope_problems(record) -> list:
+    """A record's own scope, when it has one, under the same strict rule."""
+    if not isinstance(record, dict) or "scope" not in record:
+        return []
+    return scope_problems(record["scope"], "the record's scope")
 
 
 def claim_digest(claim) -> str | None:
@@ -167,10 +189,8 @@ def config_problems(config) -> list:
     problems = ["unknown config field"] if set(config) - set(CONFIG_FIELDS) else []
     if "profile" in config and config["profile"] not in cfg.PROFILES:
         problems.append("unknown profile")
-    scope = config.get("scope")
-    if scope is not None and not (isinstance(scope, dict) and set(scope) == {"level", "name"}
-                                  and all(isinstance(v, str) for v in scope.values())):
-        problems.append("scope must be a level and a name")
+    if config.get("scope") is not None:
+        problems += scope_problems(config["scope"])
     for key in ("principal", "spec_version"):
         if key in config and not isinstance(config[key], str):
             problems.append("%s must be a string" % key)
@@ -219,14 +239,9 @@ def exported_from_problems(value) -> list:
         problems.append("source must be store or files")
     if value["profile"] not in cfg.PROFILES:
         problems.append("unknown profile")
-    scope = value["scope"]
-    if not (isinstance(scope, dict) and set(scope) == {"level", "name"}
-            and all(isinstance(v, str) and v for v in scope.values())):
-        problems.append("scope must be a level and a name")
-    elif any(_LOCAL.match(v) for v in scope.values()):
-        problems.append("the scope names a place on a machine")
+    problems += scope_problems(value["scope"])
     head = value["head"]
-    if head is not None and not (isinstance(head, str) and _HEAD.match(head)):
+    if head is not None and not (isinstance(head, str) and _HEAD.fullmatch(head)):
         problems.append("head must be a commit id or null")
     return problems
 
@@ -236,7 +251,7 @@ def project_receipt(receipt) -> dict:
 
 
 def receipt_problems(path, receipt) -> list:
-    if not (isinstance(path, str) and RECEIPT_PATH.match(path)):
+    if not (isinstance(path, str) and RECEIPT_PATH.fullmatch(path)):
         return ["a receipt path is not receipts/<seq>-<time>-restore.json"]
     if not isinstance(receipt, dict) or receipt.get("kind") != "restore":
         return ["%s is not a restore receipt" % path]
@@ -318,6 +333,9 @@ def assemble(files: dict, manifest: dict, config, receipts: dict) -> dict:
         else:
             out_files[path] = files[path]
             evidence[rid] = evidence_for(record)
+        bad_scope = record_scope_problems(record)
+        if bad_scope:
+            raise ExportError("record %s: %s; nothing was exported" % (rid, "; ".join(bad_scope)))
         local = local_locators(record)
         if local:
             raise ExportError("record %s has a locator that names a place on this machine (%s); "
@@ -449,8 +467,8 @@ def bundle_from_texts(entries, scope=None, profile="standard", modules=None) -> 
                               "store they are restored into" % len(scopes))
         scope = scopes.pop()
     level, name = scope
-    if not (isinstance(level, str) and isinstance(name, str) and re.match(r"^\S+$", name)):
-        raise ExportError("scope must be (level, name)")
+    if scope_problems({"level": level, "name": name}):
+        raise ExportError("; ".join(scope_problems({"level": level, "name": name})))
     from . import SPEC_VERSION
     from .config import preset_modules
 

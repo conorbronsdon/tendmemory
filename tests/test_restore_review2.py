@@ -100,21 +100,29 @@ def test_restore_refuses_local_paths_in_manifest_metadata(tmp_path, approve, fie
         project_store(tmp_path / "s").restore(bundle, confirm_as_person=True)
 
 
+def confirmed_store(path):
+    """A person restore whose held confirmations a person has confirmed."""
+    store = project_store(path)
+    result = store.restore(bundle_of(fixture_files()), confirm_as_person=True)
+    for rid in result.inert_confirmations:
+        store.confirm_restored(rid, confirm_as_person=True)
+    return store
+
+
 def test_receipt_exported_from_is_projected(tmp_path, approve):
-    store = project_store(tmp_path / "s")
-    store.restore(bundle_of(fixture_files()), confirm_as_person=True)
+    store = confirmed_store(tmp_path / "s")
     (receipt,) = json.loads(store.export())["receipts"].values()
     assert set(receipt["exported_from"]) == {"source", "profile", "scope", "head"}
 
 
 def test_export_refuses_a_receipt_with_a_local_path(tmp_path, approve):
-    store = project_store(tmp_path / "s")
-    store.restore(bundle_of(fixture_files()), confirm_as_person=True)
+    store = confirmed_store(tmp_path / "s")
+    store.export()  # the control: exports before the edit
     (p,) = (store.root / "receipts").glob("*-restore.json")
     data = json.loads(read_text(p))
     data["exported_from"]["head"] = "/home/someone/old-store"
     p.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ExportError):
+    with pytest.raises(ExportError, match="exported_from"):
         store.export()
 
 
@@ -212,12 +220,24 @@ def test_load_refuses_while_the_marker_exists(tmp_path):
 
 # ------------------------------------------------- 5. terminal escapes
 
-def test_controls_in_a_scope_name_are_escaped_for_the_person(tmp_path, approve):
+CONTROLS = "infra\x1b[2J\x1b]0;owned\x07\u202e\u200b\u2028x\x85\x7f\u00ad\u2065\u206a"
+
+
+def test_controls_in_a_scope_name_are_refused(tmp_path, approve):
     bundle = copy.deepcopy(bundle_of(fixture_files()))
-    bundle["manifest"]["scope"]["name"] = ("infra\x1b[2J\x1b]0;owned\x07\u202e\u200b\u2028x\x85\x7f"
-                                           "\u00ad\u2065\u206a")
+    bundle["manifest"]["scope"]["name"] = CONTROLS
     bundle["payload_sha256"] = payload_digest(bundle)
-    project_store(tmp_path / "s").restore(bundle, confirm_as_person=True)
+    with pytest.raises(RestoreRefused):
+        project_store(tmp_path / "s").restore(bundle, confirm_as_person=True)
+    assert approve["details"] == [] and approve["prompts"] == []
+
+
+def test_controls_in_a_claim_are_escaped_for_the_person(approve):
+    from tendmemory.person import require_person
+    from tendmemory.store import claim_block
+
+    require_person(True, "some-rule", "Confirming the restored confirmation on some-rule",
+                   detail=claim_block(CONTROLS))
     shown = "\n".join(approve["details"] + approve["prompts"])
     for ch in ("\x1b", "\x07", "\u202e", "\u200b", "\u2028", "\x85", "\x7f", "\u00ad", "\u2065", "\u206a"):
         assert ch not in shown

@@ -194,7 +194,9 @@ def test_export_is_deterministic(tmp_path, clock):
 
 def test_export_includes_retired_records_and_no_sidecar(tmp_path):
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    held = a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    for rid in held.inert_confirmations:  # export waits for these
+        a.confirm_restored(rid, confirm_as_person=True)
     bundle = json.loads(a.export())
     assert "history/vendor-approval-pending.md" in bundle["files"]
     assert "history/ci-runner-migration-retracted.md" in bundle["files"]
@@ -407,7 +409,9 @@ def test_export_refuses_a_sensitive_record_that_is_not_a_stub(tmp_path):
     from tendmemory.export import ExportError
 
     a = project_store(tmp_path / "a")
-    a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    held = a.restore(fixture_tool.fixture_bundle(REPO / "examples", scope=SCOPE), confirm_as_person=True)
+    for rid in held.inert_confirmations:  # export waits for these
+        a.confirm_restored(rid, confirm_as_person=True)
     stub = a.root / "records" / "s-7k2m9x4q1d8f.md"
     # A hand edit a kernel write would never make: text in a sensitive stub.
     stub.write_text(read_text(stub) + "\nThe secret text.\n", encoding="utf-8")

@@ -541,10 +541,18 @@ These are the export and restore half of the `import-restore` module
     credential shape anywhere in the bundle. The manifest's `source`,
     `profile`, `scope` and `head` are what a restore receipt records as
     `exported_from`, projected onto exactly those four fields: a source of
-    `store` or `files`, a known profile, a scope of a level and a name
-    neither of which names a place on a machine (the locator rule), and a
-    commit id or null. Export, restore and a bundled receipt's check all
-    refuse anything else.
+    `store` or `files`, a known profile, a scope, and a commit id or null.
+    Every scope level and name, wherever a scope appears (the manifest, the
+    bundled config, a record's own scope, `exported_from` in a receipt),
+    must match `[a-z0-9][a-z0-9._-]{0,63}` in full, so no whitespace,
+    separator, control character or path can ride in one. Export, restore
+    and a bundled receipt's check all refuse anything else. Export also
+    refuses while a restored confirmation waits for `restore-confirm`
+    (choice 49), naming each record and the command to run, and it checks
+    every bundle the way a restore would, against the store's own
+    configuration, before producing it: it never produces a bundle restore
+    rejects. `--out` and `Store.export(out)` write through a temporary file,
+    fsync, and a link or rename, so a bundle is never left half written.
 43. **Sensitive records.** A sensitive stub is rendered again from its
     validated fields, never copied as bytes, so a YAML comment or other text
     in the file cannot leave the store. It has no evidence entry. The
@@ -621,9 +629,20 @@ These are the export and restore half of the `import-restore` module
     a confirmation a person has not given in this store, and a lost or
     deleted receipt loses the confirmation: it fails closed. A rule, which
     needs its confirmation, fails the core schema after a person restore
-    and is withheld until it is confirmed here; export refuses nothing for
-    it, but a second restore of that store refuses the rule until then.
-    `restore_fixture` writes fixture confirmations directly (choice 51).
+    and is withheld until it is confirmed here. Until every held
+    confirmation is confirmed, export refuses (choice 42) and `doctor` lists
+    each one with the command to run, so no backup is made that restore
+    would reject or that drops a confirmation. Before writing, restore-confirm
+    checks that the record's own id, its file name and the id asked for are
+    one id, and takes the receipt's entry only as exactly a confirmation
+    (exactly a `by` matching the scope pattern and an `at` UTC timestamp)
+    and a claim digest (64 hex digits, or null for a sensitive stub, which
+    has no claim), rescanned for credentials, local paths and control
+    characters; the record with it must pass the core schema. The record is
+    never written in place: a temporary file in the same directory, fsync,
+    then `os.replace`, and the same on rollback, so a full disk leaves it
+    whole. `restore_fixture` writes fixture confirmations directly (choice
+    51).
 50. **An empty store, all or nothing.** The target is an initialized store
     with no record files, an empty `inbox/` and `proposals/`, only config
     receipts, and no uncommitted changes in those directories. Its own
@@ -644,12 +663,18 @@ These are the export and restore half of the `import-restore` module
     moves `HEAD` back (with `update-ref`, so no `ORIG_HEAD` is left),
     unstages and removes exactly the files it tracked, and only then removes
     the marker. If a process is killed partway, the marker stays: `get`,
-    `load`, parent lookups, `lint`, `doctor`, `export` and every write
-    refuse the store, saying a restore did not finish, so a partial prefix
-    is never read as a store. Reads check for the marker when they start and
-    again when they finish, so a read that overlaps the start of a restore
-    is refused too (a lock-free reader cannot do better than that). The
-    tests inject a fault at every write point in turn.
+    `load`, parent lookups, `lint`, `doctor`, `export`, slice B's `recall`,
+    `why`, `history`, `check` and `impact`, and every write refuse the
+    store, saying a restore did not finish, so a partial prefix is never
+    read as a store. A marker alone cannot cover a read that pauses while a
+    restore publishes and rolls back, since the rollback clears it. So a
+    restore also moves a restore epoch, `.git/tendmem-restore.epoch`, a
+    counter that is never deleted: once before its first write and once
+    more when it finishes or rolls back. Every read path reads the epoch and
+    then checks the marker when it starts, and when it ends refuses if the
+    marker is present or the epoch moved. The tests inject a fault at every
+    write point in turn, and replay a read that pauses across a restore's
+    publish and rollback.
 51. **Who confirms.** Restore is tier 3 (DESIGN section 5, DESIGN.md:776).
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an
@@ -658,12 +683,16 @@ These are the export and restore half of the `import-restore` module
     `tendmemory/textsafe.py`: C0 and C1 controls, ESC, DEL, zero-width,
     bidi and other format characters, and the Unicode line separators
     appear as `\uNNNN`, so a scope name or claim cannot drive the
-    terminal; the prompt line escapes the newline too. The eval
+    terminal. Single-line fields and the prompt escape CR, LF and every
+    other line break too, and a claim is shown as an indented block, each
+    line prefixed with `    | `, so no part of it can pass for a prompt
+    line. The eval
     harness uses `tendmemory.evalsupport.restore_fixture(path,
     fixture_name)`, which reserves a new directory with an exclusive
-    `mkdir`, lists the fixture's files from the committed
-    `eval/manifest.yaml` (or the committed tree, for a store directory),
-    reads each file once, checks those bytes against `HEAD`, builds the
+    `mkdir`, resolves `HEAD` to one commit id, lists the fixture's files
+    from that commit's `eval/manifest.yaml` (or its tree, for a store
+    directory), reads each file once, checks those bytes against the blob
+    in that same commit, builds the
     bundle from the same bytes, and restores without a person, accepting the
     fixture's confirmations because the content is pinned. It takes no
     bundle, and there is no general flag that skips the person. This gate

@@ -99,7 +99,8 @@ def tree(root):
 
 
 def snapshot(store):
-    gitdir = sorted(p.name for p in (store.root / ".git").iterdir())
+    # The restore epoch is a counter that is never deleted (choice 50).
+    gitdir = sorted(p.name for p in (store.root / ".git").iterdir() if p.name != "tendmem-restore.epoch")
     return (tree(store.root), git(store.root, "status", "--porcelain", "--untracked-files=all"),
             git(store.root, "rev-parse", "HEAD"), gitdir)
 
@@ -252,10 +253,16 @@ def test_a_record_without_scope_keeps_its_exported_scope(tmp_path, approve):
 
 # ------------------------------------------------------ 4. sensitive text
 
+def confirm_held(store, result):
+    """A person confirms every confirmation the restore held back."""
+    for rid in result.inert_confirmations:
+        store.confirm_restored(rid, confirm_as_person=True)
+    return store
+
+
 def _example_store(tmp_path, approve):
     store = project_store(tmp_path / "a")
-    store.restore(bundle_of(REPO / "examples"), confirm_as_person=True)
-    return store
+    return confirm_held(store, store.restore(bundle_of(REPO / "examples"), confirm_as_person=True))
 
 
 def test_export_drops_yaml_comments_from_a_sensitive_stub(tmp_path, approve):
@@ -330,7 +337,7 @@ def test_export_projects_config_and_exports_only_restore_receipts(tmp_path, appr
     assert bundle["receipts"] == {}  # init's config receipts write no record
     assert set(bundle["config"]) <= {"spec_version", "profile", "scope", "principal", "writers",
                                      "import", "modules", "review_days"}
-    store.restore(bundle_of(fixture_files()), confirm_as_person=True)
+    confirm_held(store, store.restore(bundle_of(fixture_files()), confirm_as_person=True))
     bundle = json.loads(store.export())
     assert len(bundle["receipts"]) == 1
     (receipt,) = bundle["receipts"].values()

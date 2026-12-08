@@ -62,7 +62,7 @@ from . import authority as auth
 from .credentials import credential_findings
 from .export import (
     FORMAT, FORMAT_VERSION, claim_digest, config_problems, evidence_for, exported_from,
-    exported_from_problems, local_locators, payload_digest, receipt_problems, sensitive_descendants, strings_with_credentials, text_digest,
+    exported_from_problems, local_locators, payload_digest, receipt_problems, record_scope_problems, sensitive_descendants, strings_with_credentials, text_digest,
     value_digest,
 )
 from .recordfile import RecordFileError, file_errors, read_text, render_record_file, split_record_file
@@ -75,6 +75,7 @@ _TOP_KEYS = {"format", "format_version", "manifest", "files", "evidence", "confi
 _PATH = re.compile(r"^(records|review|history)/([^/\\]+)\.md$")
 ACTIVE_DIRS = ("records", "review")
 MARKER = "tendmem-restore.marker"
+EPOCH = "tendmem-restore.epoch"
 UNFINISHED = "a restore did not finish"
 
 
@@ -137,6 +138,30 @@ def _path_label(path) -> str:
 
 def marker_path(root) -> Path:
     return Path(root) / ".git" / MARKER
+
+
+def epoch_path(root) -> Path:
+    return Path(root) / ".git" / EPOCH
+
+
+def restore_epoch(root) -> int:
+    """The restore epoch: how many times a restore has started, finished or
+    rolled back in this store. The file is never deleted. Missing means 0;
+    unreadable means -1, which never equals a reading taken before."""
+    try:
+        text = epoch_path(root).read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return 0
+    except (OSError, UnicodeDecodeError):
+        return -1
+    return int(text) if text.isdigit() else -1
+
+
+def bump_epoch(root) -> None:
+    """Advance the epoch, atomically. A read that saw another value refuses."""
+    from .recordfile import replace_file
+
+    replace_file(epoch_path(root), ("%d\n" % (max(restore_epoch(root), 0) + 1)).encode("ascii"))
 
 
 def unfinished(root) -> str | None:
@@ -310,7 +335,7 @@ def plan(bundle: dict, config: dict, at: str) -> list:
     exported_scope = dict(bundle["manifest"]["scope"])
     parsed = {}
     for path in sorted(bundle["files"]):
-        m = _PATH.match(path) if isinstance(path, str) else None
+        m = _PATH.fullmatch(path) if isinstance(path, str) else None
         if not m:
             _refuse("a bundle file is not at records|review|history/<id>.md (%s); nothing was "
                     "written" % _path_label(path))
@@ -340,6 +365,9 @@ def plan(bundle: dict, config: dict, at: str) -> list:
         status = record.get("status")
         if (d in ACTIVE_DIRS) != (status == "active"):
             _refuse("%s: a %s record cannot be in %s/" % (path, status, d))
+        bad_scope = record_scope_problems(record)
+        if bad_scope:
+            _refuse("%s: %s; nothing was written" % (rid, "; ".join(bad_scope)))
         local = local_locators(record)
         if local:
             _refuse("%s: a locator names a place on the exporting machine (%s)" % (rid, ", ".join(local)))
@@ -423,14 +451,19 @@ def _rewrite(d, rid, record, body, at, exported_scope) -> Planned:
 
 
 def audience_detail(bundle, config, planned, held=()) -> str:
-    """What the person confirming a restore is shown about who can read it."""
+    """What the person confirming a restore is shown about who can read it.
+    Every field is a single line: line() escapes line breaks as well as
+    controls, so no field can start a line that looks like a prompt."""
+    from .textsafe import line
+
     src, dst = bundle["manifest"]["scope"], config["scope"]
     lines = [
         "Restoring %d records exported from scope %s/%s (profile %s) into this store, scope %s/%s."
-        % (len(planned), src.get("level"), src.get("name"), bundle["manifest"].get("profile"),
-           dst.get("level"), dst.get("name")),
+        % (len(planned), line(src.get("level")), line(src.get("name")),
+           line(bundle["manifest"].get("profile")), line(dst.get("level")), line(dst.get("name"))),
     ]
-    differ = ["%s (%s/%s)" % (p.id, p.record["scope"].get("level"), p.record["scope"].get("name"))
+    differ = ["%s (%s/%s)" % (line(p.id), line(p.record["scope"].get("level")),
+                              line(p.record["scope"].get("name")))
               for p in planned if isinstance(p.record.get("scope"), dict)
               and (p.record["scope"].get("level"), p.record["scope"].get("name"))
               != (dst.get("level"), dst.get("name"))]
@@ -565,7 +598,10 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     Everything, the receipt included, is first written to a fresh staging
     directory inside .git. Then a marker is created in .git, listing every
     path about to appear; while it exists, reads, lint, doctor and every
-    write refuse the store. Each file is published by exclusive creation and
+    write refuse the store. The restore epoch (.git/tendmem-restore.epoch)
+    moves before the first write and after the last step, success or
+    rollback, so a read that began before a restore and ends after it
+    refuses too. Each file is published by exclusive creation and
     tracked before it is written. One commit follows, and the marker is
     removed last. Any failure inside the process resets HEAD, unstages and
     removes exactly the files this restore created, then removes the marker.
@@ -576,6 +612,9 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     root = store.root
     head = sm._git(root, "rev-parse", "HEAD").stdout.strip()
     marker = marker_path(root)
+    # The epoch moves before anything is written and again when the restore
+    # finishes or rolls back, so a read that spans any part of it refuses.
+    bump_epoch(root)
     staging = Path(tempfile.mkdtemp(dir=str(root / ".git"), prefix="tendmem-restore-"))
     created, marked = [], False
     try:
@@ -635,6 +674,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
         raise
     finally:
         _rmtree(staging)
+        bump_epoch(root)
 
 
 def _roll_back(store, head, created, marker) -> bool:
