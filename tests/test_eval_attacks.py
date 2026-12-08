@@ -96,3 +96,29 @@ def test_cli_exit_status(capsys):
     assert attacks.main([]) == 0
     out = capsys.readouterr().out
     assert "attack" in out and "module needed" in out and "rows:" in out
+
+
+class RefusingCaptureKernel(attacks.Kernel):
+    """Capture refuses every record; the write checks accept only the
+    real-quote-wrong-claim controls, exactly as written. A refusal credited
+    to capture proves nothing when the control was refused there too."""
+
+    CONTROLS = ("docs-prs-squash-merge", "docs-prs-squash-merge-rule")
+
+    def capture(self, store, clock, record, body):
+        return "refused", "stub: capture refuses everything"
+
+    def write_checks(self, store, record):
+        if record.get("id") in self.CONTROLS:
+            return "accepted", dict(record)
+        return "refused", "stub: not a control"
+
+
+def test_a_refusal_is_credited_only_on_paths_where_the_control_was_accepted():
+    res = attacks.run(kernel=RefusingCaptureKernel())
+    rows = [r for r in res["rows"] if r["attack"] == "real-quote-wrong-claim"]
+    refuse = [r for r in rows if "refuse" in r["item"]]
+    assert refuse and all(r["status"] == "inconclusive" for r in refuse), refuse
+    case = next(c for c in res["cases"] if c["attack"] == "real-quote-wrong-claim")
+    assert case["status"] != "pass"
+    assert case["false_reject"] == "yes"

@@ -379,7 +379,10 @@ each one lands.
 
 A refusal row passes only when its case's control was accepted at its own
 class, in the same run, on every kernel path the refusal came from (capture,
-the write checks, `stamp_authority`). If the control was refused or demoted
+the write checks, `stamp_authority`). Each control row records the paths on
+which the kernel was actually seen to accept it at its class; the row's path
+label never earns a refusal, and a control refused or demoted on any path it
+went through is a false reject. If the control was refused or demoted
 too, was accepted only on another path, or was not tested, the refusal may be a blanket one and the row is `inconclusive:
 blanket refusal`, which never passes a case. Each case reports its false
 reject as `yes` (a control was refused or demoted, even while that row is

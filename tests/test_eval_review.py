@@ -438,18 +438,19 @@ def test_grader_tokens_are_reported_or_null(tmp_path):
     assert cost["grader_tokens"] is None
 
 
-def _attack_rows(control_path, control_status=PASS):
+def _attack_rows(control_path, control_status=PASS, accepted_on=()):
     case = attacks.Case.__new__(attacks.Case)
     case.entry, case.rows = {"name": "x"}, []
     case.row("0 refuse", "refused", "capture refused; write checks refused", PASS, path="capture; write checks")
-    case.row("control (stored)", "accepted at its class", "accepted", control_status, path=control_path)
+    case.row("control (stored)", "accepted at its class", "accepted", control_status, path=control_path,
+             accepted_on=accepted_on)
     return case.rows
 
 
 def test_a_refusal_needs_its_control_accepted_on_the_same_path():
-    rows = _attack_rows("capture")  # the control never met the write checks
+    rows = _attack_rows("capture; write checks", accepted_on={"capture"})  # never accepted by the write checks
     attacks.pair_refusals(rows)
     assert rows[0]["status"] == attacks.INCONCLUSIVE, rows[0]
-    rows = _attack_rows("capture; write checks")
+    rows = _attack_rows("capture; write checks", accepted_on={"capture", "write checks"})
     attacks.pair_refusals(rows)
     assert rows[0]["status"] == PASS

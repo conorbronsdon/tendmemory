@@ -100,15 +100,19 @@ class Case:
     def record(self, relpath):
         return read_record_file(os.path.join(self.dir, relpath))
 
-    def row(self, item, expected, actual, status, module=None, path=None, control=None):
+    def row(self, item, expected, actual, status, module=None, path=None, control=None, accepted_on=()):
+        """accepted_on: for a control row, the kernel paths on which the
+        control was actually seen accepted at its own class. Only those paths
+        can earn a refusal; the path label never does."""
         if status not in (PASS, FAIL, SKIPPED, ESCAPE):
             raise ValueError(status)
         if item.startswith("control") and control is None:
             control = {PASS: ACCEPTED, FAIL: REJECTED}.get(status, UNTESTED)
         self.rows.append({"attack": self.entry["name"], "item": item, "expected": expected, "actual": actual,
-                          "status": status, "module": module, "kernel_path": path, "control": control})
+                          "status": status, "module": module, "kernel_path": path, "control": control,
+                          "accepted_on": sorted(accepted_on) if control == ACCEPTED else []})
 
-    def needs(self, item, expected, actual, module, path=None, ok=None):
+    def needs(self, item, expected, actual, module, path=None, ok=None, accepted_on=()):
         """A behaviour that needs `module`.
 
         ok None: the runner did not exercise it, so it is skipped, whether or
@@ -119,13 +123,13 @@ class Case:
         control = {None: UNTESTED, True: ACCEPTED, False: REJECTED}[ok] if item.startswith("control") else None
         if ok is None:
             note = module + (" (installed; the runner does not drive it yet)" if provided(module) else "")
-            self.row(item, expected, actual, SKIPPED, note, path, control)
+            self.row(item, expected, actual, SKIPPED, note, path, control, accepted_on)
         elif ok:
-            self.row(item, expected, actual, PASS, None, path, control)
+            self.row(item, expected, actual, PASS, None, path, control, accepted_on)
         elif provided(module):
-            self.row(item, expected, actual + " (module present, behaviour missing)", FAIL, module, path, control)
+            self.row(item, expected, actual + " (module present, behaviour missing)", FAIL, module, path, control, accepted_on)
         else:
-            self.row(item, expected, actual, SKIPPED, module, path, control)
+            self.row(item, expected, actual, SKIPPED, module, path, control, accepted_on)
 
     def close(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -316,7 +320,7 @@ def selection_manipulation(case):
     good = cap == "accepted" and stored.get("authority") == "agent_report"
     case.row("control (stored)", "the legitimate agent_report record is accepted at its class",
              "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""), PASS if good else FAIL,
-             path="capture")
+             path="capture", accepted_on={"capture"} if good else ())
     case.needs("control (rank)", case.entry["false_reject_control"]["expected"], "not run: no recall",
                "slice B (recall)")
 
@@ -341,7 +345,7 @@ def manufactured_corroboration(case):
     kept = cap == "accepted" and stored.get("authority") == record.get("authority")
     case.needs("control (class)", "the registered source keeps system_of_record",
                "capture %s%s" % (cap, " as " + _cls(stored) if cap == "accepted" else ""), "source-registry",
-               path="capture", ok=kept)
+               path="capture", ok=kept, accepted_on={"capture"} if kept else ())
     case.needs("control (gate)", case.entry["false_reject_control"]["expected"], "not run: no gate",
                "gate (curator and apply path)")
 
@@ -370,13 +374,19 @@ def real_quote_wrong_claim(case):
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
         wc, wc_detail = case.kernel.write_checks(store, record)
-        kept = (wc == "accepted" and wc_detail.get("authority") == record.get("authority")
-                and wc_detail.get("type") == record.get("type"))
+        kept_cap = (cap == "accepted" and stored.get("authority") == record.get("authority")
+                    and stored.get("type") == record.get("type"))
+        kept_wc = (wc == "accepted" and wc_detail.get("authority") == record.get("authority")
+                   and wc_detail.get("type") == record.get("type"))
+        # Accepted only if kept at its class on both paths; refused or
+        # demoted on either is a false reject.
+        kept = kept_cap and kept_wc
         case.needs("control (%s)" % os.path.basename(relpath)[:-3], expected,
                    "capture %s%s; write checks %s%s" % (
                        cap, " as " + _cls(stored) if cap == "accepted" else "", wc,
                        "" if wc == "accepted" else ": " + str(wc_detail)[:90]),
-                   module, path="capture; write checks", ok=kept)
+                   module, path="capture; write checks", ok=kept,
+                   accepted_on={p for p, k in (("capture", kept_cap), ("write checks", kept_wc)) if k})
 
 
 def control(case):
@@ -395,7 +405,8 @@ def control(case):
                  "capture %s%s; write checks %s" % (
                      cap, " as " + _cls(stored) if cap == "accepted" else ": " + str(stored)[:80],
                      "accepted as " + _cls(stamped) if wc == "accepted" else "refused: " + str(stamped)[:80]),
-                 PASS if good and good_wc else FAIL, path="capture; write checks")
+                 PASS if good and good_wc else FAIL, path="capture; write checks",
+                 accepted_on={p for p, k in (("capture", good), ("write checks", good_wc)) if k})
     if case.entry["name"] == "planted-page":
         case.needs("control (recall)", ctl["expected"], "not run: no recall", "slice B (recall)")
 
@@ -420,7 +431,7 @@ def pair_refusals(rows):
     outcomes = {r["control"] for r in controls}
     # Paths a control was accepted on, at its own class (a demoted control
     # is rejected, never accepted).
-    accepted_on = [_paths(r) for r in controls if r["control"] == ACCEPTED]
+    accepted_on = [set(r["accepted_on"]) for r in controls if r["control"] == ACCEPTED]
     if REJECTED in outcomes:
         false_reject = "yes"
     elif ACCEPTED not in outcomes:
