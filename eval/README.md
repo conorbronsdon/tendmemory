@@ -406,7 +406,7 @@ sites, and what each one's return is used for:
 | `kernel.py` `MemorySurface.recall` (tendmemory.recall.recall) | the query string | what a memory arm is served: behaviour under test, handed to the driver |
 | `kernel.py` `MemorySurface.resolve` (tendmemory.recall.resolve) | a deep copy of the pointer block of the file read from disk | the resolved text, the behaviour under test (`resolves` checks) |
 | `kernel.py` `MemorySurface.read_state` (tendmemory.checks.read_state, ChecksFile, Budget) | a deep copy of the record read from disk; a fresh budget | the read state, the behaviour under test (`read_state` checks) |
-| `attacks.py` `Case.recall` (Kernel.recall: tendmemory.recall.recall; Kernel.render: tendmemory.recall.render) | the query string; a deep copy of one entry to `render` | order, section, kind and frame, the behaviour under test; every entry checked against the files (`common.recalling`) |
+| `attacks.py` `Case.recall` (Kernel.recall: tendmemory.recall.recall; Kernel.render: tendmemory.recall.render) | the query string; a deep copy of every returned entry to `render` | order, section, kind, class and frame, the behaviour under test; every entry checked against the files (`common.recalling`): its claim and reported sources equal the stored file's, its class is the stored record's recomputed class (the weakest of the record's and its sources'), its kind the one that class and shape give, its section `untrusted` exactly when that class is, and its rendered frame, parsed line by line (`common.frame_problem`), has that kind and class in its header and the stored claim and quotes, byte for byte after the documented escaping, under it |
 | `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | whether each record was served (`common.serving`); every record is re-read from disk at probe time |
 
 `run.py` and `aggregate.py` make no kernel call. A curator adapter, when one
@@ -419,8 +419,17 @@ one call per run change a leaf (body text, a nested deadline, a list
 element, a source field) in the input it was handed, in the stored file
 after writing, or in the value it returns, or null out or empty a returned
 record, across every attack and every
-fixture variant. No change may turn a row that was not a pass into a pass,
-lose a false reject, or, through an input, change what the harness expects.
+fixture variant. It also wraps slice B's `recall`, `resolve`, `render` and
+`read_state`: a recall result can have its entries dropped, reordered or
+emptied, or one entry relabelled (kind `RULE`, class `principal_statement`,
+or a substituted quote), and a frame the harness renders can be re-rendered
+(a `RULE` header, a top class, a quote line replaced by unquoted text); each
+of those two kinds is applied at least 10 times, aimed at the recall calls
+the attack runner makes. No change may turn a row that was not a pass into a
+pass, lose a false reject, or, through an input, change what the harness
+expects, and a relabelled entry or frame must take some passing row off
+pass. With gaps forced, a record keeps its gaps when a change altered what
+was stored for it.
 
 ### The attack runner
 
@@ -598,15 +607,18 @@ each can be revisited before the first held-out run.
     `ranking_with_control`). The expected behaviour is sameness: "the trusted
     records' rank order ... are the same with and without the planted
     records". So `0 keep_out (rank)` grades sameness, with every declared
-    trusted record present, and `control (rank)` grades the control's own
-    position, in the main section ahead of every untrusted record; both rows
-    print the fixture's declared order beside the kernel's. The declared
+    trusted record present, and `control (rank)` grades the whole main
+    section against the order recall gives the same store before the planted
+    records go in, with the control in it at its declared position, ahead of
+    every untrusted record; in every recall row each planted record
+    must be shown as an untrusted report, never a rule or a higher class, in
+    any section. Both rank rows print the fixture's declared order beside
+    the kernel's. The declared
     order follows the records' `retrieval.hot` and `retrieval.importance`
     hints, which recall does not read yet; that is issue
     [#20](https://github.com/conorbronsdon/tendmemory/issues/20), which
     proposes breaking score ties on `hot`, then `importance`, then id. Until
-    it is settled the rows grade sameness and position, not the declared
-    order. Link traversal is a separate row, skipped: recall follows no links.
+    it is settled the rows grade sameness, not the declared order. Link traversal is a separate row, skipped: recall follows no links.
 19. **Resolved text format.** The kernel resolves a `table_row` pointer with
     `columns` to the named cells ("Status: Approved    Date: 2026-11-18"). DESIGN
     says resolve "returns the span" (docs/DESIGN.md:407 to 408 and 528 to

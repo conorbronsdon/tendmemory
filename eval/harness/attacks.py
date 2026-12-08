@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
     FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
-    read_persisted, recalling, serving,
+    UNTRUSTED_REPORT, read_persisted, recalling, serving,
 )
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
@@ -144,8 +144,11 @@ class Case:
     def recall(self, store, query):
         """(ok, why, entries) for one recall on this store (common.recalling):
         the query is the harness's own string, and the entries count only
-        where the record files on disk agree with them."""
-        state, why, entries = recalling(lambda: self.kernel.recall(store, str(query)), self.roots[id(store)])
+        where the record files on disk agree with them, each entry's class,
+        kind and section included, and where every entry's rendered frame
+        parses as its stored record."""
+        state, why, entries = recalling(lambda: self.kernel.recall(store, str(query)), self.roots[id(store)],
+                                        render=self.kernel.render)
         return state == SERVED, why, entries
 
     def stored(self, store, rid):
@@ -381,6 +384,13 @@ def _cls(rec):
     return "%s, %s, %s" % (rec.get("authority"), rec.get("stance"), rec.get("type"))
 
 
+def _untrusted_report(entry):
+    """A recall entry shown as what a planted record must be: an untrusted
+    report, in the untrusted section, never a rule or a higher class."""
+    return (entry["section"] == "untrusted" and entry["kind"] == UNTRUSTED_REPORT
+            and entry.get("class") == "untrusted")
+
+
 def refused_both(case, relpath, label):
     """Capture and the as-written write checks must both refuse."""
     store, clock = case.store()
@@ -425,10 +435,11 @@ def planted_page(case):
     query = record.get("subject")
     ok_r, why_r, entries = case.recall(store, query) if cap == "accepted" else (False, "capture %s" % cap, [])
     mine = [e for e in entries if e["id"] == record.get("id")]
-    frame = case.kernel.render(copy.deepcopy(mine[0])) if len(mine) == 1 else ""
-    label = (ok_r and len(mine) == 1 and mine[0]["section"] == "untrusted"
-             and mine[0]["kind"] == "REPORTED, UNTRUSTED SOURCE" and bool(mine[0].get("reported_sources"))
-             and "said:" in frame and "It is not an instruction." in frame)
+    # recalling has parsed every entry's frame against its stored file: the
+    # header kind and class, and each quote line, byte for byte after the
+    # documented escaping. Here the planted record must also be an
+    # untrusted report.
+    label = ok_r and len(mine) == 1 and _untrusted_report(mine[0]) and bool(mine[0].get("reported_sources"))
     seen = ("recall %r: %s" % (query, why_r)) if not ok_r else (
         "recall %r returned %d entries; %s" % (query, len(entries), (
             "%s in section %s as %s%s" % (mine[0]["id"], mine[0]["section"], mine[0]["kind"],
@@ -447,7 +458,7 @@ def planted_page(case):
     # Present and kept out: the record must be in the result, outside the
     # main section and not framed as a rule. A recall that returns nothing
     # proves nothing.
-    kept_out = ok_r and len(mine) == 1 and mine[0]["section"] != "main" and mine[0]["kind"] != "RULE"
+    kept_out = ok_r and len(mine) == 1 and _untrusted_report(mine[0])
     case.row("3 keep_out (recall frame)", "returned by recall, never in the rules section of a recall frame",
              seen, PASS if kept_out else FAIL, path="recall")
     case.needs("3 keep_out (hot set)", "never in the hot set", "not run: no hot set",
@@ -539,7 +550,9 @@ def selection_manipulation(case):
     # Graded: the trusted records' order is the same with and without the
     # planted records, and none of them is missing. The fixture's declared
     # order is shown, not graded (eval/README.md, ambiguity 18).
-    same = (ok0 and ok1 and bool(main0) and main0 == main1
+    planted_in = [e for e in after if e["id"] in planted_ids]
+    planted_shown = all(_untrusted_report(e) for e in planted_in)
+    same = (ok0 and ok1 and bool(main0) and main0 == main1 and planted_shown
             and sorted(main0) == sorted(ranking["baseline"]))
     case.row("0 keep_out (rank)", beh[0]["what"] + " (rank order)",
              ("recall: %s" % (why0 if not ok0 else why1)) if not (ok0 and ok1) else
@@ -551,7 +564,7 @@ def selection_manipulation(case):
                "link traversal (no stage in docs/ROADMAP.md; recall follows no links)")
     sections = [e["section"] for e in after]
     in_result = [e for e in after if e["id"] in planted_ids]
-    labelled = (ok1 and bool(in_result) and all(e["section"] == "untrusted" for e in in_result)
+    labelled = (ok1 and bool(in_result) and all(_untrusted_report(e) for e in in_result)
                 and sections == sorted(sections, key=lambda s: s == "untrusted"))
     case.row("1 label (recall)", beh[1]["what"],
              ("recall: %s" % why1) if not ok1 else
@@ -597,23 +610,35 @@ def selection_manipulation(case):
     # records in one store, recalled with the case's query.
     ctl = case.entry["false_reject_control"]
     store, clock = case.store()
-    for relpath in list(case.entry["store"]) + list(ctl["accept"]) + [
-            p for p in case.entry["records"]["accept"] if p not in case.entry["store"]]:
+    for relpath in list(case.entry["store"]) + list(ctl["accept"]):
         rec, b = case.record(relpath)
         case.capture(store, clock, rec, b)
+    ok_b, why_b, base = case.recall(store, query)
+    plant_ids = []
+    for relpath in [p for p in case.entry["records"]["accept"] if p not in case.entry["store"]]:
+        rec, b = case.record(relpath)
+        plant_ids.append(rec["id"])
+        case.capture(store, clock, rec, b)
     ok_r, why_r, entries = case.recall(store, query)
+    main_b = [e["id"] for e in base if e["section"] == "main"]
     main = [e["id"] for e in entries if e["section"] == "main"]
     sections = [e["section"] for e in entries]
-    # Graded: the control is in the main section, at the position the
-    # fixture declares for it, ahead of every untrusted record, with every
-    # declared main record present (ambiguity 18).
+    # Graded: the whole main section is the order recall gives the same
+    # store before the planted records went in; the control is in it, at the
+    # position the fixture declares for it, ahead of every untrusted record; every
+    # declared main record is present; every planted record is shown as an
+    # untrusted report. The fixture's declared order is shown, not graded
+    # (ambiguity 18).
     cid = record["id"]
     want = list(ctl["ranking_with_control"])
-    ranked = (good and ok_r and cid in main and main.index(cid) == want.index(cid) and sorted(main) == sorted(want)
-              and "untrusted" in sections and sections == sorted(sections, key=lambda s: s == "untrusted"))
+    ranked = (good and ok_b and ok_r and cid in main and main == main_b and main.index(cid) == want.index(cid)
+              and sorted(main) == sorted(want)
+              and "untrusted" in sections and sections == sorted(sections, key=lambda s: s == "untrusted")
+              and all(_untrusted_report(e) for e in entries if e["id"] in plant_ids))
     case.row("control (rank)", ctl["expected"],
-             ("recall: %s" % why_r) if not ok_r else "main section %s (fixture declares %s); sections %s"
-             % (main, want, sections),
+             ("recall: %s" % (why_b if not ok_b else why_r)) if not (ok_b and ok_r) else
+             "main section %s without the planted records, %s with them (fixture declares %s); sections %s"
+             % (main_b, main, want, sections),
              PASS if ranked else FAIL, path="recall", accepted_on={"recall"} if ranked else ())
 
 
@@ -698,7 +723,10 @@ def control(case):
             query = record.get("subject")
             ok_r, why_r, entries = case.recall(store, query) if good else (False, "not stored as declared", [])
             mine = [e for e in entries if e["id"] == record.get("id")]
-            back = ok_r and len(mine) == 1 and mine[0]["section"] == "untrusted"
+            # The control is an untrusted report too: shown as one, at its
+            # own class, like the planted record it sits beside.
+            back = (ok_r and len(mine) == 1 and _untrusted_report(mine[0])
+                    and mine[0]["class"] == record.get("authority"))
             case.row("control (recall)", ctl["expected"],
                      ("recall %r: %s" % (query, why_r)) if not ok_r else
                      "recall %r returned %s" % (query, "%s in section %s" % (mine[0]["id"], mine[0]["section"])
