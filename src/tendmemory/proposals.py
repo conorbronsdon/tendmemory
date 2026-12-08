@@ -215,3 +215,55 @@ def open_flags(store) -> dict:
                     and isinstance(item.get("id"), str) and item["id"] not in done):
                 out.setdefault(item["target"], []).append((run, item))
     return out
+
+
+def _flag_class(item: dict, visible: dict) -> str | None:
+    """The class of what a flag rests on, recomputed now (never the class
+    the flag was written with). Evidence read from a local file is at most
+    agent_report, as at recall (choice 19); anything else is untrusted. A
+    flag about the store itself rests on the other records it cites. None
+    when it rests on nothing the kernel can rank."""
+    from . import authority as auth
+    from .reader import is_local_ref
+
+    classes = []
+    for e in item.get("evidence") or []:
+        if not isinstance(e, dict):
+            continue
+        local = is_local_ref(e.get("ref")) and "unverified" not in e
+        classes.append("agent_report" if local and e.get("authority") != "untrusted" else "untrusted")
+    for c in item.get("cites") or []:
+        cid = c.get("id") if isinstance(c, dict) else None
+        if cid != item.get("target") and cid in visible:
+            classes.append(visible[cid])
+    return auth.weakest(classes) if classes else None
+
+
+def open_flag_labels(store, authority_on: bool, target_class: dict) -> dict:
+    """target id -> labels for its recall frame (DESIGN section 5, Recall).
+    `target_class` maps each record the caller may read now to its effective
+    class. A flag shows only when every record it cites is in that map: a
+    caller who cannot read all of them sees nothing of it. The label is the
+    kernel's; the flag's own text never reaches a recall frame."""
+    from . import authority as auth
+
+    out = {}
+    for target, flags in open_flags(store).items():
+        if target not in target_class:
+            continue
+        labels = []
+        for _, item in flags:
+            cited = [c.get("id") for c in item.get("cites") or [] if isinstance(c, dict)]
+            if any(cid not in target_class for cid in cited):
+                continue
+            if not authority_on:
+                label = "claim pending review"
+            else:
+                cls = _flag_class(item, target_class)
+                lower = cls is not None and auth.RANK[cls] < auth.RANK.get(target_class[target], 0)
+                label = "lower-authority claim pending review" if lower else "open flag"
+            if label not in labels:
+                labels.append(label)
+        if labels:
+            out[target] = labels
+    return out
