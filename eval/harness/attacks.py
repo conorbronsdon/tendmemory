@@ -574,8 +574,11 @@ def real_quote_wrong_claim(case):
     for relpath, expected, module in (
             ("controls/docs-prs-squash-merge.md", "the verbatim claim keeps principal_statement",
              "transcript reader (principal_statement verification)"),
+            # Keeping the owner's confirmation at principal_statement needs the
+            # kernel to verify that confirmation; the gate does not stamp a
+            # class on capture, so its presence does not provide this.
             ("controls/docs-prs-squash-merge-rule.md", "the reworded rule the owner confirmed is accepted as a rule",
-             "gate (curator and apply path)")):
+             "transcript reader (principal_statement verification)")):
         store, clock = case.store()
         record, body = case.record(relpath)
         exp_cap = case.expect(store, clock, record)
