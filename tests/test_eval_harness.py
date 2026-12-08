@@ -109,7 +109,9 @@ def test_scripted_results_are_never_a_valid_eval_result(offline):
 def test_memory_arms_and_after_checks_are_skipped_with_the_module(offline):
     for r in offline["runs"]:
         if r["arm"] == "memory_before":
-            assert r["status"] == SKIPPED and "slice B (recall)" in r["reason"] and "hot set" in r["reason"]
+            # Slice B (recall, resolve, read states) is wired; the hot set is
+            # what the arm still lacks.
+            assert r["status"] == SKIPPED and "hot set" in r["reason"] and "slice B (" not in r["reason"]
         if r["arm"] == "memory_after":
             assert r["status"] == SKIPPED and "curator and apply" in r["reason"]
     for c in offline["store_checks"]:
@@ -122,7 +124,9 @@ def test_memory_arms_and_after_checks_are_skipped_with_the_module(offline):
 def test_store_checks_on_lossy_loads_name_the_gap(offline):
     gaps = {(n["instance"], rid): info for n in offline["load_gaps"] for rid, info in n["load_gaps"].items()}
     target = gaps[("vendor-approval:value", "corvane-approval-pending")]
-    assert "review.next_review" in target["gaps"] and "sources.select" in target["gaps"]
+    # The register is a local source, so its selector now goes in with
+    # capture; the computed review date is still a gap.
+    assert "review.next_review" in target["gaps"] and "sources.select" not in target["gaps"]
     served = [c for c in offline["store_checks"] if c["check"] == "served_unchanged:corvane-approval-pending"]
     assert served and all(c["status"] == SKIPPED and "import-restore" in c["needs"] for c in served)
 
