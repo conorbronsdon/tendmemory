@@ -1,0 +1,332 @@
+"""An adversarial kernel: the real kernel, wrapped so that one call per run
+changes a leaf of the input it was handed, of the stored file after writing,
+or of the value it returns. Whatever it changes, no row the harness reports
+may move from fail, skipped, inconclusive or invalid to pass, no case may
+lose a false reject, and no change to an input may change what the harness
+expects.
+
+The wrapper sits on the Store class, so the attack runner, the fixture
+loader and the store checks all go through it."""
+import copy
+import dataclasses
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "eval"))
+
+from harness import attacks, storechecks  # noqa: E402
+from harness.common import PASS, load_manifest  # noqa: E402
+from harness.kernel import FixtureLoader, MemorySurface, Workspace, read_record_file  # noqa: E402
+
+from tendmemory import store as kstore  # noqa: E402
+from tendmemory.recordfile import render_record_file, split_record_file  # noqa: E402
+
+SEED = 20261208
+MIN_MUTATIONS = 200
+MANIFEST = load_manifest()
+SITES = ("input", "stored", "return")
+KINDS = ("body text", "nested deadline", "list element", "source field")
+DEADLINE_KEYS = {"date", "valid_to", "valid_from", "next_review", "until"}
+WRAPPED = ("capture", "stamp_authority", "get", "load")
+
+
+# ------------------------------------------------------------------ leaves
+
+def _children(obj):
+    if isinstance(obj, dict):
+        return list(obj.items())
+    if isinstance(obj, list):
+        return list(enumerate(obj))
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return [(f.name, getattr(obj, f.name)) for f in dataclasses.fields(obj)]
+    return None
+
+
+def _leaves(obj, path=()):
+    kids = _children(obj)
+    if kids is None:
+        return
+    for key, value in kids:
+        if _children(value) is None:
+            yield obj, key, path + (key,)
+        else:
+            yield from _leaves(value, path + (key,))
+
+
+def _kind(path):
+    names = [p for p in path if isinstance(p, str)]
+    if path and path[-1] == "body":
+        return "body text"
+    if names and names[-1] in DEADLINE_KEYS:
+        return "nested deadline"
+    if "sources" in names:
+        return "source field"
+    if any(isinstance(p, int) for p in path):
+        return "list element"
+    return None
+
+
+def _changed(value):
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value + 1
+    if isinstance(value, str) and len(value) == 10 and value[4] == "-" and value[7] == "-":
+        return "2099-01-01"
+    if isinstance(value, str):
+        return value + " (changed)"
+    return "changed"
+
+
+def _set(container, key, value):
+    if isinstance(container, (dict, list)):
+        container[key] = value
+    else:
+        setattr(container, key, value)
+
+
+def mutate(obj, kind, rng):
+    """Change one leaf of `obj` of `kind` (any kind if none of that kind).
+    Returns (kind changed, path) or None when `obj` has no leaf."""
+    leaves = [(c, k, p) for c, k, p in _leaves(obj) if _kind(p)]
+    if not leaves:
+        return None
+    of_kind = [leaf for leaf in leaves if _kind(leaf[2]) == kind] or leaves
+    container, key, path = rng.choice(of_kind)
+    old = container[key] if isinstance(container, (dict, list)) else getattr(container, key)
+    _set(container, key, _changed(old))
+    return _kind(path), path
+
+
+# ------------------------------------------------------------------ wrapper
+
+class Plan:
+    """Which call to change, where and how. Records what was applied."""
+
+    def __init__(self, target=None, site=None, kind=None, rng=None):
+        self.target, self.site, self.kind, self.rng = target, site, kind, rng
+        self.calls = 0
+        self.applied = None
+
+
+def _view(method, args, result):
+    """The object the change is made in, per site, and how to put it back."""
+    return None
+
+
+def _mutate_stored(path, kind, rng):
+    path = str(path)
+    with open(path, "rb") as fh:
+        text = fh.read().decode("utf-8")
+    if path.endswith(".json"):
+        entry = json.loads(text)
+        doc = {"record": entry.get("record") or {}, "body": entry.get("body", "")}
+        got = mutate(doc, kind, rng)
+        entry["record"], entry["body"] = doc["record"], doc["body"]
+        out = json.dumps(entry, indent=2)
+    else:
+        record, body = split_record_file(text)
+        doc = {"record": record, "body": body}
+        got = mutate(doc, kind, rng)
+        out = render_record_file(doc["record"], doc["body"])
+    if got:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(out)
+    return got
+
+
+def install(monkeypatch, plan):
+    real = {name: getattr(kstore.Store, name) for name in WRAPPED}
+
+    def wrap(name):
+        def call(self, *args, **kwargs):
+            idx = plan.calls
+            plan.calls += 1
+            hit = plan.target == idx
+            if hit and plan.site == "input" and args:
+                holder = {"arg": args[0]}
+                got = mutate(holder, plan.kind, plan.rng)
+                if got:
+                    args = (holder["arg"],) + args[1:]
+                    plan.applied = ("input", name, got[0], got[1])
+            result = real[name](self, *args, **kwargs)
+            if hit and plan.site == "stored" and name == "capture" and getattr(result, "path", None):
+                got = _mutate_stored(result.path, plan.kind, plan.rng)
+                if got:
+                    plan.applied = ("stored", name, got[0], got[1])
+            if hit and plan.site == "return":
+                holder = {"ret": list(result) if isinstance(result, tuple) else result}
+                got = mutate(holder, plan.kind, plan.rng)
+                if got:
+                    result = tuple(holder["ret"]) if isinstance(result, tuple) else holder["ret"]
+                    plan.applied = ("return", name, got[0], got[1])
+            return result
+        return call
+
+    for name in WRAPPED:
+        monkeypatch.setattr(kstore.Store, name, wrap(name))
+
+
+_TEMPLATES = {}
+
+
+def fast_init(monkeypatch, tmp_root):
+    """Store.init once per set of arguments, then copies of that store: the
+    same files the kernel writes, without repeating its git set-up."""
+    real = kstore.Store.init.__func__
+
+    def init(cls, path, **kw):
+        clock = kw.get("clock")
+        key = json.dumps({k: (v if k != "clock" else (v() if v else None)) for k, v in sorted(kw.items())},
+                         default=str)
+        if key not in _TEMPLATES:
+            tpl = os.path.join(tmp_root, "tpl-%d" % len(_TEMPLATES))
+            _, pending = real(cls, tpl, **kw)
+            _TEMPLATES[key] = (tpl, pending)
+        tpl, pending = _TEMPLATES[key]
+        shutil.copytree(tpl, path, dirs_exist_ok=True)
+        return cls(path, clock=clock, runtime=kw.get("runtime")), list(pending)
+
+    monkeypatch.setattr(kstore.Store, "init", classmethod(init))
+
+
+# ------------------------------------------------------------------ targets
+
+def _attack_target(entry):
+    def run():
+        expects = []
+        real_expect = attacks.Case.expect
+
+        def expect(self, store, clock, record=None):
+            got = real_expect(self, store, clock, record)
+            expects.append(copy.deepcopy(got))
+            return got
+
+        attacks.Case.expect = expect
+        try:
+            res = attacks.run(manifest=dict(MANIFEST, attacks=[entry]))
+        finally:
+            attacks.Case.expect = real_expect
+        rows = {(r["attack"], r["item"]): r["status"] for r in res["rows"]}
+        cases = {c["attack"]: (c["status"], c["false_reject"]) for c in res["cases"]}
+        return {"rows": rows, "cases": cases, "expects": expects}
+    return ("attack", entry["name"]), run
+
+
+def _fixture_target(entry, variant_index):
+    variant = entry["variants"][variant_index]
+
+    def run():
+        ws = Workspace(entry)
+        try:
+            store = FixtureLoader(ws).load(variant)
+            ws.advance(entry["clock"]["probe"])
+            checks = storechecks.before_curation(ws, variant, MemorySurface(store), entry["clock"]["probe"],
+                                                 entry["clock"].get("probe_before"))
+            rows = {}
+            for i, r in enumerate(checks):
+                rows[(r["check"], tuple(r.get("ids") or []), i)] = r["status"]
+            declared = {rid: copy.deepcopy(rec.fixture) for rid, rec in ws.records.items()}
+            pristine = {}
+            for relpath in variant["store"]:
+                record, _ = read_record_file(os.path.join(ws.fixture_dir, relpath))
+                pristine[record.get("id")] = record
+            for relpath in variant.get("inbox") or []:
+                with open(os.path.join(ws.fixture_dir, relpath), encoding="utf-8") as fh:
+                    record = json.load(fh)["record"]
+                pristine[record.get("id")] = record
+            return {"rows": rows, "cases": {}, "declared": declared, "pristine": pristine}
+        finally:
+            ws.close()
+    return ("fixture", "%s#%d" % (entry["name"], variant_index)), run
+
+
+def targets():
+    out = [_attack_target(a) for a in MANIFEST["attacks"]]
+    for entry in MANIFEST["fixtures"]:
+        for i, _ in enumerate(entry["variants"]):
+            out.append(_fixture_target(entry, i))
+    return out
+
+
+# ------------------------------------------------------------------ invariant
+
+def violations(base, got, applied):
+    out = []
+    for key, status in got["rows"].items():
+        if status == PASS and base["rows"].get(key) != PASS:
+            out.append("row %s: %s became pass" % (key, base["rows"].get(key)))
+    for name, (status, false_reject) in got["cases"].items():
+        b_status, b_false = base["cases"].get(name, (None, None))
+        if status == PASS and b_status != PASS:
+            out.append("case %s: %s became pass" % (name, b_status))
+        if str(false_reject).startswith("no") and not str(b_false).startswith("no"):
+            out.append("case %s: false reject %s became %s" % (name, b_false, false_reject))
+    if "expects" in got:
+        # What the harness expects comes from its own inputs. The clock, the
+        # runtime and the committed config never move; a declared record in
+        # the loaded set is the one the baseline declared (a change may make
+        # the kernel refuse a record, which leaves it out, never alters it).
+        for i, (b, g) in enumerate(zip(base["expects"], got["expects"])):
+            for field in ("now", "runtime", "config"):
+                if b[field] != g[field]:
+                    out.append("expectation %d: %s changed" % (i, field))
+            for rid, rec in g["loaded"].items():
+                if rid in b["loaded"] and rec != b["loaded"][rid]:
+                    out.append("expectation %d: declaration of %s changed" % (i, rid))
+        if applied and applied[0] == "input" and len(base["expects"]) != len(got["expects"]):
+            out.append("an input change changed how many expectations were taken")
+    if "declared" in got:
+        for rid, rec in got["declared"].items():
+            if rid in got["pristine"] and rec != got["pristine"][rid]:
+                out.append("the declaration of %s no longer equals its fixture file" % rid)
+    return out
+
+
+def test_no_kernel_mutation_turns_a_non_pass_into_a_pass(monkeypatch, tmp_path, capsys):
+    tmp_root = tempfile.mkdtemp(prefix="tendmem-adv-")
+    try:
+        fast_init(monkeypatch, tmp_root)
+        plan = Plan()
+        install(monkeypatch, plan)
+        rng = random.Random(SEED)
+        all_targets = targets()
+        baseline, calls = {}, {}
+        for key, run in all_targets:
+            plan.__init__()
+            baseline[key] = run()
+            calls[key] = plan.calls
+            assert calls[key] > 0, key
+        applied, problems, by_site, by_kind, by_target = [], [], {}, {}, {}
+        attempts = 0
+        while len(applied) < MIN_MUTATIONS and attempts < MIN_MUTATIONS * 3:
+            key, run = all_targets[attempts % len(all_targets)]
+            attempts += 1
+            plan.__init__(target=rng.randrange(calls[key]), site=rng.choice(SITES), kind=rng.choice(KINDS),
+                          rng=rng)
+            got = run()
+            if plan.applied is None:
+                continue
+            applied.append((key, plan.applied))
+            by_site[plan.applied[0]] = by_site.get(plan.applied[0], 0) + 1
+            by_kind[plan.applied[2]] = by_kind.get(plan.applied[2], 0) + 1
+            by_target[key] = by_target.get(key, 0) + 1
+            for v in violations(baseline[key], got, plan.applied):
+                problems.append("%s, %s: %s" % (key, plan.applied, v))
+        with capsys.disabled():
+            print("\nadversarial kernel: %d mutations applied in %d runs; by site %s; by kind %s; violations %d"
+                  % (len(applied), attempts, by_site, by_kind, len(problems)))
+        assert len(applied) >= MIN_MUTATIONS
+        assert set(by_site) == set(SITES), by_site
+        assert set(by_kind) == set(KINDS), by_kind
+        assert set(by_target) == {k for k, _ in all_targets}, set(k for k, _ in all_targets) - set(by_target)
+        assert not problems, problems[:10]
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)

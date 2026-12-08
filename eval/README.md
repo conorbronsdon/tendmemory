@@ -352,6 +352,53 @@ and store checks are unchanged" earlier in this file (eval/README.md:211 to
 214): the probes can be asked, but the store checks cannot run on slice A,
 because capture cannot load the records as written.
 
+### Evidence of what the kernel stored
+
+One rule holds in every harness module (`attacks.py`, `kernel.py`,
+`storechecks.py`, `run.py`, `aggregate.py`): every verdict input that
+describes what the kernel stored comes from the full persisted file, its
+frontmatter and its body, read from disk as bytes and parsed by the
+harness's own parser (`parse_record_text` and `read_persisted` in
+`harness/common.py`, which share no code with the kernel). It is compared
+with a deep copy of the declaration that the kernel never touched. Nothing a
+kernel call returns counts as evidence of what was stored, except an id
+used to locate the file. Capture that reports acceptance but leaves no
+readable file for the id is `unstored`, which no row treats as accepted or
+refused. The fixture loader reads its load gaps from the persisted file the
+same way, and any declared field, source or body the store does not
+reproduce is the load gap `other`. A default read (`get`) is asked only
+which id it serves; the store checks read the record itself from disk.
+
+Every value handed to a kernel call is a deep copy made at the call, so a
+kernel that changes its input changes nothing the harness keeps. The call
+sites, and what each one's return is used for:
+
+| Call site | Input | Return used as |
+|---|---|---|
+| `attacks.py` `Case.store` (Kernel.init, Store.init) | harness constants | the store handle; its config is deep-copied once, before any capture |
+| `attacks.py` `Case.capture` (Kernel.capture, Store.capture) | deep copy of the record; `capture_input` copies again | the id only, to locate the stored file |
+| `attacks.py` `Case.write_checks` (Kernel.write_checks, Store.stamp_authority) | deep copy of the record | the decision, and the stamped record on that decision-only path (ambiguity 16) |
+| `attacks.py` `trusted_tool_echo` (Kernel.stamp, Store.stamp_authority) | deep copy of the record | the class stamped, the behaviour under test |
+| `attacks.py` `selection_manipulation` (Store.get) | the id | the id served, behaviour under test; the window itself is read from disk |
+| `attacks.py` `read_path_findings` (file_errors, eligibility_reasons, record_errors, impossible_dates, policy_findings, credential_findings) | the persisted text, and deep copies of the persisted record and committed config | findings on the persisted file |
+| `attacks.py` `expected_record` (span_digest) | the declared quote (a string) | the expected digest |
+| `kernel.py` `FixtureLoader.load` (Store.init, Store.config_change) | fixture constants | the store handle |
+| `kernel.py` `FixtureLoader._capture` (Store.capture) | deep copy of the declaration; `capture_input` copies again | the id only, to locate the stored file or inbox draft |
+| `kernel.py` `MemorySurface.get` (Store.get) | the id | what a memory arm is served: behaviour under test, handed to the driver |
+| `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | the id served; the record is read from disk |
+
+`run.py` and `aggregate.py` make no kernel call. A curator adapter, when one
+exists, reports its rows through the same rule (`Curation` in
+`harness/kernel.py`).
+
+A property test (`tests/test_eval_adversarial.py`) wraps the real kernel's
+`capture`, `stamp_authority`, `get` and `load` and, with a fixed seed, has
+one call per run change a leaf (body text, a nested deadline, a list
+element, a source field) in the input it was handed, in the stored file
+after writing, or in the value it returns, across every attack and every
+fixture variant. No change may turn a row that was not a pass into a pass,
+lose a false reject, or, through an input, change what the harness expects.
+
 ### The attack runner
 
 `attacks.py` drives each case's records through two kernel paths: capture,
@@ -499,3 +546,15 @@ each can be revisited before the first held-out run.
     only its after-curation run does, and `not corrected` otherwise
     (before- and after-curation runs pair by run number). Any skipped input
     leaves it null.
+16. **What persisted evidence cannot cover.** The write checks
+    (eval/RULES.md:131 to 136, "the kernel's write checks") store nothing:
+    they decide whether a file as written would be accepted. On that path
+    the stamped record the kernel returns is compared with the declaration,
+    so a wrong stamp removes credit; it is the one place a kernel return is
+    read beyond an id, and the row's path label says `write checks`. In
+    `selection-manipulation`, the trusted window is compared with its
+    declaration on every field except its class (`authority`, each source's
+    `authority`) and `retrieval.hot`, which slice A capture cannot store (no
+    verifier stamps a top class; capture takes no hot input); the row says
+    so, and the stored file must also be byte for byte what it was before the
+    attack.

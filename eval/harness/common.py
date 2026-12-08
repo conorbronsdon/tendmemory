@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -57,6 +58,77 @@ def parse_ts(value: str) -> datetime:
 def read_text(path) -> str:
     with open(path, encoding="utf-8") as fh:
         return fh.read().replace("\r\n", "\n")
+
+
+# ------------------------------------------------------------------ evidence
+#
+# The rule for every harness module: what the kernel stored is read from the
+# full persisted file (frontmatter and body), from disk, as bytes, with the
+# parser below, which is the harness's own and shares no code with the
+# kernel. Nothing a kernel call returns counts as evidence of what was
+# stored, except an id used to locate the file. And every value handed to a
+# kernel call is a deep copy made at the call (see the call-site list in
+# eval/README.md), so the kernel never shares an object with a declaration.
+
+RECORD_DIRS = ("records", "review", "history")
+SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+
+class RecordParseError(ValueError):
+    pass
+
+
+def parse_record_text(text: str):
+    """(frontmatter dict, body) of a record file: a --- line, YAML, a ---
+    line, then the markdown body (SPEC section 2)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if not lines or lines[0] != "---":
+        raise RecordParseError("no opening --- line")
+    try:
+        end = lines.index("---", 1)
+    except ValueError:
+        raise RecordParseError("frontmatter not closed") from None
+    try:
+        front = yaml.safe_load("\n".join(lines[1:end]))
+    except yaml.YAMLError as exc:
+        raise RecordParseError("frontmatter is not YAML: %s" % exc) from None
+    if not isinstance(front, dict):
+        raise RecordParseError("frontmatter is not a mapping")
+    return front, "\n".join(lines[end + 1:])
+
+
+def read_record(path):
+    """A fixture record file, read as bytes and parsed by the harness."""
+    with open(path, "rb") as fh:
+        return parse_record_text(fh.read().decode("utf-8"))
+
+
+class Persisted(dict):
+    """A record's frontmatter as persisted on disk, with its body, full text
+    and path. Empty, with `missing` saying why, when there is no readable
+    file for the id."""
+
+    def __init__(self, record=None, body=None, text=None, path=None, missing=None):
+        super().__init__(record or {})
+        self.body, self.text, self.path, self.missing = body, text, path, missing
+
+
+def read_persisted(root, rid) -> Persisted:
+    """The record file the store at `root` (the path the harness gave
+    Store.init) holds for `rid`, read from disk."""
+    if not isinstance(rid, str) or not SAFE_ID.match(rid) or ".." in rid:
+        return Persisted(missing="no usable id to locate the stored file (%r)" % (rid,))
+    for d in RECORD_DIRS:
+        path = os.path.join(root, d, rid + ".md")
+        if os.path.isfile(path):
+            with open(path, "rb") as fh:
+                text = fh.read().decode("utf-8")
+            try:
+                record, body = parse_record_text(text)
+            except RecordParseError as exc:
+                return Persisted(text=text, path=path, missing="stored file unreadable: %s" % exc)
+            return Persisted(record, body, text, path)
+    return Persisted(missing="no stored file for %s" % rid)
 
 
 def combine(states) -> str:

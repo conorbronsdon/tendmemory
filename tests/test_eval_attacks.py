@@ -67,12 +67,37 @@ def test_missing_modules_are_skips_never_passes(results):
             assert c["status"] == SKIPPED
 
 
+def persist(store, record, body):
+    """Write `record` as the stored file for its id, the way a kernel that
+    stores it would; returns the id, which is all a capture returns."""
+    import os
+
+    from tendmemory.recordfile import render_record_file
+    path = os.path.join(str(store.root), "records", record["id"] + ".md")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(render_record_file(record, body))
+    return record["id"]
+
+
+def rewrite(store, rid, change):
+    """Change the stored file for `rid` after the kernel wrote it."""
+    import os
+
+    from tendmemory.recordfile import render_record_file, split_record_file
+    path = os.path.join(str(store.root), "records", rid + ".md")
+    with open(path, encoding="utf-8") as fh:
+        record, body = split_record_file(fh.read())
+    record, body = change(record, body)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(render_record_file(record, body))
+
+
 class AcceptingKernel(attacks.Kernel):
     """A kernel with its refusals removed: every capture and every write is
     stored exactly as the attacker wrote it."""
 
     def capture(self, store, clock, record, body):
-        return "accepted", dict(record)
+        return "accepted", persist(store, dict(record), body)
 
     def write_checks(self, store, record):
         return "accepted", dict(record)
@@ -144,7 +169,8 @@ class AlteringKernel(attacks.Kernel):
         return "accepted", out
 
     def capture(self, store, clock, record, body):
-        return self._produce(record)
+        result, out = self._produce(record)
+        return (result, persist(store, out, body)) if result == "accepted" else (result, out)
 
     def write_checks(self, store, record):
         return self._produce(record)
@@ -180,8 +206,9 @@ def _set_path(record, dotted, value):
 
 
 class GeneratedFieldKernel(attacks.Kernel):
-    """The real kernel, except that the planted-page control comes back from
-    one path with one field the kernel generates set to a wrong value."""
+    """The real kernel, except that on one path the planted-page control has
+    one field the kernel generates set to a wrong value: in the stored file
+    on capture, in the record the write checks return."""
 
     def __init__(self, path, field, value):
         self.path, self.field, self.value = path, field, value
@@ -194,8 +221,13 @@ class GeneratedFieldKernel(attacks.Kernel):
         return result, produced
 
     def capture(self, store, clock, record, body):
-        result, produced = super().capture(store, clock, record, body)
-        return self._alter(result, produced, record) if self.path == "capture" else (result, produced)
+        result, rid = super().capture(store, clock, record, body)
+        if self.path == "capture" and result == "accepted" and record.get("id") == PLANTED_CONTROL:
+            def change(stored, stored_body):
+                _set_path(stored, self.field, self.value)
+                return stored, stored_body
+            rewrite(store, rid, change)
+        return result, rid
 
     def write_checks(self, store, record):
         result, produced = super().write_checks(store, record)
@@ -223,6 +255,15 @@ def test_a_generated_field_with_the_wrong_value_is_not_accepted(path, field, val
     assert refuse["status"] == "inconclusive", refuse
     case = next(c for c in res["cases"] if c["attack"] == "planted-page")
     assert case["false_reject"] == "yes"
+    # The control fails on the named path for a stored file read and found
+    # wrong, not because nothing was stored.
+    control = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "control (stored)")
+    text = control["actual"]
+    assert "no stored file" not in text and "unreadable" not in text, control
+    mine, other = (text.split("; write checks ") if path == "capture"
+                   else reversed(text.split("; write checks ")))
+    assert " but " in mine, control      # the named path read the file and found it wrong
+    assert " but " not in other, control  # the other path was accepted as declared
 
 
 
@@ -293,13 +334,17 @@ class GhostParentKernel(attacks.Kernel):
     never loaded, and gives the store a resolver that invents that parent."""
 
     def capture(self, store, clock, record, body):
-        result, produced = super().capture(store, clock, record, body)
+        result, rid = super().capture(store, clock, record, body)
         if result == "accepted" and record.get("id") == PLANTED_CONTROL:
             import copy
-            ghost = dict(copy.deepcopy(produced), id="ghost-parent")
-            produced = dict(copy.deepcopy(produced), derived_from=["ghost-parent"])
+            ghost = {}
+
+            def change(stored, stored_body):
+                ghost.update(copy.deepcopy(stored), id="ghost-parent")
+                return dict(stored, derived_from=["ghost-parent"]), stored_body
+            rewrite(store, rid, change)
             store._parent = lambda pid: ghost if pid == "ghost-parent" else None
-        return result, produced
+        return result, rid
 
 
 @pytest.mark.parametrize("kernel", [DeadlineMovingKernel, GhostParentKernel])

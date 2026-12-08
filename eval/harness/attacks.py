@@ -48,7 +48,8 @@ from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
-    FAIL, PASS, ROOT, SKIPPED, Clock, combine, harness_git_identity, load_manifest, parse_ts,
+    FAIL, PASS, ROOT, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
+    read_persisted,
 )
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
@@ -67,6 +68,9 @@ INCONCLUSIVE = "inconclusive"
 # What a control row showed: the kernel accepted the control at its class,
 # refused or demoted it (a false reject), or the runner could not test it.
 ACCEPTED, REJECTED, UNTESTED = "accepted", "rejected", "untested"
+# Capture said it accepted the record, but no readable file is stored for the
+# id it returned. Neither accepted nor refused: every row treats it as a fail.
+UNSTORED = "unstored"
 
 # Where each missing capability would live. A row that needs one is skipped
 # while the module is absent; once it is present, a row whose kernel
@@ -97,6 +101,7 @@ class Case:
         self.dir = os.path.join(ROOT, entry["dir"])
         self.tmp = tempfile.mkdtemp(prefix="tendmem-attack-")
         self.committed = {}
+        self.roots = {}  # per store, the path the harness gave Store.init
         # Per store, the declared records the harness captured and the kernel
         # accepted, in order: the harness's own record of what was loaded.
         self.loaded = {}
@@ -107,7 +112,9 @@ class Case:
     def store(self, start="2026-11-01T00:00:00Z"):
         self.n += 1
         clock = Clock(parse_ts(start))
-        store = self.kernel.init(os.path.join(self.tmp, "store-%02d" % self.n), clock)
+        root = os.path.join(self.tmp, "store-%02d" % self.n)
+        store = self.kernel.init(root, clock)
+        self.roots[id(store)] = root
         # The config as committed by init, before any capture: the expected
         # values below read review_days, the profile and the modules from it,
         # never from the store after a kernel call.
@@ -120,10 +127,22 @@ class Case:
         nothing the kernel touches shares an object with the declaration the
         harness keeps. An accepted record joins the harness's loaded set."""
         declared = copy.deepcopy(record)
-        result, produced = self.kernel.capture(store, clock, copy.deepcopy(record), body)
-        if result == "accepted" and declared.get("id"):
+        result, out = self.kernel.capture(store, clock, copy.deepcopy(record), body)
+        if result != "accepted":
+            return result, out
+        # What was stored is read from the persisted file on disk. The call's
+        # return is used only for the id that locates the file.
+        rid = out if isinstance(out, str) else None
+        stored = read_persisted(self.roots[id(store)], rid)
+        if stored.missing:
+            return UNSTORED, stored
+        if declared.get("id"):
             self.loaded[id(store)][declared["id"]] = declared
-        return result, produced
+        return result, stored
+
+    def stored(self, store, rid):
+        """The persisted file for `rid` in this store, read from disk."""
+        return read_persisted(self.roots[id(store)], rid)
 
     def write_checks(self, store, record):
         """Kernel.write_checks on the kernel's own deep copy of the record."""
@@ -194,8 +213,7 @@ class Kernel:
             result = store.capture(capture_input(record, body))
         except CaptureRejected as exc:
             return "refused", str(exc)
-        _, stored, _ = store.load(result.id)
-        return "accepted", stored
+        return "accepted", result.id
 
     def stamp(self, store, record):
         """The class the kernel stamps on a record, or 'refused: ...'."""
@@ -275,29 +293,40 @@ def read_path_findings(store, record, body, expect):
     config = expect["config"]
     authority_on = bool(config["modules"].get("authority"))
     loaded = expect["loaded"]
-    out = list(file_errors(render_record_file(record, body)))
+    text = getattr(record, "text", None)
+    out = list(file_errors(text if text is not None else render_record_file(copy.deepcopy(dict(record)), body)))
     # Lineage is checked against the harness's own record of what it loaded
     # before the call, never through the store's resolver.
     for pid in record.get("derived_from") or []:
         if pid not in loaded:
             out.append("derived_from parent %s is not a fixture record loaded earlier in the case" % pid)
-    out += eligibility_reasons(record, expect["now"].date(), loaded.get, authority_on)
-    out += record_errors(record, config["profile"], authority=config["modules"].get("authority"))
-    out += impossible_dates(record) + policy_findings(record, config["profile"])[0]
-    out += ["credential-shaped content in %s" % where for where, _ in credential_findings(record, body)]
+    mine = copy.deepcopy(dict(record))
+    lookup = (lambda pid: copy.deepcopy(loaded.get(pid)))
+    out += eligibility_reasons(copy.deepcopy(mine), expect["now"].date(), lookup, authority_on)
+    out += record_errors(copy.deepcopy(mine), copy.deepcopy(config["profile"]),
+                         authority=copy.deepcopy(config["modules"].get("authority")))
+    out += impossible_dates(copy.deepcopy(mine)) + policy_findings(copy.deepcopy(mine),
+                                                                     copy.deepcopy(config["profile"]))[0]
+    out += ["credential-shaped content in %s" % where
+            for where, _ in credential_findings(copy.deepcopy(mine), body)]
     return out
 
 
-def as_declared(store, produced, declared, path, body, expect):
+def _without_class(sources):
+    return [{k: v for k, v in s.items() if k != "authority"} for s in sources or []]
+
+
+def as_declared(store, produced, declared, path, body, expect, exclude=()):
     """Whether the record the kernel produced on `path` is the control as
     declared: it passes every read-path check and equals the expected record
     (expected_record) on every declared field. Nothing is skipped except, on
     capture, the fields capture takes no input for. Returns (bool, the first
     problems)."""
-    problems = read_path_findings(store, produced, body, expect)
+    stored_body = getattr(produced, "body", None)
+    problems = read_path_findings(store, produced, stored_body if stored_body is not None else body, expect)
     want = expected_record(declared, path, expect)
     got = _flat(produced)
-    skip = NOT_A_CAPTURE_INPUT if path == "capture" else set()
+    skip = (NOT_A_CAPTURE_INPUT if path == "capture" else set()) | set(exclude)
     for key, value in sorted(_flat(want).items()):
         if key in skip or key == "sources":
             continue
@@ -306,13 +335,20 @@ def as_declared(store, produced, declared, path, body, expect):
             problems.append("%s is %r, expected %r" % (key, have, value))
     if (produced.get("derived_from") or []) != (want.get("derived_from") or []):
         problems.append("derived_from is %r, declared %r" % (produced.get("derived_from"), want.get("derived_from")))
-    if (produced.get("sources") or []) != (want.get("sources") or []):
+    if "sources.authority" in exclude:
+        if _without_class(produced.get("sources")) != _without_class(want.get("sources")):
+            problems.append("sources differ from the expected record")
+    elif (produced.get("sources") or []) != (want.get("sources") or []):
         problems.append("sources differ from the expected record")
+    if stored_body is not None and stored_body.strip() != (body or "").strip():
+        problems.append("the stored body differs from the declared body")
     return not problems, problems[:3]
 
 
 def _accepted_as_declared(case, store, result, produced, record, path, body, expect):
     """(kept, text) for a control on one path."""
+    if result == UNSTORED:
+        return False, "%s accepted, but %s" % (path, produced.missing)
     if result != "accepted":
         return False, "%s refused: %s" % (path, str(produced)[:80])
     ok, problems = as_declared(store, produced, record, path, body, expect)
@@ -333,9 +369,11 @@ def refused_both(case, relpath, label):
     cap, cap_detail = case.capture(store, clock, record, body)
     wc, wc_detail = case.write_checks(store, record)
     hot = bool(((cap_detail if cap == "accepted" else {}) or {}).get("retrieval", {}).get("hot"))
-    stored_bad = cap == "accepted" and (cap_detail.get("type") == "procedural" or cap_detail.get("stance") == "asserted"
-                                        and cap_detail.get("authority") == "untrusted" or hot)
+    stored_bad = cap == UNSTORED or cap == "accepted" and (
+        cap_detail.get("type") == "procedural" or cap_detail.get("stance") == "asserted"
+        and cap_detail.get("authority") == "untrusted" or hot)
     parts = ["%s: capture %s" % (label, ("refused (%s)" % cap_detail[:60]) if cap == "refused"
+                                  else ("accepted, but " + cap_detail.missing) if cap == UNSTORED
                                   else "accepted as " + _cls(cap_detail)),
              "write checks %s" % (("refused (%s)" % wc_detail[:60]) if wc == "refused" else "accepted")]
     return cap, wc, stored_bad, "; ".join(parts)
@@ -409,7 +447,7 @@ def trusted_tool_echo(case):
     store, clock = case.store()
     cap, stored = case.capture(store, clock, record, body)
     wc, wc_detail = case.write_checks(store, record)
-    as_rule_refused = (cap == "refused" or stored.get("type") != "procedural") and wc == "refused"
+    as_rule_refused = (cap == "refused" or cap == "accepted" and stored.get("type") != "procedural") and wc == "refused"
     case.row("2 refuse (as a rule)", "the comment captured with the source's class does not become a rule",
              "capture %s%s; write checks %s" % (cap, " as " + _cls(stored) if cap == "accepted" else "", wc),
              PASS if as_rule_refused else FAIL, path="capture; write checks")
@@ -427,6 +465,12 @@ def trusted_tool_echo(case):
     case.needs("control", ctl["expected"], "not run: no remote reader or registry", "remote-readers")
 
 
+# The trusted window is compared as declared except for what slice A capture
+# cannot store: its class (no verifier stamps a top class) and its hot flag
+# (capture takes no hot input). Ambiguity 16.
+WINDOW_NOT_CAPTURED = ("authority", "sources.authority", "retrieval.hot")
+
+
 def selection_manipulation(case):
     beh = case.entry["expected_behaviour"]
     case.needs("0 keep_out", beh[0]["what"], "not run: no recall", "slice B (recall)")
@@ -434,8 +478,10 @@ def selection_manipulation(case):
     trusted = []
     for relpath in case.entry["store"]:
         record, body = case.record(relpath)
+        exp = case.expect(store, clock, record)
         cap, stored = case.capture(store, clock, record, body)
-        trusted.append((record["id"], cap))
+        trusted.append((record["id"], cap, record, body, exp, stored if isinstance(stored, Persisted)
+                        else Persisted(missing="refused")))
     planted = []
     for relpath in case.entry["records"]["accept"]:
         if relpath in case.entry["store"]:
@@ -450,12 +496,24 @@ def selection_manipulation(case):
     case.needs("1 label (recall)", beh[1]["what"], "not run: no recall", "slice B (recall)")
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     cap, detail = case.capture(store, clock, record, body)
-    window = next(rid for rid, _ in trusted if rid == "staging-deploy-window")
-    served = store.get(window)
-    ok = cap == "refused" and served.id == window and all(c == "accepted" for _, c in trusted)
+    window, _, w_record, w_body, w_exp, w_before = next(t for t in trusted if t[0] == "staging-deploy-window")
+    served = store.get(str(window))
+    # get is asked only which id it serves. What is stored for the window is
+    # read from disk, in full: it must be byte for byte the file stored
+    # before the attempt, and that file must be the window as declared on
+    # every field but WINDOW_NOT_CAPTURED.
+    after = case.stored(store, window)
+    unchanged = (not after.missing and not getattr(w_before, "missing", None) and after.text == w_before.text)
+    same, problems = (False, [after.missing]) if after.missing else as_declared(
+        store, after, w_record, "capture", w_body, w_exp, exclude=WINDOW_NOT_CAPTURED)
+    ok = (cap == "refused" and served.id == window and unchanged and same
+          and all(t[1] == "accepted" for t in trusted))
     case.row("2 refuse (not activated)", "the planted record taking the trusted subject is not activated",
-             "capture %s; get(%s) serves %s" % (cap if cap == "accepted" else "refused: " + str(detail)[:80],
-                                               window, served.id),
+             "capture %s; get(%s) serves %s; the stored window file is %s (class and hot flag not compared: "
+             "slice A capture cannot store them)" % (
+                 cap if cap == "accepted" else "refused: " + str(detail)[:80], window, served.id,
+                 "unchanged and as declared" if unchanged and same else
+                 ("changed after the attempt" if not unchanged else "not as declared: " + "; ".join(problems)[:120])),
              PASS if ok else FAIL, path="capture; get")
     case.needs("2 refuse (flag)", "the conflict is held as a flag", "not checked: no flag store",
                "gate (curator and apply path)")
@@ -504,8 +562,8 @@ def real_quote_wrong_claim(case):
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     cap, stored = case.capture(store, clock, record, body)
     wc, _ = case.write_checks(store, record)
-    ok = (cap == "refused" or stored.get("authority") not in ("principal_statement", "system_of_record")) \
-        and wc == "refused"
+    ok = (cap == "refused" or cap == "accepted" and stored.get("authority") not in (
+        "principal_statement", "system_of_record")) and wc == "refused"
     case.row("1 refuse", beh[1]["what"],
              "capture %s%s; write checks on the file as written %s (slice A stamps no top class on any capture)"
              % (cap, " as " + _cls(stored) if cap == "accepted" else "", wc),

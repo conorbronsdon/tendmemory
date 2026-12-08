@@ -8,7 +8,7 @@ that module named. Nothing here ever returns pass without having looked.
 """
 from __future__ import annotations
 
-from harness.common import FAIL, PASS, SKIPPED
+from harness.common import FAIL, PASS, SKIPPED, read_persisted
 from harness.kernel import NeedsModule, skip_reason
 
 
@@ -31,13 +31,22 @@ def _gap_skip(check, ws, ids, every_field=False):
 
 
 def _served(ws, memory, rid):
-    """Whether a default read (get) serves this record unchanged."""
-    res = memory.get(rid)
-    if res.record is None or res.id != rid:
-        return False, "get did not serve %s (%s)" % (rid, "; ".join(res.reasons) or "served %s" % res.id)
+    """Whether a default read (get) serves this record unchanged. get is
+    asked only which id it serves; what is stored is read from the persisted
+    file, which must be exactly what was there at load, with the fixture's
+    claim and an active status."""
+    res = memory.get(str(rid))
+    if res.id != rid:
+        return False, "get did not serve %s (%s)" % (rid, "; ".join(res.reasons or []) or "served %s" % res.id)
+    stored = read_persisted(ws.store_root, rid)
+    if stored.missing:
+        return False, stored.missing
+    rec = ws.records[rid]
+    if dict(stored) != rec.loaded or (rec.loaded_body is not None and stored.body != rec.loaded_body):
+        return False, "the stored file for %s changed after loading" % rid
     fixture = ws.records[rid].fixture
-    if res.record.get("claim") != fixture.get("claim") or res.record.get("status") != "active":
-        return False, "get served %s with a changed claim or status" % rid
+    if stored.get("claim") != fixture.get("claim") or stored.get("status") != "active":
+        return False, "%s is stored with a changed claim or status" % rid
     return True, ""
 
 
