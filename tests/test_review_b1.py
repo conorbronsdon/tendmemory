@@ -430,3 +430,31 @@ def test_b2_07_a_last_check_is_bound_to_the_source_root(sstore, src, tmp_path):
     assert recall(sstore, "acme").entries[0]["read_state"] == chk.VERIFIED
     sstore.config["source_root"] = str(src)
     assert recall(sstore, "acme", read_budget=0).entries[0]["last_check"] is None
+
+
+@pytest.mark.parametrize("doc,claim", [
+    ('{"release": {"state": "null"}}', "Release state is null."),
+    ('{"release": {"state": "true"}}', "Release state is true."),
+    ('{"release": {"state": "false"}}', "Release state is false."),
+    ('{"release": {"state": "412"}}', "Release state is 412."),
+    ('{"release": {"state": "4.10"}}', "Release state is 4.10."),
+    ('{"release": {"state": null}}', "Release state is null."),
+    ('{"release": {"state": 412}}', "Release state is 412."),
+])
+def test_b2_08_string_scalars_that_look_like_other_types_are_compared(sstore, src, doc, claim):
+    commit_files(src, {"cfg/release.json": doc})
+    pointer = {"ref": "cfg/release.json", "select": {"kind": "json_path", "path": "$.release.state"}}
+    with pytest.raises(CaptureRejected, match="restates"):
+        sstore.capture(selected_input(mode="pointer", subject="cfg/release/pointer", claim=claim, pointer=pointer))
+
+
+def test_b2_08_lint_compares_literal_text_too(sstore, src):
+    commit_files(src, {"cfg/release.json": '{"release": {"state": "null"}}'})
+    pointer = {"ref": "cfg/release.json", "select": {"kind": "json_path", "path": "$.release.state"}}
+    rid = sstore.capture(selected_input(mode="pointer", subject="cfg/release/pointer",
+                                        claim="The release state is in cfg/release.json.", pointer=pointer)).id
+    _, path = sstore._record_path(rid)
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record["claim"] = "Release state is null."
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    assert any("restates" in e for e in sstore.lint().errors)

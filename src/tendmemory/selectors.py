@@ -716,15 +716,17 @@ def _norm(text: str) -> str:
 
 
 def _leaves(value) -> list:
+    """Each scalar leaf as its string value and as its JSON text, so a
+    string that reads like another type ("null", "4.10") and a value of
+    that type (null, 4.1) are both caught."""
     if isinstance(value, dict):
         return [x for v in value.values() for x in _leaves(v)]
     if isinstance(value, list):
         return [x for v in value for x in _leaves(v)]
-    if value is None:
-        return []
-    if isinstance(value, bool):
-        return ["true" if value else "false"]
-    return [str(value)]
+    text = json.dumps(value, ensure_ascii=False)
+    if isinstance(value, str):
+        return [value, text]
+    return [text]
 
 
 def value_tokens(text: str, selector, path_hint: str = "") -> list:
@@ -744,10 +746,20 @@ def value_tokens(text: str, selector, path_hint: str = "") -> list:
             wanted = [i for i in range(len(cells)) if i != idx]
         return [cells[i] for i in wanted if i < len(cells)]
     if kind == "json_path":
+        # The selected value's literal text, and its parsed leaves. The span
+        # of a string value is the string itself, so "null" in the file and
+        # null both give the token null.
+        tokens = [selection.span]
+        steps = parse_path(selector.get("path"))
         try:
-            return _leaves(json.loads(selection.span))
-        except ValueError:
-            return [selection.span]   # a string value is its own span
+            doc = (yaml.safe_load(normalize_newlines(text))
+                   if path_hint.lower().endswith((".yaml", ".yml")) else json.loads(normalize_newlines(text)))
+            value = doc
+            for step in steps:
+                value = value[step]
+        except (ValueError, yaml.YAMLError, KeyError, IndexError, TypeError):
+            return tokens
+        return tokens + _leaves(value)
     return [selection.span]
 
 
