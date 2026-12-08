@@ -12,8 +12,10 @@
   with a gap is skipped with that module named. It is never run against a
   record that differs from the fixture, and never passed.
 - MemorySurface is the memory tool an arm sees: hot set, recall (with
-  resolve) and get. Slice A provides get only. recall, pointer resolution and
-  read states raise NeedsModule("slice B (...)") until slice B is wired in.
+  resolve) and get. The kernel provides get, recall, pointer resolution and
+  read states. No stage builds the hot set yet (`recall --hot` is outside
+  slice B), so hot_set raises NeedsModule and every memory arm, which needs
+  it, is skipped.
 - Curation is the curator, review and apply path, which no slice provides
   yet.
 """
@@ -28,7 +30,8 @@ import tempfile
 from harness.common import Clock, cf, parse_ts, read_persisted, read_record, read_text
 
 from tendmemory import __version__ as KERNEL_VERSION  # noqa: F401  named in results
-from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store
+from tendmemory.reader import is_local_ref
+from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store, _ts
 
 
 class NeedsModule(Exception):
@@ -59,10 +62,10 @@ GAP_MODULE = {
     "retrieval.hot": "hot set",
     "authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
     "sources.authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
-    "sources.select": "slice B (selectors)",
-    "mode": "slice B (pointer capture)",
-    "pointer": "slice B (pointer capture)",
-    "record": "slice B (pointer capture)",
+    "sources.select": "remote-readers (stage 3: no reader for the selected source in this version)",
+    "mode": "import-restore (capture does not store the pointer as written)",
+    "pointer": "import-restore (capture does not store the pointer as written)",
+    "record": "import-restore (the record is not stored as written)",
     "record_refused": "import-restore (capture refuses this record as written)",
     "other": "import-restore (capture does not reproduce every field and the body as written)",
 }
@@ -124,22 +127,21 @@ def load_gaps(fixture_record: dict, loaded: dict | None, fixture_body=None, load
     return gaps
 
 
-def capture_input(record: dict, body: str, with_select: bool = False) -> CaptureInput:
+def capture_input(record: dict, body: str) -> CaptureInput:
     """The capture a fixture record describes: its claim, subject, sources and
     the optional fields capture accepts. Class is never passed: a source
     marked untrusted, or a URL, goes in on the external channel, which can
-    only lower its class. with_select passes each source's selector, which
-    the attack runner asks for (stage 2, PR #18: a registry entry that pins
-    a selector can only match a source that carries it; the fixture loader
-    keeps quote-only capture, its stores having no source root.
-    claude/harness-slice-b also edits this function)."""
+    only lower its class."""
     record = copy.deepcopy(record)
     review = record.get("review") or {}
     sources = []
     for s in record.get("sources") or []:
         external = s.get("authority") == "untrusted"
+        # A selector goes in only where this version has a reader for its
+        # source; elsewhere the load gap sources.select names remote-readers.
+        select = s.get("select") if is_local_ref(s.get("ref")) else None
         sources.append(SourceInput(ref=s.get("ref", ""), quote=s.get("quote"),
-                                   channel="external" if external else "agent", select=s.get("select") if with_select else None))
+                                   channel="external" if external else "agent", select=select))
     return CaptureInput(
         claim=record.get("claim", ""), subject=record.get("subject", ""), sources=sources, id=record.get("id"),
         mode=record.get("mode", "value"), status=record.get("status", "active"), type=record.get("type"),
@@ -147,6 +149,7 @@ def capture_input(record: dict, body: str, with_select: bool = False) -> Capture
         invalidated_if=list(record.get("invalidated_if") or []), volatility=review.get("volatility"),
         consequence=review.get("consequence"), entities=list(record.get("entities") or []), body=body or "",
         run_id=(record.get("created_by") or {}).get("run_id"),
+        pointer=record.get("pointer") if record.get("mode") == "pointer" else None,
     )
 
 
@@ -182,9 +185,17 @@ class Workspace:
         self.dir = tempfile.mkdtemp(prefix="tendmem-eval-", dir=parent)
         self.sources_dir = os.path.join(self.dir, "sources")
         self.paths = {}
+        os.makedirs(self.sources_dir, exist_ok=True)
         for i, (locator, relpath) in enumerate(sorted((entry.get("locators") or {}).items())):
-            dest = os.path.join(self.sources_dir, "%02d-%s" % (i, os.path.basename(relpath)))
-            os.makedirs(self.sources_dir, exist_ok=True)
+            # A local locator sits at its own path under the source root the
+            # store is given, so the kernel reads the same file the silent
+            # mutation changes. A locator no reader in this version handles
+            # keeps an opaque name.
+            if is_local_ref(locator):
+                dest = os.path.join(self.sources_dir, *locator.split("/"))
+            else:
+                dest = os.path.join(self.sources_dir, "%02d-%s" % (i, os.path.basename(relpath)))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copyfile(os.path.join(self.fixture_dir, relpath), dest)
             self.paths[locator] = dest
         self.clock = Clock(parse_ts(entry["clock"]["store_written"]))
@@ -252,7 +263,8 @@ class FixtureLoader(StoreLoader):
         scope = next((r.get("scope") for r, _ in records if r.get("scope")), {"level": "project", "name": "infra"})
         ws.store_root = os.path.join(ws.dir, "store")
         store, _ = Store.init(ws.store_root, profile="standard", scope_level=scope["level"],
-                              scope_name=scope["name"], clock=ws.clock, runtime="eval-harness")
+                              scope_name=scope["name"], clock=ws.clock, runtime="eval-harness",
+                              source_root=os.path.abspath(ws.sources_dir))
         ws.store = store
         for record, body in records:
             self._capture(store, record, body, inbox=False)
@@ -278,9 +290,7 @@ class FixtureLoader(StoreLoader):
         except CaptureRejected as exc:
             # Only a refusal of the record is a load gap. Any other store
             # error (lock, git, identity) is a harness failure and raises.
-            pointer = record.get("mode") == "pointer" or any(s.get("select") for s in record.get("sources") or [])
-            ws.records[rid] = LoadedRecord(rid, record, None, ["record" if pointer else "record_refused"],
-                                           refused=str(exc), inbox=inbox)
+            ws.records[rid] = LoadedRecord(rid, record, None, ["record_refused"], refused=str(exc), inbox=inbox)
             return
         # What was stored is read from disk; only the returned id is used,
         # to locate the file.
@@ -295,6 +305,9 @@ class FixtureLoader(StoreLoader):
         ws.records[rid] = LoadedRecord(rid, record, loaded, gaps, inbox=inbox, loaded_body=loaded_body)
 
 
+HOT_SET = "hot set (recall --hot; deferred, docs/IMPLEMENTATION.md, Not in this slice)"
+
+
 class MemorySurface:
     """What a memory arm sees: the hot set at session start, recall (with
     resolve for pointers) and get (RULES.md section 2)."""
@@ -306,28 +319,52 @@ class MemorySurface:
         return self.store.get(rid)
 
     def hot_set(self):
-        raise NeedsModule("hot set", "no slice builds the hot set yet")
+        raise NeedsModule("%s" % HOT_SET, "no stage builds the hot set yet")
 
     def recall(self, query, resolve=False):
-        raise NeedsModule("slice B (recall)")
+        """tendmemory.recall.recall, looked up on the module at call time."""
+        import tendmemory.recall as krecall
+        return krecall.recall(self.store, str(query), resolve_pointers=bool(resolve))
+
+    def _stored(self, rid):
+        """The record as persisted, read from disk (common.read_persisted)."""
+        stored = read_persisted(str(self.store.root), rid)
+        return None if stored.missing else stored
 
     def resolve(self, rid):
-        raise NeedsModule("slice B (pointer resolution)")
+        """The text the record's pointer reads now: tendmemory.recall.resolve
+        on the pointer block of the stored file, or None when the file has
+        no pointer or the read fails."""
+        import tendmemory.recall as krecall
+        stored = self._stored(rid)
+        pointer = (stored or {}).get("pointer")
+        if not isinstance(pointer, dict):
+            return None
+        out = krecall.resolve(self.store, copy.deepcopy(pointer), krecall.DEFAULT_TOKEN_BUDGET,
+                              _ts(self.store.clock()))
+        return out.get("text") if isinstance(out, dict) and out.get("status") == "read" else None
 
     def read_state(self, rid):
-        raise NeedsModule("slice B (read states)")
+        """The read state of the stored record now: tendmemory.checks.read_state
+        on the file read from disk, with a fresh read budget."""
+        import tendmemory.checks as kchecks
+        stored = self._stored(rid)
+        if stored is None:
+            return None
+        checks = kchecks.ChecksFile(self.store.root)
+        state = kchecks.read_state(copy.deepcopy(dict(stored)), self.store.source_root(),
+                                   kchecks.Budget(kchecks.DEFAULT_READ_BUDGET), checks, _ts(self.store.clock()))
+        checks.save()
+        return getattr(state, "state", None)
 
     def require_arm_tools(self):
         """Raise NeedsModule unless every tool RULES.md section 2 gives a
-        memory arm is available. An arm with fewer tools is a different arm."""
-        missing = []
-        for name, call in (("hot set", self.hot_set), ("slice B (recall)", lambda: self.recall(""))):
-            try:
-                call()
-            except NeedsModule as exc:
-                missing.append(exc.module)
-        if missing:
-            raise NeedsModule(", ".join(missing))
+        memory arm is available. An arm with fewer tools is a different arm.
+        recall, resolve and get are the kernel's; the hot set is not built."""
+        try:
+            self.hot_set()
+        except NeedsModule as exc:
+            raise NeedsModule(exc.module) from None
 
 
 class Curation:

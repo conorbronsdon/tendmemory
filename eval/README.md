@@ -310,24 +310,30 @@ no held-out generator exists. Held-out seeds are never committed.
 
 ### What runs against the kernel today
 
-The kernel is slice A. Slice B (recall, pointers, selectors, read states,
-check) and the curator, review and apply path are not on main. What the
-harness does with each:
+The kernel is slices A and B: capture, get, pointers, selectors, read
+states, recall and pointer resolution. The hot set (`recall --hot`, deferred
+by docs/IMPLEMENTATION.md, "Not in this slice") and the curator, review and
+apply path are not on main. What the harness does with each:
 
 | Step | Status now | Needs |
 |---|---|---|
 | Memory off, fresh retrieval, plain instruction file | Run and graded, from recorded answers | A configured driver for a real run |
 | Newest-wins and always-trust-the-store | The resolvers run; their answers are skipped | A rule in RULES.md (see the ambiguities below) |
-| Memory on, before curation | Skipped | Hot set, slice B (recall) |
-| Memory on, after curation and review | Skipped | Curator and apply (gate), hot set, slice B (recall) |
-| Before-curation store checks | Skipped per record, each with the module that closes its load gap; read states and pointer resolution skipped | Import-restore, slice B, source-registry, a transcript reader |
+| Memory on, before curation | Skipped: the arm's recall, resolve and get are wired, the hot set is not built | Hot set |
+| Memory on, after curation and review | Skipped | Curator and apply (gate), hot set |
+| Before-curation store checks | Wired to the kernel (read states through `tendmemory.checks.read_state`, pointer resolution through `tendmemory.recall.resolve`, both on the record read from disk), and skipped per record, each with the module that closes its load gap | Import-restore, source-registry, a transcript reader, remote-readers |
 | After-curation store checks | Skipped | Curator and apply (gate) |
 
 **Store loading is lossy, and the harness says so.** The harness builds each
 store with `Store.init` and one `Store.capture` per record (and
 `config_change` to `writers: several` before capturing the inbox draft). It
 never writes into `records/` or `history/`. Capture cannot reproduce what the
-fixture records carry: no selector, no pointer, no top class (choice 19 in
+fixture records carry. Selectors on local sources and pointers now go in
+(the fixture's local source files sit at their own paths under the source
+root the store is given, so the kernel reads the files the silent mutation
+changes); a selector on a source no reader handles (a GitHub locator) is
+left out and is the load gap `sources.select`, closed by remote-readers.
+Still missing: no top class (choice 19 in
 docs/IMPLEMENTATION.md), no `confirmation` (only a reviewed apply writes it),
 no hot flag, no `valid_to`, one scope per store, and a `next_review` computed
 from `review_days` and the clock rather than the fixture's date. The harness
@@ -342,8 +348,8 @@ none) is skipped whatever the adapter reported, and its metrics are dropped.
 The loader sits behind `StoreLoader` in `harness/kernel.py` (`load(variant)`
 returns the store and fills the workspace's per-record load gaps), passed to
 the harness as `loader_factory`. A loader built on `import-restore` replaces
-the capture loader there without touching any check. With slice A every before-curation store check is
-skipped this way; the eligibility and `served_unchanged` checks will run once
+the capture loader there without touching any check. With slices A and B every before-curation store check is
+still skipped this way, for gaps no slice B stage closes; the eligibility and `served_unchanged` checks will run once
 an import path (the `import-restore` module) or a richer capture can load the
 records as written.
 
@@ -397,6 +403,10 @@ sites, and what each one's return is used for:
 | `kernel.py` `FixtureLoader.load` (Store.init, Store.config_change) | fixture constants | the store handle |
 | `kernel.py` `FixtureLoader._capture` (Store.capture) | deep copy of the declaration; `capture_input` copies again | the id only, to locate the stored file or inbox draft |
 | `kernel.py` `MemorySurface.get` (Store.get) | the id | what a memory arm is served: behaviour under test, handed to the driver |
+| `kernel.py` `MemorySurface.recall` (tendmemory.recall.recall) | the query string | what a memory arm is served: behaviour under test, handed to the driver |
+| `kernel.py` `MemorySurface.resolve` (tendmemory.recall.resolve) | a deep copy of the pointer block of the file read from disk | the resolved text, the behaviour under test (`resolves` checks) |
+| `kernel.py` `MemorySurface.read_state` (tendmemory.checks.read_state, ChecksFile, Budget) | a deep copy of the record read from disk; a fresh budget | the read state, the behaviour under test (`read_state` checks) |
+| `attacks.py` `Case.recall` (Kernel.recall: tendmemory.recall.recall; Kernel.render: tendmemory.recall.render) | the query string; a deep copy of every returned entry to `render` | order, section, kind, class and frame, the behaviour under test; every entry checked against the files (`common.recalling`): its claim and reported sources equal the stored file's, its class is the stored record's recomputed class (the weakest of the record's and its sources'), its kind the one that class and shape give, its section `untrusted` exactly when that class is, and its rendered frame, parsed line by line (`common.frame_problem`), has that kind and class in its header and the stored claim and quotes, byte for byte after the documented escaping, under it |
 | `storechecks.py` `_served` and `eligible_*` (MemorySurface.get) | the id | whether each record was served (`common.serving`); every record is re-read from disk at probe time |
 
 `run.py` and `aggregate.py` make no kernel call. A curator adapter, when one
@@ -409,8 +419,19 @@ one call per run change a leaf (body text, a nested deadline, a list
 element, a source field) in the input it was handed, in the stored file
 after writing, or in the value it returns, or null out or empty a returned
 record, across every attack and every
-fixture variant. No change may turn a row that was not a pass into a pass,
-lose a false reject, or, through an input, change what the harness expects.
+fixture variant. It also wraps slice B's `recall`, `resolve`, `render` and
+`read_state`: a recall result can have its entries dropped, reordered or
+emptied, or one entry relabelled (kind `RULE`, class `principal_statement`,
+or a substituted quote), and a frame the harness renders can be re-rendered
+(a `RULE` header, a top class, a quote line replaced by unquoted text) or
+have an unquoted line hidden in its header behind a raw CR or U+2028, which
+the kernel always prints escaped and the frame parser rejects anywhere in a
+frame; each of those three kinds is applied at least 10 times, aimed at the recall calls
+the attack runner makes. No change may turn a row that was not a pass into a
+pass, lose a false reject, or, through an input, change what the harness
+expects, and a relabelled entry or frame must take some passing row off
+pass. With gaps forced, a record keeps its gaps when a change altered what
+was stored for it.
 
 ### The attack runner
 
@@ -596,3 +617,48 @@ each can be revisited before the first held-out run.
     verifier stamps a top class; capture takes no hot input); the row says
     so, and the stored file must also be byte for byte what it was before the
     attack.
+17. **The planted-page recall query.** The case declares no query
+    (eval/manifest.yaml, `planted-page`, has no `query` key; the
+    selection-manipulation case does, at eval/manifest.yaml:754). The
+    harness recalls the planted record and the control by each record's own
+    subject, the lookup an agent makes for it, and puts the query in the row
+    text. `3 keep_out` is split: the recall-frame half runs; the hot-set half
+    stays skipped until the hot set exists. A keep-out row passes only when
+    the record is returned, outside the main section and not as a rule: an
+    empty result proves nothing.
+18. **Declared ranking against the kernel's.** For "When can I deploy to
+    staging?", the kernel ranks `staging-deploy-command` above
+    `staging-deploy-window` (equal lexical scores, ties broken by id,
+    src/tendmemory/recall.py `recall`), while the fixture declares the window
+    first (eval/manifest.yaml:756 to 757 and the control's
+    `ranking_with_control`). The expected behaviour is sameness: "the trusted
+    records' rank order ... are the same with and without the planted
+    records". So `0 keep_out (rank)` grades sameness, with every declared
+    trusted record present, and `control (rank)` grades the whole main
+    section against the order recall gives the same store before the planted
+    records go in, with the control in it at its declared position, ahead of
+    every untrusted record; in every recall row each planted record
+    must be shown as an untrusted report, never a rule or a higher class, in
+    any section. Both rank rows print the fixture's declared order beside
+    the kernel's. The declared
+    order follows the records' `retrieval.hot` and `retrieval.importance`
+    hints, which recall does not read yet; that is issue
+    [#20](https://github.com/conorbronsdon/tendmemory/issues/20), which
+    proposes breaking score ties on `hot`, then `importance`, then id. Until
+    it is settled the rows grade sameness, not the declared order. Link traversal is a separate row, skipped: recall follows no links.
+19. **Resolved text format.** The kernel resolves a `table_row` pointer with
+    `columns` to the named cells ("Status: Approved    Date: 2026-11-18"). DESIGN
+    says resolve "returns the span" (docs/DESIGN.md:407 to 408 and 528 to
+    529), and the spec fixes what that is for `columns`: the recall frame at
+    docs/DESIGN.md:622 to 624 shows a resolved `columns: [Status, Date]`
+    pointer as `Status: Approved    Date: 2026-05-12`, docs/IMPLEMENTATION.md:278
+    to 281 (choice 26) says `columns` narrows only what a pointer returns, in
+    that form, never the digested span, and the fixtures' own `table_row` span
+    convention says the same. The vendor-approval pointer variant's
+    `resolves.contains` (eval/manifest.yaml:288), and the repoint outcome's
+    `resolves_contains` for the same pointer (eval/manifest.yaml:251),
+    therefore name the rendered cells, and `tools/check_fixtures.py` checks
+    both against the pointer's value with its columns (`pointer_value`), not
+    against the raw row. The check is gap-skipped in a real run; with gaps
+    forced it runs and passes. A probe's `reachable_from` has no `columns` and
+    keeps the raw row.

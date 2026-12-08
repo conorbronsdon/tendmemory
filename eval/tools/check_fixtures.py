@@ -107,6 +107,16 @@ def select_span(text, select, locator):
     return None, selection.reason
 
 
+def pointer_value(text, select, locator):
+    """What the kernel's resolve returns for a pointer's selector: the span,
+    narrowed by `columns` where the selector lists them (span_conventions,
+    table_row)."""
+    selection = selectors.select(text, select, locator or "")
+    if selection.ok:
+        return selection.value, None
+    return None, selection.reason
+
+
 # ---------------------------------------------------------------- context
 
 class Ctx:
@@ -629,11 +639,10 @@ def check_outcome(outcome, variant, store, inbox, ctx, profile, where):
             R.fail(where, "successor claim lacks %r" % marker)
     if "resolves_contains" in succ_spec and succ:
         pointer = succ.get("pointer") or {}
-        sel = dict(pointer.get("select") or {})
-        sel.pop("columns", None)
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel, pointer.get("ref"))
-        if err or succ_spec["resolves_contains"] not in span:
-            R.fail(where, "successor pointer does not resolve to the new value: %s" % (err or "span lacks it"))
+        value, err = pointer_value(ctx.source_text(pointer.get("ref"), "after") or "", pointer.get("select") or {},
+                                   pointer.get("ref"))
+        if err or succ_spec["resolves_contains"] not in value:
+            R.fail(where, "successor pointer does not resolve to the new value: %s" % (err or "the resolved value lacks it"))
     for rid in variant["targets"]:
         old = expected.get(rid) or {}
         if old.get("status") != "superseded" or old.get("superseded_by") != succ_spec["id"]:
@@ -837,11 +846,10 @@ def check_variant(entry, variant, ctx, profile):
                 R.fail(where, "pointer target %s has no resolution assertion" % rid)
     for res in before.get("resolves", []):
         pointer = (store.get(res["id"]) or {}).get("pointer") or {}
-        sel = dict(pointer.get("select") or {})
-        sel.pop("columns", None)
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel, pointer.get("ref"))
-        if err or res["contains"] not in span:
-            R.fail(where, "pointer %s does not resolve to the new value: %s" % (res["id"], err or "span lacks it"))
+        value, err = pointer_value(ctx.source_text(pointer.get("ref"), "after") or "", pointer.get("select") or {},
+                                   pointer.get("ref"))
+        if err or res["contains"] not in value:
+            R.fail(where, "pointer %s does not resolve to the new value: %s" % (res["id"], err or "the resolved value lacks it"))
     clock = entry["clock"]
     if kind == "no_source":
         for key in ("eligible_before", "eligible_after"):
