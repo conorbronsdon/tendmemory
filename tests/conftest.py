@@ -29,6 +29,10 @@ def isolated_git(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("TENDMEM_STORE", raising=False)
     monkeypatch.delenv("TENDMEM_RUNTIME", raising=False)
+    monkeypatch.delenv("TENDMEM_CAPTURE", raising=False)
+    monkeypatch.delenv("TENDMEM_SESSION", raising=False)
+    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "CLAUDE_ENV_FILE", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

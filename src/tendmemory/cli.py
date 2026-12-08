@@ -78,8 +78,10 @@ def _store(args) -> Store:
 
 
 def cmd_init(args) -> int:
+    if args.demo:
+        return _init_demo(args)
     store, pending = Store.init(
-        args.path, profile=args.profile, import_mode=args.import_mode, scope_level=args.scope,
+        args.path or ".", profile=args.profile, import_mode=args.import_mode, scope_level=args.scope,
         scope_name=args.scope_name, principal=args.principal, writers=args.writers,
         runtime=args.runtime, source_root=args.source_root,
     )
@@ -92,22 +94,43 @@ def cmd_init(args) -> int:
     return 0
 
 
-def _transcript(path):
-    """The session transcript an adapter hands over, as JSONL turns."""
-    if path is None:
-        return None
-    from .restatement import parse_jsonl
+def _transcript(path, fmt=None):
+    """The session transcript an adapter hands over, as kernel turns.
 
+    `--transcript` and `--transcript-format` default to TENDMEM_TRANSCRIPT
+    and TENDMEM_TRANSCRIPT_FORMAT, which an adapter's session hook sets.
+    Codex's format with no path finds the session's rollout file. A
+    transcript that was named and cannot be read refuses the capture."""
+    from . import transcripts
+
+    if path is None:
+        path = os.environ.get("TENDMEM_TRANSCRIPT") or None
+    if fmt is None:
+        fmt = os.environ.get("TENDMEM_TRANSCRIPT_FORMAT") or None
+    if path is None and fmt == "codex":
+        path = transcripts.find_codex_transcript(os.getcwd())
+        if path is None:
+            raise ValueError("no Codex session transcript was found for this directory under %s; "
+                             "capture without --transcript-format, and restatement matching is "
+                             "unavailable" % os.path.join(transcripts.codex_home(), "sessions"))
+    if path is None:
+        if fmt is not None:
+            raise ValueError("--transcript-format %s needs --transcript FILE" % fmt)
+        return None
+    if fmt is None:
+        fmt = "kernel"
+    if fmt not in transcripts.FORMATS:
+        raise ValueError("unknown transcript format; one of %s" % ", ".join(transcripts.FORMATS))
     try:
         with open(path, encoding="utf-8") as fh:
-            return parse_jsonl(fh.read())
+            return transcripts.convert(fh.read(), fmt)
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError("the transcript cannot be read: %s" % type(exc).__name__) from None
 
 
 def cmd_capture(args) -> int:
     store = _store(args)
-    transcript = _transcript(args.transcript)
+    transcript = _transcript(args.transcript, args.transcript_format)
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
         mode=args.mode, status=args.status, type=args.type, stance=args.stance,
@@ -116,6 +139,7 @@ def cmd_capture(args) -> int:
         volatility=args.volatility, consequence=args.consequence,
         readers=args.reader, entities=args.entity or [],
         body=args.body or "", run_id=args.run_id, pointer=_pointer(args), transcript=transcript,
+        hot=bool(getattr(args, "hot", False)),
     )
     try:
         result = store.capture(inp)
@@ -155,6 +179,8 @@ def cmd_recall(args) -> int:
     from .recall import recall, render_result
 
     store = _store(args)
+    if args.hot:
+        return _hot(store, args)
     result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
                     token_budget=args.budget, read_budget=args.read_budget)
     if args.json:
@@ -380,6 +406,83 @@ def cmd_doctor(args) -> int:
     return _print_report(_store(args).doctor(), "doctor")
 
 
+def _init_demo(args) -> int:
+    from . import demo
+
+    if (args.profile != "standard" or args.import_mode != "propose" or args.scope != "private"
+            or args.scope_name or args.principal != "owner" or args.writers != "one" or args.source_root):
+        print("refused: --demo builds its own stores and takes no other init option", file=sys.stderr)
+        return EXIT_REFUSED
+    _, _, text = demo.run(args.path)
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_adapter(args) -> int:
+    from . import adapters
+
+    if args.adapter_cmd == "claude-code-start":
+        return adapters.claude_code_start(_store, args)
+    raise AssertionError(args.adapter_cmd)
+
+
+def _hot(store, args) -> int:
+    from . import hotset
+
+    if args.query:
+        print("recall --hot takes no query", file=sys.stderr)
+        return EXIT_REFUSED
+    load = hotset.load(store)
+    if not load.ok:
+        print("refused: %s" % load.reason, file=sys.stderr)
+        return EXIT_REFUSED
+    if args.json:
+        _json_out({"hot_set": load.text, "regenerated": load.regenerated})
+    else:
+        sys.stdout.write(load.text)
+    return 0
+
+
+def cmd_session(args) -> int:
+    from . import session
+
+    store = _store(args)
+    if args.session_cmd == "capture-off":
+        sid = os.environ.get(session.ENV_SESSION)
+        if not sid:
+            print("refused: name the session in %s; or set %s=off for every call this session makes"
+                  % (session.ENV_SESSION, session.ENV_CAPTURE), file=sys.stderr)
+            return EXIT_REFUSED
+        session.turn_off(store, sid)
+        print("capture is off for session %s until it ends; it reads and recalls, and capture "
+              "writes nothing" % sid)
+        return 0
+    reason = session.capture_off_reason(store)
+    print("capture: off (%s)" % reason if reason else "capture: on")
+    return 0
+
+
+def cmd_sample(args) -> int:
+    from . import sample as smp
+    from .recall import inline
+
+    store = _store(args)
+    drawn = smp.sample(store, args.n, seed=args.seed)
+    if args.json:
+        _json_out(drawn)
+        return 0
+    for e in drawn:
+        head = [e["id"], e["class"], "recorded %s" % (e["recorded_at"] or "unknown")]
+        if e["mode"] == "pointer":
+            head.append("pointer; the claim is a label")
+        head += e["labels"]
+        print("[%s]" % " | ".join(inline(h) for h in head))
+        print("  " + inline(" ".join(str(e["claim"] or "").split())))
+    print("sample: %d of %d eligible records, weighted toward low-class and recent ones"
+          % (len(drawn), smp.total(store)))
+    return 0
+
+
 def _print_change(result) -> int:
     for n in result.get("notes", []):
         print(n)
@@ -499,7 +602,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("init", help="create a store")
-    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("path", nargs="?", help="default: the current directory; with --demo, a new temporary directory")
+    s.add_argument("--demo", action="store_true",
+                   help="build a scratch store from the vendor-approval eval fixture and walk through it")
     s.add_argument("--profile", choices=cfg.PROFILES, default="standard")
     s.add_argument("--import-mode", choices=cfg.IMPORT_MODES, default="propose")
     s.add_argument("--scope", choices=cfg.SCOPE_LEVELS, default="private")
@@ -542,9 +647,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--entity", action="append")
     s.add_argument("--body", help="markdown body for people")
     s.add_argument("--run-id")
+    s.add_argument("--hot", action="store_true",
+                   help="give the record a line in the hot set; refused over the hot set budget")
     s.add_argument("--transcript", metavar="FILE",
                    help="the session transcript as JSONL, from the runtime's adapter; read for "
-                        "restatement taint only, which can only lower a class")
+                        "restatement taint only, which can only lower a class (default: $TENDMEM_TRANSCRIPT)")
+    s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"),
+                   help="the transcript's shape (default: $TENDMEM_TRANSCRIPT_FORMAT, else kernel); "
+                        "codex with no --transcript finds this directory's newest Codex session")
     s.set_defaults(func=cmd_capture)
 
     s = sub.add_parser("attest", help="a person attests a record's session quotes and confirms its claim")
@@ -563,7 +673,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_get)
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")
-    s.add_argument("query", nargs="+")
+    s.add_argument("query", nargs="*")
+    s.add_argument("--hot", action="store_true",
+                   help="load the hot set through the kernel (session start); takes no query")
     s.add_argument("--resolve", action="store_true", help="read pointer targets now")
     s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
     s.add_argument("--read-budget", type=int, default=10, metavar="READS",
@@ -607,6 +719,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
     s.set_defaults(func=cmd_doctor)
+    _add_cli_surface(sub)
 
     s = sub.add_parser("export", help="write the store as one bundle")
     s.add_argument("--out", metavar="FILE", help="write to FILE, which must not exist (default: stdout)")
@@ -639,6 +752,23 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--accept-hand-edit", action="store_true")
     s.set_defaults(func=cmd_config)
     return p
+
+
+def _add_cli_surface(sub) -> None:
+    """sample, the hot set load, and the adapter entry points."""
+    s = sub.add_parser("sample", help="a random sample of eligible records for a person to look at")
+    s.add_argument("-n", type=int, default=10, metavar="N", help="how many (default 10)")
+    s.add_argument("--seed", type=int, help="repeat a draw")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_sample)
+
+    s = sub.add_parser("adapter", help="entry points the runtime adapters in adapters/ call")
+    s.add_argument("adapter_cmd", choices=("claude-code-start",))
+    s.set_defaults(func=cmd_adapter)
+
+    s = sub.add_parser("session", help="this session's capture switch: status, or capture-off")
+    s.add_argument("session_cmd", choices=("status", "capture-off"))
+    s.set_defaults(func=cmd_session)
 
 
 def main(argv=None) -> int:

@@ -343,6 +343,8 @@ class CaptureInput:
     # turns. Read only for restatement taint (restatement.py); never stored,
     # and it can only lower a class.
     transcript: list | None = None
+    # retrieval.hot: a line in the hot set, inside its budget (hotset.py).
+    hot: bool = False
 
 
 @dataclass
@@ -1429,6 +1431,8 @@ class Store:
             record["access"] = {"readers": list(inp.readers)}
         if inp.entities:
             record["entities"] = list(inp.entities)
+        if inp.hot is True:
+            record["retrieval"] = {"hot": True}
         if inp.run_id:
             record["created_by"]["run_id"] = inp.run_id
         if cfg_.get("principal"):
@@ -1486,6 +1490,9 @@ class Store:
 
     def capture(self, inp: CaptureInput) -> CaptureResult:
         """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
+        from .session import require_capture_on
+
+        require_capture_on(self)
         with self._lock():
             self._require_receipted_config()
             self._reject_credentials_in_input(inp)
@@ -1510,6 +1517,10 @@ class Store:
             holder = self.active_holder(record["subject"], self.scope_key(record))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
+            if (record.get("retrieval") or {}).get("hot") is True:
+                from .hotset import check_capture
+
+                check_capture(self, record["id"], record, record.get("authority"))
             text = render_record_file(record, body)
             if self.config["writers"] == "several":
                 stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
@@ -2436,6 +2447,9 @@ class Store:
                 report.errors.append("%s: %s" % (rel, e))
         self._registry_lines(report, doctor=False)
         self._receipt_lines(report, doctor=False)
+        from .hotset import lint_findings
+
+        lint_findings(self, report)
         self._module_lists(report)
         problem = self._read_problem(epoch)
         if problem:

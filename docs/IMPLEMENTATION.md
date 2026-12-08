@@ -42,6 +42,12 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
+| `src/tendmemory/hotset.py` | The hot set: `.derived/INDEX.md`, regenerated on every load, its budget, `recall --hot` |
+| `src/tendmemory/session.py` | Capture's per-session off switch |
+| `src/tendmemory/sample.py` | `sample`: a weighted random draw of eligible records for a person |
+| `src/tendmemory/demo.py`, `src/tendmemory/demo_data/` | `init --demo`, from packaged copies of the vendor-approval fixture |
+| `src/tendmemory/transcripts.py` | Claude Code and Codex session transcripts turned into the kernel's turns |
+| `src/tendmemory/adapters.py`, `adapters/` | The Claude Code session hook entry point; the Claude Code and Codex adapter files |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 
 ## Running the tests
@@ -84,6 +90,12 @@ tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
 tendmem restore-recover --confirm-as-person
+tendmem init --demo [PATH]
+tendmem recall --hot [--json]
+tendmem capture ... [--hot] [--transcript FILE] [--transcript-format kernel|claude-code|codex]
+tendmem session status | capture-off
+tendmem sample [-n N] [--seed N] [--json]
+tendmem adapter claude-code-start
 ```
 
 The library calls are `Store.export(out=None)`, which returns the bundle's
@@ -1084,18 +1096,92 @@ Numbered after export and restore's 40 to 52.
     not match sources.yaml` (in `get`, `why` and resolved recall text, as
     `class_reason` in JSON), never a silent `untrusted`.
 
+N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
+    rebuilds the set from records through the one eligibility check and
+    rewrites `.derived/INDEX.md` only when it differs; it never serves the
+    file. The header DESIGN describes (profile, protections off, head
+    commit, generation date, a digest per line) is written, but a header
+    match is not trusted, because a registered source's class is re-read at
+    every read (stage 2) and an uncommitted edit leaves the head unchanged.
+    When regeneration fails, or the set is over its budget of 100 record
+    lines or 10 KB of file, the load returns nothing and says why. A line
+    reads `- ID | CLASS | verified DATE | HOOK | sha256:DIGEST`, with the
+    effective class, the hook the claim's first 120 characters on one line,
+    escaped, and a pointer's hook naming the file to read. Rules (procedural
+    records) and facts are separate sections. A line whose effective class
+    is `untrusted` is dropped at read; the schema already rejects such a
+    record, so this cannot happen through the kernel. `lint` reports a set
+    over budget.
+N+2 (lane cli). **`capture --hot` and its budget.** Capture can set
+    `retrieval.hot: true`, and is refused when the record would put the hot
+    set over budget. The schema keeps untrusted records out (test 11).
+N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
+    anything but on, 1, true, yes or empty turns capture off for that call;
+    `tendmem session capture-off` writes a marker under
+    `.local/sessions/<TENDMEM_SESSION>.capture-off` (untracked, no receipt,
+    since it only adds protection) that every later call with the same
+    session id honours. A malformed session id or an unreadable marker reads
+    as off. There is no command that turns capture back on: a new session
+    starts on. Capture checks it before anything else.
+    `session.require_capture_on(store)` is the one helper; proposal writers
+    (curate, propose) call it too once they exist, for test 33's
+    `proposals/` case.
+N+4 (lane cli). **`sample` weighting.** Eligible records only, each shown
+    with its effective class. Weight 8, 4, 2, 1 for untrusted, agent_report,
+    principal_statement and system_of_record, doubled for a record recorded
+    in the last 30 days; drawn without replacement (key u^(1/w)); `--seed`
+    repeats a draw. Default 10.
+N+5 (lane cli). **`init --demo` captures, it does not restore.** The wheel
+    ships no `eval/`, so the fixture files the demo needs are packaged under
+    `src/tendmemory/demo_data/` as byte copies, and a test fails if they
+    drift. Each record goes in through `Store.capture` from the fixture's
+    fields, so the kernel stamps every class (`agent_report` with no
+    person) and review dates run from today, so the demo does not expire
+    with the fixture's January 2027 dates. The demo approves, attests and
+    confirms nothing: the eval-only pinned paths need a source checkout, and
+    a demo-only equivalent would be a CLI route around the person check. It
+    prints the person steps (`registry approve`, `config confirm`, `attest`)
+    that raise the records to the fixture's classes, and a test runs them
+    and compares. The value record and its two register controls are in
+    `store/`, the pointer in `pointer-store/` (one active record per
+    subject per scope), both scope project/infra with `source_root: ../src`.
+    `corvane-staging-trial-exception` is left out: it is a private-scope
+    record that expires on 2026-12-31. Without a PATH the demo builds in a
+    new temporary directory, which is outside any git work tree; `--demo`
+    takes no other init option.
+N+6 (lane cli). **Runtime transcripts.** `capture --transcript-format
+    claude-code|codex` converts the runtime's own session file to the
+    kernel's turns. Tools that read or edit the working tree, and shell
+    commands, are local; every other tool (web, MCP, subagents, unknown) is
+    external. Shell output counts as local even when a command fetched a
+    page: the transcript does not say what it read, and treating commands
+    as external would taint every capture about the agent's own test runs.
+    Unrecognized entries are skipped. `TENDMEM_TRANSCRIPT` and
+    `TENDMEM_TRANSCRIPT_FORMAT` are the flags' defaults. With the codex
+    format and no path, capture reads the newest rollout under
+    `$CODEX_HOME/sessions` whose session started in the current directory,
+    and is refused when there is none. A transcript that was named and
+    cannot be read refuses the capture.
+N+7 (lane cli). **The Claude Code session hook.** `tendmem adapter
+    claude-code-start` exports `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
+    `TENDMEM_TRANSCRIPT_FORMAT` through `CLAUDE_ENV_FILE`, prints the hot set
+    and the capture state, and always exits 0 so a broken store never
+    blocks a session. Codex has no such hook, so its capture-off is
+    `TENDMEM_CAPTURE=off` on each call. Every command an adapter file shows
+    in a `sh` block is run against a demo store by `tests/test_adapters.py`.
+
 ## Not in this slice
 
 Curators, review and apply, supersede and retract as operations, the
 sensitive sidecar and erase, importers (export and restore are here), the MCP server and the UI. From
-slice B's area: the hot set (`recall --hot`), `check --remote` and remote
+slice B's area: `check --remote` and remote
 readers (stage 3, so `reader: github` entries are inert), the `imported, not yet reviewed` and open-flag labels (nothing
 writes imports or flags yet), the gate check that rejects `why` and
 `history` output as evidence (DESIGN test 28's second half; the output is
 marked for it), curator ordering of the source-changed queue (test 23's
 "first in the next pass"; the queue is written), and maintenance moving records into
-`review/`. Also deferred: the gate checks other than 4, `init --demo`,
-a person-approved transcript location for principal turns, the per-session
+`review/`. Also deferred: the gate checks other than 4, the demo's
+review-and-apply step (it needs `review` and `apply`), a person-approved transcript location for principal turns, the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can
