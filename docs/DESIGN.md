@@ -671,10 +671,13 @@ A trimmed proposal:
 mechanically and rejects it if any check fails. One exception, for flags
 only: a `flag` about the store itself, such as two active records that
 cannot both be followed, may cite those records' ids and current digests as
-its evidence. Checks 1 and 2 accept that evidence for a `flag` and for no
-other action. The kernel re-reads both records and confirms the digests. The
-flag changes nothing and goes to a person, so memory content is still never
-evidence for a change (invariant 6).
+its evidence. For such a `flag`, and for no other action, checks 1 and 2
+accept that evidence, check 3 is met by the kernel re-reading both records
+and matching their current digests with no selector or quote, and checks 4
+and 5 do not apply, because a flag changes nothing. The flag goes to a
+person. Their resolution becomes an ordinary proposal that passes the full
+gate at apply, so memory content is still never evidence for a change
+(invariant 6).
 
 1. Evidence is present.
 2. No evidence item is memory content, and the check fails closed. The kernel
