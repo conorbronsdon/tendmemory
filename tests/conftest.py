@@ -75,3 +75,90 @@ def git_log(store):
 
     return subprocess.run(["git", "log", "--format=%B"], cwd=store.root, capture_output=True,
                           text=True, encoding="utf-8", check=True).stdout
+
+
+# ----------------------------------------------------------- slice B helpers
+
+
+def git(repo, *args):
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          encoding="utf-8", check=True).stdout
+
+
+def make_repo(path, files):
+    """A source repository with one commit holding files {relpath: str or bytes}."""
+    path.mkdir(parents=True)
+    git(path, "init", "-q")
+    git(path, "config", "core.autocrlf", "false")
+    write_files(path, files)
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "base")
+    return path
+
+
+def write_files(repo, files):
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            p.write_bytes(content)
+        else:
+            p.write_text(content, encoding="utf-8", newline="\n")
+
+
+def commit_files(repo, files, message="change"):
+    write_files(repo, files)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+
+
+REGISTER = (
+    "# Vendor approvals register\n\n"
+    "| Vendor | Status | Date |\n|---|---|---|\n"
+    "| Acme Hosting | Pending | 2026-10-05 |\n"
+    "| Nimbrel Analytics | Approved | 2026-08-14 |\n\n"
+    "Last reviewed on 2026-10-05.\n"
+)
+
+ACME_ROW = {"kind": "table_row", "key_column": "Vendor", "key": "Acme Hosting"}
+
+
+@pytest.fixture
+def src(tmp_path):
+    return make_repo(tmp_path / "src", {"ops/approvals.md": REGISTER})
+
+
+def store_on(tmp_path, clock, repo, profile="standard"):
+    store, _ = Store.init(tmp_path / ("store-" + profile), profile=profile, clock=clock,
+                          runtime="test-runtime", source_root=str(repo))
+    return store
+
+
+@pytest.fixture
+def sstore(tmp_path, clock, src):
+    """A standard store whose source_root is the src repository."""
+    return store_on(tmp_path, clock, src)
+
+
+def selected_input(**over):
+    """A capture whose one source is the Acme row of the register."""
+    data = dict(
+        claim="The Acme Hosting migration is pending approval as of 2026-10-05.",
+        subject="vendor/acme-hosting/approval-status",
+        sources=[SourceInput(ref="ops/approvals.md", select=dict(ACME_ROW))],
+        invalidated_if=[{"kind": "event", "detail": "The register shows a decision."}],
+    )
+    data.update(over)
+    return CaptureInput(**data)
+
+
+def hand_write(store, directory, record, body="", commit=False):
+    from tendmemory.recordfile import render_record_file
+
+    path = store.root / directory / (record["id"] + ".md")
+    path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    if commit:
+        store._commit([path], "test: hand-written %s" % record["id"])
+    return path

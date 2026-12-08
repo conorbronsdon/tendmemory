@@ -134,7 +134,7 @@ def read_class(source, claim, authority_module: bool, confirmed: bool = False) -
     return weakest([stored, kernel])
 
 
-def effective_class(record: dict, lookup, authority_module: bool, _seen=frozenset()) -> str:
+def effective_class(record: dict, lookup, authority_module: bool, _seen=frozenset(), memo=None) -> str:
     """A stored record's class, recomputed from what it rests on.
 
     The weakest of its sources' read-time classes and its parents' own
@@ -143,7 +143,7 @@ def effective_class(record: dict, lookup, authority_module: bool, _seen=frozense
     Fails closed: a missing parent, a cycle, or a malformed value counts as
     untrusted.
     """
-    classes = [recompute(record, lookup, authority_module, _seen)]
+    classes = [recompute(record, lookup, authority_module, _seen, memo)]
     stored = record.get("authority")
     if stored is not None:
         classes.append(stored if isinstance(stored, str) and stored in RANK else "untrusted")
@@ -158,8 +158,13 @@ def source_classes(record: dict, authority_module: bool) -> list:
     return [read_class(s, record.get("claim", ""), authority_module, confirmed) for s in sources]
 
 
-def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset()) -> str:
-    """Weakest of the record's read-time source classes and its parents' effective classes."""
+def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset(), memo=None) -> str:
+    """Weakest of the record's read-time source classes and its parents' effective classes.
+
+    memo, when given, holds each parent's recomputed class by id for one
+    read call. That is sound under cycles: a record on a derived_from cycle
+    comes out untrusted from whichever member the walk starts, and a record
+    off every cycle does not depend on the walk that reached it."""
     if not isinstance(record, dict):
         return "untrusted"
     rid = record.get("id")
@@ -172,8 +177,15 @@ def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset()) -
         return "untrusted"
     for pid in parents:
         parent = lookup(pid) if isinstance(pid, str) else None
-        classes.append("untrusted" if not isinstance(parent, dict)
-                       else effective_class(parent, lookup, authority_module, seen))
+        if not isinstance(parent, dict):
+            classes.append("untrusted")
+        elif memo is not None and pid in memo:
+            classes.append(memo[pid])
+        else:
+            cls = effective_class(parent, lookup, authority_module, seen, memo)
+            if memo is not None:
+                memo[pid] = cls
+            classes.append(cls)
     return weakest(classes or ["untrusted"])
 
 

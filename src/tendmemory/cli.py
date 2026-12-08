@@ -13,6 +13,7 @@ from . import authority as auth
 from . import config as cfg
 from .person import PersonRequired
 from .recordfile import render_record_file
+from .textsafe import SafeStream
 from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
@@ -31,10 +32,26 @@ class _SourceAction(argparse.Action):
             if sources[-1].quote is not None:
                 parser.error("each source takes one --quote")
             sources[-1].quote = values
+        elif option_string == "--select":
+            if not sources:
+                parser.error("--select must follow a --source")
+            if sources[-1].select is not None:
+                parser.error("each source takes one --select")
+            sources[-1].select = _selector(parser, values)
         else:
             channel = auth.CHANNEL_EXTERNAL if option_string == "--external-source" else auth.CHANNEL_AGENT
             sources.append(SourceInput(ref=values, channel=channel))
         namespace.sources = sources
+
+
+def _selector(parser, text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        parser.error('a selector is JSON, e.g. {"kind": "heading", "heading": "Status"}')
+    if not isinstance(value, dict):
+        parser.error("a selector is a JSON object")
+    return value
 
 
 def _invalidation(text: str) -> dict:
@@ -64,7 +81,7 @@ def cmd_init(args) -> int:
     store, pending = Store.init(
         args.path, profile=args.profile, import_mode=args.import_mode, scope_level=args.scope,
         scope_name=args.scope_name, principal=args.principal, writers=args.writers,
-        runtime=args.runtime,
+        runtime=args.runtime, source_root=args.source_root,
     )
     print("initialized %s store at %s" % (args.profile, store.root))
     for warning in getattr(store, "init_warnings", []):
@@ -84,7 +101,7 @@ def cmd_capture(args) -> int:
         invalidated_if=[_invalidation(t) for t in args.invalidated_if or []],
         volatility=args.volatility, consequence=args.consequence,
         readers=args.reader, entities=args.entity or [],
-        body=args.body or "", run_id=args.run_id,
+        body=args.body or "", run_id=args.run_id, pointer=_pointer(args),
     )
     try:
         result = store.capture(inp)
@@ -96,6 +113,150 @@ def cmd_capture(args) -> int:
         print("warning: " + w, file=sys.stderr)
     where = "inbox proposal" if result.inbox else "record"
     print("captured %s %s" % (where, result.id))
+    return 0
+
+
+def _pointer(args):
+    if args.pointer is None:
+        if args.pointer_select or args.read_before or args.if_unreadable:
+            raise ValueError("--pointer-select, --read-before and --if-unreadable need --pointer")
+        return None
+    if not args.pointer_select:
+        raise ValueError("--pointer needs --pointer-select")
+    pointer = {"ref": args.pointer, "select": args.pointer_select}
+    if args.read_before:
+        pointer["read_before"] = args.read_before
+    if args.if_unreadable:
+        pointer["if_unreadable"] = args.if_unreadable
+    if args.pointer_note:
+        pointer["read"] = args.pointer_note
+    return pointer
+
+
+def _json_out(data) -> None:
+    print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
+
+
+def cmd_recall(args) -> int:
+    from .recall import recall, render_result
+
+    store = _store(args)
+    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
+                    token_budget=args.budget, read_budget=args.read_budget)
+    if args.json:
+        _json_out(result.as_json())
+    else:
+        sys.stdout.write(render_result(result))
+    return 0
+
+
+def cmd_why(args) -> int:
+    from .history import render_why, why
+
+    store = _store(args)
+    result = why(store, args.id)
+    if args.json:
+        _json_out(result)
+    else:
+        sys.stdout.write(render_why(result))
+    return 0
+
+
+def cmd_history(args) -> int:
+    from .history import history, render_history
+
+    store = _store(args)
+    result = history(store, args.id, args.valid_at, args.believed_at)
+    if args.json:
+        _json_out(result)
+    else:
+        sys.stdout.write(render_history(result))
+    return 0
+
+
+def cmd_check(args) -> int:
+    from .checking import check_all, check_since
+
+    store = _store(args)
+    if args.since:
+        report = check_since(store, args.since, args.repo)
+        if args.json:
+            _json_out(report.as_json())
+        else:
+            for a in report.affected:
+                print("%s: %s" % (a.id, a.state))
+            for u in report.unreadable:
+                print("unreadable: %s at %s: %s" % (u["id"], u["end"], u["reason"]))
+            print("check --since %s: %d records with a changed span, %d candidates"
+                  % (args.since, len(report.affected), report.candidates))
+        if not report.wrote_checks:
+            print("note: the last-check results were not written, because this is not the "
+                  "source_root config.yaml names", file=sys.stderr)
+        return 0
+    result = check_all(store, args.repo)
+    if args.json:
+        _json_out({rid: st.as_json() for rid, st in sorted(result.states.items())})
+    else:
+        for rid, st in sorted(result.states.items()):
+            print("%s: %s" % (rid, st.state))
+        print("check: %d records" % len(result.states))
+    if not result.wrote_checks:
+        print("note: the last-check results were not written, because this is not the "
+              "source_root config.yaml names", file=sys.stderr)
+    return 0
+
+
+def cmd_impact(args) -> int:
+    from .checking import EXIT_AFFECTED, EXIT_CONFIG, EXIT_NONE, diff_spans
+
+    try:
+        store = _store(args)
+        report = diff_spans(store, args.base, "HEAD", args.repo)
+    except (StoreError, cfg.ConfigError, ValueError) as exc:
+        print("configuration error: %s" % exc, file=sys.stderr)
+        return EXIT_CONFIG
+    data = report.as_json(ci=args.ci)
+    if args.format == "json":
+        _json_out(data)
+    elif args.format == "markdown":
+        print("### Memory impact\n")
+        print("%d records with a changed span, %d could not be read.\n"
+              % (data["counts"]["affected"], data["counts"]["unreadable"]))
+        if data["affected"]:
+            print("| Record | Read state |\n|---|---|")
+            for a in data["affected"]:
+                print("| `%s` | %s |" % (a["id"], a["state"]))
+        for u in data["unreadable"]:
+            print("- could not read a source of `%s` at %s" % (u["id"], u["end"]))
+    else:
+        for a in data["affected"]:
+            print("%s: %s" % (a["id"], a["state"]))
+            for s in a.get("sources", []):
+                print("  %s: %s at base, %s at head" % (s["ref"], s["base"], s["head"]))
+        for u in data["unreadable"]:
+            print("unreadable: %s at %s" % (u["id"], u["end"]))
+        print("impact: %d affected, %d candidates, %d unreadable"
+              % (data["counts"]["affected"], data["counts"]["candidates"], data["counts"]["unreadable"]))
+    # No proposal exists yet in this version, so every affected record is
+    # one without an accepted proposal.
+    return EXIT_AFFECTED if report.affected else EXIT_NONE
+
+
+def cmd_renew(args) -> int:
+    store = _store(args)
+    if args.until:
+        if len(args.ids) != 1:
+            print("a person renews one record at a time: name one id with --until", file=sys.stderr)
+            return EXIT_REFUSED
+        store.renew_by_person(args.ids[0], args.until, args.confirm_as_person)
+        print("renewed %s until %s" % (args.ids[0], args.until))
+        return 0
+    result = store.renew(args.ids or None)
+    for rid in result["renewed"]:
+        print("renewed %s" % rid)
+    for rid, reason in result["kept"]:
+        print("kept %s: %s" % (rid, reason))
+    print("renew: %d renewed, %d kept" % (len(result["renewed"]), len(result["kept"])))
     return 0
 
 
@@ -182,6 +343,16 @@ def cmd_config(args) -> int:
     raise AssertionError(args.config_cmd)
 
 
+def _json_arg(text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not JSON") from None
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError("a selector is a JSON object")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tendmem", description="Agent memory that stays true.")
     p.add_argument("--version", action="version", version="tendmem " + __version__)
@@ -198,6 +369,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--principal", default="owner", help="the store owner's principal name")
     s.add_argument("--writers", choices=cfg.WRITERS, default="one",
                    help="several: captures go to inbox/ for a separate apply")
+    s.add_argument("--source-root", metavar="PATH",
+                   help="the working tree relative locators resolve against (relative to the store)")
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("capture", help="capture one record")
@@ -209,9 +382,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a source that came through an external channel; stamped untrusted")
     s.add_argument("--quote", action=_SourceAction, dest="sources", metavar="TEXT",
                    help="verbatim quote for the preceding source")
+    s.add_argument("--select", action=_SourceAction, dest="sources", metavar="JSON",
+                   help="selector for the preceding source; the kernel reads and digests the span")
     s.add_argument("--id", help="record id (default: generated from the subject)")
-    s.add_argument("--mode", choices=("value",), default="value",
-                   help="value records only in this version")
+    s.add_argument("--mode", choices=("value", "pointer"), default="value")
+    s.add_argument("--pointer", metavar="REF", help="pointer records: where the fact lives")
+    s.add_argument("--pointer-select", metavar="JSON", type=_json_arg, help="pointer records: the selector")
+    s.add_argument("--pointer-note", metavar="TEXT", help="pointer records: optional note for people")
+    s.add_argument("--read-before", choices=("answer", "act"))
+    s.add_argument("--if-unreadable", choices=("say_unknown", "ask"))
     s.add_argument("--status", choices=("active",), default="active")
     s.add_argument("--type", choices=("episodic", "semantic", "procedural"))
     s.add_argument("--stance", choices=("asserted", "reported"))
@@ -231,6 +410,47 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_get)
+
+    s = sub.add_parser("recall", help="look up eligible records, with read states")
+    s.add_argument("query", nargs="+")
+    s.add_argument("--resolve", action="store_true", help="read pointer targets now")
+    s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
+    s.add_argument("--read-budget", type=int, default=10, metavar="READS",
+                   help="source reads for read-time checks (default 10)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_recall)
+
+    s = sub.add_parser("why", help="explain one record (history-class output, not evidence)")
+    s.add_argument("id")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_why)
+
+    s = sub.add_parser("history", help="history reads: a record id, --valid-at, or --believed-at")
+    s.add_argument("id", nargs="?")
+    when = s.add_mutually_exclusive_group()
+    when.add_argument("--valid-at", metavar="DATE", help="what was true on DATE, across the store")
+    when.add_argument("--believed-at", metavar="DATE", help="what the store held on DATE, across the store")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_history)
+
+    s = sub.add_parser("check", help="re-read sources and record the last check; changes no record")
+    s.add_argument("--since", metavar="REF", help="only records whose span changed since REF")
+    s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_check)
+
+    s = sub.add_parser("impact", help="records whose selected spans a diff changes")
+    s.add_argument("--base", required=True, metavar="REF")
+    s.add_argument("--ci", action="store_true", help="ids, states and counts only; exit 0, 1 or 2")
+    s.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
+    s.set_defaults(func=cmd_impact)
+
+    s = sub.add_parser("renew", help="move review dates forward after an unchanged re-read")
+    s.add_argument("ids", nargs="*")
+    s.add_argument("--until", metavar="DATE", help="a person sets this review date for one record")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_renew)
 
     s = sub.add_parser("lint", help="check every record against the schema and file rules")
     s.set_defaults(func=cmd_lint)
@@ -261,6 +481,17 @@ def main(argv=None) -> int:
         except (AttributeError, ValueError):
             pass
     args = build_parser().parse_args(argv)
+    # Everything the kernel prints is escaped (textsafe): stored and source
+    # text can never move the cursor or start a line that looks like a frame.
+    saved = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = SafeStream(sys.stdout), SafeStream(sys.stderr)
+    try:
+        return _run(args)
+    finally:
+        sys.stdout, sys.stderr = saved
+
+
+def _run(args) -> int:
     try:
         return args.func(args)
     except PersonRequired as exc:
