@@ -26,7 +26,7 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | `open flag` in the recall frame of the record a flag targets | Core | A lower-authority claim shows only as pending review, and only to a caller who may read everything the flag cites |
 | 1 | v1.0 | Correction eval harness: vendor-approval and no-source fixtures, trivial baselines, `--shadow` ([EVAL.md](EVAL.md)) | Core | The dependent-action probe is graded on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects without drafting in text |
 | 1 | v1.0 | The eval adapter contract and the plain instruction-file arm | Module (`eval-adapters`) | Answers "does this beat a `CLAUDE.md`?" |
-| 1 | v1.0 | Decision rules and a digest of held-out fixture seeds, committed before any published eval run | Core | |
+| 1 | v1.0 | Decision rules, the fixture generator revision, a digest of held-out fixture seeds, and the grader and rubric pinned by digest, committed before any held-out eval run, private included | Core | |
 | 1 | v1.0 | Attack fixture suite (`eval attack`) | Core | Planted page, restatement, trusted-tool echo, selection manipulation, manufactured corroboration, real quote with wrong claim |
 | 1 | v1.0 | `init --demo`: a scratch store built from the vendor-approval fixture | Core | Runs in CI so it cannot drift |
 | 1 | v1.0 | Adapters for Claude Code and Codex | Core | |
@@ -85,7 +85,8 @@ cannot enforce it, as the release notes will say.
   `pipx` and `uvx` install with no API key. The core makes no model calls.
   `hybrid-index` is off by default, and only its optional embedding signal
   needs a model.
-- Decision rules and the held-out seed digest are committed before the run.
+- Decision rules, generator revision, seed digest, grader, and rubric are
+  committed before any held-out run, private included.
   `eval correction` on the vendor-approval, release-blocker, and no-source
   fixtures, every arm including the plain instruction-file arm. The
   stale-value fixtures pass the store checks in [EVAL.md](EVAL.md) step 6.

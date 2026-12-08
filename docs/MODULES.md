@@ -626,7 +626,7 @@ access is inherited.
 
 | Curator | Question | Output |
 |---|---|---|
-| `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`. A person decides which is right. |
+| `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`, citing the two records' ids and digests, which the gate accepts for flags only. A person decides which is right. |
 | `pattern` | What recurring friction across sessions has no record yet? | `add` |
 | `lineage` | Do derived records still match their parents? | `flag`, or regenerate |
 

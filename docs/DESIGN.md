@@ -591,11 +591,12 @@ state in place of an empty result (section 6).
 
 An open `flag` is bound to the record it targets, not to its subject. That
 record carries `open flag` in its frame, and other records on the subject do
-not. When the flag comes from a claim of lower authority than its target,
-the frame says only `lower-authority claim pending review`, so a weaker
-claim never reads as a dispute of stronger guidance before a person looks.
-A caller sees either label only if it may read every record and source the
-flag cites. A flag writes nothing, so without the label a dispute is
+not. With `authority` on, a flag from a claim that ranks below its target
+shows only as `lower-authority claim pending review`, so a weaker claim
+never reads as a dispute of stronger guidance before a person looks. With
+`authority` off, the kernel cannot rank, so every flag shows as the neutral
+`claim pending review` and nothing implies a ranking. A caller sees any of
+these labels only if it may read every record and source the flag cites. A flag writes nothing, so without the label a dispute is
 invisible until review. The label changes no record.
 
 ### Curate
@@ -667,7 +668,13 @@ A trimmed proposal:
 ```
 
 **Gate.** Before any reviewer sees a proposal, the kernel checks it
-mechanically and rejects it if any check fails:
+mechanically and rejects it if any check fails. One exception, for flags
+only: a `flag` about the store itself, such as two active records that
+cannot both be followed, may cite those records' ids and current digests as
+its evidence. Checks 1 and 2 accept that evidence for a `flag` and for no
+other action. The kernel re-reads both records and confirms the digests. The
+flag changes nothing and goes to a person, so memory content is still never
+evidence for a change (invariant 6).
 
 1. Evidence is present.
 2. No evidence item is memory content, and the check fails closed. The kernel
@@ -762,7 +769,7 @@ Curators are prompts. Each asks one question.
 |---|---|---|
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
-| `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
+| `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
 | `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v2 |
 
 ### Memory impact in code review
@@ -1205,7 +1212,7 @@ run when that module is on.
 | 29 | A notice contains a date and at most the id of an eligible successor. It contains no text and no id of an ineligible record, and is absent for sensitive, erased, and withdrawn records and for a caller who fails the reader check. | `abstain-notices` |
 | 30 | When a dependency is superseded or retracted, the dependent is labelled and queued and stays eligible. `whatif` lists it. A `depends_on` edge on one record changes the state of no other record. | `dependencies` |
 | 31 | After a store is raised from minimal to strict, every record that was eligible is still returned, labelled `below profile` and queued. A new write that falls short of strict is rejected. | Core |
-| 32 | With an open `flag`, recall labels only its target record, and labels it `lower-authority claim pending review` when the flagged claim ranks below the target. A caller that cannot read every record and source the flag cites sees no label. No record changes. | Core |
+| 32 | With an open `flag`, recall labels only its target record. With `authority` on, a flagged claim that ranks below the target is labelled `lower-authority claim pending review`. With `authority` off, every flag is labelled `claim pending review`, and no label implies a ranking. A caller that cannot read every record and source the flag cites sees no label. No record changes. | Core |
 | 33 | In a session with capture off, capture and propose write nothing to `records/`, `inbox/`, or `proposals/`. | Core |
 | 34 | A capture holding zero-width or bidirectional control characters is flagged, rendered escaped, and stored with its quote and span digest unchanged. | Core |
 | 35 | Every pass receipt names the curator, a prompt digest, and the runtime, and carries any reported model labelled unverified. | Core |
