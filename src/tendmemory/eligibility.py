@@ -17,10 +17,17 @@ from . import authority as auth
 from .schema import record_errors
 
 
+class _BadDate(ValueError):
+    pass
+
+
 def _d(value):
     if value is None:
         return None
-    return date.fromisoformat(value) if isinstance(value, str) else None
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise _BadDate(value) from None
 
 
 def eligibility_reasons(record: dict, today: date, lookup_parent, _seen=None) -> list:
@@ -35,6 +42,27 @@ def eligibility_reasons(record: dict, today: date, lookup_parent, _seen=None) ->
     if core:
         reasons.append("fails the core schema")
         return reasons
+    try:
+        reasons += _dated_reasons(record, today)
+    except _BadDate as exc:
+        reasons.append("names a date that does not exist: %s" % exc)
+    if record.get("sensitive"):
+        reasons.append("sensitive record, content not available here")
+    for pid in record.get("derived_from") or []:
+        parent = lookup_parent(pid)
+        if parent is None:
+            reasons.append("parent %s not found" % pid)
+        elif eligibility_reasons(parent, today, lookup_parent, seen):
+            reasons.append("parent %s is not eligible" % pid)
+    try:
+        auth.check_stored(record.get("authority"), auth.recompute(record, lookup_parent))
+    except auth.AuthorityError as exc:
+        reasons.append(str(exc))
+    return reasons
+
+
+def _dated_reasons(record: dict, today: date) -> list:
+    reasons = []
     if record.get("status") != "active":
         reasons.append("status is %s" % record.get("status"))
     start = _d(record.get("valid_from"))
@@ -55,21 +83,4 @@ def eligibility_reasons(record: dict, today: date, lookup_parent, _seen=None) ->
     for kind, when in deadlines:
         if when is not None and today >= when:
             reasons.append("%s %s has arrived" % (kind, when.isoformat()))
-    if record.get("sensitive"):
-        reasons.append("sensitive record, content not available here")
-    parent_classes = []
-    for pid in record.get("derived_from") or []:
-        parent = lookup_parent(pid)
-        if parent is None:
-            reasons.append("parent %s not found" % pid)
-            continue
-        parent_classes.append(parent.get("authority", "agent_report"))
-        if eligibility_reasons(parent, today, lookup_parent, seen):
-            reasons.append("parent %s is not eligible" % pid)
-    sources = [s.get("authority", "agent_report") for s in record.get("sources") or []]
-    try:
-        recomputed = auth.record_authority(sources, parent_classes)
-        auth.check_stored(record.get("authority"), recomputed)
-    except auth.AuthorityError as exc:
-        reasons.append(str(exc))
     return reasons

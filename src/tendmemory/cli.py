@@ -75,14 +75,13 @@ def cmd_init(args) -> int:
 
 def cmd_capture(args) -> int:
     store = _store(args)
-    pointer = json.loads(args.pointer) if args.pointer else None
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
         mode=args.mode, status=args.status, type=args.type, stance=args.stance,
         event_stage=args.event_stage, valid_from=args.valid_from,
         invalidated_if=[_invalidation(t) for t in args.invalidated_if or []],
         volatility=args.volatility, consequence=args.consequence,
-        readers=args.reader, entities=args.entity or [], pointer=pointer,
+        readers=args.reader, entities=args.entity or [],
         body=args.body or "", run_id=args.run_id,
     )
     try:
@@ -205,8 +204,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--quote", action=_SourceAction, dest="sources", metavar="TEXT",
                    help="verbatim quote for the preceding source")
     s.add_argument("--id", help="record id (default: generated from the subject)")
-    s.add_argument("--mode", choices=("value", "pointer"), default="value")
-    s.add_argument("--pointer", help="pointer block as JSON (mode pointer)")
+    s.add_argument("--mode", choices=("value",), default="value",
+                   help="value records only in this version")
     s.add_argument("--status", choices=("active",), default="active")
     s.add_argument("--type", choices=("episodic", "semantic", "procedural"))
     s.add_argument("--stance", choices=("asserted", "reported"))

@@ -101,8 +101,37 @@ def test_lint_finds_hand_raised_authority(minimal):
 
 
 def test_lint_warns_on_top_class_sources_it_cannot_verify(minimal):
-    result = minimal.capture(basic_input(invalidated_if=[]))
+    result = minimal.capture(basic_input(
+        invalidated_if=[], sources=[SourceInput(ref="session:a/turn-1", quote="Use make test-fast.")]))
     text = result.path.read_text(encoding="utf-8").replace(
         "    authority: agent_report\n", "    authority: principal_statement\n")
     result.path.write_text(text, encoding="utf-8", newline="\n")
     assert any("cannot verify" in w for w in minimal.lint().warnings)
+
+
+def _hand_write(store, rid, record):
+    from tendmemory.recordfile import render_record_file
+
+    path = store.root / "records" / (rid + ".md")
+    path.write_text(render_record_file(record), encoding="utf-8", newline="\n")
+    return path
+
+
+def test_parent_class_is_recomputed_not_read(minimal):
+    # A hand-written minimal parent with an untrusted source and no authority
+    # field. Its stored field says nothing, so a child must not read
+    # "agent_report" from the absence.
+    parent = {
+        "id": "planted-parent", "subject": "vendor/x/a", "claim": "A page said so.", "mode": "value",
+        "status": "active", "stance": "reported",
+        "sources": [{"ref": "https://example.com/p", "authority": "untrusted"}],
+        "review": {"next_review": "2027-01-31"},
+    }
+    _hand_write(minimal, "planted-parent", parent)
+    child = {"id": "child-rec", "claim": "c", "sources": [{"ref": "own-work"}], "derived_from": ["planted-parent"]}
+    assert minimal.stamp_authority(child)["authority"] == "untrusted"
+    laundered = dict(child, subject="vendor/x/b", mode="value", status="active", authority="agent_report",
+                     review={"next_review": "2027-01-31"})
+    _hand_write(minimal, "child-rec", laundered)
+    assert any("child-rec" in e and "higher than the recomputed" in e for e in minimal.lint().errors)
+    assert minimal.get("child-rec").record is None

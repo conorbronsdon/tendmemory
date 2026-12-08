@@ -61,3 +61,15 @@ def test_cli_config_loosening_and_confirm_refusal(tmp_path, capsys):
 def test_console_script_entry_point(tmp_path):
     proc = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--version"], capture_output=True, text=True)
     assert proc.returncode == 0 and "tendmem" in proc.stdout
+
+
+def test_cli_with_a_relative_store_path(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert run("init", "mem") == 0
+    assert run("--store", "mem", "capture", "--claim", "Run make test-fast.", "--subject", "project/tests/fast",
+               "--source", "session:a", "--invalidated-if", "event:The target is renamed") == 0
+    assert run("--store", "mem", "config", "set", "modules.sensitive-sidecar", "off") == 0
+    assert run("--store", "mem", "get", "project-tests-fast") == 0
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=tmp_path / "mem", capture_output=True,
+                            text=True, check=True).stdout
+    assert status == ""

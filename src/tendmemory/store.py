@@ -126,7 +126,6 @@ class CaptureInput:
     consequence: str | None = None
     readers: list | None = None
     entities: list = field(default_factory=list)
-    pointer: dict | None = None
     body: str = ""
     run_id: str | None = None
 
@@ -155,10 +154,36 @@ class Report:
     info: list = field(default_factory=list)
 
 
+_DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
+
+
+def impossible_dates(record) -> list:
+    """Date and timestamp strings that match the schema's pattern but name no
+    real day, such as 2026-02-31. The pattern alone cannot catch them."""
+    out = []
+
+    def walk(value, path):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, path + (str(k),))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, path + (str(i),))
+        elif isinstance(value, str) and _DATE_LIKE.match(value):
+            try:
+                datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ" if "T" in value else "%Y-%m-%d")
+            except ValueError:
+                out.append("%s: %s is not a real date" % ("/".join(path), value))
+
+    walk(record, ())
+    return out
+
+
 def policy_findings(record: dict, profile: str) -> tuple:
     """Pointer policy (DESIGN section 4, Pointers; MODULES section 2)."""
     errors, warnings = [], []
-    review = record.get("review") or {}
+    review = record.get("review")
+    review = review if isinstance(review, dict) else {}
     if record.get("mode") == "value" and review.get("volatility") == "fast":
         if review.get("consequence") == "high":
             errors.append("a fast-changing, high-consequence fact must be a pointer record")
@@ -174,7 +199,7 @@ def _has_traversal(ref: str) -> bool:
 
 class Store:
     def __init__(self, root, clock=None, runtime: str | None = None):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
         self.clock = clock or utcnow
         self.runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
         if not (self.root / "config.yaml").is_file():
@@ -296,10 +321,25 @@ class Store:
                 "requested_at": _ts(moment), "requested_by": by}
 
     def _save_config(self, config, action, by, request_id=None, change=None, message=""):
-        self._dump_config(self.root, config)
-        receipt = self._config_receipt(action, by, request_id=request_id, change=change)
-        self._commit(["config.yaml", receipt], message + "\nconfig-sha256: %s" % self._config_digest())
+        before = (self.root / "config.yaml").read_bytes()
+        receipt = None
+        try:
+            self._dump_config(self.root, config)
+            receipt = self._config_receipt(action, by, request_id=request_id, change=change)
+            self._commit(["config.yaml", receipt], message + "\nconfig-sha256: %s" % self._config_digest())
+        except BaseException:
+            # Leave the store as it was: no half-written change, no stray receipt.
+            self._unstage(["config.yaml", receipt] if receipt else ["config.yaml"])
+            (self.root / "config.yaml").write_bytes(before)
+            if receipt is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(receipt)
+            raise
         self.config, self.config_warning = self._load_config()
+
+    def _unstage(self, paths) -> None:
+        rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        _git(self.root, "reset", "-q", "--", *rel, check=False)
 
     def _require_receipted_config(self):
         if self.config_warning:
@@ -387,8 +427,7 @@ class Store:
                 os.remove(lock)
 
     def _commit(self, paths, message: str) -> None:
-        rel = [Path(p).resolve().relative_to(self.root.resolve()).as_posix() if Path(p).is_absolute()
-               else str(p) for p in paths]
+        rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _git(self.root, "add", "--", *rel)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel)
 
@@ -432,7 +471,11 @@ class Store:
         return ids
 
     def scope_key(self, record: dict) -> tuple:
-        scope = record.get("scope") or self.config["scope"]
+        scope = record.get("scope")
+        if not isinstance(scope, dict):
+            # Absent means the store's scope. A malformed scope is a lint
+            # error; here it fails closed by counting as the store's scope.
+            scope = self.config["scope"]
         return scope.get("level"), scope.get("name")
 
     def active_holder(self, subject: str, scope: tuple):
@@ -442,7 +485,7 @@ class Store:
                 record, _ = split_record_file(read_text(p))
             except RecordFileError:
                 continue
-            if record.get("status") != "active":
+            if not isinstance(record, dict) or record.get("status") != "active":
                 continue
             if record.get("subject") == subject and self.scope_key(record) == scope:
                 return record.get("id", p.stem)
@@ -493,7 +536,9 @@ class Store:
             parent = self._parent(pid)
             if parent is None:
                 raise CaptureRejected("derived_from parent %s is not in this store" % pid)
-            parents.append(parent.get("authority", "agent_report"))
+            # The parent's class is recomputed from what it rests on, never
+            # read from its stored field.
+            parents.append(auth.effective_class(parent, self._parent))
         try:
             recomputed = auth.record_authority(classes, parents)
             auth.check_stored(record.get("authority"), recomputed)
@@ -514,6 +559,8 @@ class Store:
     def _build(self, inp: CaptureInput) -> tuple:
         if inp.status != "active":
             raise CaptureRejected("capture writes active records only")
+        if inp.mode != "value":
+            raise CaptureRejected("capture writes value records; pointer records need selectors, which arrive in a later slice")
         if not inp.sources:
             raise CaptureRejected("a capture needs at least one source")
         now = self.clock()
@@ -565,8 +612,6 @@ class Store:
         }
         if inp.event_stage:
             record["event_stage"] = inp.event_stage
-        if inp.pointer is not None:
-            record["pointer"] = inp.pointer
         if inp.invalidated_if:
             conds = []
             for c in inp.invalidated_if:
@@ -598,7 +643,7 @@ class Store:
             if record["id"] in self._taken_ids():
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
             record = self.stamp_authority(record)
-            errors = self._validate_for_profile(record)
+            errors = self._validate_for_profile(record) + impossible_dates(record)
             p_errors, warnings = policy_findings(record, self.config["profile"])
             if errors or p_errors:
                 raise CaptureRejected("record fails the %s profile: %s"
@@ -624,6 +669,7 @@ class Store:
             try:
                 self._commit([path], msg)
             except StoreError:
+                self._unstage([path])
                 os.remove(path)
                 raise
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
@@ -696,6 +742,13 @@ class Store:
                 continue
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+            for e in impossible_dates(record):
+                report.errors.append("%s: %s" % (rel, e))
+            for where, shape in credential_findings(record, body):
+                report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
+            if record_errors(record, "minimal", authority=False):
+                # The kernel checks below assume the core shape. Report, then skip.
+                continue
             if p.stem != record.get("id"):
                 report.errors.append("%s: filename stem does not equal id" % rel)
             status = record.get("status")
@@ -712,19 +765,13 @@ class Store:
                     report.warnings.append(
                         "%s: source %d is stamped %s, which this version cannot verify "
                         "(needs source-registry or a transcript reader)" % (rel, i, cls))
-            parents = []
             for pid in record.get("derived_from") or []:
-                parent = self._parent(pid)
-                if parent is None:
+                if self._parent(pid) is None:
                     report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
-                else:
-                    parents.append(parent.get("authority", "agent_report"))
             try:
-                auth.check_stored(record.get("authority"), auth.record_authority(sources, parents))
+                auth.check_stored(record.get("authority"), auth.recompute(record, self._parent))
             except auth.AuthorityError as exc:
                 report.errors.append("%s: %s" % (rel, exc))
-            for where, shape in credential_findings(record, body):
-                report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
             errs, warns = policy_findings(record, profile)
             report.errors += ["%s: %s" % (rel, e) for e in errs]
             report.warnings += ["%s: %s" % (rel, w) for w in warns]

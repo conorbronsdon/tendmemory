@@ -150,3 +150,18 @@ def test_hand_edit_accept_needs_a_person(standard):
                     encoding="utf-8", newline="\n")
     with pytest.raises(PersonRequired):
         Store(standard.root).accept_hand_edit(confirm_as_person=True)
+
+
+def test_failed_commit_leaves_config_unchanged(standard, monkeypatch):
+    before = (standard.root / "config.yaml").read_bytes()
+    receipts = sorted((standard.root / "receipts").glob("*.json"))
+
+    def boom(paths, message):
+        raise StoreError("git commit failed: simulated")
+
+    monkeypatch.setattr(standard, "_commit", boom)
+    with pytest.raises(StoreError):
+        standard.config_change("modules.sensitive-sidecar", "off")
+    assert (standard.root / "config.yaml").read_bytes() == before
+    assert sorted((standard.root / "receipts").glob("*.json")) == receipts
+    assert Store(standard.root).config["pending"] == []

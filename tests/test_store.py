@@ -299,3 +299,42 @@ def test_lint_finds_credentials_in_hand_written_records(standard):
     path.write_text(path.read_text(encoding="utf-8") + "\n" + _creds()["cloud key"] + "\n",
                     encoding="utf-8", newline="\n")
     assert any("credential-shaped" in e for e in standard.lint().errors)
+
+
+def test_mistyped_neighbours_do_not_crash(standard):
+    for rid, extra in (("bad-review", "review: soon\n"), ("bad-scope", "scope: x\n")):
+        (standard.root / "records" / (rid + ".md")).write_text(
+            "---\nid: %s\nsubject: project/infra/tests/fast-command\nclaim: c\nmode: value\n"
+            "status: active\nsources:\n  - ref: s\n%s---\n" % (rid, extra), encoding="utf-8", newline="\n")
+    report = standard.lint()
+    assert any("bad-review" in e for e in report.errors) and any("bad-scope" in e for e in report.errors)
+    standard.capture(basic_input(subject="project/other"))
+    assert standard.get("bad-review").record is None
+
+
+def test_impossible_dates_are_rejected(standard):
+    with pytest.raises(CaptureRejected, match="not a real date"):
+        standard.capture(basic_input(valid_from="2026-02-31"))
+    result = standard.capture(basic_input())
+    path = result.path
+    path.write_text(path.read_text(encoding="utf-8").replace("2027-03-07", "2027-02-31"),
+                    encoding="utf-8", newline="\n")
+    assert any("not a real date" in e for e in standard.lint().errors)
+    got = standard.get(result.id)
+    assert got.record is None and any("does not exist" in r for r in got.reasons)
+
+
+def test_pointer_capture_is_refused(standard):
+    with pytest.raises(CaptureRejected, match="value records"):
+        standard.capture(basic_input(mode="pointer"))
+
+
+def test_generated_ids_are_subject_slugs_in_commit_messages(standard):
+    # Ids are allowed in commit messages, and a generated id is a slug of the
+    # subject, as in the examples. The claim, quote and body never appear.
+    result = standard.capture(basic_input(claim="Claim text marmot.", body="Body ocelot.",
+                                          sources=[SourceInput(ref="session:z", quote="quote ibex")]))
+    log = git_log(standard)
+    assert result.id in log
+    for word in ("marmot", "ocelot", "ibex"):
+        assert word not in log

@@ -105,6 +105,38 @@ def record_authority(source_classes, parent_classes=()) -> str:
     return weakest(list(source_classes) + list(parent_classes))
 
 
+def effective_class(record: dict, lookup, _seen=frozenset()) -> str:
+    """A stored record's class, recomputed from what it rests on.
+
+    The weakest of its sources' stamps and its parents' own effective
+    classes, recursively, capped by its stored authority if that is lower.
+    Never reads a parent's stored authority as the answer, so a parent whose
+    field is missing or wrong cannot lend a child a higher class. Fails
+    closed: a missing parent, a cycle, or an unknown class counts as untrusted.
+    """
+    classes = [recompute(record, lookup, _seen)]
+    stored = record.get("authority")
+    if stored is not None:
+        classes.append(stored if stored in RANK else "untrusted")
+    return weakest(classes)
+
+
+def recompute(record: dict, lookup, _seen=frozenset()) -> str:
+    """Weakest of the record's source stamps and its parents' effective classes."""
+    rid = record.get("id")
+    if rid in _seen:
+        return "untrusted"
+    seen = _seen | {rid}
+    classes = []
+    for s in record.get("sources") or []:
+        cls = s.get("authority", "agent_report") if isinstance(s, dict) else "untrusted"
+        classes.append(cls if cls in RANK else "untrusted")
+    for pid in record.get("derived_from") or []:
+        parent = lookup(pid)
+        classes.append("untrusted" if not isinstance(parent, dict) else effective_class(parent, lookup, seen))
+    return weakest(classes or ["untrusted"])
+
+
 def check_stored(stored: str | None, recomputed: str) -> None:
     """SPEC section 2, writer rule 1: reject a stored value that is higher."""
     if stored is None:
