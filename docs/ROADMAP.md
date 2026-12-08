@@ -20,7 +20,7 @@ There are no dates. The Release column maps stages onto
 | 1 | v1.0 | Record spec and record-level conformance tests ([SPEC.md](SPEC.md)) | Core | Cases are published now, as a data file |
 | 1 | v1.0 | Schema validator for all three profiles | Core | |
 | 1 | v1.0 | Kernel CLI: `init`, `capture`, `recall`, `get`, `why`, `history`, `renew`, `curate`, `review`, `apply`, `retract`, `lint`, `doctor`, `sample`, `budget`, `config` | Core | |
-| 1 | v1.0 | One-command install with `pipx` or `uvx` | Core | No API key needed. The kernel makes no model calls. An `npx` launcher is in stage 11. |
+| 1 | v1.0 | One-command install with `pipx` or `uvx` | Core | No API key needed. The kernel makes no model calls. An `npx` launcher is in v1.5 (stage 8). |
 | 1 | v1.0 | Windows, macOS, and Linux support | Core | Tested on all three from the first release |
 | 1 | v1.0 | Capture with a per-session off switch, and a tripwire that flags zero-width and bidirectional control characters and renders them escaped | Core | Flag only. A quote is never rewritten, because its digest would break. |
 | 1 | v1.0 | Pointers with deterministic selectors over local files, span digests, the eligibility check | Core | |
@@ -50,19 +50,25 @@ There are no dates. The Release column maps stages onto
 | 7 | v1.0 | `dependencies`: `depends_on` and `whatif` | Module | |
 | 7 | v1.0 | Hybrid retrieval: keyword, embedding, and entity signals in a rebuildable local index | Module (`hybrid-index`) | Never canonical, never evidence. Off in every preset. The embedding signal is optional and is the only part that needs a model. Built after the sidecar and `access-inheritance`, whose rebuild rules it follows. Activation dependencies are in [MODULES.md](MODULES.md#14-hybrid-index-extra-curators-cost-ledger). |
 | 7 | v1.0 | agent-memory-kit enters maintenance and points here, with `import` as the migration path | Project | At the v1.0 release |
-| 8 | v1.1 | `abstain-notices` | Module, risk | Off by default. Needs an eval run to turn on. Targets the stale-premise probe. |
-| 8 | v1.x | Adapters run `check --since` at session start and print one line naming records whose source changed | Core | Reuses `check`. A cue alone did little in arXiv 2608.25553, so the eval measures it. |
-| 8 | v1.x | When a claim names a path, make target, script, or variable, capture proposes a selector on its definition | Core | Moves records such as "the fast tests are `make test-fast`" from expiry-only to verified. A person accepts each selector. |
-| 9 | v2 | `extra-curators`: `pattern`, `lineage` | Module | |
-| 9 | v2 | Eval adapters for other memory systems, and the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
-| 9 | v2 | A no-memory eval arm that searches raw session transcripts | Core | Not applicable where the runtime exposes no transcript |
-| 9 | v2 | Python SDK, then TypeScript SDK, over the storage contract | Core | After the CLI and file format are stable |
-| 9 | v2 | More remote readers: other issue trackers, CI status, package registries | Module (`remote-readers`) | |
+| 8 | v1.5 (as v1.1) | `abstain-notices` | Module, risk | Off by default. Needs an eval run to turn on. Targets the stale-premise probe. |
+| 8 | v1.5 | Adapters run `check --since` at session start and print one line naming records whose source changed | Core | Reuses `check`. A cue alone did little in arXiv 2608.25553, so the eval measures it. |
+| 8 | v1.5 | When a claim names a path, make target, script, or variable, capture proposes a selector on its definition | Core | Moves records such as "the fast tests are `make test-fast`" from expiry-only to verified. A person accepts each selector. |
+| 8 | v1.5 | An `npx` launcher | Core | Runs the published package through `uvx` or `pipx`; no second implementation. [Issue #2](https://github.com/conorbronsdon/tendmemory/issues/2) |
+| 8 | v1.5 | A recall number on the LongMemEval benchmark for this system alone | Module (`eval-adapters`) | With the model, date, harness commit, and method. Comparison arms against other systems stay in v2. |
+| 8 | v1.5 | `migrate`: move a store between spec minor versions, as a proposal batch | Core | Needed before an SDK can promise compatibility. Never changes a claim, source, or authority. |
+| 8 | v1.5 | Scale budgets: a generated 10,000-record store in CI, with recall, `check --since`, and `lint` held to published time budgets | Core | Sets budgets from measurement instead of guesses |
+| 8 | v1.5 | Adapters for more runtimes that read a command or instruction file | Core | Thin command files over the CLI, like the stage 6 adapters |
+| 8 | v1.5 | `pre-commit` framework hook around `impact` | Module (`ci`) | Same exit codes as the stage 3 hook |
+| 8 | v1.5 | Documentation site on tendmemory.com, built from `docs/` in CI | Project | Schema `$id`s resolve to the published schemas |
+| 8 | v1.5 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
+| 8 | v1.5 | A no-memory eval arm that searches raw session transcripts | Core | Not applicable where the runtime exposes no transcript |
+| 8 | v1.5 | Python SDK, then TypeScript SDK, over the storage contract | Core | After v1.0 fixes the CLI and file format. Acceptance is the v1.5 gate below: the Python SDK runs the file-backend store tests through its own API; the TypeScript SDK reads and proposes, and tests of the writes it leaves to the kernel (apply, erase, scrub, confirm, renew) run through the kernel. |
+| 8 | v1.5 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline |
+| 9 | v2 | Eval adapters for other memory systems, and comparison on the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
 | 10 | v2 | `model-reviewers`, `scheduled-passes` | Module, risk | Need eval results from real stores |
 | 10 | v2 | `ablation` (`eval value`) | Module, high cost | |
 | 11 | Later | `db-backend`: branch-and-merge proposals, write policy with server-resolved identity, enforced schema, open format | Module | Must pass the same conformance suite |
 | 11 | Later | `shared-scope` with attributable approvals | Module, risk | A shared git store is possible earlier, with `doctor` saying approvals are not attributable |
-| 11 | Later | An `npx` launcher | Core | [Issue #2](https://github.com/conorbronsdon/tendmemory/issues/2) |
 
 ## Releases
 
@@ -107,21 +113,71 @@ cannot enforce it, as the release notes will say.
 
 Not in v1.0: a recall benchmark number, `eval value`, any risk module.
 
-### v1.x
+### v1.5: wider reach on the same contract
 
-Stage 8. Point releases change no default and no required field: importers,
-readers, and adapters on an existing contract, modules off in every preset,
-and spec minor versions.
+Stage 8. Everything that needs no evidence from real stores and no identity
+model: the remaining curators, the session-start check, suggested selectors,
+the SDKs, more readers and adapters, `migrate`, scale budgets, and a recall
+number for this system alone. Items ship in point releases (v1.1, v1.2, and
+on) as they land, and v1.5 is the release that holds all of them.
+`abstain-notices` ships first, as v1.1, as decided.
+
+Rules for the whole track: no default changes and no new required field.
+New modules are off in every preset. Spec changes are minor versions, and
+`migrate` covers each one.
+
+**Done means:**
+
+- Every v1.0 gate still holds, on the same CI matrix.
+- The Python SDK passes `conformance/check.py` and, through its own API, the
+  same file-backend store tests as v1.0 (1 to 35 except 19 and 22, which
+  need `db-backend`). The TypeScript SDK passes `conformance/check.py` and the
+  read, recall, eligibility, frame, and propose tests through its own API;
+  tests of writes it leaves to the kernel (apply, erase, scrub, confirm,
+  renew) run through the kernel against a store the SDK then reads. All on
+  three operating systems.
+- `pattern` and `lineage` each have eval cases committed before their first
+  run: for `pattern`, sessions with recurring friction and no record (it must
+  propose `add`) and sessions with none (it must propose nothing); for
+  `lineage`, a derived record whose parent changed (it must flag or
+  regenerate) and one whose parent did not (it must do nothing). Both pass
+  the attack suite with false rejects reported, and every proposal goes
+  through the gate and a separate apply.
+- The session-start cue and `abstain-notices` are each measured with paired
+  correction-eval runs, the feature on and off, on the same fixtures and
+  seeds. Store test 29 passes with notices on. `abstain-notices` is turned
+  on in a store only with evidence from that store that surviving wrong
+  answers did not increase, as its module entry requires.
+- The 10,000-record store meets its published budgets in CI.
+- `migrate` round-trips every valid example and store fixture across each
+  spec minor version, with no claim, source, or authority changed, and
+  includes a fixture that uses an optional field added in a newer minor.
+  Conformance cases meant to be rejected are still rejected after
+  migration.
+- The LongMemEval number is published with its method, whatever it is.
+
+Not in v1.5: comparison against other memory systems, any risk module other
+than `abstain-notices`, `db-backend`, `shared-scope`.
 
 ### v2
 
-Stages 9 and 10: more curators and readers, comparison against other
-systems, the SDKs, and risk modules turned on by evidence from real v1
-stores.
+Stages 9 and 10: comparison against other systems and risk modules turned on
+by evidence from real v1 stores.
 
 ### Later
 
 Stage 11, then signed exports once server-resolved identity exists.
+
+## Decisions, 2026-12-08
+
+The maintainer asked for a v1.5 release that builds everything that can be
+built without evidence from real stores. Moved into v1.5: all of stage 8, the
+`pattern` and `lineage` curators, the raw-transcript arm, both SDKs, more
+remote readers, and the `npx` launcher. Added: a recall number for this system
+alone, `migrate`, scale budgets, more runtime adapters, a `pre-commit` hook,
+and the documentation site. Kept in v2: comparison arms against other memory
+systems, `model-reviewers`, `scheduled-passes`, and `ablation`, because each
+needs results from real stores first.
 
 ## Decisions, 2026-12-07
 
@@ -139,8 +195,8 @@ This project will report one, for comparability: the benchmark from
 *LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory*
 (arXiv 2410.10813), chosen because its code is permissively licensed and it
 includes knowledge-update and abstention questions. The number comes with the
-model, the date, the harness commit, and the method. It arrives with the
-`eval-adapters` module in stage 9.
+model, the date, the harness commit, and the method. It arrives in v1.5
+(stage 8); comparison against other systems follows in v2 (stage 9).
 
 Recall alone is not the claim. A recall benchmark asks whether the right
 text comes back from a fixed history. It does not ask whether a system

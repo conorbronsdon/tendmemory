@@ -183,7 +183,7 @@ cost tokens and cause errors, and the advice is to drop them. A pointer record
 should show a time to correct of zero passes, which the eval confirms and does
 not assume.
 
-Planned for v2: a no-memory arm that searches raw session transcripts.
+Planned for v1.5: a no-memory arm that searches raw session transcripts.
 Retrieval over raw history is a cheap competitor, and if it wins the eval
 says so. It is marked not applicable where the runtime exposes no transcript.
 

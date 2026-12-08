@@ -656,7 +656,7 @@ access is inherited.
 
 `contradiction` ships in v1.0, because two opposite rules under different
 subjects are one of the original failures and one active record per subject
-cannot catch them. `pattern` and `lineage` follow in v2. Each is toggled
+cannot catch them. `pattern` and `lineage` follow in v1.5. Each is toggled
 separately.
 
 **cost-ledger.** Each pass receipt records tokens spent, records reviewed, and
