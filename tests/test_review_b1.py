@@ -226,7 +226,6 @@ def test_b1_04_hand_computed_digests_pin_the_conventions():
 
 # 6. Every source read, pointer resolution included, draws on one budget ----
 
-from tendmemory.store import CaptureInput as _CI  # noqa: E402
 
 
 def _pointer(sstore):
