@@ -79,12 +79,24 @@ def _theirs(pattern, text, ngroups):
     return rows
 
 
+def _impossible(rows) -> bool:
+    """A group span that ends before it starts. Python 3.10's re returns
+    these for some nested groups in lazy repeats, e.g. (((\\W+))*?\\W)^ on
+    ". \\n.\\n" gives group 2 as (5, 4); 3.11 and later do not. Such a
+    result is re's own error, so it is not a reference to compare with."""
+    return any(a is not None and a > b for row in rows for a, b in zip(row[::2], row[1::2]))
+
+
 def test_b1_05_differential_against_python_re():
-    checked = 0
+    checked = skipped = 0
     for pattern, texts in _corpus():
         prog = sel.Program(pattern)
         for text in texts:
+            theirs = _theirs(pattern, text, prog.ngroups)
+            if _impossible(theirs):
+                skipped += 1
+                continue
             ours = [tuple(c) for c in prog.matches(text, 50)]
-            assert ours == _theirs(pattern, text, prog.ngroups), (pattern, text)
+            assert ours == theirs, (pattern, text)
             checked += 1
-    assert checked >= 6000
+    assert checked >= 5900 and skipped <= 100

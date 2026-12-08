@@ -305,7 +305,10 @@ a capture to supply.
     different captures for it. Matching after an empty match follows
     `re.finditer`, which counts for the exactly-once rule.
     `tests/test_regex_differential.py` compares match count, spans and every
-    group with `re` over 1,500 generated patterns. It differs from `re` in two places, so that a
+    group with `re` over 1,500 generated patterns. It skips the few results
+    where `re` itself reports a group that ends before it starts, which
+    Python 3.10's `re` does for some nested groups in lazy repeats (3.11 and
+    later do not). It differs from `re` in two places, so that a
     match never runs past its line or depends on the script digits are in:
     a negated class such as `[^x]` never matches a newline, and `\d` is
     ASCII `0-9` only. Backreferences, lookaround, flags, other `(?`
