@@ -407,13 +407,15 @@ def cmd_review(args) -> int:
     if args.accept or args.reject or args.acknowledge or args.resolve:
         out = review.decide(store, args.run, accept=args.accept, reject=args.reject, acknowledge=args.acknowledge,
                             resolve=_resolutions(args.resolve), statements=_statements(args.statement),
-                            successors=_statements(args.successor), confirm_as_person=args.confirm_as_person)
+                            successors=_statements(args.successor), confirm_as_person=args.confirm_as_person,
+                            confirm_successors=args.confirm_successor)
         print("recorded review %d of run %s" % (out["seq"], args.run))
         print("review-sha256 %s" % out["review_sha256"])
         print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
         return 0
-    if args.statement or args.successor:
-        print("refused: --statement and --successor go with --accept or --resolve", file=sys.stderr)
+    if args.statement or args.successor or args.confirm_successor:
+        print("refused: --statement, --successor and --confirm-successor go with --accept or --resolve",
+              file=sys.stderr)
         return EXIT_REFUSED
     shown = review.show(store, args.run, fmt=args.format)
     if args.format == "json":
@@ -626,7 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
                    help="the successor's claim for a supersede resolution")
     s.add_argument("--statement", action="append", default=[], metavar="ITEM=TEXT",
-                   help="your statement for an item you accept or resolve")
+                   help="your statement, in your own words, for an item you accept or resolve; required for "
+                   "an item held for a person and for every resolution")
+    s.add_argument("--confirm-successor", action="append", default=[], metavar="ITEM",
+                   help="confirm the exact wording of an item's successor claim when your statement does not "
+                   "quote it")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_review)
 

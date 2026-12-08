@@ -195,12 +195,13 @@ def test_3_a_person_resolves_a_contradiction_by_superseding_a_cited_record(sstor
     run, fid = contradiction_run(sstore, a, b)
     out = review.decide(sstore, run, resolve={fid: "supersede@" + a},
                         successors={fid: "Squash only feature branches before merging."},
-                        statements={fid: "Squash feature branches only."}, confirm_as_person=True)
+                        statements={fid: "Squash only feature branches before merging."}, confirm_as_person=True)
     assert review.apply(sstore, run, out["review_sha256"]).applied == [fid]
     retired = sstore.load(a)[1]
     succ = sstore.load(retired["superseded_by"])[1]
     assert succ["claim"] == "Squash only feature branches before merging."
-    assert succ["review"]["last_verified"]["authority"] == "principal_statement"
+    # Stamped as the kernel recomputes a stored statement, so no last_verified (choice 55).
+    assert [s["authority"] for s in succ["sources"]] == ["agent_report"] and "last_verified" not in succ["review"]
     assert all(len(s.get("sha256", "")) == 64 for s in succ["sources"])
 
 
@@ -210,7 +211,8 @@ def test_3_a_person_resolves_a_contradiction_by_confirming_a_cited_record(sstore
     out = review.decide(sstore, run, resolve={fid: "confirm@" + b}, statements={fid: "Never squash; I checked."},
                         confirm_as_person=True)
     assert review.apply(sstore, run, out["review_sha256"]).applied == [fid]
-    assert sstore.load(b)[1]["review"]["last_verified"]["basis"] == "live"
+    after = sstore.load(b)[1]["review"]
+    assert after["next_review"] > "2027-01-01" and "last_verified" not in after
 
 
 def test_3_a_resolution_names_only_records_the_flag_is_about(sstore, at_terminal):
@@ -224,10 +226,12 @@ def test_3_a_resolution_names_only_records_the_flag_is_about(sstore, at_terminal
 def test_3_a_resolution_still_passes_the_full_gate_at_apply(sstore, at_terminal):
     a, b = two_rules(sstore)
     run, fid = contradiction_run(sstore, a, b)
-    out = review.decide(sstore, run, resolve={fid: "retract:withdrawn@" + b}, confirm_as_person=True)
+    out = review.decide(sstore, run, resolve={fid: "retract:withdrawn@" + b},
+                        statements={fid: "Drop the never-squash rule."}, confirm_as_person=True)
     sstore.renew_by_person(b, "2027-06-01", confirm_as_person=True)       # b changes after review
     result = review.apply(sstore, run, out["review_sha256"])
-    assert result.applied == [] and "base_sha256" in " ".join(result.refused[0]["reasons"])
+    # The flag bound b's digest, so it is stale before the gate runs (choice 56).
+    assert result.applied == [] and "changed since the flag" in " ".join(result.stale[0]["reasons"])
 
 
 # ------------------------------------------------------------ 4. budgets and flag-only mode
@@ -272,7 +276,8 @@ def test_4_flag_only_clears_only_through_a_person_reset(mstore, src, at_terminal
              "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
         run = curate.curate(mstore, "rot", proposals=[p]).run
         [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "original"}, confirm_as_person=True)
+        review.decide(mstore, run, resolve={fid: "original"}, statements={fid: "Rarely used."},
+                      confirm_as_person=True)
     assert curate.measure(mstore)["flag_only"] is True
     curate.reset_flag_only(mstore, confirm_as_person=True)
     assert curate.measure(mstore)["flag_only"] is False
@@ -421,7 +426,8 @@ def test_6_no_supersede_chain_in_the_fixtures_overlaps():
 
 def retract_applied(store, rid):
     result = curate.retract(store, rid, "never_true")
-    out = review.decide(store, result.run, accept=["retract-001"], confirm_as_person=True)
+    out = review.decide(store, result.run, accept=["retract-001"], statements={"retract-001": "Never true."},
+                        confirm_as_person=True)
     assert review.apply(store, result.run, out["review_sha256"]).applied == ["retract-001"]
 
 
@@ -486,7 +492,8 @@ def test_3_a_tampered_resolution_target_is_refused_at_apply(sstore, at_terminal)
     a, b = two_rules(sstore)
     other = sstore.capture(basic_input(id="unrelated-rule", subject="x/other", claim="Tabs, not spaces.")).id
     run, fid = contradiction_run(sstore, a, b)
-    out = review.decide(sstore, run, resolve={fid: "retract:withdrawn@" + b}, confirm_as_person=True)
+    out = review.decide(sstore, run, resolve={fid: "retract:withdrawn@" + b},
+                        statements={fid: "Drop the never-squash rule."}, confirm_as_person=True)
     data = json.loads(out["path"].read_text(encoding="utf-8"))
     item = data["accepted"][0]["item"]
     item.update(target=other, base_sha256=record_digest(sstore, other))
@@ -505,7 +512,8 @@ def test_4_resolving_flags_does_not_raise_the_rate(mstore, src, at_terminal):
              "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
         run = curate.curate(mstore, "rot", proposals=[p]).run
         [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "original"}, confirm_as_person=True)
+        review.decide(mstore, run, resolve={fid: "original"}, statements={fid: "Rarely used."},
+                      confirm_as_person=True)
     assert curate.measure(mstore)["rate"] == 0
 
 

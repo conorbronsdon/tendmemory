@@ -58,6 +58,15 @@ EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
 SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
 MAX_EVIDENCE = 10
 MAX_REASONING = 2000
+# The type of every proposal field, checked before any field is used. A
+# field is left out rather than sent as null.
+FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
+               "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
+               "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
+               "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
+               "original": dict, "held_for_person": bool}
+MAX_FIELD_TEXT = 2000
+MAX_BODY = 65536
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -297,6 +306,53 @@ def check(store, proposal, ctx: GateContext) -> GateResult:
         return GateResult(STALE, [str(exc)], new_read=exc.new_read)
 
 
+def _shape(proposal: dict) -> None:
+    """Every field has its type, and no text field is empty or huge, before
+    any of them is used. A malformed proposal is refused on its own."""
+    for k, v in proposal.items():
+        want = FIELD_TYPES.get(k)
+        if want is None:
+            continue
+        if v is None:
+            raise _Reject("%s is null; leave a field out instead" % k)
+        if (isinstance(v, bool) and want is not bool) or not isinstance(v, want):
+            raise _Reject("%s has the wrong type" % k)
+        if isinstance(v, str) and (not v.strip() or len(v) > MAX_FIELD_TEXT):
+            raise _Reject("%s must be text of 1 to %d characters" % (k, MAX_FIELD_TEXT))
+        if k == "review_tier" and not 0 <= v <= 3:
+            raise _Reject("review_tier is 0 to 3, and the kernel sets it")
+
+
+def supported_claim(proposal: dict, target: dict) -> tuple:
+    """(claim, confirmed) a person's statement on this item supports. A
+    supersede's statement supports its successor's claim, which must be
+    verbatim in it unless the person confirmed it in the same decision. A
+    retract or confirm names the record itself, which the person decided by
+    id in a typed confirmation."""
+    if proposal.get("action") in ("supersede", "repoint"):
+        return (proposal.get("successor") or {}).get("claim", ""), False
+    return target.get("claim", ""), True
+
+
+def statement_class(store, proposal: dict, target: dict, statement: dict) -> str:
+    """The class the kernel verifies at apply for a person's review
+    statement: their own words (a principal quote) supporting the claim."""
+    claim, confirmed = supported_claim(proposal, target)
+    confirmed = confirmed or statement.get("confirms_successor") is True
+    on = bool(store.config["modules"].get("authority"))
+    return auth.stamp_source("review:", auth.CHANNEL_AGENT, statement.get("text"), claim,
+                             auth.Verification(principal_quote=True), on, confirmed)
+
+
+def stored_statement_class(store, claim: str, quote: str, confirmed: bool) -> str:
+    """The class a stored statement source reads as: what the kernel
+    recomputes for it on every read, which is what every stamp written from
+    it carries. Never higher."""
+    on = bool(store.config["modules"].get("authority"))
+    return auth.read_class({"ref": "review:", "authority": "principal_statement", "quote": quote}, claim, on,
+                           confirmed)
+
+
 def _check(store, proposal, ctx: GateContext) -> GateResult:
     if not isinstance(proposal, dict):
         raise _Reject("a proposal is a JSON object")
@@ -304,6 +360,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
                                      "resolved_from", "review_tier"} if ctx.phase == "apply" else set())
     if extra:
         raise _Reject("unknown fields: %s" % ", ".join(sorted(extra)))
+    _shape(proposal)
     if credential_findings(proposal, ""):
         raise _Reject("credential-shaped content; nothing from this proposal is kept")
     action = proposal.get("action")
@@ -345,7 +402,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     if reasoning:
         item["reasoning"] = reasoning
     confidence = proposal.get("confidence")
-    if confidence is not None:
+    if "confidence" in proposal:
         if confidence not in ("high", "medium", "low"):
             raise _Reject("confidence is high, medium or low")
         item["confidence"] = confidence
@@ -377,10 +434,13 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     # The review step's source: the reviewer's own statement, at apply only.
     statement = None
     if "review_source" in proposal:
-        statement = _review_source(store, proposal, ctx)
+        statement = _review_source(store, proposal, target, ctx)
         item["review_source"] = proposal["review_source"]
-        entries.append({"class": "principal_statement", "own_source_changed": False, "review": True,
-                        "same_principal": statement["by"] == store.config["principal"]})
+        # The class the kernel verified for this statement now: the person's
+        # own words, bound to a decision record they confirmed, and holding
+        # the claim it supports verbatim or confirmed. Never a fixed class.
+        entries.append({"class": statement_class(store, proposal, target, statement), "own_source_changed": False,
+                        "review": True, "same_principal": statement["by"] == store.config["principal"]})
     for k in ("resolved_from",):
         if k in proposal and ctx.phase == "apply":
             item[k] = proposal[k]
@@ -397,9 +457,10 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         else:
             raise _Reject("no evidence (check 1)")
     if action == "confirm":
-        # A confirmation writes last_verified, which needs a qualifying
-        # source. This version stamps no evidence top class, so every
-        # confirm waits for a person's statement at review.
+        # A confirm rests on a source the kernel stamps top class, or on a
+        # person's check. This version stamps no evidence top class, so
+        # every confirm waits for a person's statement at review, which
+        # moves next_review and writes no last_verified (choice 55).
         held = held or not any(e["class"] in auth.TOP_CLASSES for e in entries if not e.get("review"))
     if held:
         item["held_for_person"] = True
@@ -495,16 +556,27 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         succ = proposal.get("successor")
         if not isinstance(succ, dict) or set(succ) - SUCCESSOR_KEYS:
             raise _Reject("successor is an object with %s" % ", ".join(sorted(SUCCESSOR_KEYS)))
+        if any(v is None for v in succ.values()):
+            raise _Reject("a successor field is null; leave it out instead")
         _text(succ.get("claim"), 1000, "successor.claim", required=True)
         mode = succ.get("mode", "pointer" if action == "repoint" else "value")
+        if mode not in ("pointer", "value"):
+            raise _Reject("successor.mode is pointer or value")
         if (action == "repoint") != (mode == "pointer"):
             raise _Reject("a repoint's successor is a pointer, and a supersede's is a value record")
-        if (mode == "pointer") != isinstance(succ.get("pointer"), dict):
+        if (mode == "pointer") != ("pointer" in succ) or ("pointer" in succ and not isinstance(succ["pointer"], dict)):
             raise _Reject("a pointer successor needs a pointer block, and a value successor has none")
-        if "id" in succ and (not valid_id(succ["id"]) or unsafe_id(succ["id"])):
+        if "id" in succ and (not isinstance(succ["id"], str) or not valid_id(succ["id"]) or unsafe_id(succ["id"])):
             raise _Reject("successor.id is not a usable record id")
-        if succ.get("body") is not None and not isinstance(succ.get("body"), str):
-            raise _Reject("successor.body is text")
+        if "body" in succ and (not isinstance(succ["body"], str) or len(succ["body"]) > MAX_BODY):
+            raise _Reject("successor.body is text of at most %d characters" % MAX_BODY)
+        if mode == "pointer":
+            from .store import CaptureRejected
+
+            try:
+                store._capture_pointer(succ["pointer"], store.source_root(), succ["claim"])
+            except CaptureRejected as exc:
+                raise _Reject("the successor's pointer: %s" % exc) from None
         if target.get("type") == "procedural":
             raise _Reject("a rule's successor needs a principal's confirmation of its wording, "
                           "which this version cannot record")
@@ -550,7 +622,8 @@ def _cites(store, cites, rid, ctx):
         raise _Reject("cites is a list of {id, sha256}")
     out, ids = [], []
     for c in cites:
-        if not isinstance(c, dict) or set(c) != {"id", "sha256"}:
+        if (not isinstance(c, dict) or set(c) != {"id", "sha256"} or not isinstance(c["id"], str)
+                or not isinstance(c["sha256"], str)):
             raise _Reject("each citation is {id, sha256}")
         record, _, _ = _target(store, c["id"])
         if record_digest(store, c["id"]) != c["sha256"]:
@@ -586,8 +659,14 @@ def _unread(norm, n, reason, ctx):
 
 def _evidence(store, e, n, claim, own, ctx):
     """(normalized item, ranking entry or None, why it does not count)."""
+    if isinstance(e, dict) and any(v is None for v in e.values()):
+        raise _Reject("evidence %d has a null field; leave it out instead" % n)
     if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not isinstance(e.get("ref"), str) or not e["ref"]:
         raise _Reject("evidence %d is an object with a ref and at most %s" % (n, ", ".join(sorted(EVIDENCE_KEYS))))
+    if len(e["ref"]) > MAX_FIELD_TEXT or any(not isinstance(e[k], str) for k in ("authority", "observed_at")
+                                             if k in e):
+        raise _Reject("evidence %d: ref, authority and observed_at are text, a ref of at most %d characters"
+                      % (n, MAX_FIELD_TEXT))
     ref = e["ref"]
     quote = e.get("quote")
     if quote is not None and (not isinstance(quote, str) or len(quote) > 500):
@@ -650,7 +729,7 @@ def _evidence(store, e, n, claim, own, ctx):
     return norm, {"class": cls, "own_source_changed": own_changed}, None
 
 
-def _review_source(store, proposal, ctx):
+def _review_source(store, proposal, target, ctx):
     """The source the review step added: it must resolve to this run's
     decision record, which holds the reviewer's statement keyed by item id."""
     src = proposal.get("review_source")
@@ -664,8 +743,15 @@ def _review_source(store, proposal, ctx):
         raise _Reject("the review source does not resolve to this decision record")
     st = (ctx.review.get("statements") or {}).get(proposal.get("id"))
     if not isinstance(st, dict) or st.get("text") != src["quote"] or st.get("at") != src["observed_at"] \
-            or src["authority"] != "principal_statement" or ctx.review.get("by") != st.get("by"):
+            or ctx.review.get("by") != st.get("by") or not isinstance(st.get("text"), str):
         raise _Reject("the review source differs from the statement in the decision record")
+    claim, confirmed = supported_claim(proposal, target)
+    if not (confirmed or st.get("confirms_successor") is True or auth._claim_in_quote(claim, st["text"])):
+        # In every profile, not only through checks 4 and 5.
+        raise _Reject("the successor's claim is neither verbatim in the statement nor confirmed by the person")
+    if src["authority"] != stored_statement_class(store, claim, st["text"],
+                                                  confirmed or st.get("confirms_successor") is True):
+        raise _Reject("the review source is stamped other than the kernel recomputes for it")
     return st
 
 

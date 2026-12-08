@@ -347,7 +347,7 @@ def test_a_held_item_at_apply_without_a_statement_is_rejected(setup):
 def _held_retract(store, rid, **over):
     p = {"id": "retract-001", "action": "retract", "target": rid, "base_sha256": record_digest(store, rid),
          "kind": "withdrawn", "reason": "The owner asked to forget it.", "evidence": [],
-         "review_source": {"ref": "review:run-a/1#retract-001", "authority": "principal_statement",
+         "review_source": {"ref": "review:run-a/1#retract-001", "authority": "agent_report",
                            "observed_at": "2026-12-07T12:00:00Z", "quote": "Forget it."}}
     p.update(over)
     return p
@@ -368,6 +368,11 @@ def test_the_review_source_must_match_the_decision_record(setup):
     res = gate.check(store, _held_retract(store, rid), _apply_ctx(store, text="Something else."))
     assert res.outcome == REJECT and "differs" in " ".join(res.reasons)
     assert run(store, _held_retract(store, rid)).outcome == REJECT   # a curator cannot add one
+    # Stamped above what the kernel recomputes for a stored statement (choice 55).
+    high = _held_retract(store, rid)
+    high["review_source"] = dict(high["review_source"], authority="principal_statement")
+    res = gate.check(store, high, _apply_ctx(store))
+    assert res.outcome == REJECT and "recomputes" in " ".join(res.reasons)
 
 
 def test_at_apply_a_proposal_that_would_be_a_flag_is_rejected(setup):

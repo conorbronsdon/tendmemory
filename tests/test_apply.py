@@ -251,15 +251,15 @@ def test_with_authority_on_a_supersede_reaches_apply_only_through_a_person(sstor
     assert len(downgraded) == 1 and not item_ids(sstore, run, "supersede")
     fid = downgraded[0]["id"]
     out = review.decide(sstore, run, resolve={fid: "original"},
-                        statements={fid: "The register is right; the migration was approved."},
+                        statements={fid: "The register is right: " + NEW_CLAIM},
                         confirm_as_person=True)
     result = review.apply(sstore, run, out["review_sha256"])
     assert result.applied == [fid]
     retired = sstore.load(rid)[1]
     succ = sstore.load(retired["superseded_by"])[1]
-    lv = succ["review"]["last_verified"]
-    assert lv["basis"] == "live" and lv["authority"] == "principal_statement"
-    assert lv["source_ref"] == "review:%s/1#%s" % (run, fid)
+    # A stored statement reads as agent_report at most, which never
+    # qualifies for last_verified (choice 55).
+    assert "last_verified" not in succ["review"]
     assert succ["authority"] == "agent_report"   # the statement is not stored as a source
     assert sstore.get(succ["id"]).record is not None
 
@@ -271,7 +271,8 @@ def test_a_resolution_never_inherits_cited_records_as_evidence(sstore, src, at_t
     [fid] = item_ids(sstore, run, "flag")
     with pytest.raises(StoreError, match="original"):
         review.decide(sstore, run, resolve={fid: "original"}, confirm_as_person=True)
-    out = review.decide(sstore, run, resolve={fid: "retract:never_true"}, confirm_as_person=True)
+    out = review.decide(sstore, run, resolve={fid: "retract:never_true"},
+                        statements={fid: "That row was never about this."}, confirm_as_person=True)
     item = json.loads(out["path"].read_text(encoding="utf-8"))["accepted"][0]["item"]
     assert "cites" not in item and item["evidence"] == []
     assert review.apply(sstore, run, out["review_sha256"]).applied == [fid]
@@ -281,7 +282,8 @@ def test_a_resolution_never_inherits_cited_records_as_evidence(sstore, src, at_t
 # ------------------------------------------------------------ apply: confirm
 
 
-def test_apply_confirm_writes_last_verified_basis_live_and_moves_next_review(sstore, src, at_terminal, clock):
+def test_apply_confirm_on_a_statement_moves_next_review_and_writes_no_last_verified(sstore, src, at_terminal,
+                                                                                    clock):
     rid = sstore.capture(selected_input()).id
     before = sstore.load(rid)[1]["review"]
     p = {"action": "confirm", "target": rid, "base_sha256": record_digest(sstore, rid),
@@ -297,10 +299,9 @@ def test_apply_confirm_writes_last_verified_basis_live_and_moves_next_review(sst
     after = sstore.load(rid)[1]["review"]
     today = clock().date()
     assert after["next_review"] == (today + timedelta(days=90)).isoformat()
-    lv = after["last_verified"]
-    assert lv["basis"] == "live" and lv["authority"] == "principal_statement"
-    assert lv["at"].startswith(today.isoformat()) and lv["source_ref"].startswith("review:")
-    assert before.get("last_verified") is None
+    # The person's check moves the date; a statement the kernel recomputes
+    # as agent_report is no qualifying source (choice 55).
+    assert "last_verified" not in after and before.get("last_verified") is None
 
 
 def test_renew_moves_next_review_only_and_never_last_verified(sstore, clock):
@@ -384,15 +385,16 @@ def test_04_a_stale_item_goes_back_to_review_and_can_be_applied_then(mstore, src
     assert mstore.get(rid).id == rid
 
 
-def test_a_refused_flag_resolution_leaves_the_flag_open(sstore, src, at_terminal):
+def test_a_flag_whose_target_changes_after_review_goes_back_for_a_new_pass(sstore, src, at_terminal):
     from tendmemory.proposals import open_flags
 
     rid = sstore.capture(selected_input()).id
     write_files(src, {"ops/approvals.md": APPROVED})
     run = curate.curate(sstore, "rot", proposals=[sup(sstore, rid)]).run
     fid = [i["id"] for i in load_run(sstore, run)["items"] if i.get("downgraded_from")][0]
-    out = review.decide(sstore, run, resolve={fid: "original"}, confirm_as_person=True)
+    out = review.decide(sstore, run, resolve={fid: "original"}, statements={fid: NEW_CLAIM}, confirm_as_person=True)
     sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
     result = review.apply(sstore, run, out["review_sha256"])
-    assert result.refused and result.refused[0]["id"] == fid
-    assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]
+    assert result.stale and result.stale[0]["id"] == fid and not result.applied
+    # Stale (choice 56): it labels nothing, and a new pass can raise it again.
+    assert fid not in [item["id"] for _, item in open_flags(sstore).get(rid, [])]

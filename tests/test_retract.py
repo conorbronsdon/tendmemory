@@ -25,9 +25,11 @@ def retract_and_apply(store, rid, kind, **kw):
     result = curate.retract(store, rid, kind, **kw)
     [item] = load_run(store, result.run)["items"]
     if item["action"] == "flag":
-        out = review.decide(store, result.run, resolve={item["id"]: "original"}, confirm_as_person=True)
+        out = review.decide(store, result.run, resolve={item["id"]: "original"},
+                            statements={item["id"]: "Forget this record."}, confirm_as_person=True)
     else:
-        out = review.decide(store, result.run, accept=[item["id"]], confirm_as_person=True)
+        out = review.decide(store, result.run, accept=[item["id"]], statements={item["id"]: "Forget this record."},
+                            confirm_as_person=True)
     applied = review.apply(store, result.run, out["review_sha256"])
     assert applied.applied == [item["id"]], applied.refused
     return result.run
@@ -64,7 +66,8 @@ def test_02_after_retract_no_default_read_returns_it_and_capture_of_the_claim_is
     assert d == "history" and rec["status"] == "retracted" and rec["retraction"]["kind"] == kind
     assert "valid_to" not in rec and "superseded_by" not in rec
     ev = rec["retraction"]["evidence"]
-    assert ev[-1]["authority"] == "principal_statement" and ev[-1]["ref"].startswith("review:")
+    # Stamped with what the kernel recomputes for a stored statement (choice 55).
+    assert ev[-1]["authority"] == "agent_report" and ev[-1]["ref"].startswith("review:")
     got = sstore.get(rid)
     assert got.record is None
     assert recall(sstore, "quick test suite").entries == []

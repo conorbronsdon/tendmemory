@@ -7,9 +7,10 @@ preset a person reviews every change to what the store believes, and with
 `model-reviewers` not built, nothing else can. The review writes a decision
 record holding, per accepted item, the item exactly as shown and its digest.
 Where the item needs a person's statement (a retract with no other evidence,
-a confirm, a flag's resolution) the review step adds the reviewer's own
-`principal_statement` source to the item, with who and when, and keeps the
-statement in the decision record keyed by item id.
+a confirm, a flag's resolution) the person must give a statement in their
+own words; none is ever generated. The review step adds it to the item as a
+source, with who and when, stamped with the class the kernel recomputes for
+it, and keeps the statement in the decision record keyed by item id.
 
 Apply: a separate command, bound to the digest of one decision record. It
 refuses an item whose payload differs from what was reviewed, takes the
@@ -32,8 +33,8 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    append_rejection, decided, decision_files, digest, file_digest, load_decisions, load_run, record_digest,
-    run_dir, write_json,
+    append_rejection, decided, decision_files, digest, file_digest, flag_stale, load_decisions, load_run,
+    record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .textsafe import visible
@@ -119,7 +120,7 @@ def _resolution(store, flag: dict, how: str, text, successor=None) -> dict:
 
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
-           confirm_as_person=False, successors=None) -> dict:
+           confirm_as_person=False, successors=None, confirm_successors=()) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
     "review_sha256", "path"}: the digest `apply --confirm` takes."""
     from .person import require_person
@@ -153,6 +154,11 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         for iid in successors:
             if iid not in resolve:
                 raise _err("a successor claim goes with a supersede resolution (%s)" % iid)
+        confirm_successors = list(confirm_successors or [])
+        for iid, how in resolve.items():
+            stale = flag_stale(store, items[iid])
+            if stale:
+                raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, stale))
         for iid, text in statements.items():
             if iid not in accept and iid not in resolve:
                 raise _err("a statement goes with an item you accept or resolve (%s)" % iid)
@@ -162,6 +168,23 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             raise _err("a statement holds credential-shaped content; nothing was recorded")
         resolved = {iid: _resolution(store, items[iid], how, statements.get(iid), successors.get(iid))
                     for iid, how in resolve.items()}
+        for iid in confirm_successors:
+            succ = (resolved.get(iid) or items.get(iid) or {}).get("successor")
+            if iid not in accept + list(resolve) or not isinstance(succ, dict):
+                raise _err("--confirm-successor names an item you accept or resolve that has a successor (%s)" % iid)
+        for iid in accept + list(resolve):
+            item = resolved.get(iid) or items[iid]
+            if not item.get("held_for_person"):
+                continue
+            if iid not in statements:
+                # A change resting on a person's word rests on their own
+                # words. None is ever generated for them.
+                raise _err("%s needs your statement in your own words (--statement %s=TEXT)" % (iid, iid))
+            succ = item.get("successor")
+            if (isinstance(succ, dict) and iid not in confirm_successors
+                    and not auth._claim_in_quote(succ.get("claim", ""), statements[iid])):
+                raise _err("the successor's claim for %s is not verbatim in your statement: quote it, or confirm "
+                           "its wording (--confirm-successor %s)" % (iid, iid))
 
         require_person(confirm_as_person, run, "Recording review decisions on run %s" % run)
 
@@ -171,13 +194,16 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         for iid in accept + list(resolve):
             item = resolved[iid] if iid in resolved else copy.deepcopy(items[iid])
             needs = bool(item.get("held_for_person"))
-            if iid in statements or needs:
-                text = statements.get(iid) or "Accepted in review by %s." % by
-                said[iid] = {"by": by, "at": now, "text": text}
+            if iid in statements:
+                said[iid] = {"by": by, "at": now, "text": statements[iid]}
+                if iid in confirm_successors:
+                    said[iid]["confirms_successor"] = True
             if needs:
-                item["review_source"] = {"ref": "review:%s/%d#%s" % (run, seq, iid),
-                                         "authority": "principal_statement", "observed_at": now,
-                                         "quote": said[iid]["text"]}
+                claim, confirmed = gt.supported_claim(item, _target_record(store, item))
+                item["review_source"] = {
+                    "ref": "review:%s/%d#%s" % (run, seq, iid), "observed_at": now, "quote": said[iid]["text"],
+                    "authority": gt.stored_statement_class(store, claim, said[iid]["text"],
+                                                           confirmed or iid in confirm_successors)}
             entry = {"id": iid, "digest": digest(item), "item": item}
             if iid in resolve:
                 entry["resolution"] = resolve[iid]
@@ -230,12 +256,22 @@ def _interval(store, record) -> int:
     return store.config["review_days"][review.get("volatility", "slow")][review.get("consequence", "low")]
 
 
+def _target_record(store, item: dict) -> dict:
+    _, path = store._record_path(item.get("target"))
+    if path is None:
+        return {}
+    record, _ = split_record_file(read_text(path))
+    return record if isinstance(record, dict) else {}
+
+
 def _last_verified(item: dict, statement, at: str):
-    """A qualifying source: the reviewer's statement, or evidence the kernel
-    stamped system_of_record or principal_statement on its own read now.
-    None when there is neither: last_verified is then not written."""
-    if statement is not None:
-        return {"at": at, "source_ref": statement["ref"], "authority": "principal_statement", "basis": "live"}
+    """A qualifying source: the reviewer's statement or evidence, stamped
+    system_of_record or principal_statement by what the kernel recomputes
+    for it. Never a fixed class: a stored statement reads as agent_report at
+    most in this version (choice 19), so it never qualifies. None when
+    nothing qualifies: last_verified is then not written."""
+    if statement is not None and statement.get("authority") in auth.TOP_CLASSES:
+        return {"at": at, "source_ref": statement["ref"], "authority": statement["authority"], "basis": "live"}
     for e in item.get("evidence") or []:
         if e.get("authority") in auth.TOP_CLASSES:
             return {"at": at, "source_ref": e["ref"], "authority": e["authority"], "basis": "live"}
@@ -259,7 +295,7 @@ def _statement_source(statement: dict) -> dict:
     """A person's review statement as a source: its quote is its span."""
     from .spans import span_digest
 
-    return {"ref": statement["ref"], "authority": "principal_statement", "observed_at": statement["observed_at"],
+    return {"ref": statement["ref"], "authority": statement["authority"], "observed_at": statement["observed_at"],
             "quote": statement["quote"], "sha256": span_digest(statement["quote"])}
 
 
@@ -306,10 +342,13 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     out = []
     if action == "confirm":
         lv = _last_verified(item, statement, at)
-        if lv is None:
+        if lv is None and statement is None:
             raise Refused("a confirm needs a qualifying source or a person's statement")
-        review = dict(record["review"], next_review=(today + timedelta(days=_interval(store, record))).isoformat(),
-                      last_verified=lv)
+        review = dict(record["review"], next_review=(today + timedelta(days=_interval(store, record))).isoformat())
+        if lv is not None:
+            review["last_verified"] = lv
+        # else: a person checked it and moves the date; with no source that
+        # qualifies, last_verified is not written (DESIGN section 4).
         out.append((path, render_record_file(_check_record(store, dict(record, review=review), body), body)))
     elif action == "down_weight":
         retrieval = dict(record.get("retrieval") or {})
@@ -345,7 +384,7 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     elif action == "retract":
         evidence = [_as_source(e) for e in item.get("evidence") or []]
         if statement is not None:
-            evidence.append({"ref": statement["ref"], "authority": "principal_statement",
+            evidence.append({"ref": statement["ref"], "authority": statement["authority"],
                              "observed_at": statement["observed_at"], "quote": statement["quote"]})
         if not evidence:
             raise Refused("a retraction needs evidence or a person's statement")
@@ -499,6 +538,15 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 if problem:
                     result.refused.append({"id": iid, "reasons": [problem]})
                     continue
+                flag = next((i for i in data["items"] if isinstance(i, dict) and i.get("id") == iid), {})
+                stale = flag_stale(store, flag) if "resolved_from" in item else None
+                if stale:
+                    # A record the flag bound changed, moved or went since
+                    # review: the flag goes back for a new pass.
+                    result.stale.append({"id": iid, "reasons": ["flag %s is stale: %s" % (iid, stale)],
+                                         "new_read": [{"id": r, "sha256": record_digest(store, r)}
+                                                      for r in flag_records(flag)]})
+                    continue
                 gated = gt.check(store, _strip(item), ctx)
                 if gated.outcome == gt.STALE:
                     result.stale.append({"id": iid, "reasons": gated.reasons, "new_read": gated.new_read})
@@ -510,6 +558,11 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     writes = plan_writes(store, gated.item, item, run)
                 except (Refused, RecordFileError, OSError) as exc:
                     result.refused.append({"id": iid, "reasons": [str(exc)]})
+                    continue
+                except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                    # A malformed item is refused on its own; it never
+                    # aborts the rest of the review.
+                    result.refused.append({"id": iid, "reasons": ["the item is malformed: %s" % type(exc).__name__]})
                     continue
                 for p, text in writes:
                     if p not in before:

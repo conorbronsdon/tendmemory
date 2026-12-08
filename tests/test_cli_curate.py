@@ -69,8 +69,9 @@ def test_cli_review_decisions_need_a_person(mstore, capsys):
     assert run("--store", s, "retract", rid, "--withdrawn") == 0
     out = capsys.readouterr().out
     run_id = out.split("run ", 1)[1].split(":")[0]
-    assert run("--store", s, "review", run_id, "--accept", "retract-001", "--confirm-as-person") == 4
-    assert run("--store", s, "review", run_id, "--accept", "retract-001") == 4
+    said = ["--statement", "retract-001=Forget it."]
+    assert run("--store", s, "review", run_id, "--accept", "retract-001", *said, "--confirm-as-person") == 4
+    assert run("--store", s, "review", run_id, "--accept", "retract-001", *said) == 4
 
 
 def test_cli_retract_needs_exactly_one_kind(mstore, capsys):
@@ -107,3 +108,29 @@ def test_cli_curate_refuses_an_unknown_curator(mstore, capsys):
         run("--store", str(mstore.root), "curate", "pattern")
     assert run("--store", str(mstore.root), "curate", "contradiction") == 1
     assert "curators.contradiction" in capsys.readouterr().err
+
+
+def test_cli_a_successor_without_a_statement_is_refused_and_confirm_successor_records_the_wording(
+        mstore, capsys, at_terminal):
+    from tendmemory import curate
+
+    mstore.config_change("curators.contradiction", "on")
+    a = mstore.capture(basic_input(id="squash-always", subject="git/merge/squash",
+                                   claim="Always squash commits before merging.")).id
+    b = mstore.capture(basic_input(id="squash-never", subject="git/history/keep",
+                                   claim="Never squash commits before merging.")).id
+    flag = {"action": "flag", "target": a, "base_sha256": record_digest(mstore, a), "reasoning": "They clash.",
+            "cites": [{"id": i, "sha256": record_digest(mstore, i)} for i in (a, b)]}
+    result = curate.curate(mstore, "contradiction", proposals=[flag], model="m")
+    run_id, fid = result.run, result.items[0]["id"]
+    s, claim = str(mstore.root), "Squash only feature branches before merging."
+    base = ["--store", s, "review", run_id, "--resolve", fid + "=supersede@" + a, "--successor", fid + "=" + claim]
+    assert run(*base, "--confirm-as-person") != 0            # Codex's case: no statement
+    assert "own words" in capsys.readouterr().err
+    assert run(*base, "--statement", fid + "=Feature branches only.", "--confirm-as-person") != 0
+    assert "verbatim" in capsys.readouterr().err
+    assert run(*base, "--statement", fid + "=Feature branches only.", "--confirm-successor", fid,
+               "--confirm-as-person") == 0
+    digest = capsys.readouterr().out.split("review-sha256 ", 1)[1].split()[0]
+    assert run("--store", s, "apply", run_id, "--confirm", digest) == 0
+    assert mstore.load(a)[0] == "history"

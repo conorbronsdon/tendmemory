@@ -538,7 +538,7 @@ a capture to supply.
     evidence and no citations, is refused.
     `pattern` and `lineage` are refused as not provided by this version.
 44. **Gate.** Every proposal is checked at curate and again in full at
-    apply: shape and known fields, credential shapes, an active
+    apply: shape and known fields (choice 57), credential shapes, an active
     non-sensitive target, `base_sha256` equal to the target's file now
     (check 6), targets inside the pass's selection, per-action parameters,
     and evidence. A `review:` reference, a locator inside any store, or a
@@ -596,9 +596,10 @@ a capture to supply.
     matching digest is not detected (a known limit until signed decisions).
 48. **A person's statement.** Items that need one (a retract with no other
     evidence, every confirm, every flag resolution) get the reviewer's
-    statement as a `principal_statement` source, `review:RUN/SEQ#ITEM`,
-    added by the review step and checked at apply against the decision
-    record. A flag's resolution never inherits the records it cites as
+    statement as a source, `review:RUN/SEQ#ITEM`, added by the review step
+    and checked at apply against the decision record. The statement is
+    required and is the person's own words (`--statement ITEM=TEXT`); none
+    is ever generated (choice 55). A flag's resolution never inherits the records it cites as
     evidence. A person resolving a flag is not limited to what the curator
     proposed: `--resolve ITEM=original`, or `retract:never_true`,
     `retract:withdrawn`, `confirm` or `supersede` (with `--successor
@@ -608,12 +609,14 @@ a capture to supply.
     person-originated change; a supersede's successor takes the statement
     as its one source, with the statement's span digest.
 49. **Review dates (DESIGN section 4).** `renew` moves `next_review` only.
-    An applied confirm writes `last_verified` with `basis: live` from the
-    qualifying source and moves `next_review` to today plus the interval.
+    An applied confirm moves `next_review` to today plus the interval, and
+    writes `last_verified` with `basis: live` only from a source the kernel
+    recomputes as top class, which no statement is in this version (choice
+    55).
     A supersede's successor gets its own `recorded_at`, `valid_from` (the
     proposal's, else its stated end, else today), and `next_review`, and
-    `last_verified` only when a top-class source or a person's statement
-    backs it; it never copies the old record's. The superseded record keeps
+    `last_verified` only when a source the kernel recomputes as top class
+    backs it (choice 55); it never copies the old record's. The superseded record keeps
     every field, gains `status`, `valid_to` and `superseded_by`, and moves
     to `history/`. Its `valid_to` is the proposal's, else its own, else the
     successor's `valid_from`. The gate, and apply again, refuse a successor
@@ -647,7 +650,8 @@ a capture to supply.
     `lower-authority claim pending review`, otherwise `open flag`; local
     evidence counts as `agent_report` at most (choice 19) and anything else
     as `untrusted`. With `authority` off every flag reads
-    `claim pending review`. The flag's own text never reaches a frame.
+    `claim pending review`. The flag's own text never reaches a frame. A
+    stale flag (choice 56) shows nothing.
 54. **Flag-only mode.** Over the last three curator passes since the last
     reset that have a decided proposal that changes something, accepted
     items divided by such items kept. Flags are left out: acknowledging or
@@ -658,6 +662,43 @@ a capture to supply.
     clears it. Only `budget --reset-flag-only --confirm-as-person` does,
     with a `flag-only-reset` receipt. `budget` also shows the share of
     accepted proposals that were confirms.
+55. **No generated statements, and no stamp above its recomputed class.**
+    Every item held for a person, and every flag resolution, needs an
+    explicit `--statement` in the person's own words; review refuses
+    without one. A supersede resting on a statement (a resolution, or a
+    held supersede) also needs its successor's claim verbatim in the
+    statement (whitespace aside, as `authority.stamp_source` matches), or
+    `--confirm-successor ITEM`, which the decision record keeps. Two
+    classes are kept apart. At apply the gate gives the statement the
+    class the kernel verifies then: a principal quote, bound to a decision
+    record the person confirmed, supporting the claim verbatim or
+    confirmed (`stamp_source` with `principal_quote`); a retract's or a
+    confirm's statement supports the record the person named by id. That
+    class counts toward checks 4 and 5. Every stamp written from the
+    statement (the review source in the decision record, a successor's
+    source, a retraction's evidence, `last_verified`) carries what the
+    kernel recomputes for a stored source on every read (`read_class`),
+    and the gate refuses a review source stamped otherwise. In this version
+    that is `agent_report` at most (choice 19), so a statement never
+    writes `last_verified`: an applied confirm resting on a statement
+    moves `next_review` only, which DESIGN test 3 allows a person to do,
+    and the decision record and receipt keep who checked it.
+56. **Stale flags.** A flag binds the digest of its target and of every
+    record it cites. If any of them changed, was superseded or was
+    retracted since, the flag is stale: review refuses to resolve it, apply
+    returns a resolution of it as stale with the records' new digests, and
+    it no longer shows as an open flag or blocks a new pass from raising
+    it again. Acknowledging a stale flag is allowed; it writes nothing.
+57. **Proposal shape.** Before any field is used, every field must have its
+    type (`gate.FIELD_TYPES`), null is refused (leave the field out), text
+    fields hold 1 to 2,000 characters, citations are `{id, sha256}` text
+    pairs, a successor's `id` and `mode` are checked for type, and a pointer
+    successor's block passes the capture-time pointer check at the gate. A
+    malformed proposal is refused on its own with its reason, and the rest
+    of the pass runs. At apply, an item whose writes cannot be planned is
+    refused on its own and the rest of the review applies. The rule that a
+    successor's claim is verbatim in the statement or confirmed is checked
+    at apply in every profile, not only through checks 4 and 5.
 
 ## Not in this slice
 

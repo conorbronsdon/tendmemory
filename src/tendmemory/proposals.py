@@ -224,9 +224,27 @@ def _now(store) -> str:
 # ------------------------------------------------------------ open flags
 
 
+def flag_stale(store, flag) -> str | None:
+    """Why a flag no longer describes the store, or None: a record it bound
+    (its target, and every record it cites) changed, was superseded or was
+    retracted since the flag was written. Any of those changes the file, so
+    the digest the flag bound no longer matches."""
+    if not isinstance(flag, dict):
+        return "the flag is malformed"
+    bound = [(flag.get("target"), flag.get("base_sha256"))]
+    for c in flag.get("cites") or []:
+        bound.append((c.get("id"), c.get("sha256")) if isinstance(c, dict) else (None, None))
+    for rid, sha in bound:
+        if not isinstance(rid, str) or not isinstance(sha, str):
+            return "the flag binds a malformed record"
+        if record_digest(store, rid) != sha:
+            return "record %s changed since the flag was written" % rid
+    return None
+
+
 def open_flags(store) -> dict:
-    """target id -> [(run, item)] for every flag that passed the gate and no
-    review has decided yet. Read from proposals/ and the decision records,
+    """target id -> [(run, item)] for every flag that passed the gate, no
+    review has decided yet, and is not stale (flag_stale). Read from proposals/ and the decision records,
     which are canonical and tracked, so rebuilding derived data cannot
     change it."""
     out = {}
@@ -238,7 +256,8 @@ def open_flags(store) -> dict:
             continue
         for item in data["items"]:
             if (isinstance(item, dict) and item.get("action") == "flag" and isinstance(item.get("target"), str)
-                    and isinstance(item.get("id"), str) and item["id"] not in done):
+                    and isinstance(item.get("id"), str) and item["id"] not in done
+                    and flag_stale(store, item) is None):
                 out.setdefault(item["target"], []).append((run, item))
     return out
 
