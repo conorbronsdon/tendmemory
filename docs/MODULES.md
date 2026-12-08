@@ -325,8 +325,8 @@ subject is rendered with the source's class, so a registry entry that leaves
 as an issue body or a comment thread, is rendered as `untrusted` source
 content in its own frame.
 
-Later readers follow the same contract: other issue trackers, CI status,
-package registries.
+More readers, in 0.4, follow the same contract: other issue trackers, CI
+status, package registries.
 
 ## 7. sensitive-sidecar
 
@@ -656,9 +656,9 @@ access is inherited.
 | `pattern` | What recurring friction across sessions has no record yet? | `add` |
 | `lineage` | Do derived records still match their parents? | `flag`, or regenerate |
 
-`contradiction` ships in v1.0, because two opposite rules under different
+`contradiction` ships in 0.1, because two opposite rules under different
 subjects are one of the original failures and one active record per subject
-cannot catch them. `pattern` and `lineage` follow in v1.5. Each is toggled
+cannot catch them. `pattern` and `lineage` follow in 0.4. Each is toggled
 separately.
 
 **cost-ledger.** Each pass receipt records tokens spent, records reviewed, and
