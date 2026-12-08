@@ -841,13 +841,46 @@ class Store:
                 return rid if isinstance(rid, str) else p.stem
         return None
 
+    @contextlib.contextmanager
+    def read_memo(self):
+        """One read call's memo: each parent is loaded once and each record's
+        eligibility is decided once, however many children share it. Without
+        it, every level of a derived_from chain checks the whole chain above
+        it again, which grows exponentially. Nested calls share the outer
+        memo; it is dropped when the outermost read ends, so nothing is
+        carried from one read to the next."""
+        if getattr(self, "_memo", None) is not None:
+            yield
+            return
+        self._memo = {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}}
+        try:
+            yield
+        finally:
+            self._memo = None
+
+    def _read_record_text(self, path) -> str:
+        """A record file's text, read once per read call."""
+        memo = getattr(self, "_memo", None)
+        if memo is None:
+            return read_text(path)
+        key = str(path)
+        if key not in memo["text"]:
+            memo["text"][key] = read_text(path)
+        return memo["text"][key]
+
     def _parent(self, pid):
         if not valid_id(pid) or unsafe_id(pid):
             return None
+        memo = getattr(self, "_memo", None)
+        if memo is not None and pid in memo["parent"]:
+            return memo["parent"][pid]
         try:
-            _, record, _ = self.load(pid)
+            _, p = self._record_path(pid)
+            record = split_record_file(self._read_record_text(p))[0] if p is not None else None
         except (OSError, UnicodeDecodeError, RecordFileError):
-            return None
+            record = None
+        if memo is not None:
+            memo["parent"][pid] = record
         return record
 
     def _generate_id(self, subject: str) -> str:
@@ -883,14 +916,14 @@ class Store:
                 confirmed="confirmation" in record,
             )
             classes.append(source["authority"])
-        parents = []
+        parents, amemo = [], {}
         for pid in record.get("derived_from") or []:
             parent = self._parent(pid)
             if parent is None:
                 raise CaptureRejected("derived_from parent %s is not in this store" % pid)
             # The parent's class is recomputed from what it rests on, never
             # read from its stored field.
-            parents.append(auth.effective_class(parent, self._parent, authority_on))
+            parents.append(auth.effective_class(parent, self._parent, authority_on, memo=amemo))
         try:
             recomputed = auth.record_authority(classes, parents)
             auth.check_stored(record.get("authority"), recomputed)
@@ -1150,6 +1183,10 @@ class Store:
         problem = unsafe_id(rid)
         if problem:
             return GetResult(rid, None, None, None, ["id %s" % problem])
+        with self.read_memo():
+            return self._get(rid)
+
+    def _get(self, rid: str) -> GetResult:
         seen, current, reasons = set(), rid, []
         while current and valid_id(current) and not unsafe_id(current) and current not in seen:
             seen.add(current)
@@ -1176,15 +1213,31 @@ class Store:
         recomputed, parents eligible, not sensitive), the file rules, and the
         file name rule. A record that passes the core but falls short of the
         profile in force is served with a `below profile` label and queued.
+
+        Within one read call (read_memo) a record's result is decided once.
+        That is sound under cycle detection: a record only reports a
+        derived_from cycle when it lies on one, and then it is ineligible
+        however it is reached.
         """
+        with self.read_memo():
+            memo = self._memo
+            key = (rid, str(path))
+            if key not in memo["eligible"]:
+                memo["eligible"][key] = self._eligible(rid, path, _seen)
+            return memo["eligible"][key]
+
+    def _eligible(self, rid: str, path, _seen) -> "Eligibility":
         today = self.today()
         authority_on = bool(self.config["modules"].get("authority"))
         try:
-            text = read_text(path)
+            text = self._read_record_text(path)
             record, body = split_record_file(text)
         except (OSError, UnicodeDecodeError, RecordFileError) as exc:
             return Eligibility(None, None, ["unreadable record file: %s" % type(exc).__name__], unreadable=True)
-        found = eligibility_reasons(record, today, self._parent, authority_on)
+        memo = getattr(self, "_memo", None)
+        found = eligibility_reasons(record, today, self._parent, authority_on,
+                                    _memo=memo["reasons"] if memo is not None else None,
+                                    _auth_memo=memo["authority"] if memo is not None else None)
         if file_errors(text):
             found.append("fails the file rules")
         if record.get("id") != rid:
@@ -1193,7 +1246,8 @@ class Store:
             found += self._parent_file_reasons(record, _seen | {rid})
         if found:
             return Eligibility(record, body, found)
-        _, authority = with_recomputed_authority(record, self._parent, authority_on)
+        _, authority = with_recomputed_authority(record, self._parent, authority_on,
+                                                 memo["authority"] if memo is not None else None)
         # Never report more than the record claims for itself: a record
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).
@@ -1234,11 +1288,14 @@ class Store:
         Scans every directory that can hold an active record and lets the
         predicate decide, so a file put in the wrong directory by hand is
         still judged by its content, never by where it sits."""
-        for d, p in self.iter_record_files(RECORD_DIRS):
-            rid = p.stem
-            if not valid_id(rid) or unsafe_id(rid):
-                continue
-            found = self.eligible(rid, p)
+        with self.read_memo():
+            judged = []
+            for d, p in self.iter_record_files(RECORD_DIRS):
+                rid = p.stem
+                if not valid_id(rid) or unsafe_id(rid):
+                    continue
+                judged.append((rid, self.eligible(rid, p)))
+        for rid, found in judged:
             if found.eligible:
                 yield rid, found
 

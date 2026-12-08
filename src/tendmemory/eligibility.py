@@ -33,7 +33,7 @@ def _d(value):
         raise _BadDate(value) from None
 
 
-def with_recomputed_authority(record: dict, lookup_parent, authority_module: bool) -> tuple:
+def with_recomputed_authority(record: dict, lookup_parent, authority_module: bool, _auth_memo=None) -> tuple:
     """(copy of record with every source class and the record's authority as
     the kernel recomputes them now, recomputed record authority)."""
     stamped = copy.deepcopy(record)
@@ -42,18 +42,18 @@ def with_recomputed_authority(record: dict, lookup_parent, authority_module: boo
         for source, cls in zip(stamped["sources"], classes):
             if isinstance(source, dict):
                 source["authority"] = cls
-    recomputed = auth.recompute(record, lookup_parent, authority_module)
+    recomputed = auth.recompute(record, lookup_parent, authority_module, memo=_auth_memo)
     stamped["authority"] = recomputed
     return stamped, recomputed
 
 
-def core_reasons(record, lookup_parent, authority_module: bool) -> list:
+def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None) -> list:
     """Check 6: the file passes the core schema with authority recomputed,
     and its stored authority is not above the recomputed value."""
     if not isinstance(record, dict) or record_errors(record, "minimal", authority=False):
         return ["fails the core schema"]
     reasons = []
-    stamped, recomputed = with_recomputed_authority(record, lookup_parent, authority_module)
+    stamped, recomputed = with_recomputed_authority(record, lookup_parent, authority_module, _auth_memo)
     if record_errors(stamped, "minimal", authority=False):
         reasons.append("fails the core schema with authority recomputed as %s" % recomputed)
     try:
@@ -63,12 +63,16 @@ def core_reasons(record, lookup_parent, authority_module: bool) -> list:
     return reasons
 
 
-def eligibility_reasons(record, today: date, lookup_parent, authority_module: bool, _seen=None) -> list:
-    """Reasons this record may not be returned by a default read."""
+def eligibility_reasons(record, today: date, lookup_parent, authority_module: bool, _seen=None,
+                        _memo=None, _auth_memo=None) -> list:
+    """Reasons this record may not be returned by a default read.
+
+    _memo, when given, holds each parent's result by id for one read call,
+    so a parent shared by many descendants is checked once."""
     seen = set() if _seen is None else _seen
     if not isinstance(record, dict):
         return ["fails the core schema"]
-    reasons = core_reasons(record, lookup_parent, authority_module)
+    reasons = core_reasons(record, lookup_parent, authority_module, _auth_memo)
     if "fails the core schema" in reasons:
         return reasons
     rid = record.get("id")
@@ -85,7 +89,14 @@ def eligibility_reasons(record, today: date, lookup_parent, authority_module: bo
         parent = lookup_parent(pid)
         if parent is None:
             reasons.append("parent %s not found" % pid)
-        elif eligibility_reasons(parent, today, lookup_parent, authority_module, seen):
+            continue
+        if _memo is not None and isinstance(pid, str) and pid in _memo:
+            bad = _memo[pid]
+        else:
+            bad = bool(eligibility_reasons(parent, today, lookup_parent, authority_module, seen, _memo, _auth_memo))
+            if _memo is not None and isinstance(pid, str):
+                _memo[pid] = bad
+        if bad:
             reasons.append("parent %s is not eligible" % pid)
     return reasons
 

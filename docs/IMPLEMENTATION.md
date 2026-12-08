@@ -305,10 +305,11 @@ a capture to supply.
     different captures for it. Matching after an empty match follows
     `re.finditer`, which counts for the exactly-once rule.
     `tests/test_regex_differential.py` compares match count, spans and every
-    group with `re` over 1,500 generated patterns. It skips the few results
-    where `re` itself reports a group that ends before it starts, which
-    Python 3.10's `re` does for some nested groups in lazy repeats (3.11 and
-    later do not). It differs from `re` in two places, so that a
+    group with `re` over 1,500 generated patterns, with no skips on Python
+    3.11 and later. On 3.10 only a group that `re` itself reports ending
+    before it starts (3.10 does this for some nested groups in lazy
+    repeats) is left out; the match count, the whole match and every other
+    group are still compared. It differs from `re` in two places, so that a
     match never runs past its line or depends on the script digits are in:
     a negated class such as `[^x]` never matches a newline, and `\d` is
     ASCII `0-9` only. Backreferences, lookaround, flags, other `(?`
@@ -326,9 +327,10 @@ a capture to supply.
     sources fit what is left; a record the budget skips is `unverifiable` if
     it has an earlier completed check and `never checked` if not.
 30. **`.derived/checks.json`.** Holds the last completed check per record
-    (outcome and time), bound to the locator, selector and stored digest of
-    every checkable source, so an amended or retargeted record never
-    inherits an old `verified`. A check is completed only when every
+    (outcome and time), bound to the resolved source root and to the
+    locator, selector and stored digest of every checkable source, so an
+    amended or retargeted record, or one read under another source root,
+    never inherits an old `verified`. A check is completed only when every
     checkable source was read and compared; a failed or skipped read never
     writes or overwrites it. Recall, `why`, `check` and renewal write it. A record found
     `source changed` is queued in `.derived/queue/source-changed.json`, the
@@ -360,7 +362,11 @@ a capture to supply.
     and lets the predicate decide, so a retired file put in `records/` by
     hand still never leaks. The class every read path reports is the lower
     of the stored and the recomputed authority, so frames and `--json` never
-    show more than the record claims for itself.
+    show more than the record claims for itself. Within one read call
+    (`get`, recall's scan, `why`) each record file is read once and each
+    record's eligibility and recomputed class are decided once, so a long
+    `derived_from` chain or a stack of shared ancestors costs reads linear
+    in the records involved. Nothing is kept between calls.
 33. **Recall ranking.** Query words against the subject (3 points a word),
     entities (2) and claim (1); a query with `/` that prefixes the subject
     adds 10. The score of a record depends on that record alone, so adding
@@ -409,8 +415,10 @@ a capture to supply.
     reports as an error, a pointer whose claim restates the value its
     selector returns (DESIGN section 4, Pointers, rule 1): compared without
     regard to case or whitespace, as whole words, against a table row's
-    cells other than the key (or its listed columns), a `json_path` value's
-    scalar leaves, a regex's captured value, and otherwise the span. A
+    cells other than the key (or its listed columns), a `json_path`
+    value's literal text and each scalar leaf both as its string value and
+    as JSON text (so `"null"` and `null` are both caught), a regex's
+    captured value, and otherwise the span. A
     target the kernel cannot read is not compared. Lint reports selectors that
     cannot run (error), selectors that no longer match once (warning), and
     every `lines` selector as brittle (warning).

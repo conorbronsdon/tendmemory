@@ -458,3 +458,72 @@ def test_b2_08_lint_compares_literal_text_too(sstore, src):
     record["claim"] = "Release state is null."
     path.write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
     assert any("restates" in e for e in sstore.lint().errors)
+
+
+# Lineage traversal is linear in the chain length --------------------------
+
+from tendmemory import store as store_mod  # noqa: E402
+
+
+@pytest.mark.parametrize("length", [5, 25])
+def test_b2_lineage_loads_are_linear_in_chain_length(sstore, monkeypatch, length):
+    hand_write(sstore, "records", _parent("chain-00"))
+    for i in range(1, length):
+        hand_write(sstore, "records", _parent("chain-%02d" % i, derived_from=["chain-%02d" % (i - 1)]))
+    tip = "chain-%02d" % (length - 1)
+    loads = []
+    real = store_mod.read_text
+    monkeypatch.setattr(store_mod, "read_text", lambda p: (loads.append(str(p)), real(p))[1])
+    assert sstore.get(tip).record is not None
+    assert len(loads) <= 2 * length, len(loads)
+    loads.clear()
+    result = recall(sstore, "parent claim")
+    assert len(result.entries) == length or result.omitted
+    assert len(loads) <= 2 * length + 10, len(loads)
+
+
+def test_b2_a_shared_ancestor_is_checked_once(sstore, monkeypatch):
+    # A diamond: two parents share one grandparent.
+    hand_write(sstore, "records", _parent("root-gp"))
+    hand_write(sstore, "records", _parent("left-p", derived_from=["root-gp"]))
+    hand_write(sstore, "records", _parent("right-p", derived_from=["root-gp"]))
+    hand_write(sstore, "records", _parent("diamond-tip", derived_from=["left-p", "right-p"]))
+    loads = []
+    real = store_mod.read_text
+    monkeypatch.setattr(store_mod, "read_text", lambda p: (loads.append(str(p)), real(p))[1])
+    assert sstore.get("diamond-tip").record is not None
+    assert sum("root-gp" in p for p in loads) <= 2
+
+
+def test_b2_a_ladder_of_diamonds_stays_linear(sstore, monkeypatch):
+    # 16 stacked diamonds: 2**16 paths from tip to root, 49 records.
+    hand_write(sstore, "records", _parent("lad-00"))
+    below = "lad-00"
+    for i in range(1, 17):
+        hand_write(sstore, "records", _parent("lad-%02d-l" % i, derived_from=[below]))
+        hand_write(sstore, "records", _parent("lad-%02d-r" % i, derived_from=[below]))
+        below = "lad-%02d" % i
+        hand_write(sstore, "records", _parent(below, derived_from=["lad-%02d-l" % i, "lad-%02d-r" % i]))
+    loads = []
+    real = store_mod.read_text
+    monkeypatch.setattr(store_mod, "read_text", lambda p: (loads.append(str(p)), real(p))[1])
+    import time
+    t = time.perf_counter()
+    assert sstore.get(below).record is not None
+    assert len(loads) <= 2 * 49, len(loads)
+    assert time.perf_counter() - t < 10
+
+
+def test_b2_why_on_a_ladder_tip_stays_fast(sstore):
+    import time
+    from tendmemory.history import why
+    hand_write(sstore, "records", _parent("lad-00"))
+    below = "lad-00"
+    for i in range(1, 17):
+        hand_write(sstore, "records", _parent("lad-%02d-l" % i, derived_from=[below]))
+        hand_write(sstore, "records", _parent("lad-%02d-r" % i, derived_from=[below]))
+        below = "lad-%02d" % i
+        hand_write(sstore, "records", _parent(below, derived_from=["lad-%02d-l" % i, "lad-%02d-r" % i]))
+    t = time.perf_counter()
+    assert why(sstore, below)["eligible_now"]
+    assert time.perf_counter() - t < 10

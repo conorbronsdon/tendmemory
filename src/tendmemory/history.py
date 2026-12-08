@@ -238,7 +238,7 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
         out["note"] = "sensitive record, content not available here"
         return out
     try:
-        recomputed = auth.recompute(record, store._parent, authority_on)
+        recomputed = auth.recompute(record, store._parent, authority_on, memo={})
     except auth.AuthorityError:
         recomputed = "untrusted"
     # The same rule as every read path: never more than the record claims.
