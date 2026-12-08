@@ -214,10 +214,20 @@ def test_load_refuses_while_the_marker_exists(tmp_path):
 
 def test_controls_in_a_scope_name_are_escaped_for_the_person(tmp_path, approve):
     bundle = copy.deepcopy(bundle_of(fixture_files()))
-    bundle["manifest"]["scope"]["name"] = "infra\x1b[2J\x1b]0;owned\x07\u202e\u200b\u2028x\x85\x7f"
+    bundle["manifest"]["scope"]["name"] = ("infra\x1b[2J\x1b]0;owned\x07\u202e\u200b\u2028x\x85\x7f"
+                                           "\u00ad\u2065\u206a")
     bundle["payload_sha256"] = payload_digest(bundle)
     project_store(tmp_path / "s").restore(bundle, confirm_as_person=True)
     shown = "\n".join(approve["details"] + approve["prompts"])
-    for ch in ("\x1b", "\x07", "\u202e", "\u200b", "\u2028", "\x85", "\x7f"):
+    for ch in ("\x1b", "\x07", "\u202e", "\u200b", "\u2028", "\x85", "\x7f", "\u00ad", "\u2065", "\u206a"):
         assert ch not in shown
-    assert "\\x1b[2J" in shown
+    assert "\\u001b[2J" in shown
+
+
+def test_one_escape_helper():
+    from tendmemory import person, textsafe
+
+    assert not (REPO / "src/tendmemory/display.py").exists()
+    for ch in "\u00ad\u2065\u206a\u206f":
+        assert ch not in textsafe.visible("a%sb" % ch)
+    assert "\n" in textsafe.visible("a\nb") and "\n" not in textsafe.line("a\nb\rc")

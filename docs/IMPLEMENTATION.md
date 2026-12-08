@@ -22,7 +22,6 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/credentials.py` | Credential shapes rejected at capture |
 | `src/tendmemory/config.py` | Profiles, the module catalogue with dependencies, and loosening classification |
 | `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
-| `src/tendmemory/display.py` | Escapes terminal controls in text shown to a person |
 | `src/tendmemory/eligibility.py` | The one eligibility check for default reads; `Store.eligible()` wraps it with the file rules for every read path |
 | `src/tendmemory/selectors.py` | The six selector kinds, the exactly-once rule, and the linear-time regex matcher |
 | `src/tendmemory/reader.py` | Reading local sources from the working tree or a commit, as strict UTF-8, inside the source root |
@@ -655,11 +654,11 @@ These are the export and restore half of the `import-restore` module
     `Store.restore(bundle, confirm_as_person=True)` and `tendmem restore`
     both ask for a person exactly as `config confirm` does: the flag, an
     interactive terminal, and the typed word `restore`, after showing the
-    scopes (choice 47). Everything shown is escaped first
-    (`tendmemory/display.py`): C0 and C1 controls, ESC, DEL, zero-width and
-    bidi characters and the Unicode line separators appear as `\xNN` or
-    `\uNNNN`, so a scope name or claim cannot drive the terminal. That
-    helper moves to `tendmemory/textsafe.py` once slice B lands. The eval
+    scopes (choice 47). Everything shown is escaped first with slice B's
+    `tendmemory/textsafe.py`: C0 and C1 controls, ESC, DEL, zero-width,
+    bidi and other format characters, and the Unicode line separators
+    appear as `\uNNNN`, so a scope name or claim cannot drive the
+    terminal; the prompt line escapes the newline too. The eval
     harness uses `tendmemory.evalsupport.restore_fixture(path,
     fixture_name)`, which reserves a new directory with an exclusive
     `mkdir`, lists the fixture's files from the committed
