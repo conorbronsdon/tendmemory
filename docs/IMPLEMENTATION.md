@@ -84,12 +84,17 @@ a capture to supply.
    reviewed apply writes. Capture therefore cannot create one in this slice.
 8. **Every write recomputes authority.** `Store.stamp_authority` re-stamps
    every source and takes the weakest source and weakest `derived_from`
-   parent. A missing parent fails closed. A stored record authority above the
+   parent. A parent's class is itself recomputed from its own sources and
+   parents, never read from its stored field, and the same helper serves
+   `lint` and `get`. A missing parent or a cycle fails closed. A stored record authority above the
    recomputed one is rejected, in every profile, including minimal, where the
    schema has no upper-bound block.
 9. **Quote digests are the kernel's.** Capture computes `sha256` for every
    quote. It accepts no caller digest and no selector, since selectors are a
-   later slice.
+   later slice. For the same reason capture writes `value` records only: a
+   pointer needs a selector the kernel can run. Until then a fast-changing,
+   high-consequence fact cannot be captured at all, because it must be a
+   pointer.
 10. **Several writers.** `init --writers several` (config key `writers`)
     sends captures to `inbox/<UTC timestamp>-<random>-<runtime>.json`, as
     MODULES section 9 names them, with no colons so the names work on
@@ -132,14 +137,28 @@ a capture to supply.
     `history/` follows `superseded_by` to the first eligible record. Reader
     checks wait for caller identity, and on files access is the store
     boundary (decision 19).
-19. **Commits and receipts.** Messages carry the command, record ids,
-    counts and file digests. The store sets `core.autocrlf false` so the
+19. **Malformed files fail closed.** `lint` reports a record that fails the
+    core schema and skips the kernel checks that assume its shape. `get`
+    withholds it. A date that matches the schema's pattern but names no real
+    day, such as 2026-02-31, is rejected at capture and by `lint`, and makes
+    a record ineligible.
+20. **Shared digest.** `conformance/check.py` imports `span_digest` from
+    `src/tendmemory/spans.py` by path, so the reference runner still needs
+    only `jsonschema` and `pyyaml` and no install, and there is one
+    implementation.
+21. **Commits and receipts.** Messages carry the command, record ids,
+    counts and file digests. A generated id is a slug of the subject, as the
+    examples' ids are, so a commit message can carry subject words through
+    the id. The claim, quotes and body never appear. The store sets `core.autocrlf false` so the
     config digest is stable on Windows.
 
 ## Not in this slice
 
 Pointers and selectors beyond quote digests, recall and read states,
 curators, review and apply, the sensitive sidecar and erase, importers, the
-MCP server and the UI. Also deferred: the per-session capture cap, the
-imperative-language tripwire, relative-date checks and near-duplicate subject
-warnings.
+MCP server and the UI. Also deferred: restatement taint (MODULES section 4
+puts it in the core, and it needs a transcript reader), the per-session
+capture cap, the imperative-language tripwire, relative-date checks,
+near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
+a subject check across inbox proposals (two proposals with one subject can
+both land in `inbox/`; apply will have to catch it).
