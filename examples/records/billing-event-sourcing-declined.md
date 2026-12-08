@@ -36,7 +36,7 @@ invalidated_if:
 review:
   volatility: slow
   consequence: medium
-  next_review: "2027-01-22"
+  next_review: "2026-09-21"
   last_verified:
     at: "2026-07-23T09:12:00Z"
     source_ref: "4c1e9a7:docs/decisions/2026-07-22-billing-storage.md"

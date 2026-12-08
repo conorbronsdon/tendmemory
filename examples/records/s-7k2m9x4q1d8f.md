@@ -30,7 +30,7 @@ invalidated_if:
 review:
   volatility: slow
   consequence: medium
-  next_review: "2027-10-20"
+  next_review: "2026-12-19"
 retrieval:
   importance: 3
   hot: false

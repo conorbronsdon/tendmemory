@@ -1,7 +1,11 @@
 # Instructions for coding agents
 
-This repository is a design: documents, two JSON Schemas, example records and
-a conformance suite. There is no engine yet.
+This repository is a design (documents, two JSON Schemas, example records and
+a conformance suite), the kernel's foundation in `src/tendmemory/` (slice A:
+the record model, the file store, capture, `get`, `lint`, `doctor` and
+configuration), and the eval fixtures in `eval/`. Recall, curators, the eval
+harness and the adapters are not built yet. `docs/IMPLEMENTATION.md` says what
+the code covers.
 
 - The record format is defined by `docs/SPEC.md` together with
   `docs/record-schema.json` and `docs/sidecar-schema.json`. The schemas cover
@@ -9,8 +13,10 @@ a conformance suite. There is no engine yet.
   digests). Change the spec or schema first, then the docs and examples that
   describe it.
 - Run `python conformance/check.py` (needs `jsonschema` and `pyyaml`) after
-  any change to a schema, an example or `conformance/record-cases.json`. CI
-  runs the same command on every pull request and push to `main`.
+  any change to a schema, an example or `conformance/record-cases.json`, and
+  `python eval/tools/check_fixtures.py` after any change under `eval/`. Run
+  `pytest -q` (after `pip install -e ".[test]"`) after any change to the code.
+  CI runs all three on every pull request and push to `main`.
 - `conformance/record-cases.json` is edited directly. Add or fix cases
   together with the rule they test, or on their own to close a coverage gap,
   and keep accept and reject cases for each rule.
