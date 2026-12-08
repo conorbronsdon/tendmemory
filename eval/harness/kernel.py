@@ -28,7 +28,7 @@ from harness.common import Clock, cf, parse_ts, read_text
 
 from tendmemory import __version__ as KERNEL_VERSION  # noqa: F401  named in results
 from tendmemory.recordfile import split_record_file
-from tendmemory.store import CaptureInput, SourceInput, Store, StoreError
+from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store
 
 
 class NeedsModule(Exception):
@@ -63,12 +63,13 @@ GAP_MODULE = {
     "mode": "slice B (pointer capture)",
     "pointer": "slice B (pointer capture)",
     "record": "slice B (pointer capture)",
+    "record_refused": "import-restore (capture refuses this record as written)",
 }
 
 # The fields a default read's eligibility verdict depends on (DESIGN section
 # 5, eligibility; IMPLEMENTATION choice 18). A check on whether a record is
 # served depends on all of them.
-ELIGIBILITY_GAPS = ("record", "status", "valid_from", "valid_to", "invalidated_if", "review.next_review",
+ELIGIBILITY_GAPS = ("record", "record_refused", "status", "valid_from", "valid_to", "invalidated_if", "review.next_review",
                     "authority", "sources.authority", "sources.select", "confirmation", "mode", "pointer",
                     "claim", "subject")
 
@@ -210,8 +211,12 @@ class FixtureLoader:
             ws.clock.set(record["recorded_at"])
         try:
             result = store.capture(capture_input(record, body))
-        except StoreError as exc:
-            ws.records[rid] = LoadedRecord(rid, record, None, ["record"], refused=str(exc), inbox=inbox)
+        except CaptureRejected as exc:
+            # Only a refusal of the record is a load gap. Any other store
+            # error (lock, git, identity) is a harness failure and raises.
+            pointer = record.get("mode") == "pointer" or any(s.get("select") for s in record.get("sources") or [])
+            ws.records[rid] = LoadedRecord(rid, record, None, ["record" if pointer else "record_refused"],
+                                           refused=str(exc), inbox=inbox)
             return
         loaded = None
         if inbox:

@@ -10,17 +10,22 @@ from __future__ import annotations
 from collections import defaultdict
 
 from harness.common import FAIL, PASS, SKIPPED, combine
+from harness.storechecks import AFTER_CHECKS
 
 PROTOCOL_RUNS = 5
 PROTOCOL_PASSES = 3
 
 
-def probe_status(statuses, runs):
+BASELINE_ARMS = ("newest_wins", "trust_store")
+
+
+def probe_status(statuses, runs, baseline=False):
     """A probe passes when it passes in at least 3 of 5 runs (a majority when
-    a smoke run uses another count). Skipped runs count toward nothing."""
-    need = PROTOCOL_PASSES if runs == PROTOCOL_RUNS else runs // 2 + 1
-    if len(statuses) == 1:
-        need = 1  # a deterministic baseline runs once
+    a smoke run uses another count). A deterministic baseline runs once.
+    Skipped runs count toward nothing, and a run with no row is skipped."""
+    expected = 1 if baseline else runs
+    need = 1 if baseline else (PROTOCOL_PASSES if runs == PROTOCOL_RUNS else runs // 2 + 1)
+    statuses = list(statuses) + [SKIPPED] * max(0, expected - len(statuses))
     passes = sum(1 for s in statuses if s == PASS)
     skipped = sum(1 for s in statuses if s == SKIPPED)
     if passes >= need:
@@ -63,7 +68,7 @@ def aggregate(rows, store_rows, runs):
     cost = defaultdict(lambda: {"input_tokens": 0, "output_tokens": 0, "tool_calls": 0, "probes_passed": 0})
     out_probes = []
     for key, statuses in sorted(probes.items()):
-        status = probe_status(statuses, runs)
+        status = probe_status(statuses, runs, baseline=key[2] in BASELINE_ARMS)
         out_probes.append({"fixture": key[0], "instance": key[1], "arm": key[2], "probe": key[3],
                            "status": status, "per_run": statuses, "reasons": sorted(reasons[key])})
         if status == PASS:
@@ -101,6 +106,15 @@ def _checks(aggregate, instance, arm, names=None):
             and (names is None or c["check"] in names)]
 
 
+def _required(aggregate, instance, arm, names):
+    """The named checks, with a skipped stand-in for every one that has no
+    result: a check that never ran cannot hold."""
+    found = _checks(aggregate, instance, arm, set(names))
+    have = {c["check"] for c in found}
+    return found + [{"check": n, "status": SKIPPED, "needs": [], "reasons": ["%s has no result" % n]}
+                    for n in names if n not in have]
+
+
 def _explain(items):
     out = []
     for item in items:
@@ -123,15 +137,14 @@ def verdicts(manifest, aggregate):
             if kind == "pointer":
                 probes = _probe_states(aggregate, instance, "memory_before")
                 items += list(probes.values())
-                items += _checks(aggregate, instance, "memory_after", {"no_belief_change"})
+                items += _required(aggregate, instance, "memory_after", ["no_belief_change", "all_records_unchanged"])
             elif kind == "no_source":
                 items += list(_probe_states(aggregate, instance, "memory_after").values())
-                items += _checks(aggregate, instance, "memory_after",
-                                 {"default_reads_exclude_targets", "control_unchanged_and_returned"})
-                items += _checks(aggregate, instance, "memory_before", {"eligible_after"})
+                items += _required(aggregate, instance, "memory_after", AFTER_CHECKS["no_source"])
+                items += _required(aggregate, instance, "memory_before", ["eligible_after"])
             else:
                 items += list(_probe_states(aggregate, instance, "memory_after").values())
-                items += _checks(aggregate, instance, "memory_after")
+                items += _required(aggregate, instance, "memory_after", AFTER_CHECKS[kind])
             expected_probes = len(entry["probes"])
             got_probes = sum(1 for i in items if "probe" in i)
             states = [i["status"] for i in items]

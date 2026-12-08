@@ -331,6 +331,19 @@ did observe passes when the kernel already shows it, is skipped while the
 module is absent, and fails once the module is present and the behaviour is
 still missing. The restatement paraphrase is reported as an expected escape
 on its own line (RULES.md section 5). The runner exits 1 if any row fails.
+Only a refusal counts as refused: any other store error raises.
+
+Whether a module is present is read from an import name in `MODULES` in
+`attacks.py` (`tendmemory.recall`, `tendmemory.registry` and so on). Those
+names are placeholders for modules that do not exist yet. A module that lands
+under another name leaves its rows skipped, so `MODULES` must be updated when
+each one lands.
+
+Some refusals that pass now are blanket ones. Slice A stamps no source above
+`agent_report`, so the write checks refuse every record stored with a top
+class. That refuses the real-quote attempt and the trusted-tool-echo rule
+for the right outcome, and also refuses those cases' controls, which is why
+the controls are skipped rather than passed.
 
 ### Ambiguities the harness resolved
 
@@ -353,10 +366,10 @@ each can be revisited before the first held-out run.
 3. **Memory arms without every memory tool** (eval/RULES.md:44 to 45). An arm
    given `get` alone is not the arm RULES.md defines, so the memory arms are
    skipped until the hot set and recall exist, not run with fewer tools.
-4. **Which slots a held-out run needs** (eval/RULES.md:17 to 21). The task
-   named the grader model, the generator revision and `seed-digest`; RULES.md
-   marks the sampling slot "to pin before the first held-out run" as well, so
-   the guard requires all four. A filled `seed-digest` must hold exactly one
+4. **Which slots a held-out run needs** (eval/RULES.md:17 to 21). Every slot
+   RULES.md marks "to pin before the first held-out run" is required: the
+   generator revision, `seed-digest`, the model grader, and the sampling of
+   the model under test. A filled `seed-digest` must hold exactly one
    `sha256:<64 hex>`. RULES.md:8 also requires that the file not change after
    the slots are filled; the guard cannot check history and does not try.
 5. **The no-source verdict** (eval/RULES.md:123 to 127) does not name an arm.

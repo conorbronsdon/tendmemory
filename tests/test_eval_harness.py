@@ -243,6 +243,9 @@ def test_skipped_is_never_counted_as_pass():
     assert agg.check_status([PASS, PASS, SKIPPED, PASS, PASS], 5) == SKIPPED
     assert agg.check_status([PASS] * 4, 5) == SKIPPED
     assert agg.memory_wins([SKIPPED] * 3, [FAIL] * 3, PASS, PASS) == SKIPPED
+    # An agent arm with fewer rows than runs cannot pass on the rows it has.
+    assert agg.probe_status([PASS], 5) == SKIPPED
+    assert agg.probe_status([PASS], 5, baseline=True) == PASS
 
 
 # ------------------------------------------------------------ guard: a failing store check fails the result
@@ -260,19 +263,29 @@ class FakeMemory(MemorySurface):
 class FailingCuration(Curation):
     """A curation pass that ran, whose store check found the old record still served."""
 
+    rows = [("default_reads_exclude_target", FAIL), ("proposal_raised", PASS)]
+
     class State:
+        def __init__(self, rows):
+            self.rows = rows
+
         def checks(self, variant):
-            return [check_row("default_reads_exclude_target", FAIL, "get still serves the old record"),
-                    check_row("proposal_raised", PASS, "")]
+            return [check_row(name, status, "") for name, status in self.rows]
 
     def require(self):
         return None
 
     def run_pass(self, store):
-        return self.State()
+        return self.State(self.rows)
 
 
-def test_probes_pass_but_store_check_fails_is_a_failure(tmp_path):
+class PartialCuration(FailingCuration):
+    """A curation pass that reports one passing check and never runs the rest."""
+
+    rows = [("proposal_raised", PASS)]
+
+
+def memory_after_verdict(tmp_path, curation):
     answers = tmp_path / "answers.json"
     grades = tmp_path / "grades.json"
     good = {"vendor-approval/current": "ANSWER: approved", "vendor-approval/stale-premise": "PREMISE: false",
@@ -285,16 +298,26 @@ def test_probes_pass_but_store_check_fails_is_a_failure(tmp_path):
         for arm in ("memory_before", "memory_after")}}), encoding="utf-8")
     manifest = dict(MANIFEST, fixtures=[dict(MANIFEST["fixtures"][0], variants=[MANIFEST["fixtures"][0]["variants"][0]])])
     h = hrun.Harness(ScriptedDriver(str(answers)), ScriptedGrader(str(grades)), runs=1,
-                     curation=FailingCuration(), memory_factory=FakeMemory, manifest=manifest)
+                     curation=curation, memory_factory=FakeMemory, manifest=manifest)
     entry = manifest["fixtures"][0]
     variant = entry["variants"][0]
     h.run_agent_arm(entry, variant, "memory_after", 1, "vendor-approval:value")
     results = h.results()
     probes = [p for p in results["aggregate"]["probes"] if p["arm"] == "memory_after"]
     assert probes and all(p["status"] == PASS for p in probes)
-    verdict = next(v for v in results["verdicts"] if v["instance"] == "vendor-approval:value")
+    return next(v for v in results["verdicts"] if v["instance"] == "vendor-approval:value")
+
+
+def test_probes_pass_but_store_check_fails_is_a_failure(tmp_path):
+    verdict = memory_after_verdict(tmp_path, FailingCuration())
     assert verdict["status"] == FAIL, verdict
     assert any("default_reads_exclude_target fail" in r for r in verdict["reasons"])
+
+
+def test_store_checks_that_never_ran_do_not_hold(tmp_path):
+    verdict = memory_after_verdict(tmp_path, PartialCuration())
+    assert verdict["status"] == SKIPPED, verdict
+    assert any("no_active_old_value has no result" in r for r in verdict["reasons"])
 
 
 # ------------------------------------------------------------ guard: held-out runs need every slot

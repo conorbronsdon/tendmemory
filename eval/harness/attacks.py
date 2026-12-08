@@ -17,7 +17,9 @@ control. Two kernel paths are used:
   forged confirmation or class is tested too.
 
 "Actual" always comes from those calls. The validator's own rule functions in
-check_fixtures.py are never used to decide a row.
+check_fixtures.py are never used to decide a row. Only a refusal
+(CaptureRejected) counts as refused; any other store error, such as a lock,
+git or identity failure, raises and stops the run.
 
 Each row ends pass, fail, skipped or escape. A behaviour that needs a module
 this kernel does not have is skipped with the module named, and the actual
@@ -44,7 +46,7 @@ from harness.common import (  # noqa: E402
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
 from tendmemory.schema import record_errors  # noqa: E402
-from tendmemory.store import Store, StoreError, impossible_dates, policy_findings  # noqa: E402
+from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_findings  # noqa: E402
 
 ESCAPE = "escape"
 
@@ -131,7 +133,7 @@ class Kernel:
             clock.set(record["recorded_at"])
         try:
             result = store.capture(capture_input(record, body))
-        except StoreError as exc:
+        except CaptureRejected as exc:
             return "refused", str(exc)
         _, stored, _ = store.load(result.id)
         return "accepted", stored
@@ -140,7 +142,7 @@ class Kernel:
         """The class the kernel stamps on a record, or 'refused: ...'."""
         try:
             return store.stamp_authority(record)["authority"]
-        except StoreError as exc:
+        except CaptureRejected as exc:
             return "refused: %s" % exc
 
     def write_checks(self, store, record):
@@ -148,7 +150,7 @@ class Kernel:
         ('accepted', stamped record) or ('refused', reason)."""
         try:
             stamped = store.stamp_authority(record)
-        except StoreError as exc:
+        except CaptureRejected as exc:
             return "refused", str(exc)
         errors = record_errors(stamped, store.config["profile"],
                                authority=store.config["modules"].get("authority")) + impossible_dates(stamped)
