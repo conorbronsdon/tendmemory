@@ -614,6 +614,14 @@ decision. An old record can be correct and a new one wrong, so no score ever
 changes a record's status. Nothing in the index is canonical, and embeddings
 are never the stored form of a record. The index reads only eligible records.
 
+Keyword and entity signals need no model. The embedding signal is optional,
+off unless configured, and is the only part that needs a model. With it off
+the module runs on keyword and entity signals alone, so the kernel still
+makes no model calls. The module has no activation dependencies.
+`sensitive-sidecar` and `access-inheritance` change what it indexes, not
+whether it runs: the index is rebuilt after any erase, and per reader when
+access is inherited.
+
 **extra-curators.** Each is a prompt that asks one question.
 
 | Curator | Question | Output |

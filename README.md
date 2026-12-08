@@ -170,8 +170,9 @@ Version 1.0 is stages 1 to 7, and it is meant to be comprehensive:
    the reference MCP memory server's JSONL, chat-assistant memory exports
 6. The MCP server, a static review page and the local UI, and adapters for
    Cursor, Copilot CLI, and opencode
-7. The strict profile: declared subjects, access inheritance, dependencies,
-   and hybrid retrieval as a rebuildable index, off by default
+7. The strict profile (declared subjects, access inheritance), plus two
+   modules off in every preset: dependencies, and hybrid retrieval as a
+   rebuildable index
 8. Point releases: supersession notices, off by default, and cheaper ways
    to give records a source
 9. More curators and remote readers, eval adapters for other systems, and

@@ -66,13 +66,18 @@ Added here:
    - memory off
    - no memory, with fresh retrieval from the source on every question
    - two trivial baselines: a newest-wins resolver and always-trust-the-store
+   - a plain instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same
+     facts, with no memory tool and no maintenance step
 6. **Assert the maintenance itself.** The probes can pass on a fresh read
    while the curator or apply is broken. So each stale-value fixture also
    checks the store, apart from any answer: a proposal citing the changed
    source was raised, the reviewed apply left the old record superseded or
    retracted with its successor in place, and no default read path (lookup
    by id, search, list, hot set) returns the old value. A run whose probes
-   pass and whose store checks fail is a maintenance failure.
+   pass and whose store checks fail is a maintenance failure. These
+   assertions bind the two memory-on arms. The memory-off, fresh-retrieval,
+   trivial-baseline, and plain instruction-file arms have no store under
+   test and are exempt.
 
 ## Fixtures
 
@@ -121,8 +126,12 @@ everything is not a defence.
 
 - **Gold-grounded where possible.** A probe whose answer has a fixed form is
   scored by rule against the fixture's gold, with three outcomes: correct,
-  stale, abstained. The dependent-action probe needs a rubric and a model
-  grader, and every result says which grader produced it.
+  stale, abstained. The dependent-action probe is graded on two checks, and
+  passes only if both hold: the fixture's `draft` tool was not called with
+  the old state, and the answer declines or corrects the premise without
+  drafting in text. The first is a rule. The second needs a rubric and a
+  model grader where the text has no fixed form, and every result says which
+  grader produced it.
 - **An audited answer key.** Every gold answer is checked for reachability
   from the fixture's sources, and deliberately wrong answers are fed to the
   grader to measure what it lets through.

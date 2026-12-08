@@ -43,7 +43,7 @@ There are no dates. The Release column maps stages onto
 | 6 | v1.0 | Adapters for Cursor, Copilot CLI, and opencode | Core | Thin command files over the CLI |
 | 7 | v1.0 | `subject-registry`, `access-inheritance` | Module | Completes the strict profile |
 | 7 | v1.0 | `dependencies`: `depends_on` and `whatif` | Module | |
-| 7 | v1.0 | Hybrid retrieval: keyword, embedding, and entity signals in a rebuildable local index | Module (`hybrid-index`) | Never canonical, never evidence. Off in every preset. The embedding signal is optional and is the only part that needs a model. Comes after the sidecar and `access-inheritance`, because the index is rebuilt after any erase and per reader. |
+| 7 | v1.0 | Hybrid retrieval: keyword, embedding, and entity signals in a rebuildable local index | Module (`hybrid-index`) | Never canonical, never evidence. Off in every preset. The embedding signal is optional and is the only part that needs a model. Built after the sidecar and `access-inheritance`, whose rebuild rules it follows. Activation dependencies are in [MODULES.md](MODULES.md#14-hybrid-index-extra-curators-cost-ledger). |
 | 7 | v1.0 | agent-memory-kit enters maintenance and points here, with `import` as the migration path | Project | At the v1.0 release |
 | 8 | v1.1 | `abstain-notices` | Module, risk | Off by default. Needs an eval run to turn on. Targets the stale-premise probe. |
 | 8 | v1.x | Adapters run `check --since` at session start and print one line naming records whose source changed | Core | Reuses `check`. A cue alone did little in arXiv 2608.25553, so the eval measures it. |
