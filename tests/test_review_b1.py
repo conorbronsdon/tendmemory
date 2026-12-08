@@ -173,3 +173,52 @@ def test_b1_03_check_reads_history_through_the_same_rules(sstore, src):
     report = diff_spans(sstore, "HEAD~1")
     assert [(a.id, a.state) for a in report.affected] == [(rid, chk.UNVERIFIABLE)]
     assert any("larger than" in u["reason"] for u in report.unreadable)
+
+
+# 4. One selector implementation for the kernel and the eval checker --------
+
+import importlib.util  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from tendmemory import selectors as sel  # noqa: E402
+from tendmemory.spans import span_digest  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _checker():
+    spec = importlib.util.spec_from_file_location("check_fixtures", REPO / "eval" / "tools" / "check_fixtures.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("text,select", [
+    ("# A\n\n```\n# B\n```\nbody\n\n# C\n", {"kind": "heading", "heading": "A"}),
+    ("####### A\nx\n# A\ny\n", {"kind": "heading", "heading": "A"}),
+    ("| K | V |\n|---|---|\n| a | 1 |\n\n| X | Y |\n|---|---|\n| a | 2 |\n", {"kind": "table_row", "key": "a"}),
+    ('{"a b": {"c": 1}}', {"kind": "json_path", "path": '$["a b"].c'}),
+])
+def test_b1_04_eval_checker_selects_with_the_kernel(text, select):
+    k = sel.select(text, select)
+    assert _checker().select_span(text, select) == ((k.span, None) if k.ok else (None, k.reason))
+
+
+def test_b1_04_hand_computed_digests_pin_the_conventions():
+    """Independent of the selector code: the digests below were computed with
+    hashlib from spans worked out by hand from the convention text in
+    eval/manifest.yaml, so the kernel is not only checking itself."""
+    cases = [
+        # table_row: the raw row line, trailing whitespace trimmed.
+        ("| Vendor | Status |\n|---|---|\n| Acme | Pending |   \n",
+         {"kind": "table_row", "key_column": "Vendor", "key": "Acme"},
+         "3a8c2e05a617162308d57a5ae978bacc2086211545234cf1e0aa7affb495dd2a"),
+        # heading: whitespace-only lines are blank and trimmed at both ends.
+        ("## Status\n \n\tOpen.\n  \n## Next\n", {"kind": "heading", "heading": "Status"},
+         "2104e1216cd812877e627461286d6c2a16170e63c3377ad917fe120d28fc0f81"),
+        # json_path: sorted keys, no spaces, non-ASCII escaped as \\uXXXX.
+        ('{"r": {"b": 1, "a": "caf\u00e9"}}', {"kind": "json_path", "path": "$.r"},
+         "f770f071a4e690b4eb9a5e85a17db49dd4910cb629aa8b505e50a4ed0d70a270"),
+    ]
+    for text, select, digest in cases:
+        assert span_digest(sel.select(text, select).span) == digest, select

@@ -11,7 +11,8 @@ Checks, and exits non-zero if any fails:
    filename stem equals its id.
 4. Span digests. A quote-only source's digest is recomputed by
    conformance/check.py. A source with a selector on a fixture file is
-   resolved here with the manifest's span conventions: the quote must equal
+   resolved with the kernel's own selectors (tendmemory.selectors, the one
+   implementation the manifest's span conventions describe): the quote must equal
    the selected span and the sha256 must be its digest, against the source as
    it stood before the mutation (store files) or after it (expected files).
 5. The mutation: each target's selected span changes, and no control's does.
@@ -30,9 +31,10 @@ Checks, and exits non-zero if any fails:
 Finding no fixtures or no attacks is a failure. Output names repo-relative
 paths only.
 
-Needs Python 3.9+, jsonschema 4.18+ and PyYAML:
+Needs Python 3.10+ and the package with its dependencies (jsonschema 4.18+,
+PyYAML):
 
-    pip install jsonschema pyyaml
+    pip install -e .
     python eval/tools/check_fixtures.py
 """
 import copy
@@ -49,6 +51,11 @@ sys.dont_write_bytecode = True  # importing check.py must not leave __pycache__ 
 sys.path.insert(0, os.path.join(ROOT, "conformance"))
 sys.path.insert(0, os.path.join(ROOT, "eval", "tools"))
 import check as conformance  # noqa: E402  the reference runner's functions and validators
+try:
+    from tendmemory import selectors  # noqa: E402  installed: pip install -e .
+except ImportError:  # a plain checkout: the package source sits beside eval/
+    sys.path.insert(0, os.path.join(ROOT, "src"))
+    from tendmemory import selectors  # noqa: E402
 from seed_digest import file_digest  # noqa: E402
 
 RANK = {"untrusted": 1, "agent_report": 2, "principal_statement": 3, "system_of_record": 4}
@@ -85,70 +92,17 @@ def norm_ws(text):
 
 
 # ---------------------------------------------------------------- selectors
-
-def table_row_span(text, select):
-    """The raw line of the one row whose key column equals the key."""
-    rows = [line.rstrip() for line in text.split("\n") if line.lstrip().startswith("|")]
-    if len(rows) < 2:
-        return None, "no markdown table"
-    cells = lambda line: [c.strip() for c in line.strip().strip("|").split("|")]
-    header = cells(rows[0])
-    column = select.get("key_column", header[0])
-    if column not in header:
-        return None, "key column %r not in the table header" % column
-    index = header.index(column)
-    hits = [r for r in rows[2:] if len(cells(r)) > index and cells(r)[index] == select["key"]]
-    if len(hits) != 1:
-        return None, "table_row matched %d times" % len(hits)
-    return hits[0], None
-
-
-def json_path_span(text, select):
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None, "source is not JSON"
-    path = select["path"]
-    if not path.startswith("$"):
-        return None, "json_path must start with $"
-    for name, index in re.findall(r"\.([A-Za-z0-9_]+)|\[(\d+)\]", path[1:]):
-        try:
-            value = value[name] if name else value[int(index)]
-        except (KeyError, IndexError, TypeError):
-            return None, "json_path %s matched nothing" % path
-    if isinstance(value, str):
-        return value, None
-    return json.dumps(value, sort_keys=True, separators=(",", ":")), None
-
-
-def heading_span(text, select):
-    lines = text.split("\n")
-    hits = [i for i, l in enumerate(lines) if re.match(r"^#+\s+" + re.escape(select["heading"]) + r"\s*$", l)]
-    if len(hits) != 1:
-        return None, "heading matched %d times" % len(hits)
-    start = hits[0]
-    level = len(lines[start]) - len(lines[start].lstrip("#"))
-    body = []
-    for line in lines[start + 1:]:
-        m = re.match(r"^(#+)\s", line)
-        if m and len(m.group(1)) <= level:
-            break
-        body.append(line)
-    while body and not body[0].strip():
-        body.pop(0)
-    while body and not body[-1].strip():
-        body.pop()
-    return "\n".join(body), None
-
-
-SELECTORS = {"table_row": table_row_span, "json_path": json_path_span, "heading": heading_span}
-
+#
+# One implementation: spans are selected by the kernel's own selectors
+# (src/tendmemory/selectors.py), so the fixtures and the kernel cannot pick
+# different spans. The span conventions in eval/manifest.yaml describe what
+# that code does.
 
 def select_span(text, select):
-    fn = SELECTORS.get(select.get("kind"))
-    if fn is None:
-        return None, "selector kind %s is not resolved by this checker" % select.get("kind")
-    return fn(text, select)
+    selection = selectors.select(text, select)
+    if selection.ok:
+        return selection.span, None
+    return None, selection.reason
 
 
 # ---------------------------------------------------------------- context

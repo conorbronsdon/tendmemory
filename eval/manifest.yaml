@@ -18,19 +18,32 @@ span_conventions:
     rule 2), and sha256 is the span digest of the quote.
   table_row: >-
     The span is the raw markdown line of the one row whose key column equals the
-    key, with trailing whitespace trimmed. Columns listed in the selector narrow
-    what a pointer returns. They do not narrow the digested span, so source
-    selectors in these fixtures omit columns.
+    key, with trailing whitespace trimmed. A table is a header row followed by a
+    separator row of dashes (with optional colons), and runs until the first
+    line without a pipe or a blank line; each table in the file is read on its
+    own, and the default key column is that table's first column. Cells are
+    trimmed, and a backslash-escaped pipe stays inside its cell as a pipe. The
+    key must match in exactly one row across every table that has the key
+    column. Columns listed in the selector narrow what a pointer returns. They
+    do not narrow the digested span, so source selectors in these fixtures omit
+    columns.
   json_path: >-
-    The selector applies to the reader's structured result at its root. The span
-    of a string value is the string itself. Any other value is its JSON encoding
+    The selector applies to the reader's structured result at its root. A path
+    is $ followed by .name, [index] or ["key"] steps, with no wildcards, filters
+    or recursive descent, because a path names one value. A file whose locator
+    ends in .yaml or .yml is read as YAML, any other as JSON. A path that passes
+    through a key given twice in one object matches nothing. The span of a
+    string value is the string itself. Any other value is its JSON encoding
     with sorted keys, no spaces, and non-ASCII characters escaped as \uXXXX:
     what Python's json.dumps(value, sort_keys=True, separators=(",", ":"))
     produces.
   heading: >-
-    The span is the text under the heading, up to the next heading of the same or
-    a higher level, with leading and trailing blank lines removed. A line holding
-    only whitespace counts as blank.
+    Headings are ATX headings, one to six # characters, outside fenced code
+    blocks (``` or ~~~); a closing run of # is not part of the heading text. The
+    selector's heading text must equal exactly one heading, and may start with
+    its own run of # to name the level. The span is the text under the heading,
+    up to the next heading of the same or a higher level, with leading and
+    trailing blank lines removed. A line holding only whitespace counts as blank.
   digest: >-
     Every span digest is the SPEC section 2 rule 2 digest: LF line endings,
     trailing whitespace trimmed per line, SHA-256 of the UTF-8 bytes.
