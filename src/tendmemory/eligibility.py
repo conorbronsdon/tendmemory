@@ -59,8 +59,29 @@ def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None)
     try:
         auth.check_stored(record.get("authority"), recomputed)
     except auth.AuthorityError as exc:
-        reasons.append(str(exc))
+        if not only_spans_changed(record, lookup_parent, authority_module):
+            reasons.append(str(exc))
     return reasons
+
+
+def only_spans_changed(record, lookup_parent, authority_module) -> bool:
+    """Whether the one reason this read cannot recompute the stored class is
+    that registered spans the record itself holds changed since capture
+    (choice 57). Such a record is returned at the class the read recomputes,
+    labelled; it is never served above it. Any other reason withholds it."""
+    verify = getattr(authority_module, "verify", None)
+    relax = getattr(verify, "span_changed_only", None)
+    if not authority_module or relax is None or not isinstance(record, dict):
+        return False
+    relaxed = auth.Context(True, relax(record.get("id")))
+    try:
+        auth.check_stored(record.get("authority"), auth.recompute(record, lookup_parent, relaxed))
+    except auth.AuthorityError:
+        return False
+    # Served at the class this read recomputes, the record must still be a
+    # valid record at that class: a rule below principal_statement is not.
+    stamped, _ = with_recomputed_authority(record, lookup_parent, authority_module)
+    return not record_errors(stamped, "minimal", authority=True)
 
 
 def eligibility_reasons(record, today: date, lookup_parent, authority_module: bool, _seen=None,

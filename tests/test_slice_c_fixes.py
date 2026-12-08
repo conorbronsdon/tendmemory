@@ -200,7 +200,7 @@ def test_3_a_person_resolves_a_contradiction_by_superseding_a_cited_record(sstor
     retired = sstore.load(a)[1]
     succ = sstore.load(retired["superseded_by"])[1]
     assert succ["claim"] == "Squash only feature branches before merging."
-    # Stamped as the kernel recomputes a stored statement, so no last_verified (choice 68).
+    # Stamped as the kernel recomputes a stored statement, so no last_verified (choice 86).
     assert [s["authority"] for s in succ["sources"]] == ["agent_report"] and "last_verified" not in succ["review"]
     assert all(len(s.get("sha256", "")) == 64 for s in succ["sources"])
 
@@ -230,7 +230,7 @@ def test_3_a_resolution_still_passes_the_full_gate_at_apply(sstore, at_terminal)
                         statements={fid: "Drop the never-squash rule."}, confirm_as_person=True)
     sstore.renew_by_person(b, "2027-06-01", confirm_as_person=True)       # b changes after review
     result = review.apply(sstore, run, out["review_sha256"])
-    # A review date is not material (choice 69); the gate refuses the item on its base digest.
+    # A review date is not material (choice 87); the gate refuses the item on its base digest.
     assert result.applied == [] and "base_sha256" in " ".join(result.refused[0]["reasons"])
 
 

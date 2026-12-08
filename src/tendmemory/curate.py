@@ -155,7 +155,7 @@ def select(store, curator: str, budget_tokens=None) -> dict:
         pool = list(_active(store))
     # A flag that needs a recheck puts its records into this pass ahead of
     # the budget, but within at most half the record cap (at least one), so
-    # rechecks never crowd out ordinary curation (choice 69). After
+    # rechecks never crowd out ordinary curation (choice 87). After
     # MAX_FORCED_ATTEMPTS it escalates to a person and is not forced again.
     limit = max(1, budget["records"] // 2)
     forced = []
@@ -418,7 +418,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 rechecks.append({"flag": ref, "outcome": "proposed", "items": proposed})
             elif ref in gone:
                 # The curator's word is a review item, never a settlement:
-                # the label stays until a person accepts it (choice 69).
+                # the label stays until a person accepts it (choice 87).
                 flag_target = ids[0]
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), "action": GONE, "target": flag_target,
                         "recheck_of": ref, "records": list(ids), "origin": "runtime", "held_for_person": True,
