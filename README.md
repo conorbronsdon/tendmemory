@@ -156,22 +156,29 @@ the memory that cites it.
 
 In order, and in full in [docs/ROADMAP.md](docs/ROADMAP.md):
 
-1. The core on local files, with one-command install (`pipx`, `uvx`, `npx`)
-   on Windows, macOS, and Linux, adapters for Claude Code and Codex, the
-   published record spec, the correction eval, and the attack fixtures
+Version 1.0 is stages 1 to 7, and it is meant to be comprehensive:
+
+1. The core on local files, with one-command install (`pipx`, `uvx`) on
+   Windows, macOS, and Linux, adapters for Claude Code and Codex, the
+   published record spec, a contradiction curator, the correction eval with
+   a plain instruction-file arm, and the attack fixtures
 2. Source authority and the source registry
 3. The GitHub reader, a CI check for pull requests, and the context-drift
    integration
 4. Sensitive records and erase
 5. Importers: a Claude Code memory directory, `AGENTS.md` and `CLAUDE.md`,
    the reference MCP memory server's JSONL, chat-assistant memory exports
-6. The MCP server, a review viewer (static HTML first) and local UI, and
-   adapters for Cursor, Copilot CLI, and opencode
-7. The strict profile: declared subjects, access inheritance, dependencies
-8. Hybrid retrieval as a rebuildable index, more curators and remote readers,
-   eval adapters, and Python and TypeScript SDKs
-9. Off-by-default modules that need eval results first
-10. A database backend, then stores shared by a team
+6. The MCP server, a static review page and the local UI, and adapters for
+   Cursor, Copilot CLI, and opencode
+7. The strict profile (declared subjects, access inheritance), plus two
+   modules off in every preset: dependencies, and hybrid retrieval as a
+   rebuildable index
+8. Point releases: supersession notices, off by default, and cheaper ways
+   to give records a source
+9. More curators and remote readers, eval adapters for other systems, and
+   Python and TypeScript SDKs
+10. Off-by-default modules that need eval results first
+11. A database backend, then stores shared by a team
 
 On benchmarks: a recall score on a commonly cited benchmark will be reported
 for comparability, with its method. Recall is not the claim. The correction
