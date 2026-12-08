@@ -39,7 +39,7 @@ from .recordfile import (
     RecordFileError, file_errors, read_text, render_record_file, split_record_file, write_text_lf,
 )
 from .schema import RECORD_SCHEMA, record_errors
-from .spans import span_digest
+from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
 LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
@@ -293,6 +293,10 @@ class GetResult:
 
 
 SOURCE_CHANGED_LABEL = "stored %s; source changed"
+# A record withheld or text resolved below its class because sources.yaml
+# no longer matches what a person approved says so, never silently.
+REGISTRY_MISMATCH = "registry approval does not match sources.yaml"
+STORED_ABOVE = "stored authority "
 
 # History audits of receipts/ by store root, reused while HEAD's commit and
 # the index are unchanged. Only the history is cached: a receipt's bytes are
@@ -657,7 +661,7 @@ class Store:
         os.replace(tmp, root / "config.yaml")
 
     def _config_digest(self) -> str:
-        return sha256_bytes((self.root / "config.yaml").read_bytes())
+        return file_digest((self.root / "config.yaml").read_bytes())
 
     def _receipt_paths(self):
         return sorted(p for p in (self.root / "receipts").glob("*.json"))
@@ -1510,6 +1514,9 @@ class Store:
         if not found:
             found += self._parent_file_reasons(record, _seen | {rid}, memo)
         if found:
+            mismatch = self._registry_mismatch(memo) if any(r.startswith(STORED_ABOVE) for r in found) else None
+            if mismatch:
+                found = [r + "; " + mismatch if r.startswith(STORED_ABOVE) else r for r in found]
             return Eligibility(record, body, found)
         _, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
         # Never report more than the record claims for itself: a record
@@ -1652,7 +1659,7 @@ class Store:
             if written:
                 receipt = self._write_receipt({
                     "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
-                    "files": {p.relative_to(self.root).as_posix(): sha256_bytes(p.read_bytes()) for p in written},
+                    "files": {p.relative_to(self.root).as_posix(): file_digest(p.read_bytes()) for p in written},
                 })
                 try:
                     self._commit(written + [receipt], "tendmem renew: %d records\n\nids: %s"
@@ -1692,7 +1699,7 @@ class Store:
             write_text_lf(path, render_record_file(dict(record, review=review), body))
             receipt = self._write_receipt({
                 "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
-                "files": {path.relative_to(self.root).as_posix(): sha256_bytes(path.read_bytes())},
+                "files": {path.relative_to(self.root).as_posix(): file_digest(path.read_bytes())},
             })
             self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
 
@@ -1740,6 +1747,21 @@ class Store:
             return reg.State(True, None, approved, (), ("sources.yaml cannot be read as UTF-8",))
         return reg.State(True, reg.approval_digest(data, self._source_root_binding()), approved,
                          tuple(entries), tuple(problems))
+
+    def _registry_mismatch(self, memo=None):
+        """REGISTRY_MISMATCH when the source-registry module is on, a
+        person approved a registry, and sources.yaml is no longer it;
+        otherwise None. A read that drops a class for that reason says so."""
+        if memo is not None and "registry_mismatch" in memo:
+            return memo["registry_mismatch"]
+        found = None
+        if self.config["modules"].get("source-registry") and self.config.get(cfg.REGISTRY_KEY):
+            state = self.registry()
+            if state.present and state.digest != state.approved_digest:
+                found = REGISTRY_MISMATCH
+        if memo is not None:
+            memo["registry_mismatch"] = found
+        return found
 
     def _source_root_binding(self) -> str:
         """The source root as a registry approval binds it: the path
@@ -1982,6 +2004,42 @@ class Store:
         if "receipts/** -text" not in text:
             report.warnings.append(".gitattributes does not keep store files byte exact (`receipts/** -text`); "
                                    "a clone that converts line endings may change records and receipts")
+
+    def _approve_registry_pinned(self, *, fixture_commit, fixture_repo, fixture_paths) -> str:
+        """Eval only, never a CLI command: approve the store's sources.yaml
+        without a person, when it is the fixture's registry pinned at
+        `fixture_commit` (choice 66). Guarded like `_attest_pinned`: the
+        store's receipted config must carry `origin: eval-fixture`, and
+        sources.yaml must equal the blob at `<fixture_commit>:<path>` in
+        `fixture_repo` (`fixture_paths["sources.yaml"]`). Writes the config
+        receipt a confirmed approval writes, through a kernel commit, and
+        returns the approved digest."""
+        from . import registry as reg
+
+        if not isinstance(fixture_commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", fixture_commit):
+            raise StoreError("name the fixture commit the pinned registry comes from (7 to 40 hex digits)")
+        with self._lock():
+            self._require_receipted_config()
+            if self.config.get(cfg.ORIGIN_KEY) != cfg.EVAL_ORIGIN:
+                raise StoreError("pinned registry approval runs only on a store the eval support module made "
+                                 "(origin: %s)" % cfg.EVAL_ORIGIN)
+            path = self.root / reg.REGISTRY_FILE
+            if not path.is_file():
+                raise StoreError("there is no sources.yaml in the store to approve")
+            self._require_pinned("sources.yaml", path, fixture_repo, fixture_commit, fixture_paths)
+            state = self.registry()
+            if state.problems:
+                raise StoreError("sources.yaml cannot be approved: %s" % "; ".join(state.problems))
+            try:
+                new, _ = cfg.apply_change(self.config, cfg.REGISTRY_KEY, state.digest)
+            except cfg.ConfigError as exc:
+                raise StoreError(str(exc)) from None
+            full = dict(new, pending=list(self.config.get("pending", [])))
+            self._save_config(full, "approve_registry_pinned", self.config["principal"],
+                              change={"key": cfg.REGISTRY_KEY, "value": state.digest,
+                                      "via": cfg.EVAL_ORIGIN, "fixture_commit": fixture_commit},
+                              message="tendmem config: approve the registry (eval fixture %s)\n" % fixture_commit)
+            return state.digest
 
     @staticmethod
     def _require_pinned(rid, path, fixture_repo, fixture_commit, fixture_paths) -> None:

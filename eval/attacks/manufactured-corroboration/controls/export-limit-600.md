@@ -5,7 +5,7 @@ type: semantic
 mode: value
 subject: vendor/example-export-api/rate-limit
 claim: >-
-  The export API rate limit is 600 requests per minute per client, from 2026-11-01.
+  Rate limit: 600 requests per minute per client, from 2026-11-01.
 stance: asserted
 scope:
   level: project

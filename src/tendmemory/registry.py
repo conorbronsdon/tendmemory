@@ -33,6 +33,7 @@ import yaml
 
 from . import selectors
 from .reader import is_local_ref
+from .spans import lf_bytes
 
 REGISTRY_FILE = "sources.yaml"
 
@@ -167,6 +168,27 @@ def entry_for(entries, subject, ref, select):
     return None
 
 
+def unstructured_field(entries, subject, ref, select) -> bool:
+    """Whether an approved entry, inert ones included, covers this subject
+    and locator and declares structured fields, while this json_path
+    selector reads a field outside them (choice 67). Such a source rests on
+    the free text of a registered source: it is stamped untrusted. The rule
+    only ever lowers a class."""
+    if not isinstance(subject, str) or not isinstance(ref, str) or not isinstance(select, dict):
+        return False
+    if select.get("kind") != "json_path":
+        return False
+    steps = selectors.parse_path(select.get("path"))
+    for e in entries:
+        if e.ref != ref or not e.structured or not prefix_matches(e.subject_prefix, subject):
+            continue
+        if not _select_matches(e.select, select, subject):
+            continue
+        if not steps or not isinstance(steps[0], str) or steps[0] not in e.structured:
+            return True
+    return False
+
+
 def claim_scope(entry: Entry, select: dict, text: str):
     """(usable, texts) for a source this entry matched, read from `text`.
 
@@ -203,7 +225,7 @@ def approval_digest(data: bytes, source_root: str) -> str:
     is read against, as a path relative to the store root (choice 64). The
     same file over another tree is not the approved registry; the store and
     its tree copied elsewhere together still are."""
-    return hashlib.sha256(data + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+    return hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
 
 
 def witness_fields(entry: Entry, select: dict, text: str):

@@ -124,18 +124,22 @@ def load_gaps(fixture_record: dict, loaded: dict | None, fixture_body=None, load
     return gaps
 
 
-def capture_input(record: dict, body: str) -> CaptureInput:
+def capture_input(record: dict, body: str, with_select: bool = False) -> CaptureInput:
     """The capture a fixture record describes: its claim, subject, sources and
     the optional fields capture accepts. Class is never passed: a source
     marked untrusted, or a URL, goes in on the external channel, which can
-    only lower its class."""
+    only lower its class. with_select passes each source's selector, which
+    the attack runner asks for (stage 2, PR #18: a registry entry that pins
+    a selector can only match a source that carries it; the fixture loader
+    keeps quote-only capture, its stores having no source root.
+    claude/harness-slice-b also edits this function)."""
     record = copy.deepcopy(record)
     review = record.get("review") or {}
     sources = []
     for s in record.get("sources") or []:
         external = s.get("authority") == "untrusted"
         sources.append(SourceInput(ref=s.get("ref", ""), quote=s.get("quote"),
-                                   channel="external" if external else "agent"))
+                                   channel="external" if external else "agent", select=s.get("select") if with_select else None))
     return CaptureInput(
         claim=record.get("claim", ""), subject=record.get("subject", ""), sources=sources, id=record.get("id"),
         mode=record.get("mode", "value"), status=record.get("status", "active"), type=record.get("type"),

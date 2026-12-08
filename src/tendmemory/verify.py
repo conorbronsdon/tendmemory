@@ -245,6 +245,9 @@ class Verifier:
             changed = self._changed_since_witnessed(record, source)
             if changed is not None:
                 return auth.Verification(registry_match=True, claim_confirmed=confirmed)
+        if self.registry_on and reg.unstructured_field(self.entries(), record.get("subject"), source.get("ref"),
+                                                       source.get("select")):
+            return auth.Verification(unregistered_field=True)
         found = self.registry_check(record.get("subject"), source)
         if found is not None:
             entry, span, text = found

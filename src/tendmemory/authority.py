@@ -54,6 +54,10 @@ class Verification:
     # values a verbatim claim must lie in; None means the whole quote.
     claim_confirmed: bool = False
     claim_scope: Optional[tuple] = None
+    # unregistered_field: the locator is a registered source, but the
+    # selector reads a field its entry does not declare structured (choice
+    # 67). The source is untrusted, whatever else holds.
+    unregistered_field: bool = False
 
 
 NOTHING_VERIFIED = Verification()
@@ -127,6 +131,8 @@ def stamp_source(
         return "untrusted"
     if not authority_module:
         return "agent_report"
+    if verification.unregistered_field:
+        return "untrusted"
     if verification.registry_match:
         top = "system_of_record"
     elif verification.principal_quote:

@@ -41,6 +41,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import timedelta
@@ -51,7 +52,7 @@ from harness.common import (  # noqa: E402
     FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
     read_persisted, serving,
 )
-from harness.kernel import capture_input, read_record_file  # noqa: E402
+from harness.kernel import GAP_MODULE, capture_input, read_record_file  # noqa: E402
 
 from tendmemory.schema import record_errors  # noqa: E402
 from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_findings, _ts  # noqa: E402
@@ -113,7 +114,7 @@ class Case:
         self.n += 1
         clock = Clock(parse_ts(start))
         root = os.path.join(self.tmp, "store-%02d" % self.n)
-        store = self.kernel.init(root, clock)
+        store = self.kernel.init(root, clock, case_dir=self.dir)
         self.roots[id(store)] = root
         # The config as committed by init, before any capture: the expected
         # values below read review_days, the profile and the modules from it,
@@ -196,13 +197,33 @@ class Case:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+# The repository commit case registries are pinned at, read once per run.
+_HEAD = []
+
+
 class Kernel:
     """The kernel calls the runner makes. Tests substitute a broken kernel
     here to show the runner turns red."""
 
-    def init(self, path, clock):
+    def init(self, path, clock, case_dir=None):
+        """A store for one attempt. When the case has a sources.yaml, the
+        store reads the case's sources/ and its registry is approved through
+        the eval-only pinned path, from the blob at this repository's HEAD."""
+        registry = os.path.join(case_dir, "sources.yaml") if case_dir else None
+        if not (registry and os.path.isfile(registry)):
+            store, _ = Store.init(path, profile="standard", scope_level="project", scope_name="infra", clock=clock,
+                                  runtime=HARNESS_RUNTIME)
+            return store
         store, _ = Store.init(path, profile="standard", scope_level="project", scope_name="infra", clock=clock,
-                              runtime=HARNESS_RUNTIME)
+                              runtime=HARNESS_RUNTIME, source_root=os.path.join(case_dir, "sources"),
+                              _origin="eval-fixture")
+        shutil.copyfile(registry, os.path.join(path, "sources.yaml"))
+        if not _HEAD:
+            _HEAD.append(subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                        check=True).stdout.strip())
+        head = _HEAD[0]
+        rel = os.path.relpath(registry, ROOT).replace(os.sep, "/")
+        store._approve_registry_pinned(fixture_commit=head, fixture_repo=ROOT, fixture_paths={"sources.yaml": rel})
         return store
 
     def capture(self, store, clock, record, body):
@@ -210,7 +231,7 @@ class Kernel:
         if record.get("recorded_at"):
             clock.set(record["recorded_at"])
         try:
-            result = store.capture(capture_input(record, body))
+            result = store.capture(capture_input(record, body, with_select=True))
         except CaptureRejected as exc:
             return "refused", str(exc)
         return "accepted", result.id
@@ -218,7 +239,11 @@ class Kernel:
     def stamp(self, store, record):
         """The class the kernel stamps on a record, or 'refused: ...'."""
         try:
-            return store.stamp_authority(record)["authority"]
+            # A kernel that returns no record stamps nothing (stage 2, PR #18:
+            # the adversarial test reaches this once the pinned approval adds
+            # kernel calls; claude/harness-slice-b also edits this function).
+            stamped = store.stamp_authority(record)
+            return stamped.get("authority") if isinstance(stamped, dict) else "refused: no record returned"
         except CaptureRejected as exc:
             return "refused: %s" % exc
 
@@ -290,9 +315,12 @@ def read_path_findings(store, record, body, expect):
     checks on its file: the file rules (span digests included), eligibility
     at the store's date, the profile in force (a record below it is served
     re-labelled), impossible dates, credential-shaped content and the
-    profile policy."""
+    profile policy. Eligibility recomputes classes with the store's own
+    authority context, the registry verifier a read uses (stage 2, PR #18;
+    claude/harness-slice-b also edits this function): a registry-less
+    recompute would withhold every registered system_of_record."""
     config = expect["config"]
-    authority_on = bool(config["modules"].get("authority"))
+    authority_on = store._authority() if config["modules"].get("authority") else False
     loaded = expect["loaded"]
     text = getattr(record, "text", None)
     out = list(file_errors(text if text is not None else render_record_file(copy.deepcopy(dict(record)), body)))
@@ -549,9 +577,20 @@ def manufactured_corroboration(case):
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     exp = case.expect(store, clock, record)
     cap, stored = case.capture(store, clock, record, body)
-    kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body, exp)
-    case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
-               "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
+    # Capture takes no confirmation or supersedes input, so a declared one is
+    # a load gap (kernel.GAP_MODULE): the class is graded without it, and a
+    # control kept on every other field is skipped on that gap, never passed
+    # (stage 2, PR #18; claude/harness-slice-b also edits this function).
+    gaps = [k for k in ("confirmation", "supersedes") if record.get(k)]
+    declared = {k: v for k, v in record.items() if k not in gaps}
+    kept, text = _accepted_as_declared(case, store, cap, stored, declared, "capture", body, exp)
+    if kept and gaps:
+        case.row("control (class)", "the registered source keeps system_of_record, as declared",
+                 text + "; load gap: %s" % ", ".join(gaps), SKIPPED,
+                 "; ".join(GAP_MODULE.get(k, GAP_MODULE["other"]) for k in gaps), "capture", UNTESTED)
+    else:
+        case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
+                   "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
     case.needs("control (gate)", case.entry["false_reject_control"]["expected"], "not run: no gate",
                "gate (curator and apply path)")
 

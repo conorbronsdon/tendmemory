@@ -733,6 +733,39 @@ after 39.
     kept as the source's `stored_authority` (JSON) or in parentheses (text).
     No output puts a stored class in an `authority` field when it differs
     from the effective one.
+66. **Attack-case registries are approved through an eval-only path.**
+    `Store._approve_registry_pinned(fixture_commit=..., fixture_repo=...,
+    fixture_paths={"sources.yaml": ...})` writes the config change a
+    person's confirmed `registry approve` writes (`source_registry_sha256`
+    set to the registry's digest), with its receipt in a kernel
+    `tendmem config` commit marked `via: eval-fixture` and the fixture
+    commit. It is guarded like `_attest_pinned` (choice 62): the receipted
+    config must carry `origin: eval-fixture`, the store's `sources.yaml`
+    must equal the blob at `<fixture_commit>:<path>` in `fixture_repo`, and
+    a registry with parse problems is refused; a refused call writes
+    nothing. It is not a CLI command (a test pins that only `store.py` and
+    the eval support module name it in the package). The attack runner
+    makes each case's stores with `_origin`, reads the case's `sources/`,
+    and approves the case's `sources.yaml` at the repository's HEAD, so
+    the registry rows grade for real.
+67. **Receipt-bound digests ignore CRLF; registered free text is
+    untrusted; a registry mismatch is named.** Every digest a receipt binds
+    (`config.yaml`, the registry approval over `sources.yaml`, and the
+    renewed and attested file hashes) is taken over the file with CRLF read
+    as LF (`spans.file_digest`), so a full-history clone with
+    `core.autocrlf`, of a store made before `.gitattributes`, keeps its
+    config and its registry approval. A lone CR is content. LF files keep
+    the digests they had. With an approved registry, a source whose
+    locator and subject an entry covers, inert entries included, and whose
+    `json_path` selector reads a field the entry does not declare
+    structured is stamped `untrusted` (`registry.unstructured_field`): it
+    rests on the free text of a registered source, such as an issue
+    comment. The rule only lowers; a record stored above it is withheld
+    with the usual stored-above reason. When a read withholds a record or
+    resolves pointer text below its class because `sources.yaml` no longer
+    matches the approved digest, the reason says `registry approval does
+    not match sources.yaml` (in `get`, `why` and resolved recall text, as
+    `class_reason` in JSON), never a silent `untrusted`.
 
 ## Not in this slice
 

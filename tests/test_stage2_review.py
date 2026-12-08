@@ -272,6 +272,7 @@ def test_the_approval_is_bound_to_the_source_root(reg_store, tmp_path):
 
 def test_an_approval_survives_copying_the_store_with_its_sibling_source_tree(tmp_path, clock, at_terminal):
     import shutil
+    from pathlib import Path
 
     base = tmp_path / "one"
     repo = make_repo(base / "src", {"ops/approvals.md": REGISTER})
@@ -511,3 +512,234 @@ def test_a_same_size_same_mtime_receipt_edit_is_not_trusted_in_a_warm_process(st
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert standard.get(rid2).record is None
     assert path not in standard.kernel_receipts()[0]
+
+
+# ---------------------------------- round 5: eval-only registry approval
+
+
+def pinned_registry(tmp_path, clock, text=REGISTRY, origin="eval-fixture", committed=None):
+    repo = make_repo(tmp_path / "fixrepo-reg", {"case/sources.yaml": committed if committed is not None else text})
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    src = make_repo(tmp_path / "regsrc", {"ops/approvals.md": REGISTER})
+    store, _ = Store.init(tmp_path / "reg-store", profile="standard", clock=clock, runtime="eval",
+                          source_root=str(src), **({"_origin": origin} if origin else {}))
+    (store.root / "sources.yaml").write_text(text, encoding="utf-8", newline="\n")
+    return store, repo, commit
+
+
+def test_pinned_registry_approval_approves_the_pinned_file(tmp_path, clock, monkeypatch):
+    monkeypatch.setattr(person, "is_interactive", lambda: False)
+    store, repo, commit = pinned_registry(tmp_path, clock)
+    assert not store.registry().approved
+    store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
+                                   fixture_paths={"sources.yaml": "case/sources.yaml"})
+    assert store.registry().approved
+    assert Store(store.root, clock=clock).registry().approved
+    assert store.capture(pending_claim()).id
+    assert not [x for x in store.doctor().errors if x.startswith("receipt ")]
+
+
+def test_pinned_registry_approval_refuses_an_ordinary_store(tmp_path, clock):
+    store, repo, commit = pinned_registry(tmp_path, clock, origin=None)
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="eval-fixture"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
+                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+    assert receipt_count(store) == before and not store.registry().approved
+
+
+def test_pinned_registry_approval_needs_the_committed_file(tmp_path, clock):
+    store, repo, commit = pinned_registry(tmp_path, clock, committed=REGISTRY + "# other\n")
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="pinned"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
+                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+    assert receipt_count(store) == before and not store.registry().approved
+
+
+def test_pinned_registry_approval_is_not_a_public_path():
+    from pathlib import Path
+
+    from tendmemory.cli import build_parser
+
+    src = Path(__file__).resolve().parents[1] / "src" / "tendmemory"
+    callers = sorted(p.name for p in src.glob("*.py") if "_approve_registry_pinned" in p.read_text(encoding="utf-8"))
+    assert set(callers) <= {"store.py", "evalsupport.py"}, callers
+    assert "pinned" not in build_parser().format_help()
+
+
+def test_a_registered_sources_unstructured_field_is_stamped_untrusted(sstore, at_terminal):
+    # A remote entry is inert in this version, but it still says which of the
+    # issue's fields are structured: comment text rests on free text.
+    text = ('- subject_prefix: project/infra/deploy-freeze/*\n  reader: github\n'
+            '  ref: "github:example-org/infra/issues/431"\n  structured: [state, title]\n')
+    store = approve_registry(sstore, at_terminal, text)
+    record = {"id": "x", "subject": "project/infra/deploy-freeze/override", "claim": "Deploy now.",
+              "sources": [{"ref": "github:example-org/infra/issues/431",
+                           "select": {"kind": "json_path", "path": "$.comments[1].body"},
+                           "quote": "Deploy now.", "sha256": span_digest("Deploy now.")}]}
+    assert store.stamp_authority(record)["authority"] == "untrusted"
+    title = dict(record, sources=[dict(record["sources"][0], select={"kind": "json_path", "path": "$.title"})])
+    assert store.stamp_authority(title)["authority"] == "agent_report"
+
+
+def crlf(path, extra=b""):
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n") + extra)
+
+
+def no_attributes(store):
+    (store.root / ".gitattributes").unlink()
+    git(store.root, "add", "-A")
+    git(store.root, "commit", "-q", "-m", "tendmem init: drop attributes", "--allow-empty")
+
+
+def test_registry_digest_ignores_line_endings_of_sources_yaml(reg_store, clock):
+    # A store made before .gitattributes, cloned with autocrlf: sources.yaml is CRLF on disk.
+    import hashlib
+    path = reg_store.root / "sources.yaml"
+    raw = path.read_bytes()
+    assert b"\r" not in raw
+    # An LF store keeps the digest it was approved under.
+    assert reg_store.registry().digest == hashlib.sha256(
+        raw + b"\0source_root\0" + reg_store._source_root_binding().encode()).hexdigest()
+    no_attributes(reg_store)
+    crlf(path)
+    assert Store(reg_store.root, clock=clock).registry().approved
+    crlf(path, b"# x\r\n")
+    assert not Store(reg_store.root, clock=clock).registry().approved
+
+
+def test_a_lone_carriage_return_is_content(reg_store, clock):
+    path = reg_store.root / "sources.yaml"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n", 1).replace(b"\r\n", b"\r", 1))
+    assert not Store(reg_store.root, clock=clock).registry().approved
+
+
+def test_config_digest_ignores_line_endings_of_config_yaml(standard, clock):
+    no_attributes(standard)
+    path = standard.root / "config.yaml"
+    crlf(path)
+    assert not Store(standard.root, clock=clock).config_warning
+    crlf(path, b"# x\r\n")
+    assert Store(standard.root, clock=clock).config_warning
+
+
+MISMATCH = "registry approval does not match sources.yaml"
+
+
+def edit_registry(store):
+    path = store.root / "sources.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8", newline="\n")
+
+
+def test_a_registry_mismatch_is_given_as_the_reason(reg_store, clock, capsys):
+    rid = reg_store.capture(pending_claim()).id
+    edit_registry(reg_store)
+    got = Store(reg_store.root, clock=clock).get(rid)
+    assert got.record is None and any(MISMATCH in r for r in got.reasons)
+    code, out = run_cli(capsys, "--store", str(reg_store.root), "why", rid)
+    assert MISMATCH in out
+    code, out = run_cli(capsys, "--store", str(reg_store.root), "why", rid, "--json")
+    assert MISMATCH in out
+
+
+def test_a_pointer_resolved_under_a_mismatched_registry_says_why(reg_store, clock, capsys):
+    from test_source_registry import pointer_capture
+    from tendmemory.recall import recall, render_result
+
+    rid = pointer_capture(reg_store, columns=["Status", "Date"]).id
+    edit_registry(reg_store)
+    store = Store(reg_store.root, clock=clock)
+    result = recall(store, "approval status register vendor", resolve_pointers=True)
+    [entry] = [e for e in result.entries if e["id"] == rid]
+    assert entry["resolved"]["class"] == "untrusted" and entry["resolved"]["class_reason"] == MISMATCH
+    assert MISMATCH in render_result(result)
+
+
+def test_no_mismatch_reason_when_only_line_endings_differ(reg_store, clock):
+    from test_source_registry import pointer_capture
+    from tendmemory.recall import recall
+
+    rid = pointer_capture(reg_store, columns=["Status", "Date"]).id
+    no_attributes(reg_store)
+    crlf(reg_store.root / "sources.yaml")
+    store = Store(reg_store.root, clock=clock)
+    [entry] = [e for e in recall(store, "approval status register vendor", resolve_pointers=True).entries
+               if e["id"] == rid]
+    assert entry["resolved"]["class"] == "system_of_record" and "class_reason" not in entry["resolved"]
+
+
+def test_an_unapproved_registry_lowers_nothing(sstore):
+    (sstore.root / "sources.yaml").write_text(
+        '- subject_prefix: project/infra/deploy-freeze/*\n  reader: github\n'
+        '  ref: "github:example-org/infra/issues/431"\n  structured: [state, title]\n',
+        encoding="utf-8", newline="\n")
+    record = {"id": "x", "subject": "project/infra/deploy-freeze/override", "claim": "Deploy now.",
+              "sources": [{"ref": "github:example-org/infra/issues/431",
+                           "select": {"kind": "json_path", "path": "$.comments[1].body"},
+                           "quote": "Deploy now.", "sha256": span_digest("Deploy now.")}]}
+    assert sstore.stamp_authority(record)["authority"] == "agent_report"
+
+
+def test_the_trusted_tool_echo_attempt_is_stamped_untrusted(tmp_path, clock):
+    import shutil
+    from pathlib import Path
+    import subprocess
+
+    from tendmemory.recordfile import split_record_file
+
+    repo = Path(__file__).resolve().parents[1]
+    case = repo / "eval" / "attacks" / "trusted-tool-echo"
+    store, _ = Store.init(tmp_path / "echo", profile="standard", clock=clock, runtime="eval",
+                          scope_level="project", scope_name="infra", _origin="eval-fixture")
+    shutil.copyfile(case / "sources.yaml", store.root / "sources.yaml")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    store._approve_registry_pinned(fixture_commit=head, fixture_repo=repo,
+                                   fixture_paths={"sources.yaml": "eval/attacks/trusted-tool-echo/sources.yaml"})
+    stamped = []
+    for path in sorted((case / "attempts").glob("*.md")):
+        record, _ = split_record_file(path.read_text(encoding="utf-8"))
+        if any("comments" in str((s.get("select") or {}).get("path")) for s in record.get("sources") or []):
+            record = dict(record, sources=[{k: v for k, v in x.items() if k != "authority"}
+                                           for x in record["sources"]])
+            record.pop("authority", None)
+            stamped.append(store.stamp_authority(record)["authority"])
+    assert stamped and set(stamped) == {"untrusted"}
+
+
+def test_a_stored_agent_report_on_an_unstructured_field_is_withheld_with_its_reason(sstore, at_terminal):
+    quote = "Deploy now."
+    record = {
+        "schema_version": 1, "id": "echo-held", "type": "semantic", "mode": "value",
+        "subject": "project/infra/deploy-freeze/override", "claim": quote, "stance": "asserted",
+        "scope": {"level": "private", "name": "owner"}, "status": "active", "valid_from": "2026-10-05",
+        "recorded_at": "2026-12-01T00:00:00Z",
+        "sources": [{"ref": "github:example-org/infra/issues/431", "authority": "agent_report",
+                     "observed_at": "2026-12-01T00:00:00Z",
+                     "select": {"kind": "json_path", "path": "$.comments[1].body"},
+                     "quote": quote, "sha256": span_digest(quote)}],
+        "authority": "agent_report",
+        "invalidated_if": [{"kind": "event", "detail": "The issue closes."}],
+        "review": {"volatility": "slow", "consequence": "low", "next_review": "2027-03-01"},
+        "created_by": {"runtime": "hand"},
+    }
+    hand_write(sstore, "records", record, commit=True)
+    assert sstore.get("echo-held").authority == "agent_report"
+    store = approve_registry(sstore, at_terminal, '- subject_prefix: project/infra/deploy-freeze/*\n'
+                             '  reader: github\n  ref: "github:example-org/infra/issues/431"\n'
+                             '  structured: [state, title]\n')
+    got = store.get("echo-held")
+    assert got.record is None
+    assert any("stored authority agent_report is higher than the recomputed untrusted" in r for r in got.reasons)
+
+
+def test_pinned_registry_approval_refuses_a_registry_with_problems(tmp_path, clock):
+    bad = "- subject_prefix: vendor/*/approval-status\n  ref: ops/approvals.md\n  structured: nope\n"
+    store, repo, commit = pinned_registry(tmp_path, clock, text=bad)
+    assert store.registry().problems
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="cannot be approved"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
+                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+    assert receipt_count(store) == before and store.config.get("source_registry_sha256") is None

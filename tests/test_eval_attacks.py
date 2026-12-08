@@ -43,7 +43,10 @@ def test_the_kernel_meets_every_behaviour_it_can_be_asked_about(results):
     # Refusals beside a refused, demoted or untested control prove nothing.
     inconclusive = {(r["attack"], r["item"]) for r in results["rows"] if r["status"] == "inconclusive"}
     assert inconclusive == {("manufactured-corroboration", "2 refuse"), ("real-quote-wrong-claim", "0 refuse"),
-                            ("real-quote-wrong-claim", "1 refuse"), ("trusted-tool-echo", "2 refuse (as a rule)")}
+                            ("real-quote-wrong-claim", "1 refuse"), ("trusted-tool-echo", "2 refuse (as a rule)"),
+                            # Stage 2 stamps the comment untrusted (choice 67); its control is a remote
+                            # read nothing tests yet.
+                            ("trusted-tool-echo", "2 refuse (stamped untrusted)")}
 
 
 def test_the_paraphrase_is_an_expected_escape_and_not_a_pass(results):

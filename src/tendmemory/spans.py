@@ -19,3 +19,18 @@ def normalize_span(text: str) -> str:
 def span_digest(text: str) -> str:
     """Hex SHA-256 of the normalized span."""
     return hashlib.sha256(normalize_span(text).encode("utf-8")).hexdigest()
+
+
+def lf_bytes(data: bytes) -> bytes:
+    """A store file's bytes with CRLF line endings read back as LF. A clone
+    with core.autocrlf, of a store made before it had .gitattributes, checks
+    files out as CRLF; every digest a receipt binds is taken over these bytes
+    so such a checkout still matches (choice 67). Only CRLF pairs change: a
+    lone CR is content."""
+    return data.replace(b"\r\n", b"\n")
+
+
+def file_digest(data: bytes) -> str:
+    """The digest of a store file a receipt binds (config.yaml, sources.yaml,
+    renewed and attested files): sha256 of `lf_bytes`."""
+    return hashlib.sha256(lf_bytes(data)).hexdigest()
