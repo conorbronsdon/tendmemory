@@ -237,8 +237,9 @@ def cmd_impact(args) -> int:
             print("unreadable: %s at %s" % (u["id"], u["end"]))
         print("impact: %d affected, %d candidates, %d unreadable"
               % (data["counts"]["affected"], data["counts"]["candidates"], data["counts"]["unreadable"]))
-    # No proposal exists yet in this version, so every affected record is
-    # one without an accepted proposal.
+    # Every affected record counts: matching an affected record to an
+    # accepted proposal is not built in this version (IMPLEMENTATION, Slice C
+    # gaps).
     return EXIT_AFFECTED if report.affected else EXIT_NONE
 
 
@@ -341,6 +342,149 @@ def cmd_config(args) -> int:
         print("confirmed %s" % args.request_id)
         return 0
     raise AssertionError(args.config_cmd)
+
+
+def cmd_curate(args) -> int:
+    from . import curate as cur
+
+    store = _store(args)
+    if args.plan:
+        _json_out(cur.plan(store, args.curator, budget_tokens=args.budget))
+        return 0
+    proposals = None
+    if args.proposals:
+        with open(args.proposals, "rb") as f:
+            try:
+                proposals = json.loads(f.read().decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                print("refused: --proposals is a JSON list of proposals", file=sys.stderr)
+                return EXIT_REFUSED
+    result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget)
+    if args.json:
+        _json_out({"run": result.run, "items": result.items, "rejected": result.rejected,
+                   "renewable": result.renewable, "not_reached": result.not_reached,
+                   "flag_only": result.flag_only})
+        return 0
+    print("run %s: %d proposals, %d rejected by the gate" % (result.run, len(result.items), len(result.rejected)))
+    for item in result.items:
+        print("  %s %s %s" % (item["id"], item["action"], item["target"]))
+    if result.renewable:
+        print("unchanged on re-read, renew with `tendmem renew`: %s" % ", ".join(result.renewable))
+    if result.not_reached:
+        print("not reached in this pass: %d records" % len(result.not_reached))
+    if result.flag_only:
+        print("flag-only mode: the accepted-proposal rate is below the floor")
+    print("review it with `tendmem review %s`" % result.run)
+    return 0
+
+
+def _statements(values) -> dict:
+    out = {}
+    for v in values or []:
+        iid, sep, text = v.partition("=")
+        if not sep:
+            raise ValueError("--statement is ITEM=TEXT")
+        out[iid.strip()] = text
+    return out
+
+
+def _resolutions(values) -> dict:
+    out = {}
+    for v in values or []:
+        iid, sep, how = v.partition("=")
+        if not sep:
+            raise ValueError("--resolve is ITEM=original, ITEM=retract:never_true or ITEM=retract:withdrawn")
+        out[iid.strip()] = how.strip()
+    return out
+
+
+def cmd_review(args) -> int:
+    from . import review
+
+    store = _store(args)
+    if args.accept or args.reject or args.acknowledge or args.resolve:
+        out = review.decide(store, args.run, accept=args.accept, reject=args.reject, acknowledge=args.acknowledge,
+                            resolve=_resolutions(args.resolve), statements=_statements(args.statement),
+                            confirm_as_person=args.confirm_as_person)
+        print("recorded review %d of run %s" % (out["seq"], args.run))
+        print("review-sha256 %s" % out["review_sha256"])
+        print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
+        return 0
+    if args.statement:
+        print("refused: --statement goes with --accept or --resolve", file=sys.stderr)
+        return EXIT_REFUSED
+    shown = review.show(store, args.run, fmt=args.format)
+    if args.format == "json":
+        _json_out(shown)
+    else:
+        sys.stdout.write(shown)
+    return 0
+
+
+def cmd_apply(args) -> int:
+    from . import review
+
+    store = _store(args)
+    result = review.apply(store, args.run, args.confirm)
+    for iid in result.applied:
+        print("applied %s" % iid)
+    for s in result.stale:
+        print("stale %s: a span changed since review; re-review it" % s["id"])
+    for r in result.refused:
+        print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
+    print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
+    return 0
+
+
+def cmd_retract(args) -> int:
+    from . import curate as cur
+
+    store = _store(args)
+    evidence = [{"ref": ref, "select": sel} if sel is not None else {"ref": ref}
+                for ref, sel in (args.evidence or [])]
+    result = cur.retract(store, args.id, "withdrawn" if args.withdrawn else "never_true",
+                         reason=args.reason, evidence=evidence)
+    item = result.items[0]
+    print("run %s: %s %s for %s" % (result.run, item["id"], item["action"], args.id))
+    print("nothing is retracted until a person reviews it (`tendmem review %s`) and it is applied" % result.run)
+    return 0
+
+
+def cmd_budget(args) -> int:
+    from . import curate as cur
+
+    store = _store(args)
+    if args.reset_flag_only:
+        cur.reset_flag_only(store, args.confirm_as_person)
+        print("flag-only mode reset")
+        return 0
+    b = cfg.curation(store.config)
+    m = cur.measure(store)
+    if args.json:
+        _json_out({"budget": b, "measure": m, "curators": cfg.curators(store.config)})
+        return 0
+    print("per pass: records %d, source reads %d, proposals %d, tokens %d"
+          % (b["records"], b["source_reads"], b["proposals"], b["tokens"]))
+    rate = "n/a" if m["rate"] is None else "%.2f" % m["rate"]
+    print("accepted rate over the last %d reviewed passes: %s (floor %.2f)" % (len(m["passes"]), rate, m["floor"]))
+    print("flag-only: %s" % ("on" if m["flag_only"] else "off"))
+    if m["confirm_ratio"] is not None:
+        print("confirm share of accepted proposals: %.2f" % m["confirm_ratio"])
+    return 0
+
+
+class _EvidenceAction(argparse.Action):
+    """--evidence REF, optionally followed by --select JSON for it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        items = getattr(namespace, "evidence", None) or []
+        if option_string == "--select":
+            if not items or items[-1][1] is not None:
+                parser.error("--select must follow an --evidence, once")
+            items[-1] = (items[-1][0], _selector(parser, values))
+        else:
+            items.append((values, None))
+        namespace.evidence = items
 
 
 def _json_arg(text):
@@ -456,6 +600,49 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("curate", help="run a curator pass; writes proposals, never records")
+    s.add_argument("curator", choices=("lint", "rot", "contradiction"))
+    s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
+    s.add_argument("--proposals", help="a JSON file of proposals from the runtime's model, taken through the gate")
+    s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
+    s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_curate)
+
+    s = sub.add_parser("review", help="show a run's proposals, or record a person's decisions on them")
+    s.add_argument("run")
+    s.add_argument("--format", choices=("text", "diff", "json"), default="text")
+    s.add_argument("--accept", action="append", default=[], metavar="ITEM")
+    s.add_argument("--reject", action="append", default=[], metavar="ITEM")
+    s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
+    s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
+                   help="resolve a flag: original, retract:never_true or retract:withdrawn")
+    s.add_argument("--statement", action="append", default=[], metavar="ITEM=TEXT",
+                   help="your statement for an item you accept or resolve")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_review)
+
+    s = sub.add_parser("apply", help="apply one reviewed decision record, re-running the gate")
+    s.add_argument("run")
+    s.add_argument("--confirm", required=True, metavar="REVIEW_SHA256")
+    s.set_defaults(func=cmd_apply)
+
+    s = sub.add_parser("retract", help="propose retracting a record (review and apply follow)")
+    s.add_argument("id")
+    kind = s.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--withdrawn", action="store_true")
+    kind.add_argument("--never-true", action="store_true")
+    s.add_argument("--reason")
+    s.add_argument("--evidence", action=_EvidenceAction, metavar="REF")
+    s.add_argument("--select", action=_EvidenceAction, metavar="JSON")
+    s.set_defaults(func=cmd_retract, evidence=None)
+
+    s = sub.add_parser("budget", help="the curation budget, the accepted-proposal rate, flag-only mode")
+    s.add_argument("--reset-flag-only", action="store_true")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_budget)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)
