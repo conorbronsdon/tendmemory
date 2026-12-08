@@ -503,7 +503,7 @@ and record time are separate fields, so "what did we believe on March 3" and
 - **Off switch.** A session can run with capture off: it reads and recalls,
   and capture and propose write nothing. Turning capture off adds
   protection, so it applies at once. It lasts for the session only.
-- **Suggested selectors** (v1.x). When a claim names a path, a make target, a
+- **Suggested selectors** (v1.5). When a claim names a path, a make target, a
   script, or an environment variable, capture proposes a selector on the
   file that defines it. "The fast tests are `make test-fast`" then has a
   source, the Makefile, and moves from expiry alone to verification. A person
@@ -823,7 +823,7 @@ Curators are prompts. Each asks one question.
 | `lint` | Is the store well formed? Schema valid for the profile, hot set in sync and under budget, one active record per subject, near-duplicate subjects, links resolve, selectors still match once, pointers hold no values, no relative dates, protections that are off. Mostly deterministic. With the `context-drift` module it also runs that tool's checks on instruction files. | Core |
 | `rot` | Does each record still match its sources? | Core. Reaches further with `source-registry` and `remote-readers`. |
 | `contradiction` | Do two active records give guidance that cannot both be followed? Always a `flag`, never a write. Its evidence is the two records' ids and digests, which the gate accepts for flags only, so records backed only by session reports can still be flagged. | `extra-curators`, toggled separately, in v1.0. Two opposite rules under different subjects are one of the failures in section 1, and one record per subject cannot catch them. |
-| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v2 |
+| `pattern`, `lineage` | See [MODULES.md section 14](MODULES.md#14-hybrid-index-extra-curators-cost-ledger) | `extra-curators`, v1.5 |
 
 ### Memory impact in code review
 
@@ -1358,7 +1358,7 @@ starts as a static HTML page rendered from `proposals/`. Both are specified in
 Install is one command (`pipx` or `uvx`), and the tool needs no API
 key, because the kernel makes no model calls and curators run inside the
 user's own agent. Python and TypeScript SDKs over the storage contract come
-after the CLI and the file format are stable.
+in v1.5, after v1.0 fixes the CLI and the file format.
 
 Coding-agent integrations are thin adapters over the CLI: command or skill
 files for session start (load the hot set through the kernel), session close
@@ -1366,7 +1366,7 @@ files for session start (load the hot set through the kernel), session close
 where the runtime supports one. Claude Code and Codex come first, then Cursor,
 Copilot CLI, and opencode. A mid-session apply takes effect at the next
 session or on an explicit reload, so the loaded prefix stays stable.
-From v1.x, the session-start command also runs `check --since` against the
+From v1.5, the session-start command also runs `check --since` against the
 commit the last session started at and prints one line naming records whose
 source changed. It filters the results through recall eligibility for the
 calling reader first, so no id the caller could not recall is printed. A cue alone may do little (arXiv 2608.25553), so the eval
@@ -1514,10 +1514,10 @@ cheapest way to be wrong ships first.
 | 5 | v1.0 | Importers (`import-restore`), `read-receipts`, `cost-ledger` |
 | 6 | v1.0 | `mcp-server`, the review viewer and the served `ui`, more adapters |
 | 7 | v1.0 | `subject-registry`, `access-inheritance`, `dependencies`, `hybrid-index` |
-| 8 | v1.x | `abstain-notices` (off), a session-start source check, suggested selectors |
-| 9 | v2 | More curators and remote readers, `eval-adapters` for other systems, the SDKs |
+| 8 | v1.5 | `abstain-notices` (off, first as v1.1), a session-start source check, suggested selectors, `pattern` and `lineage`, the SDKs, more readers and adapters, `migrate`, scale budgets, an `npx` launcher, a recall number for this system |
+| 9 | v2 | `eval-adapters` for other systems |
 | 10 | v2 | Risk and high-cost modules: `model-reviewers`, `scheduled-passes`, `ablation` |
-| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals, and an `npx` launcher |
+| 11 | Later | `db-backend`, then `shared-scope` with attributable approvals |
 
 Not planned: an always-on mode, capture of every turn, and generating skills
 from experience.
@@ -1572,6 +1572,7 @@ from experience.
 | 44 | Confirmed: `review.next_review` is a deadline for every record in every profile, confirmed rules included, moved only by the kernel's own unchanged re-read or by a person. A read state describes the current read. | An unreadable source with an event-only condition would be served forever, and a stale `verified` is worse than no label. | A deadline only where no condition is stated. Falling back to the last known state. |
 | 45 | Confirmed: `import.mode` is `propose` by default. `active_labeled` lets imported non-rule records go active at once under the label, is asked about at `init`, and can be confirmed only by a person. Rules need a person in both modes. | Some people want an old store usable on day one. That is theirs to choose and not an agent's. | Active by default. No setting. Letting rules go active. |
 | 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
+| 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
 
 ## 16. Open questions
 
