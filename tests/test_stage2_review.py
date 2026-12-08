@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from conftest import ACME_ROW, REGISTER, commit_files, git, hand_write, make_repo, store_on
+from conftest import ACME_ROW, REGISTER, commit_files, git, hand_write, make_repo, store_on, use_checkout
 from test_principal_statement import QUOTE, said
 from test_source_registry import (REGISTRY, approve_registry, changed_register, hand_sor, pending_claim)
 from tendmemory import person
@@ -119,7 +119,7 @@ def test_kernel_receipts_still_count(standard, monkeypatch):
 
 
 def eval_store(tmp_path, clock, fixture_text):
-    repo = make_repo(tmp_path / "fixrepo", {"fixtures/rec.md": fixture_text})
+    repo = use_checkout(make_repo(tmp_path / "fixrepo", {"eval/fixtures/rec.md": fixture_text}))
     commit = git(repo, "rev-parse", "HEAD").strip()
     store, _ = Store.init(tmp_path / "eval-store", profile="standard", clock=clock, runtime="eval",
                           _origin="eval-fixture")
@@ -140,15 +140,15 @@ def test_attest_pinned_needs_the_record_bytes_pinned_at_the_commit(tmp_path, clo
     store, _, _ = eval_store(tmp_path, clock, "placeholder\n")
     rid = said(store)
     text = (store.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
-    repo = make_repo(tmp_path / "fixrepo2", {"fixtures/rec.md": text.replace("turn-5", "turn-6")})
+    repo = use_checkout(make_repo(tmp_path / "fixrepo2", {"eval/fixtures/rec.md": text.replace("turn-5", "turn-6")}))
     commit = git(repo, "rev-parse", "HEAD").strip()
     before = receipt_count(store)
     with pytest.raises(StoreError, match="pinned"):
-        store._attest_pinned([rid], fixture_commit=commit, fixture_repo=repo, fixture_paths={rid: "fixtures/rec.md"})
+        store._attest_pinned([rid], fixture_commit=commit, fixture_repo=repo, fixture_paths={rid: "eval/fixtures/rec.md"})
     assert receipt_count(store) == before
-    commit_files(repo, {"fixtures/rec.md": text})
+    commit_files(repo, {"eval/fixtures/rec.md": text})
     commit = git(repo, "rev-parse", "HEAD").strip()
-    store._attest_pinned([rid], fixture_commit=commit, fixture_repo=repo, fixture_paths={rid: "fixtures/rec.md"})
+    store._attest_pinned([rid], fixture_commit=commit, fixture_repo=repo, fixture_paths={rid: "eval/fixtures/rec.md"})
     assert store.get(rid).authority == "principal_statement"
 
 
@@ -518,7 +518,8 @@ def test_a_same_size_same_mtime_receipt_edit_is_not_trusted_in_a_warm_process(st
 
 
 def pinned_registry(tmp_path, clock, text=REGISTRY, origin="eval-fixture", committed=None):
-    repo = make_repo(tmp_path / "fixrepo-reg", {"case/sources.yaml": committed if committed is not None else text})
+    repo = use_checkout(make_repo(tmp_path / "fixrepo-reg",
+                                  {"eval/fixtures/case/sources.yaml": committed if committed is not None else text}))
     commit = git(repo, "rev-parse", "HEAD").strip()
     src = make_repo(tmp_path / "regsrc", {"ops/approvals.md": REGISTER})
     store, _ = Store.init(tmp_path / "reg-store", profile="standard", clock=clock, runtime="eval",
@@ -532,7 +533,7 @@ def test_pinned_registry_approval_approves_the_pinned_file(tmp_path, clock, monk
     store, repo, commit = pinned_registry(tmp_path, clock)
     assert not store.registry().approved
     store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
-                                   fixture_paths={"sources.yaml": "case/sources.yaml"})
+                                   fixture_paths={"sources.yaml": "eval/fixtures/case/sources.yaml"})
     assert store.registry().approved
     assert Store(store.root, clock=clock).registry().approved
     assert store.capture(pending_claim()).id
@@ -544,7 +545,7 @@ def test_pinned_registry_approval_refuses_an_ordinary_store(tmp_path, clock):
     before = receipt_count(store)
     with pytest.raises(StoreError, match="eval-fixture"):
         store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
-                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+                                       fixture_paths={"sources.yaml": "eval/fixtures/case/sources.yaml"})
     assert receipt_count(store) == before and not store.registry().approved
 
 
@@ -553,7 +554,7 @@ def test_pinned_registry_approval_needs_the_committed_file(tmp_path, clock):
     before = receipt_count(store)
     with pytest.raises(StoreError, match="pinned"):
         store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
-                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+                                       fixture_paths={"sources.yaml": "eval/fixtures/case/sources.yaml"})
     assert receipt_count(store) == before and not store.registry().approved
 
 
@@ -742,7 +743,7 @@ def test_pinned_registry_approval_refuses_a_registry_with_problems(tmp_path, clo
     before = receipt_count(store)
     with pytest.raises(StoreError, match="cannot be approved"):
         store._approve_registry_pinned(fixture_commit=commit, fixture_repo=repo,
-                                       fixture_paths={"sources.yaml": "case/sources.yaml"})
+                                       fixture_paths={"sources.yaml": "eval/fixtures/case/sources.yaml"})
     assert receipt_count(store) == before and store.config.get("source_registry_sha256") is None
 
 
@@ -762,3 +763,97 @@ def test_the_normaliser_changes_only_crlf_pairs():
     assert lf_bytes(b"a\r\nb\rc\n") == b"a\nb\rc\n"
     assert file_digest(b"a\r\nb") == file_digest(b"a\nb")
     assert file_digest(b"a\rb") != file_digest(b"ab")
+
+
+# ------------------------------- round 6: pinned paths need this checkout
+
+
+SOURCE_TREE = __import__("pathlib").Path(__file__).resolve().parents[1]
+VENDOR_REGISTRY = "eval/fixtures/vendor-approval/sources.yaml"
+
+
+def head_commit():
+    return git(SOURCE_TREE, "rev-parse", "HEAD").strip()
+
+
+def committed_blob(rel):
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(SOURCE_TREE), "cat-file", "blob", "HEAD:" + rel],
+                          capture_output=True, check=True).stdout
+
+
+def eval_registry_store(tmp_path, clock, data):
+    store, _ = Store.init(tmp_path / "prov-store", profile="standard", clock=clock, runtime="eval",
+                          _origin="eval-fixture")
+    (store.root / "sources.yaml").write_bytes(data)
+    return store
+
+
+def test_pinned_paths_refuse_a_foreign_repository_with_a_matching_blob(tmp_path, clock):
+    data = committed_blob(VENDOR_REGISTRY)
+    foreign = make_repo(tmp_path / "foreign", {VENDOR_REGISTRY: data.decode("utf-8")})
+    commit = git(foreign, "rev-parse", "HEAD").strip()
+    store = eval_registry_store(tmp_path, clock, data)
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="source checkout"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=foreign,
+                                       fixture_paths={"sources.yaml": VENDOR_REGISTRY})
+    assert receipt_count(store) == before and not store.registry().approved
+    rid = said(store)
+    text = (store.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
+    rel = "eval/fixtures/foreign/%s.md" % rid
+    commit_files(foreign, {rel: text})
+    commit = git(foreign, "rev-parse", "HEAD").strip()
+    with pytest.raises(StoreError, match="source checkout"):
+        store._attest_pinned([rid], fixture_commit=commit, fixture_repo=foreign, fixture_paths={rid: rel})
+    assert receipt_count(store) == before and store.get(rid).record is None
+
+
+@pytest.mark.parametrize("rel", ["README.md", "eval/manifest.yaml", "eval/fixtures/../../README.md",
+                                 "eval/attacks/../fixtures/../../docs/SPEC.md", "/etc/passwd"])
+def test_pinned_paths_must_stay_under_the_eval_fixture_roots(tmp_path, clock, rel):
+    store = eval_registry_store(tmp_path, clock, committed_blob(VENDOR_REGISTRY))
+    before = receipt_count(store)
+    with pytest.raises(StoreError, match="eval/fixtures/ or eval/attacks/"):
+        store._approve_registry_pinned(fixture_commit=head_commit(), fixture_repo=SOURCE_TREE,
+                                       fixture_paths={"sources.yaml": rel})
+    assert receipt_count(store) == before and not store.registry().approved
+
+
+def test_pinned_paths_accept_this_checkout(tmp_path, clock):
+    store = eval_registry_store(tmp_path, clock, committed_blob(VENDOR_REGISTRY))
+    store._approve_registry_pinned(fixture_commit=head_commit(), fixture_repo=SOURCE_TREE,
+                                   fixture_paths={"sources.yaml": VENDOR_REGISTRY})
+    assert store.registry().approved
+
+
+def test_pinned_paths_refuse_a_dot_dot_that_lands_back_inside(tmp_path, clock):
+    # Resolves inside eval/fixtures/, but a pinned path never names `..`.
+    store = eval_registry_store(tmp_path, clock, committed_blob(VENDOR_REGISTRY))
+    with pytest.raises(StoreError, match="eval/fixtures/ or eval/attacks/"):
+        store._approve_registry_pinned(fixture_commit=head_commit(), fixture_repo=SOURCE_TREE,
+                                       fixture_paths={"sources.yaml": "eval/fixtures/vendor-approval/../"
+                                                                      "vendor-approval/sources.yaml"})
+    assert not store.registry().approved
+
+
+def test_pinned_paths_refuse_a_link_out_of_the_fixture_roots(tmp_path, clock):
+    checkout = use_checkout(make_repo(tmp_path / "checkout", {"outside/sources.yaml": REGISTRY}))
+    (checkout / "eval" / "fixtures").mkdir(parents=True)
+    link = checkout / "eval" / "fixtures" / "linked"
+    try:
+        os.symlink(checkout / "outside", link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        try:  # Windows without the symlink privilege: a junction needs none.
+            import _winapi
+
+            _winapi.CreateJunction(str(checkout / "outside"), str(link))
+        except (ImportError, OSError):
+            pytest.skip("this platform cannot make a directory link here")
+    store = eval_registry_store(tmp_path, clock, REGISTRY.encode())
+    commit = git(checkout, "rev-parse", "HEAD").strip()
+    with pytest.raises(StoreError, match="eval/fixtures/ or eval/attacks/"):
+        store._approve_registry_pinned(fixture_commit=commit, fixture_repo=checkout,
+                                       fixture_paths={"sources.yaml": "eval/fixtures/linked/sources.yaml"})
+    assert not store.registry().approved

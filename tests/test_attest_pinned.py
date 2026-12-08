@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import git, hand_write, make_repo
+from conftest import git, hand_write, make_repo, use_checkout
 from tendmemory import person
 from tendmemory.spans import span_digest
 from tendmemory.store import CaptureRejected, Store, StoreError
@@ -31,10 +31,10 @@ def pin(store, rids, tmp_path_name="fixrepo"):
     """A fixture repository holding each record's current bytes, as
     (commit, repo, {id: path})."""
     repo_path = store.root.parent / tmp_path_name
-    files = {"fixtures/%s.md" % rid: (store.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
+    files = {"eval/fixtures/%s.md" % rid: (store.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
              for rid in rids}
-    repo = make_repo(repo_path, files)
-    return git(repo, "rev-parse", "HEAD").strip(), repo, {rid: "fixtures/%s.md" % rid for rid in rids}
+    repo = use_checkout(make_repo(repo_path, files))
+    return git(repo, "rev-parse", "HEAD").strip(), repo, {rid: "eval/fixtures/%s.md" % rid for rid in rids}
 
 
 def attest_pinned(store, rids):

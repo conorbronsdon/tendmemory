@@ -975,7 +975,14 @@ Numbered after export and restore's 40 to 52.
     drop it, and an unreceipted config runs on the safest values, which
     carry no origin); and each record's bytes must equal the blob at
     `<fixture_commit>:<fixture path>`, read with git from the repository
-    holding the fixtures (`fixture_repo`, `fixture_paths`). The fixture
+    holding the fixtures (`fixture_repo`, `fixture_paths`). That repository
+    must resolve (real path) to the source tree holding the running
+    tendmemory package, and each fixture path, resolved through links and
+    `..`, must stay under its `eval/fixtures/` or `eval/attacks/`; a
+    foreign repository with a matching blob is refused and nothing is
+    written. An installed package has no `eval/` beside it, so the path is
+    useless outside a source checkout of this project; in-process code can
+    still write files directly (SECURITY.md). The fixture
     tests pin the commit they run at. It is not a CLI command, and only the
     eval support module may call it (a test pins that too); the kernel rule
     of choice 59 is unchanged.
@@ -1047,8 +1054,10 @@ Numbered after export and restore's 40 to 52.
     `tendmem config` commit marked `via: eval-fixture` and the fixture
     commit. It is guarded like `_attest_pinned` (choice 65): the receipted
     config must carry `origin: eval-fixture`, the store's `sources.yaml`
-    must equal the blob at `<fixture_commit>:<path>` in `fixture_repo`, and
-    a registry with parse problems is refused; a refused call writes
+    must equal the blob at `<fixture_commit>:<path>` in `fixture_repo`,
+    which must be this package's own source checkout with the path under
+    `eval/fixtures/` or `eval/attacks/` (as in choice 65), and a registry
+    with parse problems is refused; a refused call writes
     nothing. It is not a CLI command (a test pins that only `store.py` and
     the eval support module name it in the package). The attack runner
     makes each case's stores with `_origin`, reads the case's `sources/`,

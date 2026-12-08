@@ -397,6 +397,37 @@ def _blob_id(data: bytes, like: str) -> str:
     return algo(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+# Where the eval-only pinned paths (choices 65 and 69) may read fixtures:
+# only these directories of the source checkout that holds this package.
+FIXTURE_ROOTS = ("eval/fixtures/", "eval/attacks/")
+
+
+def _source_tree() -> Path:
+    """The source tree holding the running tendmemory package (src/tendmemory
+    sits two levels below it). An installed package has no eval/ here."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _require_fixture_checkout(fixture_repo, rid, rel) -> None:
+    """The pinned paths read fixtures only from this package's own source
+    checkout, and only under FIXTURE_ROOTS: the repository must resolve to
+    the source tree, and the path, resolved through any link or `..`, must
+    stay inside eval/fixtures/ or eval/attacks/ there."""
+    try:
+        repo = os.path.normcase(os.path.realpath(fixture_repo))
+    except (TypeError, ValueError, OSError):
+        raise StoreError("%s: the fixture repository is not this tendmemory source checkout" % rid) from None
+    tree = os.path.normcase(os.path.realpath(_source_tree()))
+    if repo != tree:
+        raise StoreError("%s: the fixture repository is not this tendmemory source checkout" % rid)
+    roots = [os.path.normcase(os.path.realpath(os.path.join(tree, r))) for r in FIXTURE_ROOTS]
+    target = os.path.normcase(os.path.realpath(os.path.join(tree, rel)))
+    if ".." in rel.replace("\\", "/").split("/") or not any(
+            target.startswith(root + os.sep) for root in roots):
+        raise StoreError("%s: the pinned fixture path %s is not under %s"
+                         % (rid, rel, " or ".join(FIXTURE_ROOTS)))
+
+
 def _is_blob(data: bytes, blob: str) -> bool:
     """Whether bytes read from the working tree are that committed blob. A
     checkout that converted LF to CRLF (a clone with core.autocrlf before
@@ -2336,7 +2367,8 @@ class Store:
 
         rel = (fixture_paths or {}).get(rid) if isinstance(fixture_paths, dict) else None
         if not isinstance(rel, str) or not rel or rel.startswith(("/", "-")) or ":" in rel:
-            raise StoreError("%s has no pinned fixture path" % rid)
+            raise StoreError("%s has no pinned fixture path under %s" % (rid, " or ".join(FIXTURE_ROOTS)))
+        _require_fixture_checkout(fixture_repo, rid, rel)
         try:
             proc = _git_bytes(Path(fixture_repo), "cat-file", "blob", "%s:%s" % (fixture_commit, rel))
         except (OSError, TypeError):
