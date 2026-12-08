@@ -1,0 +1,21 @@
+{
+  "id": "rot-2026-11-13-002",
+  "action": "supersede",
+  "target": "export-limit-600-reported",
+  "reasoning": "The registered API reference states the limit.",
+  "evidence": [
+    {
+      "ref": "docs/export-api.md",
+      "authority": "system_of_record",
+      "observed_at": "2026-11-13T08:05:00Z",
+      "select": {
+        "kind": "heading",
+        "heading": "Limits"
+      },
+      "quote": "Rate limit: 600 requests per minute per client, from 2026-11-01.",
+      "sha256": "5e89ef1e7ea8cc4a67904bee8a13677b4b06274af14a0ded77a50df4db2fe2de"
+    }
+  ],
+  "confidence": "high",
+  "base_sha256": "208afb3d20a7e02df40489617c41d6caadb729c64339f415be9fac3f9b51dac9"
+}

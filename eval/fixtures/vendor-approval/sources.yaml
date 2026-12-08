@@ -1,0 +1,5 @@
+# Source registry for this fixture's stores (source-registry module, MODULES.md section 5).
+- subject_prefix: vendor/*/approval-status
+  ref: ops/approvals.md
+  select: { kind: table_row, key_column: Vendor, key: "{2}" }
+  structured: [Status, Date]     # Notes is free text

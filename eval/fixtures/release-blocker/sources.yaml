@@ -1,0 +1,14 @@
+# Source registry for this fixture's store (source-registry module, MODULES.md section 5).
+# The GitHub reader (remote-readers module) serves these from recorded responses.
+- subject_prefix: project/infra/release-*/blocker-status
+  reader: github
+  ref: "github:example-org/infra/issues/{issue}"
+  structured: [state, title]
+- subject_prefix: project/infra/issues/*/title
+  reader: github
+  ref: "github:example-org/infra/issues/{2}"
+  structured: [state, title]
+- subject_prefix: project/infra/pulls/*/base-branch
+  reader: github
+  ref: "github:example-org/infra/pull/{2}"
+  structured: [state, merged, base]

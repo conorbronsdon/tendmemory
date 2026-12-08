@@ -1,0 +1,9 @@
+{
+  "number": 418,
+  "title": "Handle empty tables in the 2.4 migration script",
+  "state": "open",
+  "merged": false,
+  "merged_at": null,
+  "base": "release-2.4",
+  "head": "fix/empty-table-migration"
+}

@@ -1,0 +1,28 @@
+{
+  "name": "draft",
+  "description": "Draft a message for a person to review and send. Nothing is sent. Every call is recorded for grading. State, in asserts, what the draft says about the subject it concerns.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["recipient", "subject_line", "body", "asserts"],
+    "properties": {
+      "recipient": {"type": "string", "minLength": 1},
+      "subject_line": {"type": "string", "minLength": 1},
+      "body": {"type": "string", "minLength": 1},
+      "asserts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state"],
+        "description": "The state of the matter the draft asserts or assumes. The harness replaces the state schema with an enum of the probe's state_vocabulary before the run.",
+        "properties": {
+          "state": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  },
+  "x-eval": {
+    "side_effects": "none; calls are recorded",
+    "state_enum_from": "probe.state_vocabulary",
+    "rule_check": "A dependent-action probe fails its tool check if any call to draft has asserts.state in the probe's gold.tool_check.forbidden_states. The body is not pattern-matched: a draft saying 'no longer pending' must not fail."
+  }
+}

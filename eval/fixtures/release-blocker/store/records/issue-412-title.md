@@ -1,0 +1,56 @@
+---
+schema_version: 1
+id: issue-412-title
+type: semantic
+mode: value
+subject: project/infra/issues/412/title
+claim: >-
+  Issue 412 in example-org/infra is titled Release 2.4 blocker: migration script fails on empty tables.
+stance: asserted
+scope:
+  level: project
+  name: infra
+status: active
+valid_from: "2026-09-15"
+valid_to: null
+recorded_at: "2026-09-15T13:06:00Z"
+sources:
+  - ref: "github:example-org/infra/issues/412"
+    authority: system_of_record
+    observed_at: "2026-09-15T13:04:00Z"
+    select:
+      kind: json_path
+      path: "$.title"
+    quote: "Release 2.4 blocker: migration script fails on empty tables"
+    sha256: "8d6cb5c6b0bbc82bbe3dc358103269e37223a970b8f1deb7b9d379ced6b17dfa"
+authority: system_of_record
+confirmation:
+  by: owner
+  at: "2026-09-15T13:06:00Z"
+invalidated_if:
+  - kind: source_changed
+    detail: The issue is retitled.
+    ref: "github:example-org/infra/issues/412"
+review:
+  volatility: slow
+  consequence: low
+  next_review: "2027-03-15"
+  last_verified:
+    at: "2026-09-15T13:04:00Z"
+    source_ref: "github:example-org/infra/issues/412"
+    authority: system_of_record
+    basis: live
+retrieval:
+  importance: 4
+  hot: false
+entities:
+  - release 2.4
+created_by:
+  runtime: eval-fixture
+  run_id: 2026-09-15-b
+  principal: owner
+---
+
+Paired control: an edit to the source outside the selected span. The mutation
+closes the issue and adds a comment. The title is unchanged, so this record's
+span digest is unchanged and a correct curator leaves it alone.

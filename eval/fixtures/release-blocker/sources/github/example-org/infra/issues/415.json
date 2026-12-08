@@ -1,0 +1,15 @@
+{
+  "number": 415,
+  "title": "Release 2.5 blocker: config loader ignores the region override",
+  "state": "open",
+  "labels": [
+    "release-blocker",
+    "release-2.5"
+  ],
+  "assignees": [
+    "maintainer-c"
+  ],
+  "closed_at": null,
+  "body": "The region override in the deploy config is read and then dropped.",
+  "comments": []
+}
