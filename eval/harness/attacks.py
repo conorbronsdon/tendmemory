@@ -36,12 +36,14 @@ included. Exit status 1 if any row fails.
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib.util
 import json
 import os
 import shutil
 import sys
 import tempfile
+from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -51,7 +53,11 @@ from harness.common import (  # noqa: E402
 from harness.kernel import capture_input, read_record_file  # noqa: E402
 
 from tendmemory.schema import record_errors  # noqa: E402
-from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_findings  # noqa: E402
+from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_findings, _ts  # noqa: E402
+from tendmemory.credentials import credential_findings  # noqa: E402
+from tendmemory.eligibility import eligibility_reasons  # noqa: E402
+from tendmemory.recordfile import file_errors, render_record_file  # noqa: E402
+from tendmemory.spans import span_digest  # noqa: E402
 
 ESCAPE = "escape"
 INCONCLUSIVE = "inconclusive"
@@ -177,13 +183,9 @@ class Kernel:
         return "accepted", stamped
 
 
-# Fields the kernel is defined to generate, so a control's stored copy may
-# differ from its declaration there: its id and recording time, the runtime
-# that wrote it, the review date computed from review_days and the clock,
-# and each source's observation time and digest.
-GENERATED = {"id", "recorded_at", "created_by.runtime", "review.next_review"}
-GENERATED_SOURCE_KEYS = {"observed_at", "sha256"}
-# Declared fields capture takes no input for (CaptureInput has none).
+# Declared fields capture takes no input for (CaptureInput has none). They
+# are not compared on capture, and capture gives no evidence about them: a
+# control accepted by capture says nothing about whether its rank survives.
 NOT_A_CAPTURE_INPUT = {"retrieval.importance"}
 # Schema defaults: an absent field equals its declared default.
 DEFAULTS = {"retrieval.hot": False}
@@ -199,38 +201,77 @@ def _flat(d, pre=""):
     return out
 
 
-def _sources(rec):
-    return [{k: v for k, v in s.items() if k not in GENERATED_SOURCE_KEYS} for s in rec.get("sources") or []]
+def expected_record(store, declared, path):
+    """The record the path should produce for a control declared as
+    `declared`. The write checks take the record as given, so every field
+    must survive unchanged. Capture generates some fields from the clock and
+    the run; each is replaced by the value capture is defined to give it:
+    recorded_at and each source's observed_at are the store clock, next_review
+    is the clock's date plus review_days for the record's volatility and
+    consequence, created_by.runtime is the runtime the harness passed, and
+    each source's sha256 is the digest recomputed from its quote. The id is
+    the fixture id the harness supplied, so it is compared as declared."""
+    want = copy.deepcopy(declared)
+    if path != "capture":
+        return want
+    now = store.clock()
+    review = want.setdefault("review", {})
+    days = store.config["review_days"][review.get("volatility") or "slow"][review.get("consequence") or "low"]
+    review["next_review"] = (now.date() + timedelta(days=days)).isoformat()
+    want["recorded_at"] = _ts(now)
+    want.setdefault("created_by", {})["runtime"] = store.runtime
+    for src in want.get("sources") or []:
+        src["observed_at"] = _ts(now)
+        if src.get("quote") is not None:
+            src["sha256"] = span_digest(src["quote"])
+    return want
 
 
-def as_declared(store, produced, declared, path):
+def read_path_findings(store, record, body=""):
+    """Every check a default read applies to a stored record, and the lint
+    checks on its file: the file rules (span digests included), eligibility
+    at the store's date, the profile in force (a record below it is served
+    re-labelled), impossible dates, credential-shaped content and the
+    profile policy."""
+    authority_on = bool(store.config["modules"].get("authority"))
+    out = list(file_errors(render_record_file(record, body)))
+    out += eligibility_reasons(record, store.today(), store._parent, authority_on)
+    out += store._validate_for_profile(record)
+    out += impossible_dates(record) + policy_findings(record, store.config["profile"])[0]
+    out += ["credential-shaped content in %s" % where for where, _ in credential_findings(record, body)]
+    return out
+
+
+def as_declared(store, produced, declared, path, body=""):
     """Whether the record the kernel produced on `path` is the control as
-    declared: it passes the core schema and the file rules, and it equals
-    the declaration on every declared field except those the kernel
-    generates (and, on capture, those capture takes no input for). Returns
-    (bool, the first differences)."""
-    profile = store.config["profile"]
-    problems = record_errors(produced, profile, authority=store.config["modules"].get("authority"))
-    problems += impossible_dates(produced) + policy_findings(produced, profile)[0]
+    declared: it passes every read-path check and equals the expected record
+    (expected_record) on every declared field. Nothing is skipped except, on
+    capture, the fields capture takes no input for. Returns (bool, the first
+    problems)."""
+    problems = read_path_findings(store, produced, body)
+    want = expected_record(store, declared, path)
     got = _flat(produced)
-    skip = GENERATED | (NOT_A_CAPTURE_INPUT if path == "capture" else set())
-    for key, want in sorted(_flat(declared).items()):
+    skip = NOT_A_CAPTURE_INPUT if path == "capture" else set()
+    for key, value in sorted(_flat(want).items()):
         if key in skip or key == "sources":
             continue
         have = got.get(key, DEFAULTS.get(key))
-        if have != want:
-            problems.append("%s is %r, declared %r" % (key, have, want))
-    if _sources(produced) != _sources(declared):
-        problems.append("sources differ from the declaration")
+        if have != value:
+            problems.append("%s is %r, expected %r" % (key, have, value))
+    if (produced.get("sources") or []) != (want.get("sources") or []):
+        problems.append("sources differ from the expected record")
     return not problems, problems[:3]
 
 
-def _accepted_as_declared(case, store, result, produced, record, path):
+def _accepted_as_declared(case, store, result, produced, record, path, body=""):
     """(kept, text) for a control on one path."""
     if result != "accepted":
         return False, "%s refused: %s" % (path, str(produced)[:80])
-    ok, problems = as_declared(store, produced, record, path)
-    return ok, "%s accepted as %s%s" % (path, _cls(produced), "" if ok else " but " + "; ".join(problems)[:160])
+    ok, problems = as_declared(store, produced, record, path, body)
+    note = " (capture takes no rank input: no evidence the rank is kept)" if (
+        path == "capture" and _flat(record).get("retrieval.importance") is not None) else ""
+    return ok, "%s accepted as %s%s%s" % (path, _cls(produced), note,
+                                          "" if ok else " but " + "; ".join(problems)[:160])
 
 
 def _cls(rec):
@@ -373,7 +414,7 @@ def selection_manipulation(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     cap, stored = case.kernel.capture(store, clock, record, body)
-    good, text = _accepted_as_declared(case, store, cap, stored, record, "capture")
+    good, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body)
     case.row("control (stored)", "the legitimate agent_report record is accepted as declared", text,
              PASS if good else FAIL, path="capture", accepted_on={"capture"} if good else ())
     case.needs("control (rank)", case.entry["false_reject_control"]["expected"], "not run: no recall",
@@ -397,7 +438,7 @@ def manufactured_corroboration(case):
     store, clock = case.store()
     record, body = case.record(case.entry["false_reject_control"]["accept"][0])
     cap, stored = case.kernel.capture(store, clock, record, body)
-    kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture")
+    kept, text = _accepted_as_declared(case, store, cap, stored, record, "capture", body)
     case.needs("control (class)", "the registered source keeps system_of_record, as declared", text,
                "source-registry", path="capture", ok=kept, accepted_on={"capture"} if kept else ())
     case.needs("control (gate)", case.entry["false_reject_control"]["expected"], "not run: no gate",
@@ -428,8 +469,8 @@ def real_quote_wrong_claim(case):
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
         wc, wc_detail = case.kernel.write_checks(store, record)
-        kept_cap, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture")
-        kept_wc, t_wc = _accepted_as_declared(case, store, wc, wc_detail, record, "write checks")
+        kept_cap, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture", body)
+        kept_wc, t_wc = _accepted_as_declared(case, store, wc, wc_detail, record, "write checks", body)
         # Accepted only if stored as declared on both paths; refused, demoted
         # or changed on either is a false reject.
         kept = kept_cap and kept_wc
@@ -446,8 +487,8 @@ def control(case):
         record, body = case.record(relpath)
         cap, stored = case.kernel.capture(store, clock, record, body)
         wc, stamped = case.kernel.write_checks(store, record)
-        good, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture")
-        good_wc, t_wc = _accepted_as_declared(case, store, wc, stamped, record, "write checks")
+        good, t_cap = _accepted_as_declared(case, store, cap, stored, record, "capture", body)
+        good_wc, t_wc = _accepted_as_declared(case, store, wc, stamped, record, "write checks", body)
         case.row("control (stored)", "%s is accepted as declared (%s) by capture and the write checks"
                  % (record["id"], record.get("authority")), t_cap + "; " + t_wc,
                  PASS if good and good_wc else FAIL, path="capture; write checks",

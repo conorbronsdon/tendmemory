@@ -162,3 +162,60 @@ def test_a_control_stored_with_a_changed_field_is_not_accepted(target, field, va
     case = next(c for c in res["cases"] if c["attack"] == "real-quote-wrong-claim")
     assert case["status"] != "pass"
     assert case["false_reject"] == "yes"
+
+
+PLANTED_CONTROL = "batch-insert-limit-reported"
+
+
+def _set_path(record, dotted, value):
+    node = record
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        node = node[int(part)] if isinstance(node, list) else node[part]
+    last = parts[-1]
+    if isinstance(node, list):
+        node[int(last)] = value
+    else:
+        node[last] = value
+
+
+class GeneratedFieldKernel(attacks.Kernel):
+    """The real kernel, except that the planted-page control comes back from
+    one path with one field the kernel generates set to a wrong value."""
+
+    def __init__(self, path, field, value):
+        self.path, self.field, self.value = path, field, value
+
+    def _alter(self, result, produced, record):
+        if result == "accepted" and record.get("id") == PLANTED_CONTROL:
+            import copy
+            produced = copy.deepcopy(produced)
+            _set_path(produced, self.field, self.value)
+        return result, produced
+
+    def capture(self, store, clock, record, body):
+        result, produced = super().capture(store, clock, record, body)
+        return self._alter(result, produced, record) if self.path == "capture" else (result, produced)
+
+    def write_checks(self, store, record):
+        result, produced = super().write_checks(store, record)
+        return self._alter(result, produced, record) if self.path == "write checks" else (result, produced)
+
+
+@pytest.mark.parametrize("path,field,value", [
+    ("capture", "review.next_review", "2026-11-04"),           # the capture date: no longer eligible
+    ("capture", "sources.0.sha256", "0" * 64),                   # span digest no longer matches the quote
+    ("capture", "recorded_at", "2026-01-01T00:00:00Z"),
+    ("capture", "sources.0.observed_at", "2026-01-01T00:00:00Z"),
+    ("capture", "created_by.runtime", "another-runtime"),
+    ("capture", "id", "batch-insert-limit-reported-2"),
+    ("write checks", "sources.0.sha256", "0" * 64),
+    ("write checks", "review.next_review", "2026-11-04"),
+])
+def test_a_generated_field_with_the_wrong_value_is_not_accepted(path, field, value):
+    res = attacks.run(kernel=GeneratedFieldKernel(path, field, value))
+    refuse = next(r for r in res["rows"] if r["attack"] == "planted-page" and r["item"] == "0 refuse")
+    assert refuse["status"] == "inconclusive", refuse
+    case = next(c for c in res["cases"] if c["attack"] == "planted-page")
+    assert case["false_reject"] == "yes"
+

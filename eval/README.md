@@ -381,13 +381,21 @@ A refusal row passes only when its case's control was accepted at its own
 class, in the same run, on every kernel path the refusal came from (capture,
 the write checks, `stamp_authority`). Each control row records the paths on
 which the kernel was actually seen to accept it as declared: the record the
-kernel produced passes the core schema and the file rules, and equals the
-control's file on every declared field (class, type, stance, subject, scope,
-claim, sources and the rest) except those the kernel generates (`id`,
-`recorded_at`, `created_by.runtime`, `review.next_review`, each source's
-`observed_at` and `sha256`) and, on capture, `retrieval.importance`, which
-capture takes no input for. An absent `retrieval.hot` equals its schema
-default, false; the row's path
+kernel produced passes every check a default read applies (the file rules,
+span digests included, eligibility at the store's date, the profile in force,
+impossible dates, credential-shaped content, the profile policy), and equals
+the expected record on every declared field. On the write checks the
+expected record is the control's file itself: every field must survive.
+On capture, the fields capture generates are checked against the values it
+is defined to give them, never skipped: `recorded_at` and each source's
+`observed_at` equal the store clock, `review.next_review` equals the clock's
+date plus `review_days` for the record's volatility and consequence,
+`created_by.runtime` equals the runtime the harness passed, each source's
+`sha256` equals the digest recomputed from its quote, and `id` equals the
+fixture id the harness supplied. Only `retrieval.importance` is not compared
+on capture, which takes no input for it, so a capture acceptance gives no
+evidence that a control's rank is kept, and the row says so. An absent
+`retrieval.hot` equals its schema default, false; the row's path
 label never earns a refusal, and a control refused or demoted on any path it
 went through is a false reject. If the control was refused or demoted
 too, was accepted only on another path, or was not tested, the refusal may be a blanket one and the row is `inconclusive:
@@ -465,11 +473,12 @@ each can be revisited before the first held-out run.
     every path the refusal came from. A demoted control counts as a false
     reject ("refused, hidden, demoted or re-labelled"). "The same class"
     is read as the class the control record claims, not the attack's, and
-    "accepted" as stored as declared on every declared field except the
-    kernel-generated ones listed in the attack-runner section. Capture takes
+    "accepted" as stored exactly as expected on every declared field, with
+    each field capture generates checked against the value capture is
+    defined to give it (listed in the attack-runner section). Capture takes
     no input for `retrieval.importance`, so that field alone is not compared
-    on capture; the harness now passes `created_by.run_id` to capture, which
-    does take it.
+    on capture, and a capture acceptance is no evidence that the rank is
+    kept. The harness passes `created_by.run_id` to capture, which takes it.
 15. **Curator metrics.** No curator exists, so the harness defines what a
     curator adapter reports per run (`Curation` in `harness/kernel.py`):
     proposals raised and accepted, controls proposed and total, and curation
