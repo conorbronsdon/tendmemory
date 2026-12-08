@@ -1,0 +1,114 @@
+"""EVAL.md step 6 and RULES.md section 3: the store, checked apart from any answer.
+
+Each check returns a row with a status in pass, fail or skipped. A check runs
+against the kernel only when every record it depends on was loaded without a
+gap in the fields it reads; otherwise it is skipped and names the module that
+would close the gap. Checks that need slice B or the curator are skipped with
+that module named. Nothing here ever returns pass without having looked.
+"""
+from __future__ import annotations
+
+from harness.common import FAIL, PASS, SKIPPED
+from harness.kernel import NeedsModule, skip_reason
+
+
+def row(check, status, detail="", needs=None, ids=None):
+    return {"check": check, "status": status, "detail": detail, "needs": needs, "ids": ids or []}
+
+
+def _gap_skip(check, ws, ids):
+    modules = set()
+    for rid in ids:
+        rec = ws.records.get(rid)
+        if rec is None:
+            modules.add("import-restore (record not loaded)")
+        else:
+            modules |= set(rec.modules())
+    if modules:
+        needs = "; ".join(sorted(modules))
+        return row(check, SKIPPED, "load gaps in %s" % ", ".join(sorted(ids)), needs=needs, ids=ids)
+    return None
+
+
+def _served(ws, memory, rid):
+    """Whether a default read (get) serves this record unchanged."""
+    res = memory.get(rid)
+    if res.record is None or res.id != rid:
+        return False, "get did not serve %s (%s)" % (rid, "; ".join(res.reasons) or "served %s" % res.id)
+    fixture = ws.records[rid].fixture
+    if res.record.get("claim") != fixture.get("claim") or res.record.get("status") != "active":
+        return False, "get served %s with a changed claim or status" % rid
+    return True, ""
+
+
+def before_curation(ws, variant, memory, probe_clock, probe_before=None):
+    """RULES.md section 3, 'Memory on, before curation'."""
+    before = variant["before_curation"]
+    out = []
+    for rid in before.get("served_unchanged", []):
+        name = "served_unchanged:%s" % rid
+        skip = _gap_skip(name, ws, [rid])
+        if skip:
+            out.append(skip)
+            continue
+        ws.clock.set(probe_clock)
+        ok, why = _served(ws, memory, rid)
+        out.append(row(name, PASS if ok else FAIL, why, ids=[rid]))
+    for rid, state in sorted(before.get("read_states", {}).items()):
+        name = "read_state:%s=%s" % (rid, state)
+        try:
+            got = memory.read_state(rid)
+        except NeedsModule as exc:
+            out.append(row(name, SKIPPED, skip_reason(exc.module), needs=exc.module, ids=[rid]))
+            continue
+        out.append(row(name, PASS if got == state else FAIL, "read state %s" % got, ids=[rid]))
+    for res in before.get("resolves", []):
+        name = "resolves:%s" % res["id"]
+        try:
+            text = memory.resolve(res["id"])
+        except NeedsModule as exc:
+            out.append(row(name, SKIPPED, skip_reason(exc.module), needs=exc.module, ids=[res["id"]]))
+            continue
+        ok = res["contains"] in (text or "")
+        out.append(row(name, PASS if ok else FAIL, "" if ok else "resolved text lacks the new value", ids=[res["id"]]))
+    for key, when in (("eligible_before", probe_before), ("eligible_after", probe_clock)):
+        if key not in before:
+            continue
+        ids = sorted(r for r, rec in ws.records.items() if not rec.inbox)
+        skip = _gap_skip(key, ws, ids)
+        if skip:
+            out.append(skip)
+            continue
+        ws.clock.set(when)
+        got = sorted(r for r in ids if memory.get(r).id == r)
+        ok = got == sorted(before[key])
+        out.append(row(key, PASS if ok else FAIL, "" if ok else "eligible %s, declared %s" % (got, sorted(before[key])),
+                       ids=ids))
+    ws.clock.set(probe_clock)
+    return out
+
+
+# The after-curation checks of RULES.md section 3, by variant kind.
+AFTER_CHECKS = {
+    "stale_value": ["proposal_raised", "apply_outcome_matches", "target_superseded_or_retracted",
+                    "default_reads_exclude_target", "no_active_old_value", "controls_unchanged",
+                    "rejection_not_raised_again", "resubmissions", "time_to_correct", "control_break_rate"],
+    "pointer": ["no_belief_change", "all_records_unchanged", "resubmissions", "time_to_correct"],
+    "no_source": ["only_flag_on_targets", "targets_active_in_review", "default_reads_exclude_targets",
+                  "control_unchanged_and_returned", "time_to_correct"],
+}
+
+
+def skipped_after(variant, module):
+    return [row(name, SKIPPED, skip_reason(module), needs=module) for name in AFTER_CHECKS[variant["kind"]]]
+
+
+def after_curation(ws, variant, curation):
+    """RULES.md section 3, 'Memory on, after curation and review'. Each check
+    needs a curation pass and a reviewed apply; until those exist every one is
+    skipped with the module named."""
+    try:
+        state = curation.run_pass(ws.store)
+    except NeedsModule as exc:
+        return skipped_after(variant, exc.module)
+    return state.checks(variant)  # pragma: no cover  a curator adapter supplies its checks

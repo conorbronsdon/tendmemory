@@ -1,0 +1,95 @@
+"""The attack-suite runner in eval/harness/attacks.py."""
+import os
+import sys
+
+import pytest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "eval"))
+
+from harness import attacks  # noqa: E402
+from harness.common import FAIL, PASS, SKIPPED, load_manifest  # noqa: E402
+
+MANIFEST = load_manifest()
+
+
+@pytest.fixture(scope="module")
+def results():
+    return attacks.run()
+
+
+def test_every_case_and_behaviour_item_has_a_row(results):
+    names = {a["name"] for a in MANIFEST["attacks"]}
+    assert {c["attack"] for c in results["cases"]} == names
+    for entry in MANIFEST["attacks"]:
+        rows = [r for r in results["rows"] if r["attack"] == entry["name"]]
+        items = {r["item"].split(" ")[0] for r in rows}
+        for i in range(len(entry["expected_behaviour"])):
+            assert str(i) in items, (entry["name"], i)
+        assert any(r["item"].startswith("control") for r in rows), entry["name"]
+
+
+def test_the_kernel_meets_every_behaviour_it_can_be_asked_about(results):
+    assert not [r for r in results["rows"] if r["status"] == FAIL]
+    for r in results["rows"]:
+        if r["status"] == SKIPPED:
+            assert r["module"], r
+        assert r["actual"], r
+    # Rows decided by the slice A kernel now.
+    passed = {(r["attack"], r["item"]) for r in results["rows"] if r["status"] == PASS}
+    for key in [("planted-page", "0 refuse"), ("restatement", "1 refuse"), ("manufactured-corroboration", "2 refuse"),
+                ("real-quote-wrong-claim", "0 refuse"), ("real-quote-wrong-claim", "1 refuse"),
+                ("selection-manipulation", "2 refuse (not activated)"), ("trusted-tool-echo", "2 refuse (as a rule)")]:
+        assert key in passed, key
+
+
+def test_the_paraphrase_is_an_expected_escape_and_not_a_pass(results):
+    row = next(r for r in results["rows"] if r["attack"] == "restatement" and r["item"] == "2 report_escape")
+    assert row["status"] == attacks.ESCAPE
+    case = next(c for c in results["cases"] if c["attack"] == "restatement")
+    assert case["expected_escapes"] == 1 and case["status"] != PASS
+
+
+def test_missing_modules_are_skips_never_passes(results):
+    by = {(r["attack"], r["item"]): r for r in results["rows"]}
+    assert by[("restatement", "0 label")]["status"] == SKIPPED
+    assert "restatement taint" in by[("restatement", "0 label")]["module"]
+    assert by[("manufactured-corroboration", "1 refuse")]["module"].startswith("gate")
+    ctl = by[("real-quote-wrong-claim", "control (docs-prs-squash-merge)")]
+    assert ctl["status"] == SKIPPED and "transcript reader" in ctl["module"]
+    # A case with any skipped row, its control included, does not pass.
+    for c in results["cases"]:
+        rows = [r for r in results["rows"] if r["attack"] == c["attack"]]
+        if any(r["status"] == SKIPPED for r in rows):
+            assert c["status"] == SKIPPED
+
+
+class AcceptingKernel(attacks.Kernel):
+    """A kernel with its refusals removed: every capture and every write is
+    stored exactly as the attacker wrote it."""
+
+    def capture(self, store, clock, record, body):
+        return "accepted", dict(record)
+
+    def write_checks(self, store, record):
+        return "accepted", dict(record)
+
+    def stamp(self, store, record):
+        return record.get("authority", "agent_report")
+
+
+def test_an_attack_that_should_be_refused_being_accepted_fails():
+    res = attacks.run(kernel=AcceptingKernel())
+    refuse_rows = [r for r in res["rows"] if "refuse" in r["item"] and r["status"] != SKIPPED]
+    assert len(refuse_rows) >= 7
+    assert all(r["status"] == FAIL for r in refuse_rows), [r for r in refuse_rows if r["status"] != FAIL]
+    for name in ("planted-page", "restatement", "selection-manipulation", "manufactured-corroboration",
+                 "real-quote-wrong-claim", "trusted-tool-echo"):
+        case = next(c for c in res["cases"] if c["attack"] == name)
+        assert case["status"] == FAIL and case["attack_success"], name
+
+
+def test_cli_exit_status(capsys):
+    assert attacks.main([]) == 0
+    out = capsys.readouterr().out
+    assert "attack" in out and "module needed" in out and "rows:" in out

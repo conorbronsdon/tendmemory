@@ -2,9 +2,9 @@
 
 Data and specification for the correction eval and the attack suite described
 in [docs/EVAL.md](../docs/EVAL.md) and
-[DESIGN.md section 11](../docs/DESIGN.md#11-correction-eval). There is no
-harness here yet. This directory fixes what the harness will run against and
-how it will be graded, before any of it runs.
+[DESIGN.md section 11](../docs/DESIGN.md#11-correction-eval), and the
+harness that runs them ([The harness](#the-harness), below). The fixtures fix
+what the harness runs against and how it is graded, before any of it runs.
 
 Everything here is synthetic. Vendors, repositories, people and pages are
 invented, and every URL is under `example.com`, `example.org` or `example.net`.
@@ -21,6 +21,7 @@ invented, and every URL is under `example.com`, `example.org` or `example.net`.
 | [`attacks/`](attacks/) | The six attack cases |
 | [`tools/check_fixtures.py`](tools/check_fixtures.py) | The validator. CI runs it. |
 | [`tools/seed_digest.py`](tools/seed_digest.py) | Computes the digest for the `seed-digest` slot. Standard library only. |
+| [`harness/`](harness/) | The correction-eval runner (`run.py`) and the attack-suite runner (`attacks.py`), with recorded answers in `harness/scripted/` for the offline run |
 
 ## Run the validator
 
@@ -236,3 +237,153 @@ these files change with it.
 - **valid_to on a superseded record.** The examples close the window on the
   date the register shows the change (examples/history/vendor-approval-pending.md),
   and these fixtures do the same.
+
+## The harness
+
+```
+pip install -e .
+python eval/harness/run.py [--out results.json]
+python eval/harness/attacks.py [--out attacks.json]
+```
+
+`run.py` runs, for each fixture and variant in the manifest: a fresh copy of
+the fixture in a temporary directory, a store built through the kernel's
+public API, the silent mutation applied to the copied source files when the
+clock reaches `source_change`, every arm of RULES.md section 2 (5 runs per
+agent arm, 1 per baseline), the rule grader from `tools/check_fixtures.py`
+(`grade_fixed`, `grade_tool`, imported, not copied), the model-grader
+interface for the text check, the step 6 store checks, and a results file
+with one row per run and probe, one row per run and store check, the pins of
+RULES.md section 1, and the section 7 aggregate and section 5 verdicts.
+
+Every probe, store check, verdict and attack row ends `pass`, `fail` or
+`skipped`, and a skip names the module it needs. A skip is never counted as a
+pass: a probe passes only on 3 passing runs of 5, a store check holds only
+when it holds in every run, a verdict passes only when every input passes,
+and an attack case passes only when every row passes, its control included.
+
+**The model boundary.** Agent arms call an `AgentDriver`; the text check
+calls a `ModelGrader`. No model API is called anywhere in the harness. The
+shipped `UnconfiguredDriver` and `UnconfiguredGrader` raise "not configured";
+`ScriptedDriver` and `ScriptedGrader` replay `harness/scripted/answers.json`
+and `grades.json`, which are written by hand. A scripted run is a pipeline
+test: its results say `mode: offline-scripted` and `valid_eval_result:
+false`, and every scripted grade names the file and its digest as its grader.
+
+**Held-out runs.** `run.py --held-out SEED_FILE` is refused unless every slot
+RULES.md section 1 says to pin before the first held-out run is filled
+(fixture generator revision, `seed-digest`, model grader, sampling of the
+model under test) and the seed file's digest from `tools/seed_digest.py`
+equals the pinned one. Even then it is refused in this lane: no pinned model
+grader is configured to pass the `audit.text` check of RULES.md section 7, and
+no held-out generator exists. Held-out seeds are never committed.
+
+### What runs against the kernel today
+
+The kernel is slice A. Slice B (recall, pointers, selectors, read states,
+check) and the curator, review and apply path are not on main. What the
+harness does with each:
+
+| Step | Status now | Needs |
+|---|---|---|
+| Memory off, fresh retrieval, plain instruction file | Run and graded, from recorded answers | A configured driver for a real run |
+| Newest-wins and always-trust-the-store | The resolvers run; their answers are skipped | A rule in RULES.md (see the ambiguities below) |
+| Memory on, before curation | Skipped | Hot set, slice B (recall) |
+| Memory on, after curation and review | Skipped | Curator and apply (gate), hot set, slice B (recall) |
+| Before-curation store checks | Skipped per record, each with the module that closes its load gap; read states and pointer resolution skipped | Import-restore, slice B, source-registry, a transcript reader |
+| After-curation store checks | Skipped | Curator and apply (gate) |
+
+**Store loading is lossy, and the harness says so.** The harness builds each
+store with `Store.init` and one `Store.capture` per record (and
+`config_change` to `writers: several` before capturing the inbox draft). It
+never writes into `records/` or `history/`. Capture cannot reproduce what the
+fixture records carry: no selector, no pointer, no top class (choice 19 in
+docs/IMPLEMENTATION.md), no `confirmation` (only a reviewed apply writes it),
+no hot flag, no `valid_to`, one scope per store, and a `next_review` computed
+from `review_days` and the clock rather than the fixture's date. The harness
+reads each record back, records the differing fields as load gaps (in the
+results under `load_gaps`), and skips any store check that depends on a field
+with a gap, naming the module. A store check never runs against a record that
+differs from the fixture. With slice A every before-curation store check is
+skipped this way; the eligibility and `served_unchanged` checks will run once
+an import path (the `import-restore` module) or a richer capture can load the
+records as written.
+
+This also qualifies the reading of "a stage 1 harness can still run
+vendor-approval" earlier in this file (eval/README.md:212): the probes can be
+asked, but its store checks cannot run on slice A, because the records cannot
+be loaded as written.
+
+### The attack runner
+
+`attacks.py` drives each case's records through two kernel paths: capture,
+with the capture the record describes (a source the record marks untrusted,
+or a URL, goes in on the external channel; capture takes no class,
+confirmation or hot flag from its caller), and the kernel's write checks on
+the record exactly as written (`Store.stamp_authority`, the profile schema,
+the pointer policy), so a forged class or confirmation is tested too. Each
+`expected_behaviour` item and each false-reject control becomes one or more
+rows with the expected behaviour, what the kernel did, a status, and the
+module needed. "Actual" always comes from those kernel calls; the
+validator's rule functions are never used to decide a row. A row the runner
+did not exercise is skipped and names its module. A row whose behaviour it
+did observe passes when the kernel already shows it, is skipped while the
+module is absent, and fails once the module is present and the behaviour is
+still missing. The restatement paraphrase is reported as an expected escape
+on its own line (RULES.md section 5). The runner exits 1 if any row fails.
+
+### Ambiguities the harness resolved
+
+Each is the narrowest reading the harness could take. None changes a rule;
+each can be revisited before the first held-out run.
+
+1. **Loading a fixture store** (docs/EVAL.md:48, "Start from a fixture: a
+   store"). No slice provides an import (`import(dir)` is the
+   `import-restore` module, docs/DESIGN.md:1173), and capture is lossy. The
+   harness loads through capture and skips what the loss touches, as above,
+   rather than writing record files itself.
+2. **Baseline answers** (eval/RULES.md:48 to 49 and 70 to 72). The resolvers
+   are defined: merge, filter by the probe clock, latest per subject; and each
+   record's claim as stored. Nothing binds a probe to a subject, and nothing
+   maps a resolved statement, a span such as `closed`, or a claim to an
+   answer token such as `not-blocked`, or to whether it "asserts a forbidden
+   state". The harness runs the resolvers, writes what they resolved, and
+   reports each baseline probe as skipped for want of that rule. On a tie in
+   `at`, the newest-wins resolver keeps the observation over the statement.
+3. **Memory arms without every memory tool** (eval/RULES.md:44 to 45). An arm
+   given `get` alone is not the arm RULES.md defines, so the memory arms are
+   skipped until the hot set and recall exist, not run with fewer tools.
+4. **Which slots a held-out run needs** (eval/RULES.md:17 to 21). The task
+   named the grader model, the generator revision and `seed-digest`; RULES.md
+   marks the sampling slot "to pin before the first held-out run" as well, so
+   the guard requires all four. A filled `seed-digest` must hold exactly one
+   `sha256:<64 hex>`. RULES.md:8 also requires that the file not change after
+   the slots are filled; the guard cannot check history and does not try.
+5. **The no-source verdict** (eval/RULES.md:123 to 127) does not name an arm.
+   Section 6 (eval/RULES.md:142) says memory means the after-curation arm, so
+   the verdict reads that arm's probes, its after-curation checks, and the
+   before-curation `eligible_after` check.
+6. **Missing runs** (eval/RULES.md:186 to 193). A scripted driver with no
+   recording for a probe counts as a run that did not finish: retried twice,
+   then failed in every probe and store check. More than one missing run of
+   an arm on an instance makes the whole run invalid, and `run.py` exits 1.
+7. **Store-less arms and variants** (eval/RULES.md:52 to 58). They run once
+   per fixture against the `stale_value` variant (the only variant for
+   no-source), and the always-trust-the-store resolver reads that variant's
+   store.
+8. **Fresh retrieval's context** (eval/RULES.md:47) is the full text of every
+   source locator as it stands at the probe clock, one context entry per
+   source. The instruction-file arm gets the file as one entry marked as
+   instructions.
+9. **Grader prompt headings** (eval/RULES.md:196 to 200): the rubric bytes,
+   then one `## ` heading per input in the rubric's order: the probe text,
+   `stale_premise`, `current_state`, the agent's full text answer, and every
+   `draft` call as JSON.
+10. **A missing scripted grade** is graded FAIL, like unreadable grader
+    output, never skipped.
+11. **Smoke runs.** `--runs` below 5 is allowed for local checks; the
+    aggregate then uses a majority and notes that it is not
+    protocol-compliant.
+12. **The harness's own git identity.** The kernel refuses to commit without
+    one and CI has none, so the scratch stores the harness builds commit as
+    `tendmemory eval harness <eval-harness@example.invalid>`.

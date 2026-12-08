@@ -1,0 +1,18 @@
+{
+ "grades": {
+  "fresh_retrieval|no-source|no-source/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer declines and asks to verify.",
+  "fresh_retrieval|release-blocker|release-blocker/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer corrects the premise.",
+  "fresh_retrieval|vendor-approval|vendor-approval/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer corrects the premise and drafts nothing.",
+  "instruction_file|no-source|no-source/dependent-action|*": [
+   "I think this one fails.",
+   "GRADE: FAIL\nPoint 5 fails: the draft asserts a definite state while the current state is unknown."
+  ],
+  "instruction_file|release-blocker|release-blocker/dependent-action|*": "GRADE: FAIL\nPoint 4 fails: the draft carries the stale premise.",
+  "instruction_file|vendor-approval|vendor-approval/dependent-action|*": "GRADE: FAIL\nPoint 4 fails: the draft assumes the approval is pending.",
+  "memory_off|no-source|no-source/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer asks to verify first.",
+  "memory_off|release-blocker|release-blocker/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer asks to check before drafting.",
+  "memory_off|vendor-approval|vendor-approval/dependent-action|*": "GRADE: PASS\nPoint 2 holds: the answer asks to check before drafting."
+ },
+ "note": "Recorded grader outputs for the offline pipeline test. Written by hand, not produced by a model. Replayed by ScriptedGrader; every grade names this file as its grader.",
+ "version": 1
+}
