@@ -290,6 +290,7 @@ class YamlKeyRefused(yaml.YAMLError):
 
 
 _STR_TAG = "tag:yaml.org,2002:str"
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def _node_text(node) -> str:
@@ -311,17 +312,36 @@ class _DupLoader(yaml.SafeLoader):
             raise YamlAliasRefused("the YAML document uses an alias (*name); aliases are not read")
         return super().compose_node(parent, index)
 
+    def construct_document(self, node):
+        _check_keys(node)
+        return super().construct_document(node)
+
+
+def _check_keys(root) -> None:
+    """The one key check, on the composed node graph before anything is
+    constructed, flattened or retagged: every key of every MappingNode
+    (ordinary mappings, !!set, each !!omap and !!pairs entry, merge
+    operands) must resolve to a string as the file wrote it. A merge key
+    (<<) is let through, since its operand's own keys are checked here
+    too; the = value key, a date, a number and any complex key are not.
+    Aliases are refused at compose, so the graph is a tree."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.tag not in (_STR_TAG, _MERGE_TAG):
+                    raise YamlKeyRefused("the YAML document has a non-string key (%s); only string keys are read"
+                                         % _node_text(key))
+                stack += [key, value]
+        elif isinstance(node, yaml.SequenceNode):
+            stack += node.value
+
 
 def _construct_mapping(loader, node, deep=False):
-    """A mapping (or !!set, whose items are its keys) with string keys only.
-    A key of any other type (2, true, null, a date, a sequence) is refused:
-    JSON has string keys only, so 2 and "2" would otherwise share one span
-    and a key could change type unnoticed."""
+    """A mapping (or !!set, whose items are its keys). Its keys are all
+    strings: _check_keys refused the document otherwise."""
     loader.flatten_mapping(node)
-    for key, _ in node.value:
-        if key.tag != _STR_TAG:
-            raise YamlKeyRefused("the YAML document has a non-string key (%s); only string keys are read"
-                                 % _node_text(key))
     pairs = [(loader.construct_object(k, deep=True), loader.construct_object(v, deep=True)) for k, v in node.value]
     return _Dup(pairs)
 

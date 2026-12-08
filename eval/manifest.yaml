@@ -35,8 +35,10 @@ span_conventions:
     through a key given twice in one object matches nothing. A YAML document
     that uses an alias (*name, including a <<: *base merge) matches nothing,
     and so does a YAML document with a mapping or !!set key that is not a
-    string (2, true, null, a date, a sequence): only string keys are read,
-    as in JSON, so 2 and "2" never share a span. A YAML date, timestamp or
+    string (2, true, null, a date, a sequence, the = value key), in any
+    mapping, set, !!omap or !!pairs entry, or merge operand, judged by the
+    key as the file writes it: only string keys are read, as in JSON, so 2
+    and "2" never share a span. A YAML date, timestamp or
     !!binary value is the string the file gives it, and a !!set of strings
     is a mapping whose values are null. The span of a string value is the
     string itself. Any other value is its JSON encoding with sorted keys, no

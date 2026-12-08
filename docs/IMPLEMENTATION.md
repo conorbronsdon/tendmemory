@@ -301,11 +301,17 @@ a capture to supply.
     `!!set` of strings is a mapping whose values are null. Every other YAML
     scalar is hashed as its canonical value, not its source text: `0x10`
     hashes as `16`, `1_000` as `1000`, `yes` as `true` and `~` as `null`.
-    Only string keys are read: a YAML mapping or `!!set` with any other key
-    (`2`, `true`, `null`, a date, a sequence) is refused at load ("the YAML
-    document has a non-string key (2); only string keys are read"), so `2`
-    and `"2"` never share a span and every span is plain `json.dumps` with
-    sorted keys. A YAML document that uses an alias
+    Only string keys are read: a YAML document with any other key (`2`,
+    `true`, `null`, a date, a sequence, the `=` value key) is refused at
+    load ("the YAML document has a non-string key (2); only string keys are
+    read"), so `2` and `"2"` never share a span and every span is plain
+    `json.dumps` with sorted keys. The check runs once, on the composed
+    node graph before anything is constructed, flattened or retagged, and
+    looks at every mapping key's tag as the file wrote it: ordinary
+    mappings, `!!set` items, each `!!omap` and `!!pairs` entry, and merge
+    operands. `!!omap` and `!!pairs` are not refused as tags; with string
+    keys they read as lists of `[key, value]` pairs. A merge key (`<<`) is
+    let through, since its operand's keys are checked like any others. A YAML document that uses an alias
     (`*name`, including a `<<: *base` merge) is refused before anything is
     expanded, so nested aliases cannot exhaust memory. The eval checker
     passes each locator to the kernel's selectors, so it parses YAML

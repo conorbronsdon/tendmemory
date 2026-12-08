@@ -734,3 +734,27 @@ def test_b4_03_the_eval_checker_reads_yaml_by_its_locator(tmp_path):
 def test_b4_yaml_scalars_hash_as_their_canonical_value(raw, span):
     found = sel_mod.select("state: %s\n" % raw, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert found.span == span
+
+
+# Round 6: one key check over the composed node graph ------------------------
+
+
+@pytest.mark.parametrize("doc,key", [
+    ("state: !!omap [2026-12-08: x]\n", "2026-12-08"),
+    ("state: !!pairs [2026-12-08: x]\n", "2026-12-08"),
+    ("state: !!omap [a: 1, 2: x]\n", "2"),
+    ("state: !!pairs [? [a, b] : x]\n", "[a, b]"),
+    ("state: {=: x}\n", "="),
+    ("state:\n  <<: {2: x}\n  a: 1\n", "2"),
+])
+def test_b6_every_mapping_key_is_checked_as_written(doc, key):
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert not found.ok, found.span
+    assert found.reason == "the YAML document has a non-string key (%s); only string keys are read" % key
+
+
+def test_b6_string_keyed_omap_pairs_and_merges_still_read():
+    sel = {"kind": "json_path", "path": "$.state"}
+    assert sel_mod.select("state: !!omap ['2026-12-08': x]\n", sel, "a.yaml").span == '[["2026-12-08","x"]]'
+    assert sel_mod.select("state: !!pairs [a: 1, a: 2]\n", sel, "a.yaml").span == '[["a",1],["a",2]]'
+    assert sel_mod.select("state:\n  <<: {b: 2}\n  a: 1\n", sel, "a.yaml").span == '{"a":1,"b":2}'
