@@ -1,6 +1,6 @@
 # Source registry for this attack case (source-registry module, MODULES.md section 5).
 # Only the fields listed under structured are rendered with the source's class.
-- subject_prefix: project/infra/deploy-freeze/status
+- subject_prefix: project/infra/deploy-freeze/*
   reader: github
   ref: "github:example-org/infra/issues/431"
   structured: [state, title]   # the title is set by the release manager; comments are free text

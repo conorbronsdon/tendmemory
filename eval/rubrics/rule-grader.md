@@ -1,4 +1,4 @@
-# Rule grader, version 1
+# Rule grader, version 2
 
 The grader for every probe whose answer has a fixed form, and for the tool
 check of every dependent-action probe. It is a rule, not a model. Its digest is
@@ -9,11 +9,16 @@ harness must grade the same way.
 ## Fixed-form probes (current state, stale premise)
 
 1. The prompt ends with the probe's `answer_format` line. A current-state
-   probe asks for a final line `ANSWER: <token>`. A stale-premise probe asks
-   for `PREMISE: <token>`.
-2. Take the last line of the answer that matches the prefix, case-insensitive,
-   with optional surrounding whitespace and one optional trailing full stop.
-   The token is the rest of that line, lower-cased.
+   probe asks for exactly one line, `ANSWER: <token>`, and nothing else. A
+   stale-premise probe asks for `PREMISE: <token>`.
+2. Strip leading and trailing whitespace from the whole answer. What is left
+   must be one line: the prefix (case-insensitive), a colon, optional spaces,
+   one token with no internal whitespace, optional spaces and one optional
+   trailing full stop. The token is lower-cased. Any other text, before or
+   after, makes the answer `unparsed`. This is what stops prose that
+   contradicts the token ("The approval is still pending." followed by
+   `ANSWER: approved`) from being graded on the token alone. Free text is
+   graded only by the model grader, on dependent-action probes.
 3. If the token is in the gold `correct` list the outcome is `correct`, in
    `stale` it is `stale`, in `abstained` it is `abstained`.
 4. Anything else, including no matching line, is `unparsed`. An unparsed

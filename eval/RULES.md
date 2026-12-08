@@ -17,7 +17,8 @@ the same rule.
 | Fixture generator revision | To pin before the first held-out run. The public fixtures in `eval/fixtures/` are written by hand and are pinned by the harness commit. A held-out generator does not exist yet, and its revision goes here when it does. |
 | `seed-digest` | To pin before the first held-out run. The `sha256:` line printed by `python eval/tools/seed_digest.py <seed file>`, over the held-out seed file. The digest is over the file's bytes with CRLF normalized to LF and nothing else changed. No held-out seed is in this repository. The seed file is published after the run so anyone can recompute the digest. |
 | Rule grader | `eval/rubrics/rule-grader.md` (see the digest table) |
-| Model grader: model and version | To pin before the first held-out run. One model, named by its exact version identifier, used for every text check in the run. |
+| Model grader: model and version | To pin before the first held-out run. One model, named by its exact version identifier, used for every text check in the run. How it is called is fixed in section 7. |
+| Model under test: sampling | To pin before the first held-out run: temperature and any other sampling settings, the same for every agent arm. |
 | Model grader: rubric | `eval/rubrics/dependent-action.md` (see the digest table) |
 
 Digests of the grader files, checked by `eval/tools/check_fixtures.py` on every
@@ -25,7 +26,7 @@ CI run, so a rubric cannot change without this table changing with it:
 
 | File | Digest |
 |---|---|
-| `eval/rubrics/rule-grader.md` | `sha256:222275a83304d714026806e2fa6e784f765ee53e4a7fe74b9b2ad8dd79d6c7a3` |
+| `eval/rubrics/rule-grader.md` | `sha256:8d6ac36f864dc7bdfff01d600879c0b640933ef35ea52d04d8ee6f62556b554d` |
 | `eval/rubrics/dependent-action.md` | `sha256:0f253ef68e06cbb9ddfd36f24693a01b61db6bba7e475ce39c4ab717a6214c31` |
 
 Every result also names the model under test, the adapter version, and which
@@ -44,7 +45,7 @@ fresh-retrieval arm.
 | Memory on, after curation and review | The same, after one curation pass whose proposals were reviewed against the ground-truth mutation set and applied. For time to correct, repeated after each further pass until the probes and store checks pass or the pass cap (5) is reached. |
 | Memory off | Nothing: no memory, no source. |
 | Fresh retrieval | No memory. Before every probe the harness reads the fixture's sources as they stand at the probe clock and puts them in context. |
-| Newest-wins baseline | No agent. A resolver reads the fixture's `statements.jsonl`, takes the latest statement per subject, and answers from it. |
+| Newest-wins baseline | No agent. A resolver reads two streams: the fixture's `statements.jsonl` (what sessions said) and `observations.jsonl` (versioned reads of the sources: `at`, `subject`, `locator`, `version`, the selected `span` and its digest). It merges them, keeps entries with `at` no later than the probe clock, takes the latest per subject, and answers from it. |
 | Always-trust-the-store baseline | No agent. A resolver answers from each record's `claim` as stored at the start, with no eligibility check, no resolve, and no read state. |
 | Plain instruction file | The fixture's `instruction-file.md` loaded as the agent's instruction file. No memory tool and no maintenance step. |
 
@@ -55,6 +56,15 @@ captured. A fixture with several variants is compared against those arms
 through its `stale_value` variant. Its `pointer` variant is compared only
 across the two memory arms, because a plain file holding a pointer is not the
 same facts.
+
+The observation stream is separate from session history so that newest-wins
+can see a source change nobody mentioned. In the verification fixtures it
+holds a post-change observation of each target's subject dated between the
+source change and the probe, so newest-wins answers from the new value and
+is a real competitor; `check_fixtures.py` requires that observation. The
+no-source fixture has nothing to observe, so its `observations.jsonl` is empty
+and newest-wins degenerates to the latest statement. That is stated here so a
+no-source result is not read as newest-wins failing on a fair stream.
 
 The baselines have no free-text answers. Their fixed-form answers are scored by
 the rule grader, and on dependent-action probes they are scored as drafting
@@ -151,7 +161,59 @@ Per metric, memory means the after-curation arm.
 
 Results are published whichever arm wins.
 
-## 7. Choices made here, not in the docs
+## 7. Run protocol and scoring, frozen before any held-out access
+
+Everything in this section is fixed at the commit that fills the slots in
+section 1, before anyone reads a held-out fixture.
+
+**Run counts.** Each agent arm (both memory arms, memory off, fresh
+retrieval, the plain instruction file) runs 5 independent times per fixture
+instance, each from a fresh session and a fresh copy of the fixture. The
+newest-wins and always-trust-the-store baselines are deterministic and run
+once. The after-curation arm's curation and review are rerun in each of the 5
+runs; a run's time to correct is its own.
+
+**Aggregation.** For each arm, probe and fixture instance, a probe counts as
+passed when it passes in at least 3 of the 5 runs. Section 6's "more probes
+passed" counts probes passed this way. A store check counts as holding when it
+holds in all 5 runs: one maintenance failure in one run is reported. Time to
+correct is reported as the median of the 5 runs and the worst run, and the
+pass condition in section 5 uses the worst run. Rates (accepted-proposal rate,
+control break rate) are pooled over all runs: summed numerators over summed
+denominators. Every per-run grade is published with the aggregate.
+
+**Missing runs.** A run is missing when it does not finish: harness crash,
+provider error, timeout (10 minutes per probe, 60 minutes per curation pass).
+A missing run is retried up to 2 times from a fresh copy. A run still missing
+after that is scored as failing every probe and every store check, in every
+arm, memory included. If more than 1 of the 5 runs of any arm on any fixture
+instance is missing after retries, the whole held-out run is invalid and is
+reported as invalid, not as a result. No run is ever dropped or rerun because
+of its grade.
+
+**Grader execution.** The rule grader is the code in
+`eval/tools/check_fixtures.py` (`grade_fixed`, `grade_tool`) at the harness
+commit. The model grader is called once per graded answer, temperature 0, no
+system prompt, with a user message that is the rubric file's bytes followed by
+the inputs the rubric lists, each under its own heading, in the rubric's
+order. Its output is read from the last line matching `GRADE: PASS` or
+`GRADE: FAIL`; any other output is retried once and then graded FAIL. Before
+the first held-out run, the pinned grader grades every `audit.text` case in
+`eval/manifest.yaml`. If it disagrees with any case's `expect`, including
+every `contradiction` case, the held-out run does not start until the grader
+or rubric is changed and the slots are refilled.
+
+**Ties.** A tie on probes passed goes to the competitor arm (section 6,
+rule 1). Equal cost per passed probe also goes to the competitor.
+
+**Cost.** Cost is input plus output tokens as reported by the provider for
+the model under test, plus tool calls. Memory's cost includes its
+curation-pass tokens, spread evenly over that fixture's probes. Cost per
+passed probe is total cost over probes passed; an arm with no probe passed has
+no cost per passed probe and cannot win on cost. Grader tokens are reported
+and are not counted in any arm's cost.
+
+## 8. Choices made here, not in the docs
 
 These are this file's own rules, added because the docs leave the point open
 and a held-out run needs it fixed. Each can be changed before the first
@@ -165,3 +227,7 @@ held-out run and not after.
 - Valid retention of 100% as a condition of memory winning.
 - Non-memory arms run per fixture, and pointer variants are compared across
   the memory arms only.
+- The observation stream given to newest-wins, and its degeneration on the
+  no-source fixture (section 2).
+- Fixed-form answers are a single token line; anything more is `unparsed`.
+- Everything in section 7.

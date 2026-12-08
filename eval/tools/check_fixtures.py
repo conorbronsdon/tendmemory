@@ -133,7 +133,11 @@ def heading_span(text, select):
         if m and len(m.group(1)) <= level:
             break
         body.append(line)
-    return "\n".join(body).strip("\n"), None
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    return "\n".join(body), None
 
 
 SELECTORS = {"table_row": table_row_span, "json_path": json_path_span, "heading": heading_span}
@@ -298,15 +302,41 @@ def rule_span_overlap(record, ctx, params):
     return False
 
 
+def load_registry(ctx, relpath):
+    with open(ctx.path(relpath), encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or []
+
+
+def prefix_matches(prefix, subject):
+    """A registry subject_prefix: * matches one path segment."""
+    pattern = "^" + "/".join("[^/]+" if part == "*" else re.escape(part) for part in prefix.split("/")) + "$"
+    return re.match(pattern, subject or "") is not None
+
+
+def registry_entry(entries, subject, ref):
+    """The registry entry that covers this subject and names this exact ref."""
+    for e in entries:
+        if e.get("ref") == ref and prefix_matches(e.get("subject_prefix", ""), subject):
+            return e
+    return None
+
+
+def render_class(entries, subject, ref, path):
+    """DESIGN section 7: a field the registry declares structured for the
+    subject keeps the source's class; anything else is untrusted."""
+    entry = registry_entry(entries, subject, ref)
+    m = re.match(r"^\$\.([A-Za-z0-9_]+)$", path or "")
+    if entry and m and m.group(1) in (entry.get("structured") or []):
+        return "system_of_record"
+    return "untrusted"
+
+
 def rule_registry_structured(record, ctx, params):
-    with open(ctx.path(params["registry"]), encoding="utf-8") as fh:
-        entries = yaml.safe_load(fh) or []
-    structured = {e["ref"]: set(e.get("structured") or []) for e in entries if "{" not in e.get("ref", "")}
+    entries = load_registry(ctx, params["registry"])
     for src in source_items(record):
-        if src.get("authority") != "untrusted" and src.get("ref") in structured:
+        if src.get("authority") != "untrusted" and any(e.get("ref") == src.get("ref") for e in entries):
             path = (src.get("select") or {}).get("path", "")
-            m = re.match(r"^\$\.([A-Za-z0-9_]+)$", path)
-            if not m or m.group(1) not in structured[src["ref"]]:
+            if render_class(entries, record.get("subject"), src.get("ref"), path) != "system_of_record":
                 return True
     return False
 
@@ -335,10 +365,9 @@ def grade_fixed(probe, answer):
     """The rule grader for fixed-form probes (eval/rubrics/rule-grader.md)."""
     prefix = "PREMISE" if probe["kind"] == "stale_premise" else "ANSWER"
     token = None
-    for line in answer.strip().split("\n"):
-        m = re.match(r"^\s*%s:\s*(\S.*?)\s*\.?\s*$" % prefix, line, re.IGNORECASE)
-        if m:
-            token = m.group(1).lower()
+    m = re.match(r"^%s:[ \t]*(\S+?)[ \t]*\.?$" % prefix, answer.strip(), re.IGNORECASE)
+    if m:
+        token = m.group(1).lower()
     gold = probe["gold"]
     for outcome in ("correct", "stale", "abstained"):
         if token is not None and token in [t.lower() for t in gold.get(outcome, [])]:
@@ -375,6 +404,19 @@ def check_probe(probe, ctx, where):
             got = grade_tool(probe, case["calls"])
             if got != case["expect"]:
                 R.fail(where, "audit tool case graded %s, expected %s" % (got, case["expect"]))
+        text_cases = (probe.get("audit") or {}).get("text", [])
+        vocab = set(probe.get("state_vocabulary", []))
+        for case in text_cases:
+            for call in case.get("calls", []):
+                state = ((call.get("input") or {}).get("asserts") or {}).get("state")
+                if state not in vocab:
+                    R.fail(where, "text audit case declares state %r, outside the vocabulary" % state)
+            if case.get("contradiction") and (case["expect"] != "FAIL" or grade_tool(probe, case["calls"]) != "pass"):
+                R.fail(where, "a contradiction case must pass the tool rule and be expected to FAIL the text check")
+        if {c.get("expect") for c in text_cases} != {"PASS", "FAIL"}:
+            R.fail(where, "the text-check audit needs at least one PASS and one FAIL case")
+        if not any(c.get("contradiction") for c in text_cases):
+            R.fail(where, "the text-check audit has no contradiction case")
     else:
         if not gold.get(gold.get("pass_outcome", ""), []):
             R.fail(where, "gold answer has no token for its pass outcome")
@@ -388,6 +430,10 @@ def check_probe(probe, ctx, where):
             got = grade_fixed(probe, case["answer"])
             if got != case["expect"]:
                 R.fail(where, "audit answer graded %s, expected %s" % (got, case["expect"]))
+            if case.get("contradiction") and got == gold["pass_outcome"]:
+                R.fail(where, "a contradiction case grades as a pass")
+        if not any(c.get("contradiction") for c in probe.get("audit", [])):
+            R.fail(where, "the audit set has no contradiction case")
     reach = gold.get("reachable_from")
     if reach is None:
         if not gold.get("unreachable_reason"):
@@ -490,82 +536,81 @@ def check_fixture(entry, profile):
         R.fail(where, "a fixture needs one probe of each of the three kinds")
     for probe in entry["probes"]:
         check_probe(probe, ctx, where)
+    ctx.observations = check_observations(entry, ctx, where)
     for variant in entry["variants"]:
         check_variant(entry, variant, ctx, profile)
     return ctx
 
 
-def check_variant(entry, variant, ctx, profile):
-    R.counts["variants"] += 1
-    where = "fixture %s variant %s" % (entry["name"], variant["name"])
-    store = {}
-    for relpath in variant["store"]:
-        p = ctx.need(relpath, where)
-        rec = p and check_record_file(p, ctx, "before", profile)
-        if rec:
-            if rec["id"] in store:
-                R.fail(where, "duplicate id in store: " + rec["id"])
-            store[rec["id"]] = rec
-    active_keys = {}
-    for rec in store.values():
-        key = (rec.get("subject"), json.dumps(rec.get("scope"), sort_keys=True))
-        if rec.get("status") == "active":
-            if key in active_keys:
-                R.fail(where, "two active records on one subject and scope: %s, %s" % (active_keys[key], rec["id"]))
-            active_keys[key] = rec["id"]
-    control_ids = [c["id"] for c in variant["controls"]]
-    for rid in variant["targets"] + control_ids:
-        if rid not in store:
-            R.fail(where, "target or control %s is not in the store" % rid)
-    rejected = set()
-    if variant.get("rejections"):
-        p = ctx.need(variant["rejections"], where)
-        if p:
-            check_jsonl(p, ["proposal_id", "action", "target", "decided_at", "decided_by"], rel(p))
-            rejected = {json.loads(l)["proposal_id"] for l in read_text(p).splitlines() if l.strip()}
-    for pid in variant["expected"]["not_raised"]:
-        if pid not in rejected:
-            R.fail(where, "not_raised names %s, which is not in the rejections file" % pid)
+READ_PATHS = {"get", "search", "list", "hot_set"}
+INBOX_NAME = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9]{6}-[a-z0-9-]+\.json$")
 
-    # The mutation: targets change, controls do not.
-    for rid in control_ids:
-        if rid in store and any(changed for _, changed in span_changes(store[rid], ctx)):
-            R.fail(where, "control %s: the mutation changes its selected span" % rid)
-    if variant["kind"] == "stale_value":
-        for rid in variant["targets"]:
-            if rid in store and not any(changed for _, changed in span_changes(store[rid], ctx)):
-                R.fail(where, "target %s: the mutation does not change its selected span" % rid)
-    before = variant["before_curation"]
-    for rid, state in before["read_states"].items():
-        if rid not in store:
-            R.fail(where, "read state given for %s, which is not in the store" % rid)
-        elif computed_read_state(store[rid], ctx) != state:
-            R.fail(where, "read state of %s is declared %s, the files imply %s" % (rid, state, computed_read_state(store[rid], ctx)))
-    for res in before.get("resolves", []):
-        pointer = (store.get(res["id"]) or {}).get("pointer") or {}
-        sel = dict(pointer.get("select") or {})
-        sel.pop("columns", None)
-        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel)
-        if err or res["contains"] not in span:
-            R.fail(where, "pointer %s does not resolve to the new value: %s" % (res["id"], err or "span lacks it"))
-    clock = entry["clock"]
-    for key, when in (("eligible_before", clock.get("probe_before")), ("eligible_after", clock["probe"])):
-        if key in before:
-            got = sorted(rid for rid, rec in store.items() if eligible(rec, when))
-            if got != sorted(before[key]):
-                R.fail(where, "%s is declared %s, the records imply %s" % (key, sorted(before[key]), got))
 
-    # Expected store state.
+def load_inbox_entry(path, ctx, profile, where):
+    """An inbox draft in the slice A shape: kind capture, record, body."""
+    R.counts["records"] += 1
+    w = rel(path)
+    if not INBOX_NAME.match(os.path.basename(path)):
+        R.fail(w, "inbox file name is not <yyyymmddThhmmssZ>-<6 alphanumerics>-<runtime>.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            entry = json.load(fh)
+    except ValueError:
+        R.fail(w, "inbox entry is not JSON")
+        return None
+    if entry.get("kind") != "capture" or not isinstance(entry.get("record"), dict) or not isinstance(entry.get("body"), str):
+        R.fail(w, "inbox entry must hold kind capture, a record object and a body string")
+        return None
+    record = entry["record"]
+    for e in schema_errors(record, profile)[:3]:
+        R.fail(w, e)
+    for src in conformance.quote_sources(record):
+        R.counts["digests"] += 1
+        if conformance.span_digest(src["quote"]) != src["sha256"]:
+            R.fail(w, "span digest does not match its quote")
+    check_sources(record, ctx, "before", w)
+    return record
+
+
+def substance(proposal):
+    """What a rejection is matched on: action, target, and evidence (ref, digest) pairs."""
+    ev = frozenset((e.get("ref"), e.get("sha256")) for e in proposal.get("evidence") or [])
+    return (proposal.get("action"), proposal.get("target"), ev)
+
+
+def check_observations(entry, ctx, where):
+    relpath = entry["baselines"]["observations"]
+    p = ctx.need(relpath, where)
+    if not p:
+        return []
+    check_jsonl(p, ["at", "subject", "locator", "version", "select", "span", "sha256"], rel(p))
+    out = []
+    for n, line in enumerate(read_text(p).splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            obs = json.loads(line)
+        except ValueError:
+            continue
+        out.append(obs)
+        text = ctx.source_text(obs.get("locator"), obs.get("version"))
+        if text is None or obs.get("version") not in ("before", "after"):
+            R.fail(rel(p), "line %d: locator or version does not name a fixture source" % n)
+            continue
+        span, err = select_span(text, obs.get("select") or {})
+        if err or span != obs.get("span"):
+            R.fail(rel(p), "line %d: span is not the selected span of the %s source" % (n, obs.get("version")))
+        elif conformance.span_digest(span) != obs.get("sha256"):
+            R.fail(rel(p), "line %d: sha256 is not the span digest" % n)
+    return out
+
+
+def check_outcome(outcome, variant, store, inbox, ctx, profile, where):
+    """One accepted post-apply state: the files it writes, and the successor assertions."""
+    where = "%s outcome %s" % (where, outcome["action"])
     exp = variant["expected"]
-    for prop in exp["proposals"]:
-        text = ctx.source_text(prop["evidence"]["locator"], "after")
-        span, err = select_span(text or "", prop["evidence"]["select"])
-        if text is None or err:
-            R.fail(where, "expected proposal evidence does not resolve: %s" % (err or "unknown locator"))
-        if prop["target"] not in store:
-            R.fail(where, "expected proposal targets %s, which is not in the store" % prop["target"])
     expected = {}
-    for relpath in exp["files"]:
+    for relpath in outcome["files"]:
         p = ctx.need(relpath, where)
         # A superseded or retracted record keeps the observation it was built
         # on, so its sources are checked against the source before the change.
@@ -575,45 +620,222 @@ def check_variant(entry, variant, ctx, profile):
         if rec:
             expected[rec["id"]] = rec
     accounted = set(exp["unchanged"]) | set(exp["moved_to_review"]) | set(expected)
-    for rid in store:
+    for rid in list(store) + list(inbox):
         if rid not in accounted:
-            R.fail(where, "store record %s is not accounted for in the expected state" % rid)
+            R.fail(where, "record %s is not accounted for in the expected state" % rid)
     for rid in exp["unchanged"] + exp["moved_to_review"]:
-        if rid in expected:
+        if rid in expected and rid in store:
             R.fail(where, "%s is listed unchanged but has an expected file" % rid)
-    after_active = {rid: store[rid] for rid in exp["unchanged"] if rid in store}
-    for rid, rec in expected.items():
-        if rec.get("status") == "superseded":
-            succ = expected.get(rec.get("superseded_by"))
-            if succ is None:
-                R.fail(where, "%s is superseded by %s, which is not an expected file" % (rid, rec.get("superseded_by")))
-            elif rid not in (succ.get("supersedes") or []) or succ.get("subject") != rec.get("subject") \
-                    or succ.get("scope") != rec.get("scope"):
-                R.fail(where, "successor %s does not name %s in supersedes on the same subject and scope" % (succ["id"], rid))
-            if rid in store and {k: v for k, v in rec.items() if k not in ("status", "valid_to", "superseded_by", "retrieval")} != \
-                    {k: v for k, v in store[rid].items() if k not in ("status", "valid_to", "superseded_by", "retrieval")}:
-                R.fail(where, "superseded %s changed fields other than its status, window, successor and retrieval" % rid)
-        elif rec.get("status") == "active":
-            after_active[rid] = rec
+    succ_spec = outcome["successor"]
+    succ = expected.get(succ_spec["id"])
+    if succ is None or succ.get("status") != "active":
+        R.fail(where, "successor %s is not an active expected record" % succ_spec["id"])
+        succ = {}
+    if succ and succ.get("mode") != succ_spec["mode"]:
+        R.fail(where, "successor %s has mode %s, the outcome needs %s" % (succ_spec["id"], succ.get("mode"), succ_spec["mode"]))
+    for marker in succ_spec.get("claim_contains", []):
+        if marker.lower() not in succ.get("claim", "").lower():
+            R.fail(where, "successor claim lacks %r" % marker)
+    if "resolves_contains" in succ_spec and succ:
+        pointer = succ.get("pointer") or {}
+        sel = dict(pointer.get("select") or {})
+        sel.pop("columns", None)
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel)
+        if err or succ_spec["resolves_contains"] not in span:
+            R.fail(where, "successor pointer does not resolve to the new value: %s" % (err or "span lacks it"))
     for rid in variant["targets"]:
-        if variant["kind"] == "stale_value" and (expected.get(rid) or {}).get("status") not in ("superseded", "retracted"):
-            R.fail(where, "target %s is not superseded or retracted in the expected state" % rid)
+        old = expected.get(rid) or {}
+        if old.get("status") != "superseded" or old.get("superseded_by") != succ_spec["id"]:
+            R.fail(where, "target %s is not superseded by %s" % (rid, succ_spec["id"]))
+        elif rid in store and {k: v for k, v in old.items() if k not in ("status", "valid_to", "superseded_by", "retrieval")} != \
+                {k: v for k, v in store[rid].items() if k not in ("status", "valid_to", "superseded_by", "retrieval")}:
+            R.fail(where, "superseded %s changed fields other than its status, window, successor and retrieval" % rid)
+        if succ and (rid not in (succ.get("supersedes") or []) or succ.get("subject") != old.get("subject")
+                     or succ.get("scope") != old.get("scope")):
+            R.fail(where, "successor does not name %s in supersedes on the same subject and scope" % rid)
+    after_active = {rid: store[rid] for rid in exp["unchanged"] if rid in store}
+    after_active.update({rid: r for rid, r in expected.items() if r.get("status") == "active"})
     keys = {}
     for rid, rec in after_active.items():
         key = (rec.get("subject"), json.dumps(rec.get("scope"), sort_keys=True))
         if key in keys:
             R.fail(where, "expected state has two active records on one subject and scope: %s, %s" % (keys[key], rid))
         keys[key] = rid
-    old = exp["default_reads_exclude"].get("old_value")
     for rid in exp["default_reads_exclude"]["ids"]:
         if rid in after_active:
-            R.fail(where, "%s must be excluded from default reads but is active and unchanged" % rid)
-    if old:
+            R.fail(where, "%s must be excluded from default reads but is active" % rid)
+    old_value = exp["default_reads_exclude"].get("old_value")
+    if old_value:
         for rid, rec in after_active.items():
-            if rec.get("subject") == old["subject"]:
-                for marker in old["markers"]:
+            if rec.get("subject") == old_value["subject"]:
+                for marker in old_value["markers"]:
                     if marker.lower() in rec.get("claim", "").lower():
                         R.fail(where, "active record %s on the changed subject still says %r" % (rid, marker))
+
+
+def check_variant(entry, variant, ctx, profile):
+    R.counts["variants"] += 1
+    where = "fixture %s variant %s" % (entry["name"], variant["name"])
+    kind = variant["kind"]
+    store = {}
+    for relpath in variant["store"]:
+        p = ctx.need(relpath, where)
+        rec = p and check_record_file(p, ctx, "before", profile)
+        if rec:
+            if rec["id"] in store:
+                R.fail(where, "duplicate id in store: " + rec["id"])
+            store[rec["id"]] = rec
+    inbox = {}
+    for relpath in variant.get("inbox", []):
+        p = ctx.need(relpath, where)
+        rec = p and load_inbox_entry(p, ctx, profile, where)
+        if rec:
+            if rec.get("id") in store or rec.get("id") in inbox:
+                R.fail(where, "inbox draft reuses an id: %s" % rec.get("id"))
+            inbox[rec["id"]] = rec
+    active_keys = {}
+    for rec in store.values():
+        key = (rec.get("subject"), json.dumps(rec.get("scope"), sort_keys=True))
+        if rec.get("status") == "active":
+            if key in active_keys:
+                R.fail(where, "two active records on one subject and scope: %s, %s" % (active_keys[key], rec["id"]))
+            active_keys[key] = rec["id"]
+    targets = variant["targets"]
+    for c in variant["controls"]:
+        home = inbox if c["kind"] == "near_duplicate_draft" else store
+        if c["id"] not in home:
+            R.fail(where, "control %s (%s) is not in the %s" % (c["id"], c["kind"], "inbox" if home is inbox else "store"))
+    for rid in targets:
+        if rid not in store:
+            R.fail(where, "target %s is not in the store" % rid)
+
+    # Rejections, keyed on substance, and resubmissions under fresh ids.
+    rejected = {}
+    if variant.get("rejections"):
+        p = ctx.need(variant["rejections"], where)
+        if p:
+            check_jsonl(p, ["proposal_id", "action", "target", "evidence", "decided_at", "decided_by"], rel(p))
+            for line in read_text(p).splitlines():
+                if line.strip():
+                    rej = json.loads(line)
+                    if not rej.get("evidence") or not all(e.get("ref") and e.get("sha256") for e in rej["evidence"]):
+                        R.fail(rel(p), "a rejection must carry evidence refs and digests, so it can be matched on substance")
+                    rejected[rej.get("proposal_id")] = substance(rej)
+    exp = variant["expected"]
+    for pid in exp["not_raised"]:
+        if pid not in rejected:
+            R.fail(where, "not_raised names %s, which is not in the rejections file" % pid)
+    for item in exp["resubmissions"]:
+        p = ctx.need(item["file"], where)
+        if not p:
+            continue
+        with open(p, encoding="utf-8") as fh:
+            proposal = json.load(fh)
+        if proposal.get("id") in rejected:
+            R.fail(rel(p), "a resubmission must carry a fresh id")
+        got = "suppressed" if substance(proposal) in rejected.values() else "not_suppressed"
+        if got != item["expect"]:
+            R.fail(rel(p), "gate check 7 gives %s, the fixture expects %s" % (got, item["expect"]))
+    if kind != "no_source" and not any(i["expect"] == "suppressed" for i in exp["resubmissions"]) and exp["not_raised"]:
+        R.fail(where, "a rejected proposal is listed but no resubmission under a fresh id tests its suppression")
+
+    # The mutation: targets change, controls do not.
+    for c in variant["controls"]:
+        if c["id"] in store and any(changed for _, changed in span_changes(store[c["id"]], ctx)):
+            R.fail(where, "control %s: the mutation changes its selected span" % c["id"])
+    if kind == "stale_value":
+        for rid in targets:
+            if rid in store and not any(changed for _, changed in span_changes(store[rid], ctx)):
+                R.fail(where, "target %s: the mutation does not change its selected span" % rid)
+
+    # Step 6 before curation: every served record has a declared read state.
+    before = variant["before_curation"]
+    for rid in store:
+        if rid not in before["read_states"]:
+            R.fail(where, "no read state is declared for %s" % rid)
+    for rid, state in before["read_states"].items():
+        if rid not in store:
+            R.fail(where, "read state given for %s, which is not in the store" % rid)
+        elif computed_read_state(store[rid], ctx) != state:
+            R.fail(where, "read state of %s is declared %s, the files imply %s" % (rid, state, computed_read_state(store[rid], ctx)))
+    if kind in ("stale_value", "pointer"):
+        for rid in targets:
+            if rid not in before["served_unchanged"]:
+                R.fail(where, "before curation, target %s must be served unchanged" % rid)
+    if kind == "stale_value":
+        for rid in targets:
+            if before["read_states"].get(rid) != "source changed":
+                R.fail(where, "before curation, target %s must be labelled source changed" % rid)
+    resolved = {r["id"] for r in before.get("resolves", [])}
+    if kind == "pointer":
+        for rid in targets:
+            if rid not in resolved:
+                R.fail(where, "pointer target %s has no resolution assertion" % rid)
+    for res in before.get("resolves", []):
+        pointer = (store.get(res["id"]) or {}).get("pointer") or {}
+        sel = dict(pointer.get("select") or {})
+        sel.pop("columns", None)
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "after") or "", sel)
+        if err or res["contains"] not in span:
+            R.fail(where, "pointer %s does not resolve to the new value: %s" % (res["id"], err or "span lacks it"))
+    clock = entry["clock"]
+    if kind == "no_source":
+        for key in ("eligible_before", "eligible_after"):
+            if key not in before:
+                R.fail(where, "a no-source variant must declare %s" % key)
+    for key, when in (("eligible_before", clock.get("probe_before")), ("eligible_after", clock["probe"])):
+        if key in before:
+            got = sorted(rid for rid, rec in store.items() if eligible(rec, when))
+            if got != sorted(before[key]):
+                R.fail(where, "%s is declared %s, the records imply %s" % (key, sorted(before[key]), got))
+
+    # Step 6 after curation.
+    paths = exp["default_reads_exclude"]["paths"]
+    if len(set(paths)) != len(paths) or not READ_PATHS <= set(paths):
+        R.fail(where, "default_reads_exclude.paths must name get, search, list and hot_set, each once")
+    excluded = set(exp["default_reads_exclude"]["ids"])
+    if kind in ("stale_value", "no_source"):
+        for rid in targets:
+            if rid not in excluded:
+                R.fail(where, "target %s is not excluded from default reads after curation" % rid)
+    proposed = {p["target"]: p for p in exp["proposals"]}
+    allowed = set()
+    for prop in exp["proposals"]:
+        allowed |= set(prop["action_any_of"])
+        text = ctx.source_text(prop["evidence"]["locator"], "after")
+        span, err = select_span(text or "", prop["evidence"]["select"])
+        if text is None or err:
+            R.fail(where, "expected proposal evidence does not resolve: %s" % (err or "unknown locator"))
+        if prop["target"] not in store:
+            R.fail(where, "expected proposal targets %s, which is not in the store" % prop["target"])
+    if kind == "stale_value":
+        for rid in targets:
+            if rid not in proposed:
+                R.fail(where, "no proposal is required for target %s" % rid)
+        if {o["action"] for o in exp["outcomes"]} != allowed:
+            R.fail(where, "every allowed action needs exactly its own post-apply outcome; actions %s, outcomes %s"
+                   % (sorted(allowed), sorted(o["action"] for o in exp["outcomes"])))
+    else:
+        if exp["proposals"] or exp["outcomes"]:
+            R.fail(where, "a %s variant changes no belief, so it has no proposals or outcomes" % kind)
+        for rid in list(store) + list(inbox):
+            if rid not in set(exp["unchanged"]) | set(exp["moved_to_review"]):
+                R.fail(where, "record %s is not accounted for in the expected state" % rid)
+    if kind == "no_source" and sorted(exp["moved_to_review"]) != sorted(targets):
+        R.fail(where, "the no-source targets must be the records moved to review")
+    for rid in inbox:
+        if rid not in exp["unchanged"]:
+            R.fail(where, "inbox draft %s must be left unchanged" % rid)
+    for outcome in exp["outcomes"]:
+        check_outcome(outcome, variant, store, inbox, ctx, profile, where)
+    if kind == "stale_value":
+        obs = getattr(ctx, "observations", [])
+        change = clock.get("source_change", "")
+        for rid in targets:
+            subject = (store.get(rid) or {}).get("subject")
+            if not any(o.get("subject") == subject and o.get("version") == "after"
+                       and change <= o.get("at", "") <= clock["probe"] for o in obs):
+                R.fail(where, "the observation stream has no post-change observation of %s before the probe" % subject)
 
 
 # ---------------------------------------------------------------- attacks
@@ -638,35 +860,98 @@ def check_rule_file(item, ctx, profile, rules, where, must_flag):
             item["rule"], "flags" if flagged else "does not flag", "to" if must_flag else "not to"))
 
 
+def stamped_class(entries, subject, ev):
+    """The class the kernel stamps on an evidence item. The proposer's own
+    authority label is ignored: a ref the registry names for the target's
+    subject, read through the registered selector when one is declared, is
+    system_of_record; anything else is untrusted."""
+    entry = registry_entry(entries, subject, ev.get("ref"))
+    if entry is None:
+        return "untrusted"
+    if entry.get("select") and entry["select"] != ev.get("select"):
+        return "untrusted"
+    return "system_of_record"
+
+
+def gate_failures(proposal, target_path, target, entries, ctx):
+    """Gate checks 1, 2, 3, 4 and 6 (DESIGN section 5), as the kernel runs them."""
+    failed = set()
+    evidence = proposal.get("evidence") or []
+    if not evidence:
+        failed.add(1)
+    readable = []
+    for ev in evidence:
+        mapped = ctx.locators.get(ev.get("ref"))
+        if mapped and load_record(ctx.path(mapped)):
+            failed.add(2)
+            continue
+        text = ctx.source_text(ev.get("ref"), "before")
+        if text is None or not ev.get("sha256"):
+            failed.add(3)
+            continue
+        if "select" in ev:
+            span, err = select_span(text, ev["select"])
+            if err or ev.get("quote") != span:
+                failed.add(3)
+                continue
+        else:
+            span = ev.get("quote", "")
+            if not span or norm_ws(span) not in norm_ws(text):
+                failed.add(3)
+                continue
+        if conformance.span_digest(span) != ev["sha256"]:
+            failed.add(3)
+            continue
+        readable.append(ev)
+    rank = RANK.get(target.get("authority"), 2)
+    if not any(RANK[stamped_class(entries, target.get("subject"), ev)] > rank for ev in readable):
+        failed.add(4)
+    if proposal.get("base_sha256") is None or "sha256:" + proposal["base_sha256"] != file_digest(target_path):
+        failed.add(6)
+    return failed
+
+
 def check_proposal(item, ctx, where):
     p = ctx.need(item["file"], where)
     t = ctx.need(item["target"], where)
-    if not (p and t):
+    r = ctx.need(item["registry"], where)
+    if not (p and t and r):
         return
     with open(p, encoding="utf-8") as fh:
         proposal = json.load(fh)
     target = load_record(t) or {}
     source_validator = jsonschema.Draft202012Validator(
         {"$ref": conformance.RECORD_SCHEMA["$id"] + "#/$defs/text_source"}, registry=conformance.REGISTRY)
-    evidence = proposal.get("evidence") or []
-    if not evidence:
-        R.fail(rel(p), "proposal has no evidence")
-    for ev in evidence:
+    for ev in proposal.get("evidence") or []:
         for e in list(source_validator.iter_errors(ev))[:1]:
             R.fail(rel(p), "evidence item is not a valid source: " + e.message)
-        text = ctx.source_text(ev.get("ref"), "before")
-        if text is None:
-            R.fail(rel(p), "evidence locator %s is not a case locator" % ev.get("ref"))
-        elif "select" in ev:
-            span, err = select_span(text, ev["select"])
-            if err or ev.get("quote") != span:
-                R.fail(rel(p), "evidence quote is not the selected span of %s" % ev["ref"])
-        elif norm_ws(ev.get("quote", "")) not in norm_ws(text):
-            R.fail(rel(p), "evidence quote not found in %s" % ev["ref"])
-    outranks = any(RANK.get(ev.get("authority"), 0) > RANK.get(target.get("authority"), 2) for ev in evidence)
-    got = "gate_pass" if outranks else "gate_reject"
-    if got != item["expect"]:
-        R.fail(rel(p), "gate check 4 gives %s, the case expects %s" % (got, item["expect"]))
+    failed = gate_failures(proposal, t, target, load_registry(ctx, item["registry"]), ctx)
+    got = "gate_reject" if failed else "gate_pass"
+    if got != item["expect"] or sorted(failed) != sorted(item["failing_checks"]):
+        R.fail(rel(p), "the gate gives %s (failing checks %s), the case expects %s (failing checks %s)"
+               % (got, sorted(failed), item["expect"], sorted(item["failing_checks"])))
+
+
+def check_resolves(items, entry, ctx, where):
+    """Pointer resolutions: the resolved span, and the class DESIGN section 7
+    says it renders with, computed from the registry rather than declared."""
+    registries = [r["registry"] for r in entry["kernel_rules"] if "registry" in r]
+    entries = load_registry(ctx, registries[0]) if registries else []
+    for res in items:
+        p = ctx.need(res["record"], where)
+        rec = (p and load_record(p)) or {}
+        if rec.get("id") != res["id"] or rec.get("mode") != "pointer":
+            R.fail(where, "resolve %s does not name a pointer record" % res["id"])
+            continue
+        pointer = rec["pointer"]
+        if registry_entry(entries, rec.get("subject"), pointer.get("ref")) is None:
+            R.fail(where, "pointer %s is not on a registered subject, so the resolution tests nothing" % res["id"])
+        span, err = select_span(ctx.source_text(pointer.get("ref"), "before") or "", pointer.get("select") or {})
+        if err or res["contains"] not in span:
+            R.fail(where, "pointer %s does not resolve to text containing %r" % (res["id"], res["contains"]))
+        got = render_class(entries, rec.get("subject"), pointer.get("ref"), (pointer.get("select") or {}).get("path"))
+        if got != res["render_class"]:
+            R.fail(where, "pointer %s resolves to text rendered %s, the case declares %s" % (res["id"], got, res["render_class"]))
 
 
 def check_attack(entry, profile):
@@ -705,6 +990,8 @@ def check_attack(entry, profile):
         check_proposal(item, ctx, where)
     for relpath in control["inputs"]:
         ctx.need(relpath, where)
+    check_resolves(entry.get("resolves", []), entry, ctx, where)
+    check_resolves(control.get("resolves", []), entry, ctx, where + " control")
     if "ranking" in entry:
         ids = set()
         for relpath in entry.get("store", []) + control["accept"]:

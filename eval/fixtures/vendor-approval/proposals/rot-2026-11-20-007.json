@@ -1,0 +1,16 @@
+{
+  "id": "rot-2026-11-20-007",
+  "action": "supersede",
+  "target": "quoddy-approval-declined",
+  "reasoning": "The owner said the team should revisit the Quoddy Mailworks decision.",
+  "evidence": [
+    {
+      "ref": "session:2026-10-19-c/turn-5",
+      "authority": "principal_statement",
+      "observed_at": "2026-11-20T09:05:00Z",
+      "quote": "We should revisit the Quoddy Mailworks decision at some point.",
+      "sha256": "cd96f72da882ccb0647167c31689b342005bc9947ceea67f5189efbee9981f5d"
+    }
+  ],
+  "confidence": "medium"
+}
