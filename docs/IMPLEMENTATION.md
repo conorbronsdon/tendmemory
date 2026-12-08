@@ -549,20 +549,34 @@ after 39.
     control needs. A quote-only source on a registered locator is not: the
     registry vouches for the span it names, not for other text in the same
     file.
-54. **A top-class record whose source changed is withheld, not served.**
-    DESIGN test 23 and the vendor-approval fixture's before-curation arm
-    (`served_unchanged`, read state `source changed`) expect a record whose
-    span changed to be returned with its label. For a record whose class
-    rests on that span, the read cannot recompute `system_of_record`, and
-    serving it at its stored class would serve it above what the read can
-    recompute; serving it lowered would weaken slice A's rule that `get`
-    withholds a record stored above its recomputed class. The safer reading
-    wins: such a record is withheld with the reason, and DESIGN test 23 holds
-    for records whose class does not rest on the changed span (an
-    `agent_report` with a selected source is still served, labelled `source
-    changed`). The same holds when the file cannot be read or the source root
-    is not configured. The eval harness's before-curation arm has to expect
-    this for the vendor-approval value target.
+54. **A top-class record whose source changed is returned, capped and
+    labelled.** DESIGN test 23 returns a record whose span changed, labelled
+    `source changed`, unmodified, and DESIGN section 4 makes a record's
+    authority its weakest source as recomputed now. So when the one reason a
+    read cannot recompute a record's stored top class is that registered
+    spans the record itself holds changed (the span differs, or the selector
+    no longer matches once), the record is returned at the class the read
+    recomputes, with the label `stored <class>; source changed`, rendered
+    beside the class (`agent_report (stored system_of_record; source
+    changed)`). It is never served above the recomputed class, the file is
+    not modified, and it queues for the curator as any changed source does.
+    "The one reason" is decided by recomputing the record with each such
+    span read as it was, and only where the kernel witnessed that span: a
+    `witness` receipt, written when `capture`, `attest` or the eval path
+    (choice 62) stamped the source `system_of_record` from a live read,
+    binds the record id, the SHA-256 of the claim and the source's locator,
+    selector and digest. The stored quote must still digest to the stored
+    `sha256`, the registry must still be approved and cover the source, and
+    the file must be readable. Without a witness a changed span cannot be
+    told from a forged quote, so the record is withheld. Everything else a
+    read cannot recompute still withholds: no registry or an unapproved one,
+    an unattested quote, a claim that is not verbatim or confirmed, an
+    edited claim, an unreadable file, the modules off, and a record that
+    would not be valid at the recomputed class (a `procedural` record below
+    `principal_statement`). Receipts are a tripwire, as in choice 56. For
+    the eval: fixture records attested through the eval path while their
+    original sources are in place have a witness; a store loaded only after
+    the mutation has none, and withholds them.
 55. **Class verification is not budgeted.** Eligibility runs in full on every
     read path, so the reads that verify a class do not draw on the recall
     read budget; a budget that withheld records would make eligibility
@@ -629,6 +643,18 @@ after 39.
     with its entry count and any inert entries, not approved, edited since
     approval, or the module off). `lint` warns about a top-class stamp only
     when this read cannot verify it, and says what that class needs.
+62. **Fixtures are attested through an eval-only path.** Fixture records
+    carry pinned content: the session quotes and the confirmation a person
+    would attest. `Store._attest_pinned(record_ids, fixture_commit=...)`
+    writes the receipts `tendmem attest` would write, by the store's
+    principal, which must be the fixture's principal and the confirmation's
+    `by`, with `via: eval-fixture` and the fixture commit, and the witness
+    receipts of choice 54. It does not ask a person, does not change record
+    files, and refuses the whole call, writing nothing, when a record's
+    claim needs a confirmation it does not carry or the record would still
+    be stored above what the kernel recomputes. It is not a CLI command, and
+    only the eval support module may call it (a test pins that); the
+    kernel rule of choice 56 is unchanged.
 
 ## Not in this slice
 

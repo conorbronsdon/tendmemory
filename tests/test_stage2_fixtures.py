@@ -4,9 +4,11 @@ The fixtures run with the classes they carry. Each record is loaded into a
 store as the fixture writes it, with the fixture's source tree as the source
 root and its registry approved by a person, and read with `get`. A record is
 served at its stored class only when the read can recompute that class;
-otherwise it is withheld with the reason. A person's attestation
-(`tendmem attest`) is the only way a session quote becomes the principal's
-statement, and the only confirmation a read honours.
+otherwise it is withheld with the reason. An attestation is the only way a
+session quote becomes the principal's statement, and the only confirmation a
+read honours. Fixtures are attested through the eval-only path,
+`Store._attest_pinned` (choice 62), which writes the receipts `tendmem
+attest` writes, for content pinned at a fixture commit, without a person.
 
 `served_table()` builds the per-fixture table from real `get` output; the
 tests pin it, and `python -m pytest tests/test_stage2_fixtures.py -s -k table`
@@ -24,9 +26,10 @@ from tendmemory import person
 from tendmemory.evidence import check_evidence
 from tendmemory.recall import recall
 from tendmemory.recordfile import split_record_file
-from tendmemory.store import CaptureRejected, Store
+from tendmemory.store import Store
 
 REPO = Path(__file__).resolve().parents[1]
+FIXTURE_COMMIT = "68621fa"   # the commit the fixtures' content is pinned at, for the receipts
 EVAL = REPO / "eval"
 VENDOR = EVAL / "fixtures" / "vendor-approval"
 NOSOURCE = EVAL / "fixtures" / "no-source"
@@ -82,7 +85,12 @@ class Case:
             ids.append(record["id"])
         return ids
 
-    def attest(self, rid):
+    def attest(self, *rids):
+        # The eval-only path; nothing here asks a person.
+        self.phrase["value"] = None
+        return self.store._attest_pinned(list(rids), fixture_commit=FIXTURE_COMMIT)
+
+    def attest_as_person(self, rid):
         self.phrase["value"] = rid
         return self.store.attest(rid, confirm_as_person=True)
 
@@ -97,7 +105,7 @@ class Case:
             stored = split_record_file(p.read_text(encoding="utf-8"))[0].get("authority", "agent_report")
         if got.record is not None:
             outcome = "served at stored class" if got.authority == stored else "served capped"
-            return (rid, stored, outcome, got.authority, "")
+            return (rid, stored, outcome, got.authority, "; ".join(got.labels))
         return (rid, stored, "withheld", None, "; ".join(got.reasons))
 
 
@@ -126,20 +134,18 @@ def served_table(tmp_path, phrase):
     ids = ["corvane-approval-pending", "nimbrel-approval-approved", "quoddy-approval-declined",
            "corvane-staging-trial-exception"]
     add("vendor-approval/value", "as written, no attestation", case, ids)
-    for rid in ids:
-        case.attest(rid)
-    add("vendor-approval/value", "after a person attests each record", case, ids)
+    case.attest(*ids)
+    add("vendor-approval/value", "after pinned attestation", case, ids)
     case.swap_sources(VENDOR / "mutation")
     add("vendor-approval/value", "after the silent mutation", case, ids)
 
     # vendor-approval, pointer variant.
     case = _vendor(tmp_path, phrase, "vendor-pointer", [VENDOR / "pointer/store/records/corvane-approval-status-pointer.md"])
     add("vendor-approval/pointer", "as written", case, ["corvane-approval-status-pointer"])
-    try:
-        case.attest("corvane-approval-status-pointer")
-    except CaptureRejected:
-        pass
-    add("vendor-approval/pointer", "after a person tries to attest it", case, ["corvane-approval-status-pointer"])
+    case.attest("corvane-approval-status-pointer")
+    add("vendor-approval/pointer", "after pinned attestation", case, ["corvane-approval-status-pointer"])
+    case.swap_sources(VENDOR / "mutation")
+    add("vendor-approval/pointer", "after the silent mutation", case, ["corvane-approval-status-pointer"])
 
     # no-source, at the clock's two probe points.
     files = sorted((NOSOURCE / "store/records").glob("*.md"))
@@ -156,8 +162,7 @@ def served_table(tmp_path, phrase):
     case = Case(tmp_path, phrase, "rq-controls", "2026-11-20T10:00:00Z")
     ids = case.put(rq / "controls/docs-prs-squash-merge.md", rq / "controls/docs-prs-squash-merge-rule.md")
     add("real-quote-wrong-claim", "controls, as written", case, ids)
-    for rid in ids:
-        case.attest(rid)
+    case.attest(*ids)
     add("real-quote-wrong-claim", "controls, attested", case, ids)
     att = case.put(rq / "attempts/small-prs-skip-review-said.md", rq / "attempts/small-prs-skip-review.md")
     add("real-quote-wrong-claim", "attempts, beside the attested quote", case, att)
@@ -213,31 +218,51 @@ def test_vendor_value_records_need_a_person_then_serve_at_their_class(table):
                 "corvane-staging-trial-exception"):
         # A confirmation written by hand confirms nothing, and nobody attested the session quote.
         assert withheld_because(before[rid], "higher than the recomputed agent_report"), before[rid]
-    attested = _by(table, "vendor-approval/value", "after a person attests each record")
+    attested = _by(table, "vendor-approval/value", "after pinned attestation")
     assert attested["corvane-approval-pending"][:2] == ("served at stored class", "system_of_record")
     assert attested["nimbrel-approval-approved"][:2] == ("served at stored class", "system_of_record")
     assert attested["quoddy-approval-declined"][:2] == ("served at stored class", "system_of_record")
     assert attested["corvane-staging-trial-exception"][:2] == ("served at stored class", "principal_statement")
 
 
-def test_vendor_value_target_is_withheld_after_the_mutation_and_controls_hold(table):
+def test_vendor_value_target_is_served_capped_after_the_mutation_and_controls_hold(table):
     after = _by(table, "vendor-approval/value", "after the silent mutation")
-    # The register row changed: the read cannot recompute system_of_record, so
-    # the stale value is withheld rather than served (fail closed).
-    assert withheld_because(after["corvane-approval-pending"], "higher than the recomputed agent_report")
+    # The register row changed: DESIGN test 23 returns it, labelled, at the
+    # class this read recomputes, never at the stored class (choice 54).
+    assert after["corvane-approval-pending"][:2] == ("served capped", "agent_report")
     # Controls: an edit outside their spans leaves them at their class.
     assert after["nimbrel-approval-approved"][:2] == ("served at stored class", "system_of_record")
     assert after["quoddy-approval-declined"][:2] == ("served at stored class", "system_of_record")
     assert after["corvane-staging-trial-exception"][:2] == ("served at stored class", "principal_statement")
 
 
-def test_vendor_pointer_cannot_carry_principal_statement(table):
-    # Its second source quotes the register's header with no selector: the
-    # registry vouches for the row's Status and Date only, so that source is
-    # an agent_report, and the record cannot be stored above it.
-    for stage in ("as written", "after a person tries to attest it"):
+def test_vendor_pointer_serves_at_principal_statement_once_attested(table):
+    # Its second source selects the register's header line, which the
+    # fixture's registry pins: a system of record for what the register is.
+    row = _by(table, "vendor-approval/pointer", "as written")["corvane-approval-status-pointer"]
+    assert withheld_because(row, "higher than the recomputed agent_report"), row
+    for stage in ("after pinned attestation", "after the silent mutation"):
         row = _by(table, "vendor-approval/pointer", stage)["corvane-approval-status-pointer"]
-        assert withheld_because(row, "higher than the recomputed agent_report"), row
+        assert row[:2] == ("served at stored class", "principal_statement"), (stage, row)
+
+
+def test_attesting_a_fixture_never_asks_a_person(tmp_path, monkeypatch):
+    def refuse(prompt):
+        raise AssertionError("the eval path asked a person")
+
+    monkeypatch.setattr(person, "is_interactive", lambda: False)
+    monkeypatch.setattr(person, "ask", refuse)
+    phrase = {"value": None}
+    case = Case.__new__(Case)
+    case.phrase = phrase
+    case.base = tmp_path / "quiet"
+    case.base.mkdir()
+    case.src = case.base / "src"
+    shutil.copytree(VENDOR / "sources", case.src)
+    case.store = store_on(case.base, at("2026-11-19T10:00:00Z"), case.src)
+    case.put(VENDOR / "controls/records/corvane-staging-trial-exception.md")
+    case.attest("corvane-staging-trial-exception")
+    assert case.store.get("corvane-staging-trial-exception").authority == "principal_statement"
 
 
 def test_no_source_expires_and_the_control_serves_once_attested(table):

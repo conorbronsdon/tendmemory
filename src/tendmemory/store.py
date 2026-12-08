@@ -292,6 +292,9 @@ class GetResult:
     authority: str | None = None
 
 
+SOURCE_CHANGED_LABEL = "stored %s; source changed"
+
+
 @dataclass
 class Eligibility:
     record: dict | None
@@ -1176,11 +1179,17 @@ class Store:
                 self._create(path, text)
                 msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
                     record["id"], sha256_bytes(path.read_bytes()))
+            paths = [path]
             try:
-                self._commit([path], msg)
-            except StoreError:
-                self._unstage([path])
-                os.remove(path)
+                witness = None if self.config["writers"] == "several" else self._witness_payload(record)
+                if witness:
+                    paths.append(self._write_receipt(witness))
+                self._commit(paths, msg)
+            except BaseException:
+                self._unstage(paths)
+                for p in paths:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(p)
                 raise
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
 
@@ -1287,9 +1296,13 @@ class Store:
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).
         stored = record.get("authority")
-        if isinstance(stored, str) and stored in auth.RANK:
-            authority = auth.weakest([authority, stored])
         labels = []
+        if isinstance(stored, str) and stored in auth.RANK:
+            if auth.RANK[stored] > auth.RANK[authority]:
+                # Only a changed registered span lets a record through
+                # eligibility below its stored class (choice 54).
+                labels.append(SOURCE_CHANGED_LABEL % stored)
+            authority = auth.weakest([authority, stored])
         if self._validate_for_profile(record):
             labels.append("below profile")
             self._queue_below_profile(rid)
@@ -1543,32 +1556,12 @@ class Store:
         the write is refused if the record would still be stored above it.
         """
         from .person import require_person
-        from .verify import ATTEST_KIND, claim_digest, is_session_ref, quote_digest
+        from .verify import ATTEST_KIND, claim_digest
 
         with self._lock():
             self._require_receipted_config()
-            if not self.config["modules"].get("authority"):
-                raise StoreError("principal_statement needs the authority module, which is off")
-            if not valid_id(rid) or unsafe_id(rid):
-                raise StoreError("not a usable record id")
-            d, path = self._record_path(rid)
-            if path is None or d not in ACTIVE_DIRS:
-                raise StoreError("no active record %s" % rid)
-            text = read_text(path)
-            record, body = split_record_file(text)
-            if record.get("status") != "active" or record.get("sensitive"):
-                raise StoreError("%s is not an active, non-sensitive record" % rid)
-            sources = [s for s in record.get("sources") or [] if isinstance(s, dict)]
-            statements = [{"ref": s["ref"], "quote_sha256": quote_digest(s.get("quote"))}
-                          for s in sources if is_session_ref(s.get("ref")) and quote_digest(s.get("quote"))]
-            quotes = [s.get("quote") for s in sources if isinstance(s.get("quote"), str) and s.get("quote")]
-            if not statements and not quotes:
-                raise StoreError("%s has no quote to attest" % rid)
-            if not statements and not any(s.get("select") for s in sources):
-                raise StoreError("%s has no session quote, and no selected source a confirmation could "
-                                 "raise; only a session turn can be the principal's statement" % rid)
+            path, text, record, body, statements, needs = self._attest_plan(rid)
             claim = record.get("claim", "")
-            needs = not all(auth._claim_in_quote(claim, q) for q in quotes)
             require_person(confirm_as_person, rid, "Attesting %s as the principal's own words" % rid)
             now = _ts(self.clock())
             updated = copy.deepcopy(record)
@@ -1578,24 +1571,130 @@ class Store:
                 payload["claim_sha256"] = claim_digest(claim)
                 payload["confirmation"] = dict(updated["confirmation"])
             receipt = self._write_receipt(payload)
+            written = [receipt]
             try:
                 stamped = self.stamp_authority(updated)
                 errors = self._validate_for_profile(stamped) + impossible_dates(stamped)
                 if errors:
                     raise CaptureRejected("record fails the %s profile: %s"
                                           % (self.config["profile"], "; ".join(errors)))
+                witness = self._witness_payload(stamped)
+                if witness:
+                    written.append(self._write_receipt(witness))
                 new_text = render_record_file(stamped, body)
                 if new_text != text:
                     write_text_lf(path, new_text)
-                self._commit([path, receipt], "tendmem attest: %s\n\nreceipt: %s\nstatements: %d\nconfirmed: %s"
+                self._commit([path] + written, "tendmem attest: %s\n\nreceipt: %s\nstatements: %d\nconfirmed: %s"
                              % (rid, receipt.name, len(statements), "yes" if needs else "no"))
             except BaseException:
-                self._unstage([path, receipt])
+                self._unstage([path] + written)
                 write_text_lf(path, text)
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(receipt)
+                for w in written:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(w)
                 raise
             return {"id": rid, "statements": len(statements), "confirmed": needs}
+
+    def _attest_plan(self, rid: str):
+        """The checks `attest` and `_attest_pinned` share: (path, text,
+        record, body, statements, needs a confirmation)."""
+        from .verify import is_session_ref, quote_digest
+
+        if not self.config["modules"].get("authority"):
+            raise StoreError("principal_statement needs the authority module, which is off")
+        if not valid_id(rid) or unsafe_id(rid):
+            raise StoreError("not a usable record id")
+        d, path = self._record_path(rid)
+        if path is None or d not in ACTIVE_DIRS:
+            raise StoreError("no active record %s" % rid)
+        text = read_text(path)
+        record, body = split_record_file(text)
+        if record.get("status") != "active" or record.get("sensitive"):
+            raise StoreError("%s is not an active, non-sensitive record" % rid)
+        sources = [s for s in record.get("sources") or [] if isinstance(s, dict)]
+        statements = [{"ref": s["ref"], "quote_sha256": quote_digest(s.get("quote"))}
+                      for s in sources if is_session_ref(s.get("ref")) and quote_digest(s.get("quote"))]
+        quotes = [s.get("quote") for s in sources if isinstance(s.get("quote"), str) and s.get("quote")]
+        if not statements and not quotes:
+            raise StoreError("%s has no quote to attest" % rid)
+        if not statements and not any(s.get("select") for s in sources):
+            raise StoreError("%s has no session quote, and no selected source a confirmation could "
+                             "raise; only a session turn can be the principal's statement" % rid)
+        needs = not all(auth._claim_in_quote(record.get("claim", ""), q) for q in quotes)
+        return path, text, record, body, statements, needs
+
+    def _witness_payload(self, stamped: dict):
+        """A witness receipt for the registered spans the kernel just read
+        live as system_of_record for this record and claim, or None. A later
+        read that finds such a span changed returns the record at its
+        recomputed class, labelled, instead of withholding it (choice 54)."""
+        from .verify import WITNESS_KIND, claim_digest, span_identity
+
+        spans = [{"ref": s["ref"], "select": s["select"], "sha256": s["sha256"]}
+                 for s in stamped.get("sources") or []
+                 if isinstance(s, dict) and s.get("authority") == "system_of_record" and span_identity(s)]
+        if not spans:
+            return None
+        return {"kind": WITNESS_KIND, "by": self.config["principal"], "id": stamped.get("id"),
+                "claim_sha256": claim_digest(stamped.get("claim")), "spans": spans}
+
+    def _attest_pinned(self, record_ids, *, fixture_commit) -> list:
+        """Eval only, never a CLI command: attest fixture records whose
+        content is pinned at `fixture_commit`, without a person (choice 62).
+        Only the eval support module calls this, when it restores a fixture.
+
+        Writes the receipts `attest` would write, by the store's principal,
+        which must be the fixture's principal, and binds the confirmation
+        the fixture already carries; record files are not changed. A record
+        whose claim needs a confirmation and carries none, or that would
+        still be stored above what the kernel recomputes, refuses the whole
+        call and nothing is written."""
+        from .verify import ATTEST_KIND, claim_digest
+
+        if not isinstance(fixture_commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", fixture_commit):
+            raise StoreError("name the fixture commit the pinned content comes from (7 to 40 hex digits)")
+        principal = self.config["principal"]
+        out, written, paths = [], [], []
+        with self._lock():
+            self._require_receipted_config()
+            try:
+                for rid in record_ids:
+                    path, text, record, body, statements, needs = self._attest_plan(rid)
+                    owner = (record.get("created_by") or {}).get("principal")
+                    if owner is not None and owner != principal:
+                        raise StoreError("%s belongs to principal %r, not this store's principal" % (rid, owner))
+                    payload = {"kind": ATTEST_KIND, "by": principal, "id": rid, "statements": statements,
+                               "via": "eval-fixture", "fixture_commit": fixture_commit}
+                    if needs:
+                        conf = record.get("confirmation")
+                        if not isinstance(conf, dict) or not isinstance(conf.get("at"), str):
+                            raise StoreError("%s needs a confirmation and carries no pinned confirmation" % rid)
+                        if conf.get("by") != principal:
+                            raise StoreError("%s is confirmed by %r, not this store's principal"
+                                             % (rid, conf.get("by")))
+                        payload["claim_sha256"] = claim_digest(record.get("claim", ""))
+                        payload["confirmation"] = {"by": conf["by"], "at": conf["at"]}
+                    written.append(self._write_receipt(payload))
+                    stamped = self.stamp_authority(record)
+                    errors = self._validate_for_profile(stamped) + impossible_dates(stamped)
+                    if errors:
+                        raise CaptureRejected("record fails the %s profile: %s"
+                                              % (self.config["profile"], "; ".join(errors)))
+                    witness = self._witness_payload(stamped)
+                    if witness:
+                        written.append(self._write_receipt(witness))
+                    paths.append(path)
+                    out.append({"id": rid, "statements": len(statements), "confirmed": needs})
+                if written:
+                    self._commit(written, "tendmem attest (eval fixture %s): %s\n\nreceipts: %d"
+                                 % (fixture_commit, ", ".join(r["id"] for r in out), len(written)))
+            except BaseException:
+                self._unstage(written)
+                for w in written:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(w)
+                raise
+        return out
 
     def _registry_lines(self, report: Report, doctor: bool) -> None:
         modules = self.config["modules"]

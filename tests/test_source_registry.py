@@ -273,13 +273,133 @@ def test_a_forged_digest_is_withheld(reg_store):
     assert reg_store.get(rid).record is None
 
 
-def test_a_source_that_changed_withholds_the_record(reg_store, src):
+def changed_register(src):
+    # The board approves Acme: the registered row's span changes.
+    from conftest import REGISTER
+
+    commit_files(src, {"ops/approvals.md": REGISTER.replace("| Acme Hosting | Pending | 2026-10-05 |",
+                                                            "| Acme Hosting | Approved | 2026-11-18 |")})
+
+
+def test_a_source_that_changed_serves_the_record_capped_and_labelled(reg_store, src):
+    # DESIGN test 23: still returned, labelled, unmodified. The class shown is
+    # the one this read recomputes; the stored class is named beside it.
+    from tendmemory.recall import recall, render
+
     rid = reg_store.capture(pending_claim()).id
-    assert reg_store.get(rid).authority == "system_of_record"
-    commit_files(src, {"ops/approvals.md": NOTES_REGISTER.replace("| Notes |", "|").replace("|---|---|---|---|", "|---|---|---|")})
+    path = reg_store.root / "records" / (rid + ".md")
+    before = path.read_bytes()
+    changed_register(src)
     got = reg_store.get(rid)
-    assert got.record is None
-    assert any("higher than the recomputed agent_report" in r for r in got.reasons)
+    assert got.record is not None and got.authority == "agent_report"
+    assert "stored system_of_record; source changed" in got.labels
+    assert got.record["authority"] == "system_of_record"
+    assert path.read_bytes() == before
+    [entry] = [e for e in recall(reg_store, "acme hosting approval status").entries if e["id"] == rid]
+    assert entry["class"] == "agent_report" and entry["read_state"] == "source changed"
+    assert "agent_report (stored system_of_record; source changed)" in render(entry)
+
+
+def test_a_self_consistent_forged_quote_is_never_a_changed_source(reg_store, src):
+    # Quote and digest agree with each other, never with the row: the kernel
+    # never witnessed that span, so it is withheld before and after a change.
+    from conftest import REGISTER
+
+    rid = hand_sor(reg_store, quote="| Acme Hosting | Approved | 2026-11-18 |", claim="Approved")
+    assert reg_store.get(rid).record is None
+    commit_files(src, {"ops/approvals.md": REGISTER.replace(
+        "| Acme Hosting | Pending | 2026-10-05 |", "| Acme Hosting | Rejected | 2026-11-19 |")})
+    got = reg_store.get(rid)
+    assert got.record is None and any("higher than the recomputed" in r for r in got.reasons)
+
+
+def test_a_hand_written_copy_of_a_witnessed_record_is_withheld(reg_store, src):
+    # Same span, same claim, another id: the witness binds the record id.
+    reg_store.capture(pending_claim())
+    rid = hand_sor(reg_store, "acme-copy")
+    assert reg_store.get(rid).authority == "system_of_record"
+    changed_register(src)
+    assert reg_store.get(rid).record is None
+
+
+def test_an_edited_claim_loses_the_witness(reg_store, src):
+    # The claim is edited by hand to another structured value after capture.
+    rid = reg_store.capture(pending_claim()).id
+    path = reg_store.root / "records" / (rid + ".md")
+    text = path.read_text(encoding="utf-8")
+    assert "claim: Pending\n" in text
+    path.write_text(text.replace("claim: Pending\n", "claim: \"2026-10-05\"\n"), encoding="utf-8", newline="\n")
+    assert reg_store.get(rid).authority == "system_of_record"
+    changed_register(src)
+    assert reg_store.get(rid).record is None
+
+
+def test_a_changed_rule_is_withheld_not_served_as_a_report(reg_store, src, at_terminal):
+    # A procedural record needs principal_statement or better: served capped
+    # at agent_report it would fail the schema, so it is withheld.
+    rid = hand_sor(reg_store, "acme-rule", confirmation={"by": "owner", "at": "2026-12-01T00:00:00Z"})
+    path = reg_store.root / "records" / (rid + ".md")
+    path.write_text(path.read_text(encoding="utf-8").replace("type: semantic", "type: procedural"),
+                    encoding="utf-8", newline="\n")
+    at_terminal.phrase = rid
+    reg_store.attest(rid, confirm_as_person=True)   # writes the witness
+    assert reg_store.get(rid).authority == "system_of_record"
+    changed_register(src)
+    assert reg_store.get(rid).record is None
+
+
+def test_a_changed_source_never_lifts_a_wrong_claim(reg_store, src):
+    # The stored row said Pending; a claim of Approved was never in it.
+    rid = hand_sor(reg_store, claim="Approved")
+    changed_register(src)
+    assert reg_store.get(rid).record is None
+
+
+def test_a_changed_source_never_lifts_an_unapproved_registry(reg_store, src):
+    rid = reg_store.capture(pending_claim()).id
+    changed_register(src)
+    (reg_store.root / "sources.yaml").write_text(REGISTRY + "# edited\n", encoding="utf-8", newline="\n")
+    assert reg_store.get(rid).record is None
+
+
+def test_a_changed_source_never_lifts_an_unattested_quote(reg_store, src):
+    # Stored principal_statement on an unattested session quote plus the
+    # registered row: the row's change is not the only thing this read cannot verify.
+    from tendmemory.spans import span_digest
+
+    rid = hand_sor(reg_store, "acme-said")
+    path = reg_store.root / "records" / (rid + ".md")
+    quote = "Acme is pending."
+    text = path.read_text(encoding="utf-8").replace("authority: system_of_record\ninvalidated_if",
+                                                    "authority: principal_statement\ninvalidated_if")
+    assert "authority: principal_statement\ninvalidated_if" in text
+    text = text.replace("sources:\n", "sources:\n  - ref: session:2026-12-01-a/turn-1\n"
+                        "    authority: principal_statement\n    quote: %s\n    sha256: %s\n"
+                        % (quote, span_digest(quote)), 1)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    changed_register(src)
+    assert reg_store.get(rid).record is None
+
+
+def test_a_changed_source_never_lifts_with_the_module_off(reg_store, src, at_terminal):
+    rid = reg_store.capture(pending_claim()).id
+    changed_register(src)
+    for key in ("modules.remote-readers", "modules.source-registry"):
+        res = reg_store.config_change(key, "off")
+        if res["status"] == "pending":
+            at_terminal.phrase = res["request_id"]
+            reg_store.config_confirm(res["request_id"], confirm_as_person=True)
+    assert reg_store.get(rid).record is None
+
+
+def test_a_row_that_no_longer_matches_is_served_capped(reg_store, src):
+    # `source changed` covers a selector that no longer matches once.
+    from conftest import REGISTER
+
+    rid = reg_store.capture(pending_claim()).id
+    commit_files(src, {"ops/approvals.md": REGISTER.replace("| Acme Hosting | Pending | 2026-10-05 |\n", "")})
+    got = reg_store.get(rid)
+    assert got.authority == "agent_report" and "stored system_of_record; source changed" in got.labels
 
 
 def test_an_unreadable_source_withholds_the_record(reg_store, src):
@@ -417,3 +537,33 @@ def test_a_quote_only_source_is_not_vouched_for_by_an_entry_without_a_selector(s
                      "- subject_prefix: vendor/*/approval-status\n  ref: ops/approvals.md\n  structured: []\n")
     result = sstore.capture(pending_claim(sources=[SourceInput(ref="ops/approvals.md", quote=ACME_LINE)]))
     assert sstore.get(result.id).authority == "agent_report"
+
+
+def test_a_parents_changed_span_does_not_lift_a_child(reg_store, src):
+    # The child's own source is live and unchanged; its parent's witnessed
+    # span changed. The relaxation covers only spans a record itself holds,
+    # so the child, stored above what its parent now gives it, is withheld.
+    from tendmemory.spans import span_digest
+
+    parent = reg_store.capture(pending_claim()).id
+    row = "| Nimbrel Analytics | Approved | 2026-08-14 |"
+    child = {
+        "schema_version": 1, "id": "nimbrel-after-acme", "type": "semantic", "mode": "value",
+        "subject": "vendor/nimbrel-analytics/approval-status", "claim": "Approved", "stance": "asserted",
+        "scope": {"level": "private", "name": "owner"}, "status": "active", "valid_from": "2026-10-05",
+        "recorded_at": "2026-12-01T00:00:00Z",
+        "sources": [{"ref": "ops/approvals.md", "authority": "system_of_record",
+                     "observed_at": "2026-12-01T00:00:00Z", "select": dict(ACME_ROW, key="Nimbrel Analytics"),
+                     "quote": row, "sha256": span_digest(row)}],
+        "derived_from": [parent],
+        "authority": "system_of_record",
+        "invalidated_if": [{"kind": "event", "detail": "The register shows a decision."}],
+        "review": {"volatility": "slow", "consequence": "low", "next_review": "2027-03-01"},
+        "created_by": {"runtime": "hand"},
+    }
+    hand_write(reg_store, "records", child, commit=True)
+    assert reg_store.get("nimbrel-after-acme").authority == "system_of_record"
+    changed_register(src)
+    assert reg_store.get(parent).authority == "agent_report"
+    got = reg_store.get("nimbrel-after-acme")
+    assert got.record is None and any("higher than the recomputed" in r for r in got.reasons)

@@ -184,7 +184,9 @@ writing the record does not choose it.
   of the selected span.
 - `principal_statement`: the quote is confirmed against the user's turn in a
   session transcript where the runtime exposes one, or the principal confirms
-  it at session close.
+  it at session close. In this version only the second route exists (`tendmem
+  attest`): a transcript the caller hands over can only lower a class
+  ([IMPLEMENTATION.md](IMPLEMENTATION.md), choice 56).
 - `agent_report`: the agent's account of its own work, where nothing stronger
   can be verified.
 - `untrusted`: everything else.

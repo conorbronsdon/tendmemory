@@ -10,9 +10,9 @@ own labelled section (rule 4).
 
 Every record is rendered in a fixed frame the kernel writes. The record's own
 text never controls a label. Text read through a pointer is rendered in a
-separate frame as source content with its own class, which in this version
-is always `untrusted` (no source registry declares a structured field), and
-is never mixed into the claim (DESIGN section 7, resolved text carries its
+separate frame as source content with its own class, which is `untrusted`
+unless the approved source registry declares every returned field
+structured, and is never mixed into the claim (DESIGN section 7, resolved text carries its
 own class).
 """
 from __future__ import annotations
@@ -182,8 +182,9 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
 def render(entry: dict) -> str:
     """One record's frame, as text."""
     head = ["memory " + entry["id"], entry["kind"]]
+    stored_note = [x for x in entry.get("labels") or [] if x.startswith("stored ") and x.endswith("; source changed")]
     if entry["kind"] != "REPORTED, UNTRUSTED SOURCE":
-        head.append(entry["class"])
+        head.append(entry["class"] + ("" if not stored_note else " (%s)" % stored_note[0]))
     head.append(entry["read_state"])
     last = entry.get("last_check")
     if entry["read_state"] != chk.VERIFIED:
@@ -192,7 +193,7 @@ def render(entry: dict) -> str:
         head.append("confirmed " + entry["confirmed"])
     if entry.get("pointer"):
         head.append("read before %s" % ("acting" if entry["pointer"]["read_before"] == "act" else "answering"))
-    head += entry.get("labels") or []
+    head += [x for x in entry.get("labels") or [] if x not in stored_note]
     lines = ["[" + " | ".join(head) + "]"]
     if not entry.get("pointer"):
         lines += _content(entry["claim"] or "")

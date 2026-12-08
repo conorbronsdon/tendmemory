@@ -9,7 +9,9 @@ each is repeated by every read, with nothing taken from the stored stamp:
   reads the file now, the selector matches exactly once, and the live span,
   the quote and the stored digest are one span. A structured field must hold
   the claim, or a person must have confirmed it. A source whose span changed
-  or cannot be read is not system_of_record at this read.
+  or cannot be read is not system_of_record at this read. A record whose
+  witnessed span changed is returned at the recomputed class, labelled
+  (choice 54, `span_changed_only`); it is never served above it.
 - principal_statement: the source is a session turn (`session:` locator)
   whose quote a person attested through the kernel (`tendmem attest`, the
   person gate). The attestation is a receipt binding the locator and the
@@ -37,6 +39,7 @@ from .spans import span_digest
 
 SESSION_PREFIX = "session:"
 ATTEST_KIND = "attest"
+WITNESS_KIND = "witness"
 RESOLVED_UNTRUSTED = "untrusted"
 
 
@@ -52,6 +55,17 @@ def quote_digest(quote) -> str | None:
     return span_digest(quote)
 
 
+def span_identity(source) -> tuple | None:
+    """(locator, selector, digest) of a selected source, as a witness binds it."""
+    if not isinstance(source, dict) or not isinstance(source.get("select"), dict):
+        return None
+    try:
+        select = json.dumps(source["select"], sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None
+    return (source.get("ref"), select, source.get("sha256"))
+
+
 def is_session_ref(ref) -> bool:
     return isinstance(ref, str) and ref.startswith(SESSION_PREFIX) and len(ref) > len(SESSION_PREFIX)
 
@@ -62,8 +76,17 @@ class Attestations:
     def __init__(self, receipts, principal: str):
         self.statements = set()     # (ref, quote digest)
         self.confirmations = set()  # (record id, claim digest, by, at)
+        self.witnessed_spans = set()  # (record id, claim digest, locator, selector, digest)
         for data in receipts:
-            if not isinstance(data, dict) or data.get("kind") != ATTEST_KIND or data.get("by") != principal:
+            if not isinstance(data, dict) or data.get("by") != principal:
+                continue
+            if data.get("kind") == WITNESS_KIND:
+                for item in data.get("spans") or []:
+                    ident = span_identity(item)
+                    if ident and isinstance(data.get("id"), str) and isinstance(data.get("claim_sha256"), str):
+                        self.witnessed_spans.add((data["id"], data["claim_sha256"]) + ident)
+                continue
+            if data.get("kind") != ATTEST_KIND:
                 continue
             for item in data.get("statements") or []:
                 if isinstance(item, dict) and isinstance(item.get("ref"), str) \
@@ -80,6 +103,12 @@ class Attestations:
             return False
         return (record.get("id"), claim_digest(record.get("claim")), conf.get("by"), conf.get("at")) \
             in self.confirmations
+
+    def witnessed(self, record: dict, source: dict) -> bool:
+        """Whether the kernel read this exact span live under the registry,
+        as system_of_record, for this record and this claim (choice 54)."""
+        ident = span_identity(source)
+        return ident is not None and (record.get("id"), claim_digest(record.get("claim"))) + ident             in self.witnessed_spans
 
     def attested(self, source: dict) -> bool:
         return (source.get("ref"), quote_digest(source.get("quote"))) in self.statements
@@ -98,12 +127,24 @@ def load_receipts(store) -> list:
 class Verifier:
     """verify(record, index, source) -> authority.Verification, for one call."""
 
-    def __init__(self, store, memo=None):
+    def __init__(self, store, memo=None, span_changed_for=None):
         self.store = store
         self.cache = memo if memo is not None else {}
         modules = store.config["modules"]
         self.authority_on = bool(modules.get("authority"))
         self.registry_on = self.authority_on and bool(modules.get("source-registry"))
+        # Set only by span_changed_only(): the record whose own registered
+        # spans may have changed since capture (choice 54).
+        self.span_changed_for = span_changed_for
+
+    def span_changed_only(self, record_id) -> "Verifier":
+        """A verifier for one question: would this record recompute to its
+        stored class if each registered span it holds that changed since the
+        kernel witnessed it still read as it did then (choice 54)? Every
+        other check runs as usual. A read never serves at the result; it only
+        decides between returning the record at its recomputed class,
+        labelled, and withholding it."""
+        return Verifier(self.store, self.cache, span_changed_for=record_id)
 
     # ---------------------------------------------------------- per call
     def _once(self, key, make):
@@ -144,6 +185,29 @@ class Verifier:
             return None
         return entry, selection.span, read.text
 
+    def _changed_since_witnessed(self, record, source):
+        """The entry, when this source is a registered span the kernel
+        witnessed as system_of_record for this record and claim, whose live
+        span now differs or no longer matches once; else None. The registry
+        must still be approved and cover it, and the file must be readable."""
+        if not self.registry_on or not isinstance(source, dict):
+            return None
+        ref, select, quote, sha = source.get("ref"), source.get("select"), source.get("quote"), source.get("sha256")
+        if not is_local_ref(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
+            return None
+        if sha != span_digest(quote) or not self.attestations().witnessed(record, source):
+            return None
+        entry = reg.entry_for(self.entries(), record.get("subject"), ref, select)
+        if entry is None:
+            return None
+        read = self.read(ref)
+        if not read.ok:
+            return None
+        selection = selectors.select(read.text, select, ref)
+        if selection.ok and span_digest(selection.span) == sha:
+            return None
+        return entry
+
     def resolved_class(self, subject, ref, select) -> str:
         """The class text read through a pointer renders with: the source's
         class only when the approved registry covers the subject, locator and
@@ -159,6 +223,10 @@ class Verifier:
         if not self.authority_on or not isinstance(record, dict) or not isinstance(source, dict):
             return auth.NOTHING_VERIFIED
         confirmed = self.attestations().confirms(record)
+        if self.span_changed_for is not None and record.get("id") == self.span_changed_for:
+            changed = self._changed_since_witnessed(record, source)
+            if changed is not None:
+                return auth.Verification(registry_match=True, claim_confirmed=confirmed)
         found = self.registry_check(record.get("subject"), source)
         if found is not None:
             entry, span, text = found
