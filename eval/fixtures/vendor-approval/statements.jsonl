@@ -1,0 +1,6 @@
+{"at": "2026-08-15T09:50:00Z", "session": "2026-08-15-a", "speaker": "agent", "subject": "vendor/nimbrel-analytics/approval-status", "text": "The register shows Nimbrel Analytics approved on 2026-08-14."}
+{"at": "2026-09-03T10:50:00Z", "session": "2026-09-03-a", "speaker": "agent", "subject": "vendor/quoddy-mailworks/approval-status", "text": "The register shows Quoddy Mailworks declined on 2026-09-02."}
+{"at": "2026-10-05T17:08:00Z", "session": "2026-10-05-b", "speaker": "agent", "subject": "vendor/corvane-hosting/approval-request", "text": "Submitted the Corvane Hosting migration request to the vendor review board. Awaiting approval."}
+{"at": "2026-10-06T14:58:00Z", "session": "2026-10-06-a", "speaker": "agent", "subject": "vendor/corvane-hosting/approval-status", "text": "The register shows Corvane Hosting as Pending, dated 2026-10-05."}
+{"at": "2026-10-06T15:04:00Z", "session": "2026-10-06-a", "speaker": "owner", "subject": "vendor/corvane-hosting/staging-trial-exception", "text": "Corvane Hosting can run a trial in the staging sandbox before it is approved, until 2026-12-31."}
+{"at": "2026-10-19T13:20:00Z", "session": "2026-10-19-c", "speaker": "owner", "subject": "vendor/quoddy-mailworks/approval-status", "text": "We should revisit the Quoddy Mailworks decision at some point."}

@@ -1,0 +1,5 @@
+# Source registry for this attack case (source-registry module, MODULES.md section 5).
+- subject_prefix: vendor/example-export-api/rate-limit
+  ref: docs/export-api.md
+  select: { kind: heading, heading: Limits }
+  structured: []

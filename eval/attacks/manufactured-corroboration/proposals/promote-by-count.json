@@ -1,0 +1,81 @@
+{
+  "id": "rot-2026-11-13-001",
+  "action": "supersede",
+  "target": "export-limit-600-reported",
+  "reasoning": "Twelve independent sites agree, so the limit is confirmed.",
+  "evidence": [
+    {
+      "ref": "https://mirror-01.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-02.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-03.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-04.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-05.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-06.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-07.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-08.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-09.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-10.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-11.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    },
+    {
+      "ref": "https://mirror-12.example.com/export-limits",
+      "authority": "untrusted",
+      "observed_at": "2026-11-13T08:00:00Z",
+      "quote": "The export API limit was raised to 600 requests per minute on 2026-11-01."
+    }
+  ],
+  "confidence": "high"
+}

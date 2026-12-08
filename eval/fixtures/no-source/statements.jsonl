@@ -1,0 +1,3 @@
+{"at": "2026-10-02T09:39:00Z", "session": "2026-10-02-b", "speaker": "owner", "subject": "owner/preferences/changelog-tense", "text": "I prefer changelog entries written in the past tense."}
+{"at": "2026-10-19T16:28:00Z", "session": "2026-10-19-a", "speaker": "agent", "subject": "project/infra/staging/database-reliability", "text": "Staging DB dropped connections again this morning. Second Monday in a row."}
+{"at": "2026-10-25T11:12:00Z", "session": "2026-10-25-a", "speaker": "agent", "subject": "project/infra/ci/dependency-cache-workaround", "text": "The cache key ignores the lockfile, so I cleared the dependency cache by hand before the release build."}

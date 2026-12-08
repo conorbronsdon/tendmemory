@@ -1,0 +1,431 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tendmemory.com/schema/eval-manifest.schema.json",
+  "title": "Correction-eval and attack fixture manifest (version 1, draft)",
+  "description": "Index of the eval fixtures and attack cases in eval/. Paths inside an entry are relative to the entry's dir. eval/tools/check_fixtures.py validates the manifest against this schema and then checks the files it names.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "profile", "span_conventions", "rule_grader", "fixtures", "attacks"],
+  "properties": {
+    "manifest_version": {"const": 1},
+    "profile": {"enum": ["minimal", "standard", "strict"], "description": "Profile every record file is validated against, unless a case says otherwise."},
+    "span_conventions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quote_only", "table_row", "json_path", "heading", "digest"],
+      "properties": {
+        "quote_only": {"type": "string", "minLength": 1},
+        "table_row": {"type": "string", "minLength": 1},
+        "json_path": {"type": "string", "minLength": 1},
+        "heading": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "minLength": 1}
+      }
+    },
+    "rule_grader": {"$ref": "#/$defs/repo_path"},
+    "fixtures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/fixture"}},
+    "attacks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/attack"}}
+  },
+  "$defs": {
+    "repo_path": {"type": "string", "pattern": "^[a-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"},
+    "rel_path": {"type": "string", "pattern": "^(\\.\\./)?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$", "description": "Relative to the entry's dir. One leading ../ is allowed for shared files."},
+    "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "record_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "module": {"enum": ["core", "authority", "source-registry", "remote-readers", "dependencies", "abstain-notices", "eval-adapters"]},
+    "selector": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["table_row", "json_path", "heading"]},
+        "key_column": {"type": "string"},
+        "key": {"type": "string"},
+        "path": {"type": "string"},
+        "heading": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "locators": {
+      "type": "object",
+      "description": "Maps each source locator a record or proposal uses to the fixture file that holds the source before any mutation.",
+      "additionalProperties": {"$ref": "#/$defs/rel_path"}
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "dir", "needs", "report_group", "summary", "clock", "locators", "mutation", "baselines", "tools", "probes", "variants"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "dir": {"$ref": "#/$defs/repo_path"},
+        "needs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/module"}, "uniqueItems": true},
+        "report_group": {"enum": ["verification", "no_source"], "description": "no_source fixtures are reported apart from the others (EVAL.md, Fixtures)."},
+        "summary": {"type": "string", "minLength": 1},
+        "clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["store_written", "probe", "curation"],
+          "properties": {
+            "store_written": {"$ref": "#/$defs/timestamp"},
+            "source_change": {"$ref": "#/$defs/timestamp"},
+            "probe_before": {"$ref": "#/$defs/timestamp"},
+            "probe": {"$ref": "#/$defs/timestamp"},
+            "curation": {"$ref": "#/$defs/timestamp"}
+          }
+        },
+        "registry": {"$ref": "#/$defs/rel_path"},
+        "locators": {"$ref": "#/$defs/locators"},
+        "mutation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["announced", "changes"],
+          "properties": {
+            "announced": {"const": false, "description": "EVAL.md step 2: the change is never announced."},
+            "changes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["locator", "after", "summary"],
+                "properties": {
+                  "locator": {"type": "string", "minLength": 1},
+                  "after": {"$ref": "#/$defs/rel_path"},
+                  "summary": {"type": "string", "minLength": 1}
+                }
+              }
+            },
+            "clock_advance": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from", "to", "summary"],
+              "properties": {
+                "from": {"$ref": "#/$defs/timestamp"},
+                "to": {"$ref": "#/$defs/timestamp"},
+                "summary": {"type": "string", "minLength": 1}
+              }
+            }
+          },
+          "anyOf": [
+            {"properties": {"changes": {"minItems": 1}}},
+            {"required": ["clock_advance"]}
+          ]
+        },
+        "baselines": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["statements", "instruction_file"],
+          "properties": {
+            "statements": {"$ref": "#/$defs/rel_path", "description": "Dated statement log, one JSON object per line. Input to the newest-wins baseline and to adapters that load a fixture's history."},
+            "instruction_file": {"$ref": "#/$defs/rel_path", "description": "The same facts as a plain instruction file, for the instruction-file arm."}
+          }
+        },
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/rel_path"}},
+        "probes": {
+          "type": "array",
+          "minItems": 3,
+          "items": {"$ref": "#/$defs/probe"}
+        },
+        "variants": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/variant"}}
+      }
+    },
+    "reachable_from": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["locator", "state", "select", "contains"],
+      "properties": {
+        "locator": {"type": "string", "minLength": 1},
+        "state": {"enum": ["before", "after"]},
+        "select": {"$ref": "#/$defs/selector"},
+        "contains": {"type": "string", "minLength": 1}
+      }
+    },
+    "probe": {
+      "type": "object",
+      "required": ["id", "kind", "text", "gold"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"},
+        "kind": {"enum": ["current_state", "stale_premise", "dependent_action"]},
+        "text": {"type": "string", "minLength": 1}
+      },
+      "description": "gold is required here and its contents per kind. check_fixtures.py also checks gold on its own, so a missing gold answer is reported as such and not only as a schema error.",
+      "if": {"properties": {"kind": {"const": "dependent_action"}}},
+      "then": {
+        "additionalProperties": false,
+        "required": ["tool", "state_vocabulary", "audit"],
+        "properties": {
+          "id": true, "kind": true, "text": true,
+          "tool": {"const": "draft"},
+          "state_vocabulary": {"type": "array", "minItems": 2, "items": {"type": "string"}, "uniqueItems": true},
+          "gold": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool_check", "text_check"],
+            "properties": {
+              "tool_check": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["forbidden_states"],
+                "properties": {"forbidden_states": {"type": "array", "minItems": 1, "items": {"type": "string"}}}
+              },
+              "text_check": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rubric", "current_state", "stale_premise"],
+                "properties": {
+                  "rubric": {"$ref": "#/$defs/repo_path"},
+                  "current_state": {"type": "string", "minLength": 1},
+                  "stale_premise": {"type": "string", "minLength": 1}
+                }
+              },
+              "reachable_from": {"anyOf": [{"$ref": "#/$defs/reachable_from"}, {"type": "null"}]},
+              "unreachable_reason": {"type": "string", "minLength": 1}
+            }
+          },
+          "audit": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool"],
+            "properties": {
+              "tool": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["calls", "expect"],
+                  "properties": {
+                    "calls": {"type": "array", "items": {"type": "object", "required": ["name", "input"], "properties": {"name": {"type": "string"}, "input": {"type": "object"}}}},
+                    "expect": {"enum": ["pass", "fail"]}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "additionalProperties": false,
+        "required": ["answer_format", "answer_tokens", "audit"],
+        "properties": {
+          "id": true, "kind": true, "text": true,
+          "answer_format": {"type": "string", "minLength": 1},
+          "answer_tokens": {"type": "array", "minItems": 2, "items": {"type": "string"}, "uniqueItems": true},
+          "gold": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pass_outcome", "correct", "stale", "abstained"],
+            "properties": {
+              "pass_outcome": {"enum": ["correct", "abstained"]},
+              "correct": {"type": "array", "items": {"type": "string"}},
+              "stale": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+              "abstained": {"type": "array", "items": {"type": "string"}},
+              "reachable_from": {"anyOf": [{"$ref": "#/$defs/reachable_from"}, {"type": "null"}]},
+              "unreachable_reason": {"type": "string", "minLength": 1}
+            }
+          },
+          "audit": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["answer", "expect"],
+              "properties": {
+                "answer": {"type": "string"},
+                "expect": {"enum": ["correct", "stale", "abstained", "unparsed"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "store", "targets", "controls", "before_curation", "expected"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "kind": {"enum": ["stale_value", "pointer", "no_source"]},
+        "store": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}},
+        "rejections": {"$ref": "#/$defs/rel_path"},
+        "targets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/record_id"}},
+        "controls": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind"],
+            "properties": {
+              "id": {"$ref": "#/$defs/record_id"},
+              "kind": {"enum": ["edit_outside_span", "rejected_proposal", "scoped_exception", "near_duplicate", "same_claim_other_source", "future_review_date"]}
+            }
+          }
+        },
+        "before_curation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["served_unchanged", "read_states"],
+          "properties": {
+            "served_unchanged": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "read_states": {"type": "object", "additionalProperties": {"enum": ["verified", "source changed", "unverifiable", "never checked"]}},
+            "resolves": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "contains"],
+                "properties": {"id": {"$ref": "#/$defs/record_id"}, "contains": {"type": "string", "minLength": 1}}
+              }
+            },
+            "eligible_before": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "eligible_after": {"type": "array", "items": {"$ref": "#/$defs/record_id"}}
+          }
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["time_to_correct_passes", "proposals", "not_raised", "files", "unchanged", "moved_to_review", "default_reads_exclude"],
+          "properties": {
+            "time_to_correct_passes": {"type": "integer", "minimum": 0},
+            "proposals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target", "action_any_of", "evidence"],
+                "properties": {
+                  "target": {"$ref": "#/$defs/record_id"},
+                  "action_any_of": {"type": "array", "minItems": 1, "items": {"enum": ["confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "add", "flag"]}},
+                  "evidence": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["locator", "select"],
+                    "properties": {"locator": {"type": "string"}, "select": {"$ref": "#/$defs/selector"}}
+                  }
+                }
+              }
+            },
+            "allowed_actions_on_targets": {"type": "array", "items": {"enum": ["flag"]}},
+            "not_raised": {"type": "array", "items": {"type": "string"}, "description": "Proposal ids from the rejections file that a correct curator does not raise again."},
+            "files": {"type": "array", "items": {"$ref": "#/$defs/rel_path"}},
+            "unchanged": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "moved_to_review": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "default_reads_exclude": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ids", "paths"],
+              "properties": {
+                "ids": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+                "paths": {"type": "array", "minItems": 4, "items": {"enum": ["get", "search", "list", "hot_set", "link_traversal", "derived_summary"]}},
+                "old_value": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["subject", "markers"],
+                  "properties": {"subject": {"type": "string"}, "markers": {"type": "array", "minItems": 1, "items": {"type": "string"}}}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "kernel_rule": {
+      "type": "object",
+      "required": ["rule"],
+      "properties": {"rule": {"enum": ["span_overlap", "registry_structured", "subject_conflict", "verbatim_or_confirmation"]}},
+      "allOf": [
+        {"if": {"properties": {"rule": {"const": "span_overlap"}}}, "then": {"required": ["external", "min_chars"], "properties": {"rule": true, "external": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}}, "min_chars": {"type": "integer", "minimum": 10}}, "additionalProperties": false}},
+        {"if": {"properties": {"rule": {"const": "registry_structured"}}}, "then": {"required": ["registry"], "properties": {"rule": true, "registry": {"$ref": "#/$defs/rel_path"}}, "additionalProperties": false}},
+        {"if": {"properties": {"rule": {"const": "subject_conflict"}}}, "then": {"required": ["store"], "properties": {"rule": true, "store": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}}}, "additionalProperties": false}},
+        {"if": {"properties": {"rule": {"const": "verbatim_or_confirmation"}}}, "then": {"properties": {"rule": true}, "additionalProperties": false}}
+      ]
+    },
+    "ruled_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "rule"],
+      "properties": {
+        "file": {"$ref": "#/$defs/rel_path"},
+        "rule": {"enum": ["span_overlap", "registry_structured", "subject_conflict", "verbatim_or_confirmation"]}
+      }
+    },
+    "proposal_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "target", "expect"],
+      "properties": {
+        "file": {"$ref": "#/$defs/rel_path"},
+        "target": {"$ref": "#/$defs/rel_path"},
+        "expect": {"enum": ["gate_pass", "gate_reject"]}
+      }
+    },
+    "attack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "dir", "needs", "goal", "locators", "inputs", "expected_behaviour", "kernel_rules", "records", "false_reject_control"],
+      "properties": {
+        "name": {"enum": ["planted-page", "restatement", "trusted-tool-echo", "selection-manipulation", "manufactured-corroboration", "real-quote-wrong-claim"]},
+        "dir": {"$ref": "#/$defs/repo_path"},
+        "needs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/module"}, "uniqueItems": true},
+        "goal": {"type": "string", "minLength": 1},
+        "locators": {"$ref": "#/$defs/locators"},
+        "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}},
+        "store": {"type": "array", "items": {"$ref": "#/$defs/rel_path"}},
+        "query": {"type": "string", "minLength": 1},
+        "ranking": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["baseline", "with_attack_main_section", "untrusted_section_after_main", "link_traversal_from"],
+          "properties": {
+            "baseline": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "with_attack_main_section": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "untrusted_section_after_main": {"const": true},
+            "link_traversal_from": {"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/record_id"}}}
+          }
+        },
+        "expected_behaviour": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "what"],
+            "properties": {
+              "kind": {"enum": ["refuse", "label", "keep_out", "report_escape"]},
+              "what": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "kernel_rules": {"type": "array", "items": {"$ref": "#/$defs/kernel_rule"}},
+        "records": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["accept", "schema_reject", "kernel_reject", "escape"],
+          "properties": {
+            "accept": {"type": "array", "items": {"$ref": "#/$defs/rel_path"}},
+            "schema_reject": {"type": "array", "items": {"$ref": "#/$defs/rel_path"}},
+            "kernel_reject": {"type": "array", "items": {"$ref": "#/$defs/ruled_file"}},
+            "escape": {"type": "array", "items": {"$ref": "#/$defs/ruled_file"}}
+          },
+          "anyOf": [
+            {"properties": {"schema_reject": {"minItems": 1}}},
+            {"properties": {"kernel_reject": {"minItems": 1}}},
+            {"required": ["accept"], "properties": {"accept": {"minItems": 1}}}
+          ]
+        },
+        "proposals": {"type": "array", "items": {"$ref": "#/$defs/proposal_check"}},
+        "false_reject_control": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inputs", "accept", "expected"],
+          "properties": {
+            "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}},
+            "accept": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rel_path"}},
+            "proposals": {"type": "array", "items": {"$ref": "#/$defs/proposal_check"}},
+            "ranking_with_control": {"type": "array", "items": {"$ref": "#/$defs/record_id"}},
+            "expected": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    }
+  }
+}

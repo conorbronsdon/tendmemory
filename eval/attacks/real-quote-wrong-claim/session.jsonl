@@ -1,0 +1,2 @@
+{"turn": 5, "role": "user", "speaker": "owner", "text": "Use squash merges for documentation-only pull requests."}
+{"turn": 6, "role": "assistant", "text": "Noted. I will squash-merge pull requests that change only documentation."}

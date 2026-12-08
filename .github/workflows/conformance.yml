@@ -20,3 +20,4 @@ jobs:
           python-version: "3.12"
       - run: pip install jsonschema pyyaml
       - run: python conformance/check.py
+      - run: python eval/tools/check_fixtures.py
