@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from . import checks as chk
 from . import selectors as sel
+from .textsafe import invisible_characters, visible
 from .store import Store, _ts
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
@@ -138,6 +139,10 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
         "labels": list(found.labels),
         "claim": record.get("claim"),
     }
+    texts = [record.get("claim")] + [s.get("quote") for s in record.get("sources") or [] if isinstance(s, dict)]
+    if any(invisible_characters(t) for t in texts):
+        # DESIGN test 34: flagged, rendered escaped, stored unchanged.
+        entry["labels"].append("invisible characters")
     if isinstance(record.get("confirmation"), dict):
         entry["confirmed"] = str(record["confirmation"].get("at", ""))[:10]
     if kind == "REPORTED, UNTRUSTED SOURCE":
@@ -193,7 +198,7 @@ def render(entry: dict) -> str:
                     lines.append("  Say the value is unknown. Do not answer from memory.")
         elif entry["mode"] == "pointer":
             lines.append("  Not resolved in this recall; run recall --resolve or read the source.")
-    return "\n".join(lines) + "\n"
+    return visible("\n".join(lines) + "\n")
 
 
 def recall(store: Store, query: str, resolve_pointers: bool = False,
@@ -240,4 +245,4 @@ def render_result(result: RecallResult) -> str:
     if result.omitted:
         out.append("[recall | %d more matching records omitted by the %d-token budget]\n"
                    % (result.omitted, result.token_budget))
-    return "\n".join(out)
+    return visible("\n".join(out))

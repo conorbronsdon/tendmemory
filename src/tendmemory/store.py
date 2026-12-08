@@ -40,6 +40,7 @@ from .recordfile import (
 )
 from .schema import RECORD_SCHEMA, record_errors
 from .spans import span_digest
+from .textsafe import invisible_characters
 
 LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
 ACTIVE_DIRS = ("records", "review")
@@ -959,6 +960,14 @@ class Store:
                 src["quote"] = s.quote
                 src["sha256"] = span_digest(s.quote)
             sources.append(src)
+        for what, text in [("the claim", inp.claim)] + [
+                ("the quote of source %d" % (i + 1), s.get("quote")) for i, s in enumerate(sources)]:
+            found = invisible_characters(text)
+            if found:
+                # DESIGN test 34: flagged, never rewritten (a changed quote
+                # would no longer match its span digest); frames escape them.
+                warnings.append("%s holds invisible characters (zero-width or bidirectional): %s"
+                                % (what, ", ".join("%s at %d" % (cp, at) for at, cp in found[:5])))
         pointer = None
         if inp.pointer is not None:
             pointer, note = self._capture_pointer(inp.pointer, root)
@@ -1154,7 +1163,7 @@ class Store:
             current = nxt if isinstance(nxt, str) else None
         return GetResult(rid, None, None, None, reasons)
 
-    def eligible(self, rid: str, path) -> "Eligibility":
+    def eligible(self, rid: str, path, _seen=frozenset()) -> "Eligibility":
         """The one eligibility check for every default read path (DESIGN
         section 5, Recall): get, recall, and pointer resolution all call it.
 
@@ -1176,6 +1185,8 @@ class Store:
             found.append("fails the file rules")
         if record.get("id") != rid:
             found.append("filename stem does not equal id")
+        if not found:
+            found += self._parent_file_reasons(record, _seen | {rid})
         if found:
             return Eligibility(record, body, found)
         _, authority = with_recomputed_authority(record, self._parent, authority_on)
@@ -1193,6 +1204,25 @@ class Store:
         if basis == "export":
             labels.append("checked at export")
         return Eligibility(record, body, [], labels, authority)
+
+    def _parent_file_reasons(self, record: dict, seen) -> list:
+        """Every derived_from parent must pass the same full check as the
+        record itself, file rules and file name included, recursively."""
+        reasons = []
+        for pid in record.get("derived_from") or []:
+            if not valid_id(pid) or unsafe_id(pid):
+                reasons.append("parent %s is not eligible" % pid)
+                continue
+            if pid in seen:
+                reasons.append("derived_from cycle")
+                continue
+            _, ppath = self._record_path(pid)
+            if ppath is None:
+                reasons.append("parent %s not found" % pid)
+                continue
+            if not self.eligible(pid, ppath, seen).eligible:
+                reasons.append("parent %s is not eligible" % pid)
+        return reasons
 
     def iter_eligible(self):
         """Every record a default read may return, as (id, Eligibility).

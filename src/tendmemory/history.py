@@ -17,6 +17,7 @@ from . import authority as auth
 from . import checks as chk
 from . import selectors as sel
 from .recall import escape_line, inline, kind_of
+from .textsafe import visible
 from .recordfile import RecordFileError, read_text, split_record_file
 from .store import RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env, unsafe_id, valid_id
 
@@ -206,7 +207,7 @@ def render_history(result: dict) -> str:
     for s in result["records"]:
         lines.append("")
         lines += _render_summary(s)
-    return "\n".join(lines) + "\n"
+    return visible("\n".join(lines) + "\n")
 
 
 # -------------------------------------------------------------------- why
@@ -293,7 +294,7 @@ def render_why(w: dict) -> str:
     if w.get("note"):
         lines.append("[why %s | %s]" % (w["id"], inline(w["status"])))
         lines.append(w["note"])
-        return "\n".join(lines) + "\n"
+        return visible("\n".join(lines) + "\n")
     last = w.get("last_check")
     head = ["why " + w["id"], w["kind"], w["authority"], inline(w["status"]), "read state " + w["read_state"],
             "last check %s %s" % (last["outcome"], last["at"][:10]) if last else "no check yet"]
@@ -335,4 +336,4 @@ def render_why(w: dict) -> str:
                                                       ", ".join(lin["children"]) or "none"))
     lines.append("depends on: %s; depended on by: %s" % (
         inline(", ".join(str(x) for x in dep["depends_on"])) or "none", ", ".join(dep["depended_on_by"]) or "none"))
-    return "\n".join(lines) + "\n"
+    return visible("\n".join(lines) + "\n")

@@ -13,6 +13,7 @@ from . import authority as auth
 from . import config as cfg
 from .person import PersonRequired
 from .recordfile import render_record_file
+from .textsafe import SafeStream
 from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
@@ -479,6 +480,17 @@ def main(argv=None) -> int:
         except (AttributeError, ValueError):
             pass
     args = build_parser().parse_args(argv)
+    # Everything the kernel prints is escaped (textsafe): stored and source
+    # text can never move the cursor or start a line that looks like a frame.
+    saved = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = SafeStream(sys.stdout), SafeStream(sys.stderr)
+    try:
+        return _run(args)
+    finally:
+        sys.stdout, sys.stderr = saved
+
+
+def _run(args) -> int:
     try:
         return args.func(args)
     except PersonRequired as exc:
