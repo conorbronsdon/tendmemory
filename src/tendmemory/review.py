@@ -446,7 +446,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 result.applied.append(iid)
             paths = list(before)
             receipt = store._write_receipt({
-                "kind": "apply", "run": run, "seq": seq, "review_sha256": confirm, "by": store.runtime,
+                "kind": "apply", "run": run, "review_seq": seq, "review_sha256": confirm, "by": store.runtime,
                 "approver": decision.get("by"), "applied": result.applied,
                 "stale": [{"id": s["id"], "new_read": s["new_read"]} for s in result.stale],
                 "refused": [{"id": r["id"], "count": len(r["reasons"])} for r in result.refused],

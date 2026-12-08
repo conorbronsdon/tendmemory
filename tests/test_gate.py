@@ -339,3 +339,85 @@ def test_a_held_item_at_apply_without_a_statement_is_rejected(setup):
     ctx = GateContext.for_apply(store, "retract", {"run": "r", "seq": 1, "by": "owner", "statements": {}})
     res = gate.check(store, p, ctx)
     assert res.outcome == REJECT and "statement" in " ".join(res.reasons)
+
+
+# ------------------------------------------------------------ apply phase and policy
+
+
+def _held_retract(store, rid, **over):
+    p = {"id": "retract-001", "action": "retract", "target": rid, "base_sha256": record_digest(store, rid),
+         "kind": "withdrawn", "reason": "The owner asked to forget it.", "evidence": [],
+         "review_source": {"ref": "review:run-a/1#retract-001", "authority": "principal_statement",
+                           "observed_at": "2026-12-07T12:00:00Z", "quote": "Forget it."}}
+    p.update(over)
+    return p
+
+
+def _apply_ctx(store, by="owner", text="Forget it."):
+    return GateContext.for_apply(store, "retract", {"run": "run-a", "seq": 1, "by": by, "statements": {
+        "retract-001": {"by": by, "at": "2026-12-07T12:00:00Z", "text": text}}})
+
+
+def test_the_review_source_must_match_the_decision_record(setup):
+    store, _, rid = setup
+    assert gate.check(store, _held_retract(store, rid), _apply_ctx(store)).outcome == PASS
+    other_run = _held_retract(store, rid)
+    other_run["review_source"] = dict(other_run["review_source"], ref="review:run-b/1#retract-001")
+    res = gate.check(store, other_run, _apply_ctx(store))
+    assert res.outcome == REJECT and "resolve" in " ".join(res.reasons)
+    res = gate.check(store, _held_retract(store, rid), _apply_ctx(store, text="Something else."))
+    assert res.outcome == REJECT and "differs" in " ".join(res.reasons)
+    assert run(store, _held_retract(store, rid)).outcome == REJECT   # a curator cannot add one
+
+
+def test_at_apply_a_proposal_that_would_be_a_flag_is_rejected(setup):
+    store, _, rid = setup
+    ctx = GateContext.for_apply(store, "rot", {"run": "r", "seq": 1, "by": "owner", "statements": {}})
+    res = gate.check(store, supersede(store, rid), ctx)
+    assert res.outcome == REJECT and "would be a flag now" in " ".join(res.reasons)
+
+
+def test_a_sensitive_record_is_not_a_target(setup):
+    from conftest import hand_write
+
+    store, _, rid = setup
+    hand_write(store, "records", {"schema_version": 1, "id": "secret-thing", "type": "semantic", "mode": "value",
+                                  "subject": "x/secret", "claim": "[sensitive]", "status": "active",
+                                  "sensitive": True, "sources": [{"ref": "session:a"}]})
+    res = run(store, {"action": "flag", "target": "secret-thing", "base_sha256": record_digest(store, "secret-thing"),
+                      "reasoning": "x", "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]})
+    assert res.outcome == REJECT and "sensitive" in " ".join(res.reasons)
+
+
+def test_a_procedural_record_has_no_successor_in_this_version(tmp_path, clock, src):
+    from conftest import hand_write
+
+    store = store_on(tmp_path, clock, src, "minimal")
+    rid = store.capture(selected_input()).id
+    path = store.root / "records" / (rid + ".md")
+    from tendmemory.recordfile import read_text, split_record_file
+    record, body = split_record_file(read_text(path))
+    hand_write(store, "records", dict(record, type="procedural"), body)
+    write_files(src, {"ops/approvals.md": APPROVED})
+    res = run(store, supersede(store, rid))
+    assert res.outcome == REJECT and "rule" in " ".join(res.reasons)
+
+
+def test_add_is_refused_at_the_gate(setup):
+    store, _, rid = setup
+    res = run(store, {"action": "add", "target": rid, "base_sha256": record_digest(store, rid),
+                      "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]})
+    assert res.outcome == REJECT and "not applied by this version" in " ".join(res.reasons)
+
+
+def test_a_record_in_records_that_is_not_active_is_not_a_target(setup):
+    """A hand-edited status in records/ (lint reports it) is not a target either."""
+    from conftest import hand_write
+    from tendmemory.recordfile import read_text, split_record_file
+
+    store, _, rid = setup
+    record, body = split_record_file(read_text(store.root / "records" / (rid + ".md")))
+    hand_write(store, "records", dict(record, status="superseded", valid_to="2026-12-07",
+                                      superseded_by="someone-else"), body)
+    res = run(store, supersede(store, rid))
+    assert res.outcome == REJECT and "not an active record" in " ".join(res.reasons)

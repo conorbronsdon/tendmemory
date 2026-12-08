@@ -554,6 +554,12 @@ a capture to supply.
     which adds their statement as the qualifying source. Safer reading:
     DESIGN names check 5 for supersede; applying it to every belief change
     keeps an agent's report from retracting a record of equal standing.
+    The consequence, with `authority` on: every class reads as
+    `agent_report` at most in this version (choice 19), so no evidence a
+    curator brings outranks a record, and every belief change, including
+    `rot`'s fresh read of a record's own changed source, reaches apply only
+    through a person's resolution of the flag. Check 4 is then implied by
+    check 5 and is kept for when check 5 narrows.
 46. **A person decides every review item.** `review --accept/--reject/
     --acknowledge/--resolve` needs `--confirm-as-person` and the same
     person check as `config confirm` (`require_person`, phrase = the run
@@ -568,7 +574,12 @@ a capture to supply.
     its original or to a retraction), and a decision record already
     applied. It runs under the store lock, so two applies cannot
     interleave, rolls back every write if the commit fails, and writes an
-    `apply` receipt even when nothing applied.
+    `apply` receipt even when nothing applied. An item it returns stale or
+    refuses goes back to review (a flag it resolved is open again); a stale
+    item still quotes the old span, so the way forward is a new proposal.
+    Apply trusts any decision record whose digest the caller names: the
+    person check is at `review`, and a hand-written decision record with a
+    matching digest is not detected (a known limit until signed decisions).
 48. **A person's statement.** Items that need one (a retract with no other
     evidence, every confirm, every flag resolution) get the reviewer's
     statement as a `principal_statement` source, `review:RUN/SEQ#ITEM`,
@@ -593,8 +604,8 @@ a capture to supply.
     whitespace (DESIGN test 2).
 51. **What apply writes in this version.** confirm, amend (adds sources or
     repairs a selector on the same locator; never the claim), supersede,
-    repoint, merge, retract, down_weight. `add` passes the gate as a
-    proposal but is refused at apply as not applied by this version.
+    repoint, merge, retract, down_weight. The gate refuses `add` as not
+    applied by this version.
     Supersede of a `procedural` record is refused (its successor would need
     a confirmation only a person can give).
 52. **Rejections.** `rejections.jsonl` holds the run, item id, action,

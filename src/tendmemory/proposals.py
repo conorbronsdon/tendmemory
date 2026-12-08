@@ -115,13 +115,39 @@ def load_decisions(store, run: str) -> list:
     return out
 
 
-def decided(store, run: str) -> dict:
-    """item id -> how a review decided it (accepted, rejected, acknowledged)."""
+def _reopened(store, run: str) -> dict:
+    """seq -> ids an apply of that decision record returned stale or refused.
+    Those items go back to review: nothing was written for them."""
     out = {}
-    for _, _, data in load_decisions(store, run):
+    for p in store._receipt_paths():
+        if not p.name.endswith("-apply.json"):
+            continue
+        try:
+            data = json.loads(p.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("run") != run or not isinstance(data.get("review_seq"), int):
+            continue
+        ids = out.setdefault(data["review_seq"], set())
+        for key in ("stale", "refused"):
+            for e in data.get(key) or []:
+                if isinstance(e, dict) and isinstance(e.get("id"), str):
+                    ids.add(e["id"])
+    return out
+
+
+def decided(store, run: str) -> dict:
+    """item id -> how a review decided it (accepted, rejected, acknowledged).
+    An accepted item that its apply returned stale or refused is open again."""
+    out = {}
+    reopened = _reopened(store, run)
+    for seq, _, data in load_decisions(store, run):
         for entry in data.get("accepted") or []:
             if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                out.setdefault(entry["id"], "accepted")
+                if entry["id"] in reopened.get(seq, ()):
+                    out.pop(entry["id"], None)
+                else:
+                    out.setdefault(entry["id"], "accepted")
         for key in ("rejected", "acknowledged"):
             for iid in data.get(key) or []:
                 if isinstance(iid, str):

@@ -367,3 +367,31 @@ def test_04_a_changed_statement_source_is_refused_by_the_item_digest(sstore, at_
     result = review.apply(sstore, run, file_digest(out["path"]))
     assert result.applied == [] and "item digest" in result.refused[0]["reasons"][0]
     assert sstore.get(rid).id == rid
+
+
+def test_04_a_stale_item_goes_back_to_review_and_can_be_applied_then(mstore, src, at_terminal):
+    rid, run, sid, out = accepted_supersede(mstore, src)
+    write_files(src, {"ops/approvals.md": APPROVED.replace("2026-11-30", "2026-12-01")})
+    assert review.apply(mstore, run, out["review_sha256"]).stale[0]["id"] == sid
+    assert sid not in review.show(mstore, run, fmt="json")["decided"]
+    # The reviewer sees the new read and accepts again; the evidence the item
+    # carries still quotes the old span, so this apply is stale again rather
+    # than writing what nobody reviewed.
+    again = review.decide(mstore, run, accept=[sid], confirm_as_person=True)
+    assert again["seq"] == 2
+    assert review.apply(mstore, run, again["review_sha256"]).stale[0]["id"] == sid
+    assert mstore.get(rid).id == rid
+
+
+def test_a_refused_flag_resolution_leaves_the_flag_open(sstore, src, at_terminal):
+    from tendmemory.proposals import open_flags
+
+    rid = sstore.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    run = curate.curate(sstore, "rot", proposals=[sup(sstore, rid)]).run
+    fid = [i["id"] for i in load_run(sstore, run)["items"] if i.get("downgraded_from")][0]
+    out = review.decide(sstore, run, resolve={fid: "original"}, confirm_as_person=True)
+    sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
+    result = review.apply(sstore, run, out["review_sha256"])
+    assert result.refused and result.refused[0]["id"] == fid
+    assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]
