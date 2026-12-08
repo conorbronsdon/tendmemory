@@ -14,7 +14,7 @@ from . import config as cfg
 from .person import PersonRequired
 from .recordfile import render_record_file
 from .textsafe import SafeStream
-from .store import CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from .store import SOURCE_CHANGED_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -283,15 +283,45 @@ def cmd_get(args) -> int:
         return EXIT_INELIGIBLE
     if result.id != args.id:
         print("%s is not current; showing its eligible successor %s" % (shown, result.id), file=sys.stderr)
+    # The effective class is the one shown as authority; a stored class
+    # above it appears only as a secondary label (choice 65).
+    stored = result.record.get("authority")
+    shown_record = dict(result.record, authority=result.authority or stored)
+    shown_record["sources"] = _effective_sources(store, result.record, text=not args.json)
     if args.json:
         print(json.dumps({"id": result.id, "labels": result.labels, "authority": result.authority,
-                          "record": result.record, "body": result.body},
+                          "stored_authority": stored, "record": shown_record, "body": result.body},
                          indent=2, ensure_ascii=False))
     else:
-        if result.labels:
-            sys.stdout.write("[labels: %s]\n" % ", ".join(result.labels))
-        sys.stdout.write(render_record_file(result.record, result.body))
+        note = [x for x in result.labels if x == SOURCE_CHANGED_LABEL % stored]
+        if result.authority and stored != result.authority:
+            shown_record["authority"] = "%s (%s)" % (result.authority, note[0] if note else "stored %s" % stored)
+        others = [x for x in result.labels if x not in note]
+        if others:
+            sys.stdout.write("[labels: %s]\n" % ", ".join(others))
+        sys.stdout.write(render_record_file(shown_record, result.body))
     return 0
+
+
+def _effective_sources(store, record, text):
+    """The record's sources with each class as a read finds it now; a stored
+    class above that is kept only as stored_authority (choice 65)."""
+    from . import authority as auth
+
+    sources = record.get("sources")
+    if not isinstance(sources, list):
+        return sources
+    live = auth.source_classes(record, store._authority())
+    out = []
+    for i, s in enumerate(sources):
+        cls = s.get("authority") if isinstance(s, dict) else None
+        if isinstance(s, dict) and i < len(live) and cls in auth.RANK and auth.RANK[cls] > auth.RANK[live[i]]:
+            if text:
+                s = dict(s, authority="%s (stored %s)" % (live[i], cls))
+            else:
+                s = dict(s, authority=live[i], stored_authority=cls)
+        out.append(s)
+    return out
 
 
 def cmd_registry(args) -> int:

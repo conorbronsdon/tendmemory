@@ -130,9 +130,9 @@ def src(tmp_path):
     return make_repo(tmp_path / "src", {"ops/approvals.md": REGISTER})
 
 
-def store_on(tmp_path, clock, repo, profile="standard"):
+def store_on(tmp_path, clock, repo, profile="standard", **kw):
     store, _ = Store.init(tmp_path / ("store-" + profile), profile=profile, clock=clock,
-                          runtime="test-runtime", source_root=str(repo))
+                          runtime="test-runtime", source_root=str(repo), **kw)
     return store
 
 

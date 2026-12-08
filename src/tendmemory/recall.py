@@ -149,6 +149,9 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
         "section": "untrusted" if authority == "untrusted" else "main",
         "kind": kind,
         "class": authority,
+        # The record's own field, shown only as a secondary label when it is
+        # above the class served (choice 65).
+        "stored_authority": record.get("authority"),
         "type": record.get("type", "semantic"),
         "mode": record.get("mode"),
         "read_state": state.state,

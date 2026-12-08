@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from conftest import hand_write
+from conftest import git, hand_write
 from tendmemory import person
 from tendmemory.spans import span_digest
 from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, StoreError
@@ -54,6 +54,22 @@ def said(store, rid="docs-prs-squash-merge", claim=QUOTE, ref="session:2026-11-1
 def attest(store, at_terminal, rid):
     at_terminal["phrase"] = rid
     return store.attest(rid, confirm_as_person=True)
+
+
+def recommit_receipt(store, path, data):
+    """Swap a receipt for an altered one the way only a kernel-shaped commit
+    could: the old one removed in its own commit, the new one added alone in a
+    commit with a kernel subject, so the commit rule (choice 63) passes it and
+    only the guard under test can refuse it."""
+    old = path.relative_to(store.root).as_posix()
+    git(store.root, "rm", "-q", "--", old)
+    git(store.root, "commit", "-q", "-m", "test: drop a receipt")
+    new = path.with_name(path.name.replace(path.name[:6], "%06d" % (int(path.name[:6]) + 100), 1))
+    new.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    rel = new.relative_to(store.root).as_posix()
+    git(store.root, "add", "--", rel)
+    git(store.root, "commit", "-q", "-m", "tendmem attest: test", "--", rel)
+    assert new in store.kernel_receipts()[0]
 
 
 def receipts(store, kind="attest"):
@@ -152,7 +168,7 @@ def test_a_receipt_from_another_principal_attests_nothing(standard, at_terminal)
     attest(standard, at_terminal, rid)
     [path] = sorted((standard.root / "receipts").glob("*-attest.json"))
     data = json.loads(path.read_text(encoding="utf-8"))
-    path.write_text(json.dumps(dict(data, by="someone-else")), encoding="utf-8")
+    recommit_receipt(standard, path, dict(data, by="someone-else"))
     assert standard.get(rid).record is None
 
 
@@ -211,6 +227,6 @@ def test_a_receipt_naming_a_non_session_source_attests_nothing(standard, at_term
     [path] = sorted((standard.root / "receipts").glob("*-attest.json"))
     data = json.loads(path.read_text(encoding="utf-8"))
     data["statements"].append({"ref": "notes/decisions.md", "quote_sha256": span_digest(QUOTE)})
-    path.write_text(json.dumps(data), encoding="utf-8")
+    recommit_receipt(standard, path, data)
     rid = said(standard, "notes-file-quote", ref="notes/decisions.md")
     assert standard.get(rid).record is None

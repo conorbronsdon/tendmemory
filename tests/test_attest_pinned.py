@@ -11,13 +11,36 @@ from pathlib import Path
 
 import pytest
 
-from conftest import hand_write
+from conftest import git, hand_write, make_repo
 from tendmemory import person
 from tendmemory.spans import span_digest
-from tendmemory.store import CaptureRejected, StoreError
+from tendmemory.store import CaptureRejected, Store, StoreError
 
 QUOTE = "Use squash merges for documentation-only pull requests."
-COMMIT = "68621fa" + "0" * 33
+
+
+@pytest.fixture
+def standard(tmp_path, clock):
+    """A store the eval support module would make: origin eval-fixture."""
+    store, _ = Store.init(tmp_path / "eval-store", profile="standard", clock=clock, runtime="eval",
+                          _origin="eval-fixture")
+    return store
+
+
+def pin(store, rids, tmp_path_name="fixrepo"):
+    """A fixture repository holding each record's current bytes, as
+    (commit, repo, {id: path})."""
+    repo_path = store.root.parent / tmp_path_name
+    files = {"fixtures/%s.md" % rid: (store.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
+             for rid in rids}
+    repo = make_repo(repo_path, files)
+    return git(repo, "rev-parse", "HEAD").strip(), repo, {rid: "fixtures/%s.md" % rid for rid in rids}
+
+
+def attest_pinned(store, rids):
+    commit, repo, paths = pin(store, rids)
+    store._attest_pinned(list(rids), fixture_commit=commit, fixture_repo=repo, fixture_paths=paths)
+    return commit
 
 
 def said(store, rid="docs-prs-squash-merge", claim=QUOTE, confirmation=None, ref="session:2026-11-14-a/turn-5",
@@ -60,7 +83,9 @@ def test_pinned_attestation_writes_the_receipts_attest_writes(standard, nobody_a
                     "documentation.", confirmation=conf)
     files = {rid: (standard.root / "records" / (rid + ".md")).read_bytes() for rid in (verbatim, reworded)}
     assert standard.get(verbatim).record is None and standard.get(reworded).record is None
-    result = standard._attest_pinned([verbatim, reworded], fixture_commit=COMMIT)
+    commit, repo, paths = pin(standard, [verbatim, reworded])
+    result = standard._attest_pinned([verbatim, reworded], fixture_commit=commit, fixture_repo=repo,
+                                     fixture_paths=paths)
     assert [r["id"] for r in result] == [verbatim, reworded]
     assert standard.get(verbatim).authority == "principal_statement"
     assert standard.get(reworded).authority == "principal_statement"
@@ -68,7 +93,7 @@ def test_pinned_attestation_writes_the_receipts_attest_writes(standard, nobody_a
     for rid, data in files.items():
         assert (standard.root / "records" / (rid + ".md")).read_bytes() == data
     by_id = {r["id"]: r for r in attest_receipts(standard)}
-    assert by_id[verbatim]["by"] == "owner" and by_id[verbatim]["fixture_commit"] == COMMIT
+    assert by_id[verbatim]["by"] == "owner" and by_id[verbatim]["fixture_commit"] == commit
     assert by_id[verbatim]["statements"] == [{"ref": "session:2026-11-14-a/turn-5", "quote_sha256": span_digest(QUOTE)}]
     assert "confirmation" not in by_id[verbatim]
     assert by_id[reworded]["confirmation"] == conf
@@ -77,18 +102,19 @@ def test_pinned_attestation_writes_the_receipts_attest_writes(standard, nobody_a
 def test_pinned_attestation_needs_a_pinned_confirmation_to_confirm(standard, nobody_at_terminal):
     rid = said(standard, "reworded", claim="Squash-merge pull requests that change only documentation.")
     with pytest.raises(StoreError, match="pinned confirmation"):
-        standard._attest_pinned([rid], fixture_commit=COMMIT)
+        attest_pinned(standard, [rid])
     assert attest_receipts(standard) == []
 
 
 def test_pinned_attestation_binds_only_the_store_principal(standard, nobody_at_terminal):
     rid = said(standard, principal="someone-else")
     with pytest.raises(StoreError, match="principal"):
-        standard._attest_pinned([rid], fixture_commit=COMMIT)
+        attest_pinned(standard, [rid])
     rid2 = said(standard, "other-conf", claim="Squash-merge docs PRs.",
                 confirmation={"by": "someone-else", "at": "2026-11-14T15:00:00Z"})
     with pytest.raises(StoreError, match="principal"):
-        standard._attest_pinned([rid2], fixture_commit=COMMIT)
+        commit, repo, paths = pin(standard, [rid2], "fixrepo2")
+        standard._attest_pinned([rid2], fixture_commit=commit, fixture_repo=repo, fixture_paths=paths)
     assert attest_receipts(standard) == []
 
 
@@ -96,7 +122,8 @@ def test_pinned_attestation_binds_only_the_store_principal(standard, nobody_at_t
 def test_pinned_attestation_names_the_fixture_commit(standard, nobody_at_terminal, commit):
     rid = said(standard)
     with pytest.raises(StoreError, match="fixture commit"):
-        standard._attest_pinned([rid], fixture_commit=commit)
+        standard._attest_pinned([rid], fixture_commit=commit, fixture_repo=standard.root,
+                                fixture_paths={rid: "records/%s.md" % rid})
 
 
 def test_pinned_attestation_never_raises_what_cannot_verify(standard, nobody_at_terminal):
@@ -111,7 +138,7 @@ def test_pinned_attestation_never_raises_what_cannot_verify(standard, nobody_at_
         "    quote: Source of record.\n    sha256: %s\n" % span_digest("Source of record."), 1)
     path.write_text(text, encoding="utf-8", newline="\n")
     with pytest.raises(CaptureRejected):
-        standard._attest_pinned([good, bad], fixture_commit=COMMIT)
+        attest_pinned(standard, [good, bad])
     assert attest_receipts(standard) == []
     assert standard.get(good).record is None
 

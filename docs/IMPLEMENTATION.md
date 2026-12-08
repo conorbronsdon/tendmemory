@@ -565,9 +565,15 @@ after 39.
     `witness` receipt, written when `capture`, `attest` or the eval path
     (choice 62) stamped the source `system_of_record` from a live read,
     binds the record id, the SHA-256 of the claim and the source's locator,
-    selector and digest. The stored quote must still digest to the stored
-    `sha256`, the registry must still be approved and cover the source, and
-    the file must be readable. Without a witness a changed span cannot be
+    selector and digest, the registry digest approved at the time, and the
+    structured fields the span carried its class through (`fields`; empty
+    for a free-text span the entry pins). The stored quote must still
+    digest to the stored `sha256`, the registry must still be approved and
+    cover the source, through no link (choice 64), and the file must be
+    readable. The approved registry must be the one the witness names, or a
+    later approval that still lists every witnessed field as structured (or
+    still pins the free-text span); an approval that drops the field ends
+    the witness. A witness counts only under choice 63's commit rule. Without a witness a changed span cannot be
     told from a forged quote, so the record is withheld. Everything else a
     read cannot recompute still withholds: no registry or an unapproved one,
     an unattested quote, a claim that is not verbatim or confirmed, an
@@ -598,7 +604,10 @@ after 39.
     an edited claim confirms nothing. Receipts are files in the store, so
     this is the tripwire SECURITY.md describes, not authentication. A
     restored confirmation that a person confirms in the export-restore
-    branch would need its receipt read here too.
+    branch would need its receipt read here too. Choice 63 narrows which
+    receipts count, but on a file store an agent with file access can forge
+    an attest or config receipt, including the commit that adds it; this is
+    a tripwire, not a control, and the database backend is the fix.
 57. **What `attest` writes.** It shows the claim and every quote, asks for
     the person check, and writes one `attest` receipt: the session quotes it
     attests, and, when the claim is not verbatim in every quote, a
@@ -645,16 +654,74 @@ after 39.
     when this read cannot verify it, and says what that class needs.
 62. **Fixtures are attested through an eval-only path.** Fixture records
     carry pinned content: the session quotes and the confirmation a person
-    would attest. `Store._attest_pinned(record_ids, fixture_commit=...)`
+    would attest. `Store._attest_pinned(record_ids, fixture_commit=..., fixture_repo=...,
+    fixture_paths=...)`
     writes the receipts `tendmem attest` would write, by the store's
     principal, which must be the fixture's principal and the confirmation's
     `by`, with `via: eval-fixture` and the fixture commit, and the witness
     receipts of choice 54. It does not ask a person, does not change record
     files, and refuses the whole call, writing nothing, when a record's
     claim needs a confirmation it does not carry or the record would still
-    be stored above what the kernel recomputes. It is not a CLI command, and
-    only the eval support module may call it (a test pins that); the
-    kernel rule of choice 56 is unchanged.
+    be stored above what the kernel recomputes. Two run-time restrictions
+    hold whoever calls it: the store's receipted config must carry `origin:
+    eval-fixture`, which only `Store.init(..., _origin=...)` sets (a config
+    change cannot name the key, an accepted hand edit cannot add, change or
+    drop it, and an unreceipted config runs on the safest values, which
+    carry no origin); and each record's bytes must equal the blob at
+    `<fixture_commit>:<fixture path>`, read with git from the repository
+    holding the fixtures (`fixture_repo`, `fixture_paths`). The fixture
+    tests pin the commit they run at. It is not a CLI command, and only the
+    eval support module may call it (a test pins that too); the kernel rule
+    of choice 56 is unchanged.
+63. **Receipts count only from a kernel commit.** A receipt is read (by
+    config loading, attestations and witnesses) only when one commit added
+    it and no other commit touched it, that commit's subject is a kernel
+    one (`tendmem init|config|capture|renew|attest`), the file's bytes are
+    still the blob that commit added, and the commit changed nothing outside
+    the receipts
+    it added and the files they name: `config.yaml` for a config receipt,
+    the record file in `records/` or `review/` for an attest or witness
+    receipt, the listed files for a renew receipt, and the empty layout
+    files for init. An uncommitted, hand-committed or altered receipt counts
+    for nothing, and `doctor` (as an error) and `lint` (as a warning) name
+    it and why. During a write the receipts that write made under the store
+    lock count for its own check before its commit. The audit is one `git
+    log` over `receipts/`, reused while HEAD, the index and every receipt's
+    size and modification time are unchanged (the stat data git status
+    trusts). A repository whose git configuration rewrites line endings of
+    receipts on commit makes them fail the check, which fails closed. This
+    is a tripwire: a process with file access can make a commit with a
+    kernel subject.
+64. **Registered paths are read through no link, and the approval is bound
+    to the source root.** A registry-covered source, evidence item or
+    resolved pointer is not verified when any component of its path below
+    the source root is a symbolic link or a junction (each level checked
+    with `lstat`; on Windows any reparse point). What a person approves is
+    the SHA-256 of `sources.yaml` together with the source root as a path
+    relative to the store root (forward slashes, `posixpath.normpath`, so a
+    sibling root such as `../src` is allowed and `a/../b` collapses). The
+    same file over another tree, or after `source_root` changes, is not the
+    approved registry and needs a new approval; a store copied or cloned
+    together with its source tree keeps it. An absolute `source_root` binds
+    as its path relative to the store, so moving the store alone loses the
+    approval. Redirects are stopped at read time by the link check, not by
+    the binding. Content
+    edits to a registered file are by design: a registered file is only as
+    trustworthy as who can write it, so do not register files an agent
+    edits. `registry approve` prints that in its notes, the person check
+    that confirms the approval shows it in its prompt, and SECURITY.md says
+    it. Gate check 4 applies the same structured-field rule as a record's
+    own source (choice 53): an evidence span holding no structured field
+    stays `untrusted`.
+65. **What a read shows as `authority`.** `get`, `recall` and `why` show the
+    effective class, the one served, as `authority` (or `class`). A stored
+    class above it appears only as a secondary label:
+    `agent_report (stored system_of_record; source changed)` in text, and
+    `stored_authority` in JSON. `get` shows the record with its effective
+    class and each source's class as a read finds it now, the stored value
+    kept as the source's `stored_authority` (JSON) or in parentheses (text).
+    No output puts a stored class in an `authority` field when it differs
+    from the effective one.
 
 ## Not in this slice
 

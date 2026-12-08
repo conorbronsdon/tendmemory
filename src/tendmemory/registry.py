@@ -25,6 +25,7 @@ Matching (choices 51 and 52):
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -191,6 +192,48 @@ def claim_scope(entry: Entry, select: dict, text: str):
     if entry.select is not None:
         return True, None
     return False, None
+
+
+WRITABLE_WARNING = ("a registered file is only as trustworthy as who can write it; "
+                    "don't register files an agent edits")
+
+
+def approval_digest(data: bytes, source_root: str) -> str:
+    """What a person approves: sources.yaml together with the source root it
+    is read against, as a path relative to the store root (choice 64). The
+    same file over another tree is not the approved registry; the store and
+    its tree copied elsewhere together still are."""
+    return hashlib.sha256(data + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+
+
+def witness_fields(entry: Entry, select: dict, text: str):
+    """The structured fields a selected span carried its class through, as
+    a witness records them (choice 54), or None when it carried none. A
+    free-text span pinned by the entry records no field: an empty list."""
+    kind = select.get("kind")
+    if kind == "table_row":
+        found = selectors.table_row_cells(text, select)
+        if found is None:
+            return None
+        header, cells = found
+        fields = [f for f in entry.structured if f in header and header.index(f) < len(cells)]
+        return sorted(fields) or None
+    if kind == "json_path":
+        steps = selectors.parse_path(select.get("path"))
+        if steps and len(steps) == 1 and isinstance(steps[0], str) and steps[0] in entry.structured:
+            return [steps[0]]
+        return None
+    return [] if entry.select is not None else None
+
+
+def still_covers(entry: Entry, fields) -> bool:
+    """Whether an entry of a later approval still lists every witnessed
+    field as structured (or still pins a free-text span)."""
+    if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+        return False
+    if not fields:
+        return entry.select is not None
+    return set(fields) <= set(entry.structured)
 
 
 def rendered_fields_structured(entry: Entry, select: dict) -> bool:

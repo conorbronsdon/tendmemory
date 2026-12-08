@@ -143,6 +143,8 @@ def shape_problems(config) -> list:
     digest = config.get(REGISTRY_KEY)
     if digest is not None and not _is_digest(digest):
         problems.append("%s must be a sha256 hex digest" % REGISTRY_KEY)
+    if config.get(ORIGIN_KEY, None) not in (None, EVAL_ORIGIN):
+        problems.append("origin, when present, is %s" % EVAL_ORIGIN)
     return problems
 
 
@@ -150,6 +152,12 @@ def shape_problems(config) -> list:
 # section 5: the registry decides what counts as ground truth, so adding or
 # changing an entry needs a person). Any change to it needs a person.
 REGISTRY_KEY = "source_registry_sha256"
+
+# A store made by the eval support module to hold a fixture (choice 62). Set
+# only at init, by that module; no config change or accepted hand edit can
+# add, change or drop it, and an unapproved config.yaml never carries it.
+ORIGIN_KEY = "origin"
+EVAL_ORIGIN = "eval-fixture"
 
 
 def _is_digest(value) -> bool:

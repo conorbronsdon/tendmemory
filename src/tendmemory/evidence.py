@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import authority as auth
+from . import registry as reg
 from .reader import is_local_ref
 from .spans import span_digest
 from .verify import Verifier, is_session_ref, quote_digest
@@ -79,8 +80,14 @@ def _stamp(verifier: Verifier, target: dict, item) -> ItemStamp:
     key = _selector_key(ref, select)
     fresh = key in own and own[key] != live
     found = verifier.registry_check(target.get("subject"), item)
-    cls = "system_of_record" if found is not None else "untrusted"
-    return ItemStamp(ref, cls, None, fresh)
+    if found is None:
+        return ItemStamp(ref, "untrusted", None, fresh)
+    # The same structured-field rule as a record's own source: a field the
+    # entry does not declare structured carries no class.
+    usable, _ = reg.claim_scope(found[0], select, found[2])
+    if not usable:
+        return ItemStamp(ref, "untrusted", None, fresh)
+    return ItemStamp(ref, "system_of_record", None, fresh)
 
 
 def check_evidence(store, target: dict, evidence) -> EvidenceCheck:

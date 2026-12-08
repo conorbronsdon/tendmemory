@@ -18,7 +18,9 @@ a failed read.
 """
 from __future__ import annotations
 
+import os
 import re
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,6 +128,25 @@ class SourceRoot:
             if _within(target, s):
                 return None, "the locator resolves inside a memory store"
         return target, None
+
+    def link_problem(self, ref) -> str | None:
+        """Why a registry-covered locator cannot be verified because a
+        component of its path below the source root is a symbolic link or
+        a junction (any reparse point on Windows), or None (choice 64).
+        Every level is checked with lstat, so a link anywhere is seen."""
+        if self.root is None or not isinstance(ref, str):
+            return "no source root"
+        path = self.root
+        for part in ref.split("/"):
+            path = path / part
+            try:
+                st = os.lstat(path)
+            except OSError:
+                return None   # a missing component: the read itself fails
+            if stat.S_ISLNK(st.st_mode) or (
+                    getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+                return "a component of the path is a link or junction"
+        return None
 
     def read(self, ref) -> Read:
         path, reason = self.path_for(ref)

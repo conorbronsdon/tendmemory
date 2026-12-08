@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import store_on
+from conftest import git, store_on
 from tendmemory import person
 from tendmemory.evidence import check_evidence
 from tendmemory.recall import recall
@@ -29,7 +29,12 @@ from tendmemory.recordfile import split_record_file
 from tendmemory.store import Store
 
 REPO = Path(__file__).resolve().parents[1]
-FIXTURE_COMMIT = "68621fa"   # the commit the fixtures' content is pinned at, for the receipts
+
+def fixture_commit():
+    """The commit of this repository the fixtures are read at: their bytes
+    must equal the blobs there (choice 62)."""
+    return git(REPO, "rev-parse", "HEAD").strip()
+
 EVAL = REPO / "eval"
 VENDOR = EVAL / "fixtures" / "vendor-approval"
 NOSOURCE = EVAL / "fixtures" / "no-source"
@@ -63,7 +68,8 @@ class Case:
             shutil.copytree(sources, self.src)
         else:
             self.src.mkdir()
-        self.store = store_on(self.base, at(when), self.src)
+        self.store = store_on(self.base, at(when), self.src, _origin="eval-fixture")
+        self.pinned = {}
         if registry is not None:
             (self.store.root / "sources.yaml").write_bytes(Path(registry).read_bytes())
             req = self.store.registry_approve()["request_id"]
@@ -82,13 +88,15 @@ class Case:
             dest = self.store.root / "records" / (record["id"] + ".md")
             dest.write_text(text, encoding="utf-8", newline="\n")
             self.store._commit([dest], "test: fixture record %s" % record["id"])
+            self.pinned[record["id"]] = Path(p).resolve().relative_to(REPO).as_posix()
             ids.append(record["id"])
         return ids
 
     def attest(self, *rids):
         # The eval-only path; nothing here asks a person.
         self.phrase["value"] = None
-        return self.store._attest_pinned(list(rids), fixture_commit=FIXTURE_COMMIT)
+        return self.store._attest_pinned(list(rids), fixture_commit=fixture_commit(), fixture_repo=REPO,
+                                         fixture_paths=self.pinned)
 
     def attest_as_person(self, rid):
         self.phrase["value"] = rid
@@ -259,7 +267,8 @@ def test_attesting_a_fixture_never_asks_a_person(tmp_path, monkeypatch):
     case.base.mkdir()
     case.src = case.base / "src"
     shutil.copytree(VENDOR / "sources", case.src)
-    case.store = store_on(case.base, at("2026-11-19T10:00:00Z"), case.src)
+    case.store = store_on(case.base, at("2026-11-19T10:00:00Z"), case.src, _origin="eval-fixture")
+    case.pinned = {}
     case.put(VENDOR / "controls/records/corvane-staging-trial-exception.md")
     case.attest("corvane-staging-trial-exception")
     assert case.store.get("corvane-staging-trial-exception").authority == "principal_statement"

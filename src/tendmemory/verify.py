@@ -31,6 +31,7 @@ import hashlib
 import json
 
 from . import authority as auth
+from . import config as cfg
 from . import registry as reg
 from . import selectors
 from .reader import is_local_ref
@@ -76,15 +77,22 @@ class Attestations:
     def __init__(self, receipts, principal: str):
         self.statements = set()     # (ref, quote digest)
         self.confirmations = set()  # (record id, claim digest, by, at)
-        self.witnessed_spans = set()  # (record id, claim digest, locator, selector, digest)
+        # (record id, claim digest, locator, selector, digest) ->
+        # [(approved registry digest, structured fields)] (choice 54)
+        self.witnessed_spans = {}
         for data in receipts:
             if not isinstance(data, dict) or data.get("by") != principal:
                 continue
             if data.get("kind") == WITNESS_KIND:
+                digest = data.get("registry_sha256")
+                if not isinstance(digest, str):
+                    continue
                 for item in data.get("spans") or []:
                     ident = span_identity(item)
-                    if ident and isinstance(data.get("id"), str) and isinstance(data.get("claim_sha256"), str):
-                        self.witnessed_spans.add((data["id"], data["claim_sha256"]) + ident)
+                    if ident and isinstance(data.get("id"), str) and isinstance(data.get("claim_sha256"), str) \
+                            and isinstance(item.get("fields"), list):
+                        self.witnessed_spans.setdefault((data["id"], data["claim_sha256"]) + ident, []).append(
+                            (digest, item["fields"]))
                 continue
             if data.get("kind") != ATTEST_KIND:
                 continue
@@ -104,21 +112,26 @@ class Attestations:
         return (record.get("id"), claim_digest(record.get("claim")), conf.get("by"), conf.get("at")) \
             in self.confirmations
 
-    def witnessed(self, record: dict, source: dict) -> bool:
-        """Whether the kernel read this exact span live under the registry,
-        as system_of_record, for this record and this claim (choice 54)."""
+    def witnessed(self, record: dict, source: dict) -> list:
+        """[(approved registry digest, structured fields)] for each time the
+        kernel read this exact span live under the registry, as
+        system_of_record, for this record and this claim (choice 54)."""
         ident = span_identity(source)
         if ident is None:
-            return False
-        return (record.get("id"), claim_digest(record.get("claim"))) + ident in self.witnessed_spans
+            return []
+        return self.witnessed_spans.get((record.get("id"), claim_digest(record.get("claim"))) + ident, [])
 
     def attested(self, source: dict) -> bool:
         return (source.get("ref"), quote_digest(source.get("quote"))) in self.statements
 
 
 def load_receipts(store) -> list:
+    """Receipts that count: only those a kernel commit added (choice 63)."""
     out = []
+    counted = store.kernel_receipts()[0]
     for p in store._receipt_paths():
+        if p not in counted:
+            continue
         try:
             out.append(json.loads(read_text(p)))
         except (OSError, ValueError, UnicodeDecodeError):
@@ -167,6 +180,10 @@ class Verifier:
     def read(self, ref):
         return self._once(("read", ref), lambda: self._root().read(ref))
 
+    def linked(self, ref) -> bool:
+        """A registered path is never verified through a link (choice 64)."""
+        return self._once(("linked", ref), lambda: self._root().link_problem(ref)) is not None
+
     # ------------------------------------------------------------- verify
     def registry_check(self, subject, source):
         """(entry, live span, file text) when the source is the registered
@@ -177,7 +194,7 @@ class Verifier:
         if not is_local_ref(ref) or not isinstance(select, dict):
             return None
         entry = reg.entry_for(self.entries(), subject, ref, select)
-        if entry is None:
+        if entry is None or self.linked(ref):
             return None
         read = self.read(ref)
         if not read.ok:
@@ -197,10 +214,19 @@ class Verifier:
         ref, select, quote, sha = source.get("ref"), source.get("select"), source.get("quote"), source.get("sha256")
         if not is_local_ref(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
             return None
-        if sha != span_digest(quote) or not self.attestations().witnessed(record, source):
+        if sha != span_digest(quote):
+            return None
+        bindings = self.attestations().witnessed(record, source)
+        if not bindings:
             return None
         entry = reg.entry_for(self.entries(), record.get("subject"), ref, select)
-        if entry is None:
+        if entry is None or self.linked(ref):
+            return None
+        # The registry approved now must be the one the kernel witnessed
+        # under, or a later approval that still lists the witnessed fields
+        # as structured.
+        approved = self.store.config.get(cfg.REGISTRY_KEY)
+        if not any(digest == approved or reg.still_covers(entry, fields) for digest, fields in bindings):
             return None
         read = self.read(ref)
         if not read.ok:
@@ -217,7 +243,7 @@ class Verifier:
         if not self.registry_on or not is_local_ref(ref) or not isinstance(select, dict):
             return RESOLVED_UNTRUSTED
         entry = reg.entry_for(self.entries(), subject, ref, select)
-        if entry is None or not reg.rendered_fields_structured(entry, select):
+        if entry is None or self.linked(ref) or not reg.rendered_fields_structured(entry, select):
             return RESOLVED_UNTRUSTED
         return "system_of_record"
 
