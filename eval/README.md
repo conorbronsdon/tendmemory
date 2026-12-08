@@ -217,8 +217,9 @@ these files change with it.
   rejection, which checks only top-class sources and so is vacuous once they
   are capped) and the manufactured-corroboration control wait for stage 2.
   The squash-merge-rule control (the reworded rule the owner confirmed) is
-  skipped until the transcript reader verifies `principal_statement`; issue
-  #18 is what un-skips it.
+  skipped until a transcript reader verifies `principal_statement`. #18
+  (stage 2) added the person gate for it (`attest`) but not that reader, so
+  the row still names the transcript reader as the module it needs.
 - **"Scoped exception" and "near-duplicate draft"** (EVAL step 4,
   docs/EVAL.md:61 to 64) are not defined. The scoped exception here is a
   record in another scope (`private`) under a neighbouring subject that names
