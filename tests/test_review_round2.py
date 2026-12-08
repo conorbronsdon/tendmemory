@@ -12,7 +12,7 @@ import pytest
 from tendmemory import store as store_mod
 from tendmemory.cli import main
 from tendmemory.recordfile import render_record_file
-from tendmemory.store import CaptureRejected, SourceInput, StoreError
+from tendmemory.store import CaptureRejected, SourceInput, StoreError, config_hooks
 
 from conftest import basic_input, git_log
 
@@ -385,3 +385,158 @@ def test_r4_store_hooks_never_run(standard, tmp_path):
     subprocess.run(["git", "-C", str(standard.root), "config", "core.hooksPath", str(custom)], check=True)
     standard.capture(basic_input(subject="tooling/other/thing", claim="Another claim."))
     assert not marker.exists()
+
+
+# Round 5. Init into an existing directory, staging checks, config hooks ----
+
+
+def _git_version():
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout
+    import re
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0), out.strip()
+
+
+def test_r5_init_into_the_empty_current_directory(tmp_path, monkeypatch, capsys):
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    assert main(["--runtime", "t", "init"]) == 0
+    assert (here / "config.yaml").is_file() and (here / ".git").is_dir()
+    assert _staging_left(tmp_path) == []
+    store = store_mod.Store(here)
+    store.capture(basic_input())
+    assert "tendmem capture" in git_log(store)
+
+
+def test_r5_partial_move_into_target_is_undone(tmp_path, clock, monkeypatch):
+    target = tmp_path / "s"
+    target.mkdir()
+    real_rename = os.rename
+    moved = {"n": 0}
+
+    def flaky_rename(src, dst):
+        if Path(dst).parent == target:
+            moved["n"] += 1
+            if moved["n"] == 3:
+                raise OSError(13, "simulated move failure")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(store_mod.os, "rename", flaky_rename)
+    with pytest.raises(StoreError, match="simulated move failure"):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert moved["n"] >= 3
+    assert list(target.iterdir()) == []
+    assert _staging_left(tmp_path) == []
+    monkeypatch.setattr(store_mod.os, "rename", real_rename)
+    store, _ = store_mod.Store.init(target, clock=clock, runtime="t")
+    assert "tendmem init" in git_log(store)
+
+
+def test_r5_conflicting_name_in_target_is_never_overwritten(tmp_path, clock, monkeypatch):
+    target = tmp_path / "s"
+    target.mkdir()
+    real = store_mod._git
+
+    def saver(root, *args, **kw):
+        proc = real(root, *args, **kw)
+        if args and args[0] == "commit":
+            (target / "config.yaml").write_text("mine", encoding="utf-8")
+        return proc
+
+    monkeypatch.setattr(store_mod, "_git", saver)
+    with pytest.raises(StoreError):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert sorted(p.name for p in target.iterdir()) == ["config.yaml"]
+    assert (target / "config.yaml").read_text(encoding="utf-8") == "mine"
+    assert _staging_left(tmp_path) == []
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_r5_vanished_staging_is_reported_and_target_untouched(tmp_path, clock, monkeypatch, existing):
+    target = tmp_path / "s"
+    if existing:
+        target.mkdir()
+    real = store_mod._git
+    moved_to = tmp_path / "taken-away"
+
+    def thief(root, *args, **kw):
+        proc = real(root, *args, **kw)
+        if args and args[0] == "commit":
+            os.rename(root, moved_to)
+        return proc
+
+    monkeypatch.setattr(store_mod, "_git", thief)
+    with pytest.raises(StoreError, match="staging"):
+        store_mod.Store.init(target, clock=clock, runtime="t")
+    assert (target.is_dir() and list(target.iterdir()) == []) if existing else not target.exists()
+    assert moved_to.is_dir()
+
+
+def test_r5_hooks_declared_in_store_config_refuse_writes(standard, tmp_path, capsys):
+    version, text = _git_version()
+    print("git under test:", text)
+    marker = tmp_path / "config-hook-ran"
+    subprocess.run(["git", "-C", str(standard.root), "config", "hook.audit.command",
+                    "echo ran > '%s'" % marker.as_posix()], check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "hook.audit.event", "pre-commit"],
+                   check=True)
+    with pytest.raises(StoreError, match="hook"):
+        standard.capture(basic_input())
+    assert not marker.exists()
+    assert any("hook" in e for e in standard.doctor().errors)
+    with pytest.raises(StoreError, match="hook"):
+        standard.config_change("review_days.slow.low", 30)
+
+
+def test_r5_hooks_declared_through_an_include_refuse_writes(standard, tmp_path):
+    inc = tmp_path / "included.gitconfig"
+    inc.write_text("[hook \"x\"]\n\tcommand = true\n\tevent = pre-commit\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(standard.root), "config", "include.path", str(inc)], check=True)
+    with pytest.raises(StoreError, match="hook"):
+        standard.capture(basic_input())
+
+
+def test_r6_hooks_declared_in_per_worktree_config_refuse_writes(standard):
+    subprocess.run(["git", "-C", str(standard.root), "config", "extensions.worktreeConfig", "true"],
+                   check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "--worktree", "hook.wt.command", "true"],
+                   check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "--worktree", "hook.wt.event", "pre-commit"],
+                   check=True)
+    assert "hook.wt.command" in config_hooks(standard.root)
+    with pytest.raises(StoreError, match="hook"):
+        standard.capture(basic_input())
+
+
+def test_r5_hooks_path_is_absolute_and_cannot_hold_a_file(standard, tmp_path):
+    from tendmemory.store import _store_git_args
+    args = _store_git_args(standard.root)
+    value = [a for a in args if a.startswith("core.hooksPath=")][0].split("=", 1)[1]
+    assert Path(value).is_absolute()
+    assert Path(value).parent.is_file()
+    # A hooks directory planted where a relative null-device path would land.
+    marker = tmp_path / "rel-hook-ran"
+    for name in ("nul", "dev"):
+        try:
+            _marker_hook(standard.root / name, marker)
+        except OSError:
+            pass
+    standard.capture(basic_input())
+    assert not marker.exists()
+
+
+def test_r5_control_config_hooks_run_under_plain_git(standard, tmp_path):
+    version, text = _git_version()
+    if version < (2, 54):
+        pytest.skip("config-declared hooks need git 2.54 or later; this is %s" % text)
+    marker = tmp_path / "plain-config-hook-ran"
+    subprocess.run(["git", "-C", str(standard.root), "config", "hook.audit.command",
+                    "echo ran > '%s'" % marker.as_posix()], check=True)
+    subprocess.run(["git", "-C", str(standard.root), "config", "hook.audit.event", "pre-commit"],
+                   check=True)
+    (standard.root / "inbox" / "control.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "-C", str(standard.root), "add", "inbox/control.txt"], check=True)
+    subprocess.run(["git", "-C", str(standard.root), "-c", "core.hooksPath=" + str(tmp_path / "none"),
+                    "commit", "-q", "-m", "control"], check=True)
+    assert marker.exists(), "control: git %s should run a config-declared hook" % text

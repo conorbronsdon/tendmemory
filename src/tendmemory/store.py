@@ -174,6 +174,29 @@ def _is_junction(path) -> bool:
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
+def config_hooks(root) -> list:
+    """Hook settings (hook.<name>.*) in the store's own git configuration,
+    includes followed. Newer git runs hooks declared this way whatever the
+    hooks path says, so the kernel refuses to write while any exist. No
+    scope flag is passed: system and global config are already off in the
+    kernel's git environment, so git reads the repository config and the
+    per-worktree config (extensions.worktreeConfig), which --local would
+    leave out."""
+    proc = _git(root, "config", "--includes", "--get-regexp", r"^hook\.", check=False)
+    if proc.returncode not in (0, 1):
+        raise StoreError("could not read the store's git configuration for hooks: %s"
+                         % (proc.stderr.strip() or proc.returncode))
+    return sorted({line.split(None, 1)[0] for line in proc.stdout.splitlines() if line.strip()})
+
+
+def _refuse_config_hooks(root) -> None:
+    found = config_hooks(root)
+    if found:
+        raise StoreError("the store's git configuration declares hooks (%s); the kernel will "
+                         "not write while git could run them. Remove them from .git/config "
+                         "and any file it includes." % ", ".join(found))
+
+
 def _store_git_args(root) -> list:
     dot_git = Path(root) / ".git"
     if not dot_git.exists() and not dot_git.is_symlink():
@@ -181,8 +204,9 @@ def _store_git_args(root) -> list:
     if dot_git.is_symlink() or not dot_git.is_dir():
         raise StoreError("the store's .git is not a directory; refusing to follow it")
     return ["--git-dir", str(dot_git), "--work-tree", str(root),
-            # The null device is never a directory, so no hook can exist under it.
-            "-c", "core.hooksPath=" + os.devnull,
+            # HEAD is always a regular file in a git dir, so nothing can exist
+            # under this absolute path on any OS: no hook can be found there.
+            "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
             "-c", "core.fsmonitor=false"]
 
 
@@ -364,6 +388,7 @@ def _has_traversal(ref: str) -> bool:
 class Store:
     def __init__(self, root, clock=None, runtime: str | None = None):
         self.root = Path(root).resolve()
+        self.init_warnings: list = []
         self.clock = clock or utcnow
         self.runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
         if not (self.root / "config.yaml").is_file():
@@ -407,11 +432,20 @@ class Store:
         try:
             _, pending = cls._init_files(staging, config, profile, import_mode, clock, runtime,
                                          identity)
-            if root.exists() or root.is_symlink():
-                # Fails, and deletes nothing, if anything appeared in it meanwhile.
-                os.rmdir(root)
-            # rename, not replace: it never overwrites a directory with content.
-            os.rename(staging, root)
+            # Check the staging directory before touching the target at all.
+            problem = cls._staging_problem(staging, made)
+            if problem:
+                raise StoreError("init's staging directory %s %s; nothing was put in place"
+                                 % (staging, problem))
+            if not root.exists() and not root.is_symlink():
+                # rename, not replace: it never overwrites a directory with content.
+                os.rename(staging, root)
+                moved_whole = True
+            else:
+                # An existing empty directory (often the current one, which
+                # Windows will not remove) receives the entries one by one.
+                cls._move_entries(staging, root)
+                moved_whole = False
         except BaseException as exc:
             left = cls._remove_staging(staging, made)
             if left:
@@ -421,26 +455,74 @@ class Store:
                 raise StoreError("init could not put the store in place at %s: %s"
                                  % (root, exc.strerror or exc)) from exc
             raise
-        return cls(root, clock=clock, runtime=runtime), pending
+        store = cls(root, clock=clock, runtime=runtime)
+        if not moved_whole:
+            try:
+                os.rmdir(staging)
+            except OSError as exc:
+                store.init_warnings.append(
+                    "the store is in place, but its empty staging directory %s could not be "
+                    "removed (%s); it holds nothing and can be deleted" % (staging, exc.strerror or exc))
+        return store, pending
+
+    @staticmethod
+    def _move_entries(staging: Path, root: Path) -> None:
+        """Move each top-level entry of staging into an existing, empty root.
+        Never overwrites: a name that already exists stops the move, and
+        everything moved so far goes back to staging."""
+        if os.path.isdir(root) and os.listdir(root):
+            raise StoreError("%s is no longer empty; nothing was moved into it" % root)
+        moved = []
+        try:
+            for name in sorted(os.listdir(staging)):
+                dst = root / name
+                if os.path.lexists(dst):
+                    raise StoreError("%s appeared in %s during init; nothing was overwritten"
+                                     % (name, root))
+                os.rename(staging / name, dst)
+                moved.append(name)
+        except BaseException as exc:
+            stuck = []
+            for name in reversed(moved):
+                try:
+                    os.rename(root / name, staging / name)
+                except OSError as err:
+                    stuck.append("%s (%s)" % (name, err.strerror or err))
+            if stuck:
+                raise StoreError("init failed while moving the store into %s (%s), and these "
+                                 "entries could not be moved back out of it: %s"
+                                 % (root, exc, ", ".join(stuck))) from exc
+            raise
+
+    @staticmethod
+    def _staging_problem(staging: Path, made) -> str | None:
+        """None while staging is still the directory init created, reached
+        by the same real path; otherwise what changed."""
+        try:
+            now = os.lstat(staging)
+        except FileNotFoundError:
+            return "has vanished"
+        except OSError as exc:
+            return "could not be inspected (%s)" % exc
+        if stat.S_ISLNK(now.st_mode) or _is_junction(staging):
+            return "is now a link, so it was not followed"
+        first, real = made
+        if (now.st_dev, now.st_ino) != (first.st_dev, first.st_ino):
+            return "is no longer the directory init created"
+        if os.path.normcase(os.path.realpath(staging)) != real:
+            return "is reached through a parent that now leads somewhere else"
+        return None
 
     @staticmethod
     def _remove_staging(staging: Path, made) -> str | None:
         """Delete init's staging directory, only if it is still the one init
         created, reached through the same real path. Returns None when it is
         gone, otherwise why it was left."""
-        try:
-            now = os.lstat(staging)
-        except FileNotFoundError:
+        if not os.path.lexists(staging):
             return None
-        except OSError as exc:
-            return "could not inspect it (%s)" % exc
-        if stat.S_ISLNK(now.st_mode) or _is_junction(staging):
-            return "it is now a link, so it was not followed"
-        first, real = made
-        if (now.st_dev, now.st_ino) != (first.st_dev, first.st_ino):
-            return "it is no longer the directory init created"
-        if os.path.normcase(os.path.realpath(staging)) != real:
-            return "a parent directory now leads somewhere else, so it was not followed"
+        problem = Store._staging_problem(staging, made)
+        if problem:
+            return "it %s, so it was not removed" % problem
         problems = []
 
         def unlock(func, path, _exc):
@@ -676,6 +758,7 @@ class Store:
             # is now, re-read and re-verified under the lock, never on a copy
             # this instance loaded earlier.
             self.config, self.config_warning = self._load_config()
+            _refuse_config_hooks(self.root)
             yield
         finally:
             with contextlib.suppress(FileNotFoundError):
@@ -689,6 +772,7 @@ class Store:
 
     def _commit(self, paths, message: str) -> None:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
@@ -1401,6 +1485,16 @@ class Store:
             report.errors.append(self.config_warning)
         if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False).stdout.strip() != "true":
             report.errors.append("the store is not a git repository")
+        else:
+            try:
+                hooks = config_hooks(self.root)
+            except StoreError as exc:
+                report.errors.append(str(exc))
+            else:
+                if hooks:
+                    report.errors.append(
+                        "the store's git configuration declares hooks (%s); writes are refused "
+                        "until they are removed" % ", ".join(hooks))
         for d in LAYOUT:
             if not (self.root / d).is_dir():
                 report.errors.append("missing directory %s/" % d)

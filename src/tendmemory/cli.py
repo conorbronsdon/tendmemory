@@ -83,6 +83,8 @@ def cmd_init(args) -> int:
         runtime=args.runtime, source_root=args.source_root,
     )
     print("initialized %s store at %s" % (args.profile, store.root))
+    for warning in getattr(store, "init_warnings", []):
+        print("warning: " + warning, file=sys.stderr)
     for rid in pending:
         print("import.mode=active_labeled is pending as %s; the store stays in propose until a "
               "person runs: tendmem config confirm %s --confirm-as-person" % (rid, rid))

@@ -222,8 +222,8 @@ a capture to supply.
     device, so no system or global setting (hooks, a moved work tree,
     filters) reaches a store command. Once the store exists, each command
     also passes `--git-dir <store>/.git --work-tree <store>`,
-    `core.hooksPath` set to the null device (never a directory, so no hook
-    in `.git/hooks` or anywhere else runs), and `core.fsmonitor=false`, so the store's own
+    `core.hooksPath` set to `<store>/.git/HEAD/no-hooks` (absolute, and
+    `HEAD` is a file, so no hook file can exist there on any OS), and `core.fsmonitor=false`, so the store's own
     `.git/config` cannot move the work tree or run a hook either, and a
     `.git` that is not a directory is refused. The one value taken from the
     person's own git configuration is the commit identity, resolved with
@@ -234,12 +234,19 @@ a capture to supply.
     machine-made fallback identity is not used: with no identity the write
     is refused. `init` resolves the identity before it creates anything,
     then builds the whole store, first commit included, in a fresh
-    directory with an unpredictable name beside the target and renames it
-    into place (an existing target must still be an empty directory, which
-    is removed with `rmdir` only). On failure it deletes only that staging
-    directory, and only if it is still the directory it created reached by
-    the same real path; anything it cannot remove is reported with its
-    location. Init never deletes anything in the target, so it can be run
+    directory with an unpredictable name beside the target. Before touching
+    the target it checks that staging is still the directory it created
+    (device and inode, not a link, same real path); a vanished or changed
+    staging directory is an error. An absent target receives staging by one
+    rename. An existing empty target (often the current directory, which
+    Windows will not remove) receives each top-level entry by rename; a name
+    that already exists stops the move, and entries already moved go back.
+    On failure it deletes only the staging directory, after the same check;
+    anything it cannot remove is reported with its location. Because newer
+    git runs hooks declared in configuration (`hook.<name>.*`) whatever the
+    hooks path says, every write first reads the store's local config with
+    includes and refuses while any such setting exists; `doctor` reports
+    them. Init never deletes anything in the target, so it can be run
     again on the same path. No absolute path is stored in the repository,
     so the rename leaves git pointing at the store. The store's own `.git/config` and
     `.gitattributes` are still trusted: a filter defined there runs when
