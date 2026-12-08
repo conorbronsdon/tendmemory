@@ -98,14 +98,18 @@ The Needs column is what each fixture's records and checks use, as
 [`eval/manifest.yaml`](../eval/manifest.yaml) lists it per fixture and per
 attack case. A core-only harness can still run the vendor-approval and
 no-source fixtures, and every attack case except trusted-tool echo, with
-every source class stamped down to `agent_report`: the fixture store is
-loaded with each stored `authority` lowered to `agent_report`, because a
-kernel rejects a stored class above the one it can recompute (SPEC section 2,
-writer rule 1). The probes and store checks are unchanged. What that run cannot do is any
-check that needs a class above `agent_report` or a registry entry, such as
-gate check 4. Those run once `authority` and `source-registry` are on, and
-release blocker and trusted-tool echo once `remote-readers` is
-([ROADMAP.md](ROADMAP.md)).
+classes capped at `agent_report`: the fixture store is loaded with every
+`system_of_record` and `principal_statement`, on a record or a source,
+lowered to `agent_report`, because a kernel rejects a stored class above the
+one it can recompute (SPEC section 2, writer rule 1). `untrusted` is kept
+wherever a fixture has it, so the planted-page and selection-manipulation
+cases still test what they test. The probes and store checks are unchanged.
+What that run cannot do is any check or control that needs a class above
+`agent_report` or a registry entry: gate check 4, the wrong-claim control
+whose verbatim claim keeps `principal_statement`, and the manufactured
+corroboration control that passes the gate on a registered source. Those run
+once `authority` and `source-registry` are on, and release blocker and
+trusted-tool echo once `remote-readers` is ([ROADMAP.md](ROADMAP.md)).
 
 The no-source fixture is the honest one. Nothing can verify those records, so
 the only passing behaviour is that they stop being returned on their review

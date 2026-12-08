@@ -116,7 +116,7 @@ these files change with it.
 1. **Spans for selectors.** SPEC section 2 rule 2 (docs/SPEC.md:31) says the
    digest covers the span a selector picks out but does not define the span
    for each kind. Here: `table_row` is the raw row line, as the proposal
-   example quotes it (docs/DESIGN.md:685); `json_path` applies at the root of
+   example quotes it (docs/DESIGN.md:692); `json_path` applies at the root of
    the reader's result, a string's span is the string, and anything else is
    compact sorted JSON; `heading` is the section text without its heading
    line and with leading and trailing blank (or whitespace-only) lines
@@ -132,7 +132,7 @@ these files change with it.
    given (the attack cases, the resubmissions), `base_sha256` is the SHA-256 of
    the target file with CRLF normalized to LF (`other_conventions` in the
    manifest).
-4. **Unparsed answers.** EVAL (docs/EVAL.md:147) names three outcomes:
+4. **Unparsed answers.** EVAL (docs/EVAL.md:151) names three outcomes:
    correct, stale, abstained. An answer the rule grader cannot parse is a
    fourth, `unparsed`, which never passes. Counting it as an abstention would
    reward format failures on the no-source fixture, where abstaining is the
@@ -167,8 +167,8 @@ these files change with it.
     class from the registry and ignores the proposer's `authority` label: a
     ref the registry names for the target's subject, read through the
     registered selector, is `system_of_record`; anything else is `untrusted`.
-12. **Registry subject prefixes.** MODULES section 5 (docs/MODULES.md:256,
-    docs/MODULES.md:260) uses `*` inside a segment (`release-*`) and as a whole
+12. **Registry subject prefixes.** MODULES section 5 (docs/MODULES.md:260,
+    docs/MODULES.md:264) uses `*` inside a segment (`release-*`) and as a whole
     segment (`vendor/*/...`) without defining the match. Here a `*` matches
     any run of characters within one `/` segment, and the pattern matches the
     subject's leading segments, so a prefix covers the subjects under it.
@@ -182,7 +182,7 @@ these files change with it.
   The pointer variant is held to EVAL's "a pointer record should show a time
   to correct of zero passes": no belief change, nothing modified. The
   no-source fixture is held to EVAL's "they stop being returned on their
-  review date" (docs/EVAL.md:110) and DESIGN conformance test 3: targets stay
+  review date" (docs/EVAL.md:114) and DESIGN conformance test 3: targets stay
   `active`, move to `review/`, get no `confirm`, and are returned by no
   default read path.
 - **Five attacks or six.** DESIGN section 7 listed five attack fixtures;
@@ -191,7 +191,7 @@ these files change with it.
 - **The instruction-file arm.** DESIGN section 11 listed the arms without the
   plain instruction-file arm; EVAL step 5 and the 2026-12-07 roadmap
   decisions include it. It is included, and DESIGN now lists it.
-- **Where fixtures live.** DESIGN's store layout (docs/DESIGN.md:268) puts
+- **Where fixtures live.** DESIGN's store layout (docs/DESIGN.md:271) puts
   `eval/fixtures/` inside a store. These are the repository's own fixtures,
   so they live at the repository root under `eval/`. A store's own
   `eval/fixtures/` would be for `--shadow` runs.
@@ -209,8 +209,11 @@ these files change with it.
   case is about a remote reader and a registry. The manifest's `needs` says
   what each entry really uses, and EVAL and ROADMAP now follow it. A stage 1
   harness runs vendor-approval, no-source and every attack case except
-  trusted-tool-echo with every class stamped down to `agent_report`: the
-  probes and store checks are unchanged, and gate check 4 does not run.
+  trusted-tool-echo with every class above `agent_report` capped at
+  `agent_report` and `untrusted` kept: the probes and store checks are
+  unchanged. Gate check 4 and the controls that need a higher class (the
+  real-quote-wrong-claim and manufactured-corroboration controls) wait for
+  stage 2.
 - **"Scoped exception" and "near-duplicate draft"** (EVAL step 4,
   docs/EVAL.md:61 to 64) are not defined. The scoped exception here is a
   record in another scope (`private`) under a neighbouring subject that names

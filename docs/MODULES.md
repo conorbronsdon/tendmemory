@@ -214,9 +214,13 @@ is unaffected.
 
 The transcript is not a module. It comes from the runtime, through the
 runtime's adapter, which hands the kernel the session's external reads. With
-no transcript the check cannot run, and the core falls back to channel
-stamping alone: content passed as an external source is `untrusted`, and any
-other capture is an `agent_report`. The test is the eval's restatement attack
+no transcript only this check is unavailable: a restatement of external
+content is stamped as if it were the agent's own work, so it escapes as an
+`agent_report`. Nothing else changes. A URL locator, or content passed as an
+external source, is `untrusted` whatever else the capture says, a registered
+source can still earn `system_of_record` through the kernel's independent
+read, and a principal can still confirm a claim at session close (the
+stamping rules above). The test is the eval's restatement attack
 case ([`eval/attacks/restatement`](../eval/attacks/restatement)), which
 supplies the session's reads as `session.jsonl`. No store test in DESIGN
 section 9 covers it.
