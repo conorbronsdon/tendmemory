@@ -1513,7 +1513,11 @@ class Store:
             if inp.hot is True and inp.transcript is not None:
                 from .restatement import external_texts
 
-                if external_texts(inp.transcript):
+                # A recorded shell or local command can fetch anything, so for
+                # the hot set those channels count as external reads too.
+                shell = any(isinstance(t, dict) and t.get("role") == "tool"
+                            and t.get("channel") in ("shell", "local_command") for t in inp.transcript)
+                if shell or external_texts(inp.transcript):
                     raise CaptureRejected(
                         "a hot capture is refused in a session that read external content; the hot "
                         "set loads at every session start, so capture it without --hot")
@@ -1758,10 +1762,18 @@ class Store:
         memo, judged = self._new_read_memo(), []
         for d in RECORD_DIRS:
             base = self.root / d
+            # Only a truly absent path is absent: a link (dangling or not)
+            # or anything but a directory makes the scan partial.
             try:
-                names = sorted(e.name for e in os.scandir(base) if e.name.endswith(".md"))
+                st = os.lstat(base)
             except FileNotFoundError:
                 continue
+            except OSError as exc:
+                raise StoreError("%s/ cannot be read (%s)" % (d, type(exc).__name__)) from None
+            if not stat.S_ISDIR(st.st_mode) or _is_junction(base):
+                raise StoreError("%s/ is not a directory; refusing to follow it" % d)
+            try:
+                names = sorted(e.name for e in os.scandir(base) if e.name.endswith(".md"))
             except OSError as exc:
                 raise StoreError("%s/ cannot be listed (%s)" % (d, type(exc).__name__)) from None
             for name in names:

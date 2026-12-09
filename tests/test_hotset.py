@@ -234,3 +234,33 @@ def test_eligibility_labels_are_rendered(standard, monkeypatch):
     monkeypatch.setattr(type(standard), "judge_record_files", labeled)
     line = [x for x in hotset.load(standard).text.splitlines() if rid in x][0]
     assert "stored system_of_record; source changed" in line and hotset.line_digest_ok(line)
+
+
+def test_a_record_directory_that_is_a_file_refuses_the_load(standard):
+    hot(standard, 1)
+    history = standard.root / "history"
+    if history.exists():
+        shutil.rmtree(history)
+    history.write_text("not a directory", encoding="utf-8")
+    load = hotset.load(standard)
+    assert not load.ok and "history" in load.reason
+
+
+def test_a_dangling_record_directory_link_refuses_the_load(standard, tmp_path):
+    hot(standard, 1)
+    history = standard.root / "history"
+    if history.exists():
+        shutil.rmtree(history)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    try:
+        os.symlink(str(gone), str(history), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        if sys.platform != "win32":
+            raise
+        import _winapi  # a junction needs no privilege on Windows
+
+        _winapi.CreateJunction(str(gone), str(history))
+    gone.rmdir()  # the link now dangles
+    load = hotset.load(standard)
+    assert not load.ok and "history" in load.reason

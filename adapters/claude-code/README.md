@@ -39,17 +39,16 @@ and prints the hot set and the session's capture state, which Claude Code
 adds to the session's context. When the hot set cannot be regenerated it
 prints that nothing was loaded and why; it never prints a stale copy.
 
-It also ends a capture-off switch an earlier session left: Claude Code
-gives the hook the session id, and a switch that names another session is
-removed. A resumed or compacted session has the same id and keeps it.
+It never clears a capture-off switch. The kernel cannot tell the hook's
+input from the same JSON piped in by any caller, so a switch holds, in this
+session and every later one, until a person deletes
+`.local/capture-off.json` in the store.
 
 The hook supports Claude Code's bash shell. Claude Code sets
 `CLAUDE_ENV_FILE` only for a hook it runs through bash, so with a
 PowerShell shell later calls carry no session id or transcript; the hook
 says so on stderr and still exits 0. Then restatement matching is
-unavailable, and a capture-off switch holds until a new session's start or
-a person deletes `.local/capture-off.json` in the store. A file it cannot
-write is reported the same way.
+unavailable. A file it cannot write is reported the same way.
 
 With no transcript (for example when the hook is not installed), captures
 still work: only restatement matching is unavailable. A transcript that

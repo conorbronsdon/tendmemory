@@ -162,7 +162,8 @@ def _hook(monkeypatch, capsys, sid):
     return capsys.readouterr().out
 
 
-def test_claude_code_new_session_ends_the_switch_and_a_resume_keeps_it(tmp_path, monkeypatch, capsys):
+def test_claude_code_hook_never_clears_the_switch(tmp_path, monkeypatch, capsys):
+    """Any caller can pipe a session id to the hook, so it ends nothing."""
     demo = _demo(tmp_path)
     monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
     monkeypatch.setenv("TENDMEM_SESSION", "s-1")
@@ -171,8 +172,10 @@ def test_claude_code_new_session_ends_the_switch_and_a_resume_keeps_it(tmp_path,
     capsys.readouterr()
     assert "capture: off" in _hook(monkeypatch, capsys, "s-1")  # resumed or compacted
     assert "capture: off" in _hook(monkeypatch, capsys, None)  # no runtime identity
-    out = _hook(monkeypatch, capsys, "s-2")
-    assert "capture: on" in out and "earlier session" in out
+    assert "capture: off" in _hook(monkeypatch, capsys, "s-2")  # another id: still off
+    monkeypatch.setenv("TENDMEM_SESSION", "s-2")
+    assert main(["capture", "--claim", "A claim.", "--subject", "project/y", "--source", "session:a",
+                 "--invalidated-if", "event:It changes."]) == 1
 
 
 def _rollout(home, thread, body, cwd):

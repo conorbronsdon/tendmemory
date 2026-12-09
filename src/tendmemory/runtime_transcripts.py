@@ -179,7 +179,9 @@ def from_codex(text: str) -> list:
             turns.append(_tool_turn(name, ref, _text_of(output), CODEX_LOCAL))
         elif kind == "web_search_call":
             # The query only: Codex records no result text (see above).
-            action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+            action = payload.get("action", {})
+            if not isinstance(action, dict):
+                raise TranscriptFormatError(MALFORMED)
             turns.append({"role": "tool", "channel": "web_search", "ref": _ref(action), "text": "",
                           "external": True})
         elif kind == "message" and payload.get("role") in ("user", "assistant"):
@@ -192,6 +194,11 @@ def convert(text: str, fmt: str) -> list:
 
     if fmt == "kernel":
         turns = parse_jsonl(text)
+        for turn in turns:
+            fields = [turn.get(k) for k in ("role", "channel", "ref", "text") if k in turn]
+            if not fields or not all(isinstance(v, str) for v in fields) or (
+                    "external" in turn and not isinstance(turn["external"], bool)):
+                raise TranscriptFormatError(MALFORMED)
     elif fmt == "claude-code":
         turns = from_claude_code(text)
     elif fmt == "codex":

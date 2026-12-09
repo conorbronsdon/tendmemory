@@ -3,10 +3,10 @@
 `tendmem adapter claude-code-start` is Claude Code's SessionStart hook. It
 reads the hook's input (JSON on stdin), exports the session id and the
 transcript path to every later shell call in the session through the file
-Claude Code names in CLAUDE_ENV_FILE, ends a capture-off switch left by an
-earlier session, and prints the hot set, loaded through the kernel, and the
-session's capture state; Claude Code adds what the hook prints to the
-session's context.
+Claude Code names in CLAUDE_ENV_FILE, and prints the hot set, loaded
+through the kernel, and the session's capture state; Claude Code adds what
+the hook prints to the session's context. It never clears a capture-off
+switch (session.py).
 
 A hook never blocks the session: when there is no store, the hot set cannot
 be regenerated, or the exports cannot be written, it says so (on stdout for
@@ -43,8 +43,7 @@ def _export(values: dict) -> None:
     target = os.environ.get("CLAUDE_ENV_FILE")
     if not target:
         print("tendmem: CLAUDE_ENV_FILE is not set, so later calls in this session carry no session "
-              "id or transcript: restatement matching is unavailable, and a capture-off switch holds "
-              "until a new session's start or a person clears it", file=sys.stderr)
+              "id or transcript: restatement matching is unavailable", file=sys.stderr)
         return
     try:
         with open(target, "a", encoding="utf-8", newline="\n") as fh:
@@ -73,10 +72,6 @@ def claude_code_start(store_factory, args) -> int:
     except (StoreError, ConfigError, ValueError) as exc:
         print("[tendmem | no store loaded: %s]" % exc)
         return 0
-    # Only the runtime's own session id ends a switch an earlier session
-    # turned off; a hook run without one leaves it in place.
-    if sid and session.new_session(store, sid):
-        print("[tendmem | capture was off in an earlier session; this new session starts with it on]")
     load = hotset.load(store)
     if load.ok:
         sys.stdout.write(load.text)

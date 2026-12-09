@@ -506,9 +506,9 @@ def cmd_session(args) -> int:
     store = _store(args)
     if args.session_cmd == "capture-off":
         data = session.turn_off(store)
-        who = data["session"] or ("this session (the runtime gives no session id, so it holds until "
-                                  "a new session's start or a person clears it)")
-        print("capture is off for %s; it reads and recalls, and capture writes nothing" % who)
+        who = data["session"] or "this session (the runtime gives no session id)"
+        print("capture is off for %s; it reads and recalls, and capture writes nothing. It holds "
+              "until a person deletes %s" % (who, session.marker_path(store)))
         return 0
     reason = session.capture_off_reason(store)
     print("capture: off (%s)" % reason if reason else "capture: on")
@@ -711,7 +711,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "restatement taint only, which can only lower a class (default: $TENDMEM_TRANSCRIPT)")
     s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"),
                    help="the transcript's shape (default: $TENDMEM_TRANSCRIPT_FORMAT, else kernel); "
-                        "codex with no --transcript finds this directory's newest Codex session")
+                        "codex with no --transcript reads the rollout of $CODEX_THREAD_ID, and is refused "
+                        "without it")
     s.set_defaults(func=cmd_capture)
 
     s = sub.add_parser("attest", help="a person attests a record's session quotes and confirms its claim")

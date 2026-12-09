@@ -215,3 +215,28 @@ def test_format_without_transcript_is_refused(standard, capsys):
 
 def test_basic_input_unaffected():
     assert basic_input().transcript is None
+
+
+@pytest.mark.parametrize("channel", ["shell", "local_command"])
+def test_a_kernel_transcript_shell_read_refuses_a_hot_capture(standard, tmp_path, capsys, channel):
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"role": "tool", "channel": channel, "ref": "make test",
+                                "text": "all tests pass"}) + "\n", encoding="utf-8")
+    code = main(["--store", str(standard.root), "capture", "--claim", OWN, "--subject", "project/infra/hot",
+                 "--source", "session:a", "--invalidated-if", "event:It changes.", "--hot",
+                 "--transcript", str(path)])
+    assert code == 1 and "external content" in capsys.readouterr().err
+    assert standard.get("project-infra-hot").record is None
+
+
+@pytest.mark.parametrize("fmt,text", [
+    ("codex", jsonl([{"type": "response_item", "payload": {"type": "web_search_call", "action": "q"}}])),
+    ("kernel", jsonl([{}])),
+    ("kernel", jsonl([{"turn": 3}])),
+    ("kernel", jsonl([{"role": "tool", "text": 5}])),
+    ("kernel", jsonl([{"role": "tool", "text": "x", "external": "yes"}])),
+])
+def test_recognized_entries_with_invalid_fields_are_malformed(fmt, text):
+    with pytest.raises(tr.TranscriptFormatError) as err:
+        tr.convert(text, fmt)
+    assert str(err.value) == tr.MALFORMED

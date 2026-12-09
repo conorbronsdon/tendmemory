@@ -13,6 +13,6 @@ tendmem session capture-off
 tendmem session status
 ```
 
-Recall still works. Capture writes nothing until the session ends; a new
-session starts with capture on. There is no command to turn it back on in
-this session, so do not look for one.
+Recall still works. Capture writes nothing, in this session and later ones,
+until a person deletes `.local/capture-off.json` in the store. There is no
+command to turn it back on, so do not look for one.

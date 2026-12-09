@@ -1106,7 +1106,8 @@ N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     registered source's class is re-read at every read (stage 2) and an
     uncommitted edit leaves the head unchanged. When regeneration fails,
     any record file cannot be read (it might be a hot record, so the set
-    would be partial), a record directory cannot be listed, or the set is
+    would be partial), a record directory cannot be listed or is a link or
+    anything but a directory (only a truly absent path is absent), or the set is
     over its budget of 100 record lines or 10 KB of file, the load returns
     nothing and says why. A line reads
     `- ID | CLASS | last verified DATE (historical) | LABELS | HOOK | sha256:DIGEST`:
@@ -1130,16 +1131,16 @@ N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
     protection), naming the runtime's session: `CODEX_THREAD_ID` under
     Codex, else `TENDMEM_SESSION` (the Claude Code hook exports it). While
     it exists every capture is refused, whatever id the caller carries; a
-    missing or empty id does not mean on. The one end signal is the Claude
-    Code SessionStart hook, which removes a marker that names another
-    session id (a resume keeps the id, so keeps the marker). Codex reports
-    no session end, so a Codex marker, like one with no runtime identity,
-    holds until a person deletes the file; there is still no command that
-    turns capture back on. One marker serves the store, so a second
-    session's start clears a marker a live session left; per-session
-    markers and a Codex end signal are follow-ups.
+    missing or empty id does not mean on. Nothing clears it automatically:
+    the SessionStart hook's input is JSON on stdin that any caller, an
+    agent included, can pipe to the same public command, so the kernel
+    cannot tell a runtime's new session from a forged one. The marker holds
+    for every session, under every runtime, until a person deletes the
+    file; there is no command that turns capture back on. A runtime end
+    signal the kernel can trust, and per-session markers, are follow-ups.
     The marker is read with lstat: only a missing file means none, and any
-    other error, a non-file in its place or bad JSON reads as off. A
+    other error, a non-file in its place, or any failure to read or parse
+    it (a RecursionError from deep JSON included) reads as off. A
     malformed session id reads as off. The CLI checks the switch before it
     opens the transcript.
     `session.require_capture_on(store)` is the one helper; proposal writers
@@ -1194,8 +1195,8 @@ N+6 (lane cli). **Runtime transcripts.** `capture --transcript-format
 N+7 (lane cli). **The Claude Code session hook.** `tendmem adapter
     claude-code-start` exports `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
     `TENDMEM_TRANSCRIPT_FORMAT` through `CLAUDE_ENV_FILE`, prints the hot set
-    and the capture state, ends a capture-off switch an earlier session left,
-    and always exits 0 so a broken store never blocks a session. A missing
+    and the capture state, never clears a capture-off switch, and always
+    exits 0 so a broken store never blocks a session. A missing
     `CLAUDE_ENV_FILE` (Claude Code sets it for bash hooks only, so a
     PowerShell setup gets none) and a failed append are reported on stderr.
     The `permissions.deny` rule covers Claude Code's file tools, not shell
@@ -1204,7 +1205,9 @@ N+7 (lane cli). **The Claude Code session hook.** `tendmem adapter
 N+8 (lane cli). **`capture --hot` after an external read is refused.** The
     hot set loads at every session start, so a hot capture is refused when
     the session's transcript shows any external read (shell output and a
-    Codex web search included), whether or not the claim matches it.
+    Codex web search included, and in a kernel-format transcript any tool
+    turn on the `shell` or `local_command` channel, which restatement itself
+    still counts as local), whether or not the claim matches it.
     Without a transcript there is nothing to check, and the capture's own
     restatement and class rules still apply. Since all shell output is
     external, an adapter session that ran any command (the close prompts

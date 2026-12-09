@@ -2,8 +2,8 @@
 
 A session with capture off reads and recalls, and capture writes nothing to
 records/, inbox/ or proposals/. Turning it off adds protection, so it applies
-at once, and it lasts until the runtime reports a new session: there is no
-command that turns it back on inside the session."""
+at once, and it lasts until a person deletes the marker: no command and no
+session hook turns it back on."""
 import os
 import sys
 
@@ -81,15 +81,23 @@ def test_turned_off_with_no_identity_holds_for_every_caller(standard, monkeypatc
             standard.capture(basic_input())
 
 
-def test_only_a_new_runtime_session_ends_the_switch(standard, monkeypatch):
+def test_only_a_person_deleting_the_marker_ends_the_switch(standard, monkeypatch):
     monkeypatch.setenv("TENDMEM_SESSION", "s-1")
     session.turn_off(standard)
-    assert session.new_session(standard, "s-1") is False  # the same session resumed
+    assert not hasattr(session, "new_session")
+    monkeypatch.setenv("TENDMEM_SESSION", "s-2")
     with pytest.raises(session.CaptureOff):
         standard.capture(basic_input())
-    assert session.new_session(standard, "s-2") is True
-    monkeypatch.setenv("TENDMEM_SESSION", "s-2")
+    session.marker_path(standard).unlink()
     assert standard.capture(basic_input()).id
+
+
+def test_a_marker_too_deep_to_parse_fails_closed(standard):
+    path = session.marker_path(standard)
+    path.parent.mkdir(parents=True)
+    path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+    with pytest.raises(session.CaptureOff, match="cannot be read"):
+        standard.capture(basic_input())
 
 
 def test_codex_thread_switch_holds_for_any_thread(standard, monkeypatch):

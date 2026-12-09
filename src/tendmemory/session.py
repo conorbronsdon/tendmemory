@@ -16,19 +16,12 @@ Two ways to turn it off:
   a missing or empty one included. A caller cannot turn capture back on by
   dropping or changing its id.
 
-The marker ends with the session, as the runtime reports it:
-
-- Claude Code: its SessionStart hook (`tendmem adapter claude-code-start`)
-  receives the session id from the runtime and removes a marker that names
-  another session, or none. A resumed or compacted session keeps it.
-- Codex has no session hook, so nothing reports a Codex session's end. The
-  marker records `CODEX_THREAD_ID` and holds until a person deletes
-  `.local/capture-off.json` (or a Claude Code session starts on the store).
-- With no runtime identity the same holds. No command turns capture back
-  on inside a session.
-
-One marker serves the store: a second session's start clears a marker
-another live session left. Per-session markers are a follow-up.
+Nothing clears the marker automatically. The kernel cannot tell a
+runtime's session-start payload from the same JSON piped in by any caller,
+an agent included, so a session id from a hook is no proof that a session
+ended. The marker holds, for every runtime and every later session, until
+a person deletes `.local/capture-off.json`. No command turns capture back
+on. A runtime end signal the kernel can trust is a follow-up.
 
 This is a tripwire like the person check: a process with the store's files
 can delete the marker. A marker the kernel cannot read (a permission error,
@@ -89,14 +82,14 @@ def read_marker(store):
         st = os.lstat(path)
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         raise _Unreadable(type(exc).__name__) from None
     if not stat.S_ISREG(st.st_mode):
         raise _Unreadable("not a regular file")
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:  # any failure to read or parse (RecursionError too) reads as off
         raise _Unreadable(type(exc).__name__) from None
     if not isinstance(data, dict):
         raise _Unreadable("not a JSON object")
@@ -152,21 +145,3 @@ def turn_off(store) -> dict:
             pass
         raise
     return data
-
-
-def new_session(store, sid) -> bool:
-    """A new session started, as the runtime reports it (the session hook).
-    Removes a marker that names another session, or none. Returns whether
-    it removed one."""
-    try:
-        mark = read_marker(store)
-    except _Unreadable:
-        return False
-    if mark is None or mark.get("session") == sid:
-        return False
-    try:
-        os.remove(marker_path(store))
-    except FileNotFoundError:
-        return False
-    return True
-
