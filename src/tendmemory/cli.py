@@ -529,6 +529,38 @@ def cmd_restore_confirm(args) -> int:
     return 0
 
 
+def cmd_migrate(args) -> int:
+    from . import migrate as mg
+
+    store = _store(args)
+    if args.migrate_cmd is None:
+        st = mg.status(store)
+        print("store: spec %s" % st["store"])
+        print("this tool: spec %s (knows %s)" % (st["tool"], ", ".join(st["known"])))
+        if st["problem"]:
+            print("refused: %s" % st["problem"], file=sys.stderr)
+            return EXIT_REFUSED
+        return 0
+    if args.migrate_cmd == "plan":
+        result = mg.plan(store, args.to)
+        counts = [sum(1 for i in result["items"] if i["action"] == a) for a in (mg.RECORD_ACTION, mg.INBOX_ACTION)]
+        print("planned a migration from spec %s to spec %s: %d records and %d inbox drafts, none changed"
+              % (result["from"], result["to"], counts[0], counts[1]))
+        print("run %s" % result["run"])
+        print("batch digest %s" % result["batch_sha256"])
+        print("review it with `tendmem migrate show %s`; a person applies it with `tendmem migrate apply %s "
+              "--confirm <batch digest> --confirm-as-person`" % (result["run"], result["run"]))
+        return 0
+    if args.migrate_cmd == "show":
+        sys.stdout.write(mg.show(store, args.run))
+        return 0
+    if args.migrate_cmd == "apply":
+        result = mg.apply(store, args.run, args.confirm, confirm_as_person=args.confirm_as_person)
+        print("migrated the store from spec %s to spec %s (run %s)" % (result["from"], result["to"], result["run"]))
+        return 0
+    raise AssertionError(args.migrate_cmd)
+
+
 def _json_arg(text):
     try:
         value = json.loads(text)
@@ -675,6 +707,18 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("restore-recover", help="a person clears a restore that did not finish")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_restore_recover)
+
+    s = sub.add_parser("migrate", help="move the store between spec minor versions, as a reviewed batch")
+    msub = s.add_subparsers(dest="migrate_cmd")
+    m = msub.add_parser("plan", help="write a migration batch for review; changes nothing")
+    m.add_argument("--to", required=True, help="the spec version to move to, such as 1.0")
+    m = msub.add_parser("show", help="print a migration batch")
+    m.add_argument("run")
+    m = msub.add_parser("apply", help="a person applies a reviewed migration batch")
+    m.add_argument("run")
+    m.add_argument("--confirm", required=True, help="the batch digest `migrate plan` printed")
+    m.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_migrate)
 
     s = sub.add_parser("config", help="read or change configuration")
     csub = s.add_subparsers(dest="config_cmd", required=True)
