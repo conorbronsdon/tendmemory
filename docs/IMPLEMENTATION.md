@@ -1888,7 +1888,8 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     receipt's sequence number counts only the files in `receipts/` that
     parse as a JSON object, so a file an older version cut short takes no
     number, and so does any payload that does not parse, one nested too
-    deep to parse included. When putting a record back fails too, or the receipt cannot be
+    deep to parse included. A receipt path that is not a regular file is
+    not opened and takes no number. When putting a record back fails too, or the receipt cannot be
     removed, or `git reset` fails to unstage what the renewal staged, the
     renewal raises an error, chained from the first failure, that names
     every file left uncommitted or still staged; a `git reset` that cannot

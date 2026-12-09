@@ -1112,9 +1112,16 @@ class Store:
     def _parsed_receipt_count(self) -> int:
         """Receipts that parse as a JSON object. A file a failed write cut
         short, or any payload that does not parse (one nested too deep
-        included), is not a receipt and takes no sequence number."""
+        included), is not a receipt and takes no sequence number. A path
+        that is not a regular file is not opened and takes no number."""
         count = 0
         for p in self._receipt_paths():
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
             try:
                 count += isinstance(json.loads(read_text(p)), dict)
             except (OSError, ValueError, RecursionError):

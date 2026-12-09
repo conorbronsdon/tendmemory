@@ -105,6 +105,92 @@ def test_a_deeply_nested_receipt_takes_no_sequence_number(sstore, clock):
     assert new[-1].startswith("%06d-" % (count + 1))
 
 
+def test_a_symlinked_receipt_takes_no_sequence_number(sstore, clock, tmp_path):
+    """A receipt path that is a symlink is not opened. The audit would
+    discard it without reading; the sequence scan must not follow it."""
+    probe = tmp_path / "probe-target"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        os.symlink(probe, tmp_path / "probe-link")
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    if not (tmp_path / "probe-link").is_symlink():
+        pytest.skip("symlinks are not available here")
+    first, _second = _two_due(sstore, clock)
+    count = len(_receipts(sstore))
+    outside = tmp_path / "outside-receipt.json"
+    outside.write_text('{"kind": "witness"}\n', encoding="utf-8", newline="\n")
+    link = sstore.root / "receipts" / ("%06d-20261001T000002Z-renew.json" % (count + 1))
+    os.symlink(outside, link)
+    sstore.renew([first])
+    new = [n for n in _receipts(sstore) if n != link.name]
+    assert len(new) == count + 1
+    assert new[-1].startswith("%06d-" % (count + 1))
+    assert link.is_symlink()
+
+
+def test_a_fifo_receipt_takes_no_sequence_number(sstore, clock):
+    """A FIFO named as a receipt is not a regular file. The next write
+    does not open it, so it neither blocks nor takes a sequence number."""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("this platform has no FIFOs")
+    import threading
+
+    first, _second = _two_due(sstore, clock)
+    count = len(_receipts(sstore))
+    fifo = sstore.root / "receipts" / ("%06d-20261001T000003Z-renew.json" % (count + 1))
+    os.mkfifo(fifo)
+    done = {}
+
+    def run():
+        try:
+            done["result"] = sstore.renew([first])
+        except BaseException as exc:  # the worker must not swallow a failure
+            done["exc"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(60)
+    assert not worker.is_alive(), "renew blocked opening a FIFO receipt"
+    if "exc" in done:
+        raise done["exc"]
+    new = [n for n in _receipts(sstore) if n != fifo.name]
+    assert len(new) == count + 1
+    assert new[-1].startswith("%06d-" % (count + 1))
+
+
+def test_the_sequence_scan_does_not_open_a_path_lstat_says_is_a_link(sstore, clock, monkeypatch):
+    """Where the platform cannot plant a real symlink, lstat still decides.
+    A path it reports as a link is not opened and takes no sequence number."""
+    import stat
+
+    first, _second = _two_due(sstore, clock)
+    count = len(_receipts(sstore))
+    planted = sstore.root / "receipts" / ("%06d-20261001T000004Z-renew.json" % (count + 1))
+    planted.write_text('{"kind": "witness"}\n', encoding="utf-8", newline="\n")
+    real_lstat = os.lstat
+    opened = []
+    real_read = store_mod.read_text
+
+    def lstat(path, *args, **kwargs):
+        if os.path.normcase(os.fspath(path)) == os.path.normcase(os.fspath(planted)):
+            return os.stat_result((stat.S_IFLNK, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        return real_lstat(path, *args, **kwargs)
+
+    def read_text(path):
+        if os.path.normcase(os.fspath(path)) == os.path.normcase(os.fspath(planted)):
+            opened.append(os.fspath(path))
+        return real_read(path)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(store_mod, "read_text", read_text)
+    sstore.renew([first])
+    assert opened == []
+    new = [n for n in _receipts(sstore) if n != planted.name]
+    assert len(new) == count + 1
+    assert new[-1].startswith("%06d-" % (count + 1))
+
+
 def _put_back_fails(monkeypatch, store_obj, fail_commit=True):
     """The commit fails, and so does every replace after it (the put-back)."""
     broken = {"on": False}
