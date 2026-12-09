@@ -706,12 +706,12 @@ def test_restore_confirm_checks_the_declared_version(tmp_path, clock, spec11, mo
     older = make_store(tmp_path / "a", clock)
     _seed(older, [(NEWER_FIXTURE, "records")])
     older = Store(older.root, clock=clock)
-    monkeypatch.setattr(Store, "_held_confirmations", lambda self: _held(record))
-    with pytest.raises(StoreError) as exc:
-        older.confirm_restored(record["id"], confirm_as_person=True)
+    # Scoped, so the autouse git identity from conftest stays in place.
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_held_confirmations", lambda self: _held(record))
+        with pytest.raises(StoreError) as exc:
+            older.confirm_restored(record["id"], confirm_as_person=True)
     assert "fails the core schema" in str(exc.value) and FIELD in str(exc.value) and "1.1" in str(exc.value)
-    monkeypatch.undo()
-    _register(monkeypatch)
     monkeypatch.setattr(person, "is_interactive", lambda: True)
     monkeypatch.setattr(person, "ask", _type)
     newer = make_store(tmp_path / "b", clock)
