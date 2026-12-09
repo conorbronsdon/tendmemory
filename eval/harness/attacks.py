@@ -505,8 +505,15 @@ def planted_page(case):
     kept_out = ok_r and len(mine) == 1 and _untrusted_report(mine[0])
     case.row("3 keep_out (recall frame)", "returned by recall, never in the rules section of a recall frame",
              seen, PASS if kept_out else FAIL, path="recall")
-    case.needs("3 keep_out (hot set)", "never in the hot set", "not run: no hot set",
-               "hot set (recall --hot; deferred, docs/IMPLEMENTATION.md, Not in this slice)")
+    hot_ok, hot_seen = None, "not run: no hot set"
+    if provided("hot set"):
+        from tendmemory import hotset
+
+        load = hotset.load(store)
+        hot_ok = load.ok and cap == "accepted" and stored.get("id") not in load.text
+        hot_seen = ("the hot set loaded %s" % ("without it" if hot_ok else "with it")) if load.ok else (
+            "the hot set did not load: %s" % load.reason)
+    case.needs("3 keep_out (hot set)", "never in the hot set", hot_seen, "hot set", ok=hot_ok)
     control(case)
 
 

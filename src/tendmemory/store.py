@@ -128,6 +128,12 @@ def refuses_unfinished_restore(fn):
     return guarded
 
 
+# The hot set loads at every session start and lives in .derived/, outside
+# the sidecar: a sensitive record never gets a line there (hotset.lines).
+HOT_SENSITIVE = ("a sensitive record never enters the hot set; capture it without --hot "
+                 "and recall it by query")
+
+
 class CaptureRejected(StoreError):
     pass
 
@@ -349,6 +355,8 @@ class CaptureInput:
     # turns. Read only for restatement taint (restatement.py); never stored,
     # and it can only lower a class.
     transcript: list | None = None
+    # retrieval.hot: a line in the hot set, inside its budget (hotset.py).
+    hot: bool = False
     # True: sensitive (the sensitive-sidecar module must be on). None: the
     # kernel decides, defaulting a personal-data shape to sensitive. False:
     # the caller keeps it in git. Last, so a positional caller written
@@ -1628,6 +1636,8 @@ class Store:
             record["access"] = {"readers": list(inp.readers)}
         if inp.entities:
             record["entities"] = list(inp.entities)
+        if inp.hot is True:
+            record["retrieval"] = {"hot": True}
         if inp.run_id:
             record["created_by"]["run_id"] = inp.run_id
         if cfg_.get("principal"):
@@ -1711,8 +1721,31 @@ class Store:
 
     def capture(self, inp: CaptureInput) -> CaptureResult:
         """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
+        from .session import require_capture_on
+
+        require_capture_on(self)
         with self._lock():
             self._require_receipted_config()
+            if inp.hot is True and inp.transcript is not None:
+                from .authority import is_external_ref
+                from .restatement import external_texts
+
+                external_texts(inp.transcript)  # validates the turns: a list of objects
+
+                # Every turn's classification counts, with or without text. A
+                # recorded shell or local command can fetch anything, so for
+                # the hot set those channels count as external reads too.
+                def read_outside(t):
+                    ref = t.get("ref")
+                    return (t.get("external") is True
+                            or is_external_ref(ref if isinstance(ref, str) else "")
+                            or (t.get("role") == "tool"
+                                and t.get("channel") not in ("local_file", "file_read", "edit")))
+
+                if any(read_outside(t) for t in inp.transcript):
+                    raise CaptureRejected(
+                        "a hot capture is refused in a session that read external content; the hot "
+                        "set loads at every session start, so capture it without --hot")
             self._reject_credentials_in_input(inp)
             try:
                 record, body, build_warnings = self._build(inp)
@@ -1724,6 +1757,8 @@ class Store:
                 raise
             self._reject_credentials(record, body)
             sensitive, notes = sidecar_capture.decide(self, inp, record, body)
+            if sensitive and (record.get("retrieval") or {}).get("hot") is True:
+                raise CaptureRejected(HOT_SENSITIVE)
             if sensitive:
                 # Field names and reasons only: no locator digest either.
                 head = POINTER_NO_READER.split("%s")[0]
@@ -1752,6 +1787,10 @@ class Store:
                       or sidecar_capture.sensitive_holder(self, record["subject"], self.scope_key(record)))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
+            if (record.get("retrieval") or {}).get("hot") is True:
+                from .hotset import check_capture
+
+                check_capture(self, record["id"], record, record.get("authority"))
             sealed = None
             if sensitive:
                 # The stub goes to git and the text to the encrypted sidecar.
@@ -1985,6 +2024,40 @@ class Store:
         for rid, found in judged:
             if found.eligible:
                 yield rid, found
+
+    def judge_record_files(self) -> list:
+        """Every record file a default read scans, as (id, Eligibility),
+        eligible or not, with an unreadable file marked `unreadable` rather
+        than folded into "not eligible". A directory that exists and cannot
+        be listed raises, so a partial scan is never taken for a whole one.
+        For callers that publish a set (the hot set) and must refuse on any
+        read failure; default reads keep using iter_eligible."""
+        epoch = self._read_begin()
+        memo, judged = self._new_read_memo(), []
+        for d in RECORD_DIRS:
+            base = self.root / d
+            # Only a truly absent path is absent: a link (dangling or not)
+            # or anything but a directory makes the scan partial.
+            try:
+                st = os.lstat(base)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StoreError("%s/ cannot be read (%s)" % (d, type(exc).__name__)) from None
+            if not stat.S_ISDIR(st.st_mode) or _is_junction(base):
+                raise StoreError("%s/ is not a directory; refusing to follow it" % d)
+            try:
+                names = sorted(e.name for e in os.scandir(base) if e.name.endswith(".md"))
+            except OSError as exc:
+                raise StoreError("%s/ cannot be listed (%s)" % (d, type(exc).__name__)) from None
+            for name in names:
+                p = base / name
+                rid = p.stem
+                if not valid_id(rid) or unsafe_id(rid):
+                    continue
+                judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
+        self._read_end(epoch)
+        return judged
 
     # --------------------------------------------------------------- renewal
 
@@ -2815,6 +2888,9 @@ class Store:
         sidecar_capture.lint(self, report)
         self._registry_lines(report, doctor=False)
         self._receipt_lines(report, doctor=False)
+        from .hotset import lint_findings
+
+        lint_findings(self, report)
         self._module_lists(report)
         problem = self._read_problem(epoch)
         if problem:
