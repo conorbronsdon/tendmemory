@@ -1543,7 +1543,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     base it exits 2. `tendmem ci install-hook` writes `pre-push` into the
     source repository's hooks directory (never the store's), refusing,
     unless `--force`, an existing hook (a dangling link included) that does
-    not start with exactly the header it writes. `ci report --out` refuses
+    not start with exactly the header it writes. It refuses a link or a
+    non-regular file there even with `--force`, and writes a fresh file it
+    renames over the old hook. `ci report --out` refuses
     a link or a non-regular file and writes a fresh file it renames into
     place. The hook compares, per pushed
     ref, the remote's commit with the pushed one; for a new ref, the single
@@ -1566,7 +1568,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
     run as an argument list with no shell and with only named environment
     variables (`PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TEMP`, `TMP`,
-    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded. Its JSON is untrusted input: every value is type-checked,
+    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded and at most 8 MiB
+    of its standard output read (more is refused unparsed, the same cap as a
+    report file). Its JSON is untrusted input: every value is type-checked,
     and a malformed entry names no file.
     `tendmem drift sources` prints a `sources.yaml` entry per canonical
     (subject prefix `ssot/<fact name>`, the file, a `regex` or `json_path`
