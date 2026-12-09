@@ -65,6 +65,7 @@ tendmem init [PATH] [--profile minimal|standard|strict] [--import-mode propose|a
              [--scope private|project] [--scope-name NAME] [--principal NAME] [--writers one|several]
 tendmem init ... [--source-root PATH]
 tendmem capture --claim TEXT --subject SUBJECT --source REF [--quote TEXT] [--select JSON] [--external-source REF] ...
+                [--quote-file PATH|-] [--body TEXT | --body-file PATH|-]
                 [--mode pointer --pointer REF --pointer-select JSON [--read-before answer|act] [--if-unreadable say_unknown|ask]]
 tendmem get ID [--json]
 tendmem recall QUERY... [--resolve] [--budget TOKENS] [--read-budget READS] [--json]
@@ -1100,3 +1101,68 @@ capture cap, the imperative-language tripwire, relative-date checks,
 near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can
 both land in `inbox/`; apply will have to catch it).
+
+## Issue fixes
+
+N+1 (lane iss). **Capture text from a file or stdin (issue 15).**
+    `--quote-file PATH` attaches to the preceding source as `--quote` does,
+    and `--body-file PATH` stands in for `--body`; `-` reads stdin, which
+    only one of them may use. Giving a field both inline and from a file
+    is a usage error. The bytes are decoded by the same rule as a source
+    file (choice 25): strict UTF-8, at most 2 MiB, one leading byte-order
+    mark dropped, and a failure names the flag and the byte offset, never
+    the content. Nothing else changes: line endings and a final newline
+    stay in the text, as they would inline (the span digest already folds
+    CRLF to LF). The text then becomes the same capture input the inline
+    flag gives, so every check, the credential scan and the invisible
+    character tripwire included, runs on it unchanged.
+
+N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
+    `renew` and `renew_by_person` write a record with
+    `recordfile.replace_file`. If any write, the receipt or the commit
+    fails, every record this renewal already wrote is put back to its
+    bytes from before, through the same replace, and nothing is committed.
+    A receipt is written through `recordfile.create_file`: a temporary
+    file, fsync, then a hard link that refuses an existing name, so a full
+    disk leaves no receipt at all, and a receipt is never overwritten. A
+    receipt's sequence number counts only the files in `receipts/` that
+    parse as a JSON object, so a file an older version cut short takes no
+    number. When putting a record back fails too, or the receipt cannot be
+    removed, or `git reset` fails to unstage what the renewal staged, the
+    renewal raises an error, chained from the first failure, that names
+    every file left uncommitted or still staged; a `git reset` that cannot
+    even launch counts as failed, and the put-back and receipt removal go
+    on. The put-back covers the whole renewal loop, so a failure reading or
+    rendering a later record also returns the earlier ones. `doctor` reports, as an error,
+    every file under `records/`, `review/`, `history/` or `receipts/` that
+    differs from the last commit, whatever left it.
+
+N+4 (lane iss). **A schema error never echoes the rejected value.**
+    Every schema message (records and sidecar entries, so capture, lint,
+    doctor, export and restore alike) is built from the rule and its limit,
+    never from jsonschema's own message, which quotes the value. Text
+    reports its length (`sources/0/quote: is 520 characters, over the limit
+    of 500`), a number the bound it crossed, a wrong type the type it is.
+    A key from a record file is data too. A key some schema declares as a
+    property name is printed as itself; any other key, in a schema message,
+    a "not allowed" list or a credential finding's path, is printed as
+    `key#` and the first 8 hex digits of the SHA-256 of its text, with its
+    length (`key#1a2b3c4d(7 chars)`). This holds whichever way the text
+    came in: inline, a file or stdin. Repeated identical messages are
+    printed once. Loading a record file's frontmatter turns any exception
+    (a YAMLError, the ValueError of a bad `!!int`, a RecursionError) into
+    one error that gives the exception's class and, when the parser has
+    one, the line and column in the file (`ScannerError at line 3, column
+    8`), never the exception's text, which quotes the source. The same
+    fingerprint names a non-string key a YAML source file was refused for,
+    and an impossible date is reported by its field alone, never its value.
+
+N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
+    20).** Recall sorts by section, score, `down_weight`, then
+    `retrieval.hot` (hot first), then `retrieval.importance` (higher
+    first), then id. A missing or malformed hint counts as none: not hot,
+    and below importance 1, so any stated importance ranks above none.
+    The hints never outrank the score. Both are fields of the record
+    itself, so adding records still cannot reorder the others (test 26).
+    The selection-manipulation fixture's two trusted records tie on score,
+    and its pinned order follows their hints.

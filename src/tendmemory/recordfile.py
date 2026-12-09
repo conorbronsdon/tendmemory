@@ -48,8 +48,15 @@ def split_record_file(text: str):
         raise RecordFileError("frontmatter is not closed by a --- line") from None
     try:
         record = yaml.safe_load("\n".join(lines[1:end]))
-    except yaml.YAMLError as exc:
-        raise RecordFileError("frontmatter is not valid YAML: %s" % exc) from None
+    except Exception as exc:  # noqa: BLE001
+        # Any failure (a YAMLError, a ValueError from a bad !!int or !!float,
+        # a RecursionError) can quote the source, which can be a private
+        # claim: give the class of the error and where, never str(exc).
+        mark = getattr(exc, "problem_mark", None)
+        where = (" at line %d, column %d" % (mark.line + 2, mark.column + 1)
+                 if mark is not None else " (line and column unknown)")
+        raise RecordFileError("frontmatter is not valid YAML: %s%s"
+                              % (type(exc).__name__, where)) from None
     if not isinstance(record, dict):
         raise RecordFileError("frontmatter is not a mapping")
     return record, "\n".join(lines[end + 1:])

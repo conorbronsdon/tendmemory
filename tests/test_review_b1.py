@@ -62,6 +62,7 @@ from tendmemory.cli import main  # noqa: E402
 from tendmemory.history import history, render_history, render_why, why  # noqa: E402
 from tendmemory.recall import render_result  # noqa: E402
 from tendmemory.store import CaptureInput, SourceInput  # noqa: E402
+from tendmemory.schema import fingerprint  # noqa: E402
 
 from conftest import commit_files, REGISTER, selected_input  # noqa: E402
 
@@ -562,7 +563,8 @@ def test_b3_01_a_yaml_set_selects_as_a_mapping():
 def test_b3_01_a_date_key_is_refused():
     doc = "2026-12-08: shipped\n"
     found = sel_mod.select(doc, {"kind": "json_path", "path": '$["2026-12-08"]'}, "cfg/release.yaml")
-    assert not found.ok and "non-string key (2026-12-08)" in found.reason
+    assert not found.ok and "non-string key (%s)" % fingerprint("2026-12-08") in found.reason
+    assert "2026-12-08" not in found.reason
 
 
 @pytest.mark.parametrize("name,doc,source_text", YAML_SCALARS, ids=[s[0] for s in YAML_SCALARS])
@@ -642,7 +644,8 @@ def test_b3_01_every_other_safe_yaml_value_selects_without_error(doc):
 def test_b5_01_a_non_string_key_is_refused(doc, key):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert not found.ok
-    assert found.reason == "the YAML document has a non-string key (%s); only string keys are read" % key
+    assert found.reason == ("the YAML document has a non-string key (%s); only string keys are read"
+                            % fingerprint(key))
     sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
 
 
@@ -750,7 +753,8 @@ def test_b4_yaml_scalars_hash_as_their_canonical_value(raw, span):
 def test_b6_every_mapping_key_is_checked_as_written(doc, key):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert not found.ok, found.span
-    assert found.reason == "the YAML document has a non-string key (%s); only string keys are read" % key
+    assert found.reason == ("the YAML document has a non-string key (%s); only string keys are read"
+                            % fingerprint(key))
 
 
 def test_b6_string_keyed_omap_pairs_and_merges_still_read():
