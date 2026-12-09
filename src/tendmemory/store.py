@@ -1109,13 +1109,35 @@ class Store:
         )
         return last["config"], warning
 
+    def _crosses_a_link(self, path) -> bool:
+        """True when a parent of path under the store is a symlink or a
+        junction. The leaf is not opened; the caller checks the leaf itself."""
+        root = Path(os.path.abspath(str(self.root)))
+        try:
+            rel = Path(os.path.abspath(str(path))).relative_to(root)
+        except ValueError:
+            return True
+        current = root
+        for part in rel.parts[:-1]:
+            current = current / part
+            try:
+                st = os.lstat(current)
+            except OSError:
+                return True
+            if stat.S_ISLNK(st.st_mode) or _is_junction(current) or not stat.S_ISDIR(st.st_mode):
+                return True
+        return False
+
     def _parsed_receipt_count(self) -> int:
         """Receipts that parse as a JSON object. A file a failed write cut
         short, or any payload that does not parse (one nested too deep
         included), is not a receipt and takes no sequence number. A path
-        that is not a regular file is not opened and takes no number."""
+        that is not a regular file, or that is reached through a linked
+        parent, is not opened and takes no number."""
         count = 0
         for p in self._receipt_paths():
+            if self._crosses_a_link(p):
+                continue
             try:
                 st = os.lstat(p)
             except OSError:
@@ -2084,9 +2106,12 @@ class Store:
     def _renewable(self, rid: str, path):
         """(record, body, None) when the record may be renewed, or (None, None, reason).
 
-        A link is refused before it is read. Replacing it would swap the
-        link for a regular file, and a failed commit would put the saved
-        bytes back as one."""
+        A link is refused before it is read, including a parent directory
+        that is a symlink or a junction. Replacing the leaf would swap a
+        link for a regular file, or write through the directory link, and
+        a failed commit would put the saved bytes back as a regular file."""
+        if self._crosses_a_link(path):
+            return None, None, "the record file is a link or not a regular file"
         try:
             st = os.lstat(path)
         except OSError:

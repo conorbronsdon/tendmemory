@@ -434,3 +434,48 @@ def test_renew_refuses_a_record_lstat_says_is_a_link_when_the_commit_fails(sstor
         sstore.renew_by_person(first, "2027-12-01", confirm_as_person=True)
     assert opened == []
     assert path.read_bytes() == before
+
+
+def _link_directory(target, link):
+    """Point link at the directory target. On Windows a junction needs no
+    symlink privilege."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    os.symlink(target, link, target_is_directory=True)
+
+
+def test_renew_refuses_a_record_reached_through_a_linked_directory(sstore, clock, monkeypatch, tmp_path):
+    """records/ as a link to a directory outside the store is not followed.
+    A failing commit must not replace the file behind the link."""
+    first, _second = _two_due(sstore, clock)
+    records = sstore.root / "records"
+    outside = tmp_path / "outside-records"
+    original = (records / (first + ".md")).read_bytes()
+    os.rename(records, outside)
+    try:
+        _link_directory(outside, records)
+    except OSError:
+        pytest.skip("directory links are not available here")
+    monkeypatch.setattr(Store, "_commit", _commit_fails)
+    result = sstore.renew([first])
+    assert result["renewed"] == []
+    assert (first, _LINK_REASON) in result["kept"]
+    assert (outside / (first + ".md")).read_bytes() == original
+
+
+def test_the_sequence_scan_skips_receipts_reached_through_a_linked_directory(sstore, clock, tmp_path):
+    """receipts/ as a link is not opened, so nothing behind it takes a number."""
+    _two_due(sstore, clock)
+    receipts = sstore.root / "receipts"
+    assert sstore._parsed_receipt_count() >= 1
+    outside = tmp_path / "outside-receipts"
+    os.rename(receipts, outside)
+    (outside / "000099-20261001T000000Z-renew.json").write_text("{}\n", encoding="utf-8", newline="\n")
+    try:
+        _link_directory(outside, receipts)
+    except OSError:
+        pytest.skip("directory links are not available here")
+    assert sstore._parsed_receipt_count() == 0
