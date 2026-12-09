@@ -272,3 +272,73 @@ def test_r14_a_flag_whose_bound_list_is_not_its_records_is_malformed(mstore):
     hostile = dict(flag, bound=flag["bound"] + [{"id": c, "material": material_digest(mstore, c)}])
     assert props.flag_stale(mstore, hostile) == "the flag binds a malformed record"
     assert props.flag_state(mstore, run, hostile)[0] == "closed"
+
+
+# ------------- round 15: gone needs selected records; malformed items are closed
+
+
+def test_r15_a_gone_report_on_an_expired_record_is_refused_without_a_crash(mstore):
+    from conftest import basic_input, hand_write
+    from tendmemory.recordfile import read_text, split_record_file
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    # b stays active on disk but leaves the eligible pool: it is forced, never selected.
+    _, path = mstore._record_path(b)
+    record, body = split_record_file(read_text(path))
+    hand_write(mstore, "records", dict(record, valid_to="2001-01-01"), body, commit=True)
+    plan = curate.plan(mstore, "contradiction")
+    assert [r["forced"] for r in plan["rechecks"]] == [[a, b]]
+    assert b not in [e["id"] for e in plan["selection"]]
+    with pytest.raises(StoreError, match="selected every record") as refused:
+        curate.curate(mstore, "contradiction", proposals=[], gone=["%s#%s" % (run, flag["id"])],
+                      plan_id=plan["plan_id"])
+    assert b not in str(refused.value)
+
+
+def _rewrite_run(store, run, change):
+    from conftest import git
+    from tendmemory.recordfile import read_text
+
+    path = store.root / "proposals" / run / "proposals.json"
+    data = json.loads(read_text(path))
+    change(data)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    git(store.root, "add", "-A")
+    git(store.root, "commit", "-q", "-m", "notes: edit by hand")
+
+
+def test_r15_a_committed_flag_with_non_list_cites_is_malformed_and_curation_runs(mstore):
+    from tendmemory import proposals as props
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+
+    def bad(data):
+        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
+        item["cites"] = 5
+    _rewrite_run(mstore, run, bad)
+    broken = dict(flag, cites=5)
+    assert props.flag_stale(mstore, broken) == "the flag is malformed"
+    assert props.flag_state(mstore, run, broken)[0] == "closed"
+    result = curate.curate(mstore, "contradiction", proposals=[])
+    assert result.rechecks == []
+
+
+def test_r15_apply_sets_a_malformed_gone_report_aside_and_applies_the_rest(mstore, at_terminal):
+    from test_slice_c_fixes3 import gone_run
+    from tendmemory.proposals import digest, file_digest
+
+    run, flag, ref, result, g = gone_run(mstore)
+    bad = dict(g, id="contradiction-099", records=5)
+    _rewrite_run(mstore, result.run, lambda data: data["items"].append(bad))
+    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                        confirm_as_person=True)
+    dpath = sorted((mstore.root / "proposals" / result.run / "decisions").glob("*.json"))[-1]
+    decision = json.loads(dpath.read_text(encoding="utf-8"))
+    entry = dict(decision["accepted"][0], id=bad["id"], item=bad, digest=digest(bad))
+    decision["accepted"].append(entry)
+    dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
+    applied = review.apply(mstore, result.run, file_digest(dpath))
+    assert applied.applied == [g["id"]]
+    assert [s["id"] for s in applied.stale] == [bad["id"]] and applied.stale[0]["new_read"] == []

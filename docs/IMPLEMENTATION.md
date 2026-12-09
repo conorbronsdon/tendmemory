@@ -1456,9 +1456,13 @@ Numbered after export and restore's 40 to 52.
     plan's rechecks never name one either, and it is never forced, so a
     flag that binds a sensitive record cannot be reported gone by a pass
     (the refusal names no record); a person resolves it. Any other record
-    a recheck binds is shown and forced as before. A flag's `bound` list
-    must be exactly its target and then its cites (a gone report's, its
-    `records`), the list a recheck selects; any other list is malformed.
+    a recheck binds is shown and forced as before, but a pass reports a
+    conflict gone only when it selected every record the flag binds, not
+    only forced it. A flag's `bound` list must be exactly its target and
+    then its cites (a gone report's, its `records`), the list a recheck
+    selects; any other list, or `cites` that are not a list, is malformed,
+    and apply sets a malformed gone report aside as stale without reading
+    its records.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and

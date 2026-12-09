@@ -387,8 +387,9 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         for ref in gone:
             if ref not in due:
                 raise _store_error("%s is not a flag this pass must recheck (see `curate --plan`)" % (ref,))
-            missing = [rid for r in chosen["rechecks"] if r["flag"] == ref for rid in r["records"]
-                       if rid not in r["forced"]]
+            # Every record it binds must be one this pass selected (and so
+            # read), not only one it forced.
+            missing = [rid for rid in due[ref] if rid not in planned]
             if missing:
                 raise _store_error("%s: a conflict can be reported gone only by a pass that selected every record "
                                    "it binds; this pass did not" % (ref,))

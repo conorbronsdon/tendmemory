@@ -585,8 +585,10 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     # pass read it: the report is stale and the label stays.
                     why = flag_stale(store, item)
                     if why:
+                        # A malformed report's fields are not read.
                         result.stale.append({"id": iid, "reasons": ["%s is stale: %s" % (iid, why)],
-                                             "new_read": _new_read(store, item.get("records") or [])})
+                                             "new_read": [] if "malformed" in why
+                                             else _new_read(store, item.get("records") or [])})
                     else:
                         result.applied.append(iid)
                     continue

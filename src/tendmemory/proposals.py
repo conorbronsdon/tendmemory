@@ -305,6 +305,11 @@ def flag_stale(store, flag, snapshot=None) -> str | None:
     flag written before material binding falls back to the file digests."""
     if not isinstance(flag, dict):
         return "the flag is malformed"
+    # Checked before `cites` is walked: an item whose cites are not a list
+    # is malformed and closed. (A non-list `records` or `bound`, or an item
+    # of the wrong type, already fails the comparisons below.)
+    if flag.get("cites") is not None and not isinstance(flag.get("cites"), list):
+        return "the flag is malformed"
     if "bound" in flag:
         bound = flag["bound"]
         if not isinstance(bound, list) or not bound or not all(
@@ -395,7 +400,7 @@ def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None)
     closed = closed_rechecks(store, snapshot) if closed is None else closed
     if flag_ref(run, flag) in closed:
         return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
-    ids = flag_record_ids(flag) if isinstance(flag, dict) else []
+    ids = flag_record_ids(flag) if "malformed" not in why else []
     states = [_record(store, rid, snapshot) for rid in ids]
     if ids and "malformed" not in why and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
