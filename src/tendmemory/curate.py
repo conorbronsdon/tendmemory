@@ -165,7 +165,9 @@ def select(store, curator: str, budget_tokens=None) -> dict:
         if r["forced"]:
             rechecks.append(r)
     reserved = {rid for r in rechecks for rid in r["records"]}
-    active = {r[0]: r for r in _active(store)} if forced else {}
+    # Forced records come from the same snapshot as the pool: eligible ones
+    # for contradiction, active ones for rot, each read once (choice 90).
+    active = {r[0]: r for r in pool}
     rest = [r for r in pool if r[0] not in reserved]
     rest.sort(key=lambda r: priority(r[1], r[0] in queue, today))
     pool = [active[rid] for rid in forced if rid in active] + rest

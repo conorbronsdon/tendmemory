@@ -387,7 +387,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
                           "approvals need re-confirming")
 
 # The subjects of the commits the kernel makes (choice 66).
-KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest)\b")
+KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest|curate|retract|review|apply|budget)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -455,6 +455,30 @@ def receipt_scope(data) -> set:
         return {"%s/%s.md" % (d, data["id"]) for d in RECORD_DIRS}
     if kind == "renew" and isinstance(data.get("files"), dict):
         return {k for k in data["files"] if isinstance(k, str)}
+    return _curation_scope(kind, data)
+
+
+_RECORD_FILE = re.compile(r"(records|review|history)/([^/]+)\.md")
+
+
+def _curation_scope(kind, data) -> set:
+    """Slice C receipts (choice 92): a pass or a request run names only its
+    own run's files, an apply only record files, a flag-only-on receipt only
+    the decision record it was committed with and the rejections log."""
+    run = data.get("run")
+    files = data.get("files") if isinstance(data.get("files"), dict) else {}
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z-]{0,99}", run):
+        return set()
+    if kind in ("pass", "proposal"):
+        names = ("inputs.json", "proposals.json") if kind == "pass" else ("proposals.json",)
+        return {k for k in files if k in {"proposals/%s/%s" % (run, n) for n in names}}
+    if kind == "apply":
+        return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
+                and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
+    decision = data.get("decision")
+    if kind == "flag-only-on" and isinstance(decision, str) and re.fullmatch(
+            r"proposals/%s/decisions/[1-9][0-9]*\.json" % re.escape(run), decision):
+        return {decision, "rejections.jsonl"}
     return set()
 
 
@@ -788,7 +812,7 @@ class Store:
         """([(path, data)] for receipts that count, {name: why not}).
 
         A receipt counts only when a commit the kernel made added it (its
-        subject starts `tendmem init|config|capture|renew|attest`), no other
+        subject is one KERNEL_COMMIT names), no other
         commit touched it, the commit changed nothing outside the receipts
         it added and the files they name, and the bytes read here, once,
         are the blob that commit added; the data returned is parsed from

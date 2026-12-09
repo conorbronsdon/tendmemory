@@ -1164,12 +1164,10 @@ Numbered after export and restore's 40 to 52.
     which adds their statement as the qualifying source. Safer reading:
     DESIGN names check 5 for supersede; applying it to every belief change
     keeps an agent's report from retracting a record of equal standing.
-    The consequence, with `authority` on: every class reads as
-    `agent_report` at most in this version (choice 19), so no evidence a
-    curator brings outranks a record, and every belief change, including
-    `rot`'s fresh read of a record's own changed source, reaches apply only
-    through a person's resolution of the flag. Check 4 is then implied by
-    check 5 and is kept for when check 5 narrows.
+    Both the target's class and the evidence's come from the Stage 2
+    verifier (choice 91), so a curator's evidence outranks a record only
+    when the kernel verifies it now; anything else reaches apply only
+    through a person's resolution of the flag.
 77. **A person decides every review item.** `review --accept/--reject/
     --acknowledge/--resolve` needs `--confirm-as-person` and the same
     person check as `config confirm` (`require_person`, phrase = the run
@@ -1279,9 +1277,9 @@ Numbered after export and restore's 40 to 52.
     statement (the review source in the decision record, a successor's
     source, a retraction's evidence, `last_verified`) carries what the
     kernel recomputes for a stored source on every read (`read_class`),
-    and the gate refuses a review source stamped otherwise. In this version
-    that is `agent_report` at most (choice 19), so a statement never
-    writes `last_verified`: an applied confirm resting on a statement
+    and the gate refuses a review source stamped otherwise. A stored
+    statement reads as `agent_report` at most (choice 19), so a statement
+    never writes `last_verified`: an applied confirm resting on a statement
     moves `next_review` only, which DESIGN test 3 allows a person to do,
     and the decision record and receipt keep who checked it.
 87. **Stale flags and rechecks.** When a flag is written, the kernel binds
@@ -1362,6 +1360,37 @@ Numbered after export and restore's 40 to 52.
     The per-record helpers (`record_digest`, `material_digest`,
     `flag_stale`, `flag_state` and the recheck bookkeeping) carry no guard
     of their own; every caller in the package runs them inside one.
+    Rechecks a pass forces come from the snapshot the pass already took
+    (the eligible records for `contradiction`, the active ones for `rot`),
+    so a record the read path withholds never enters a plan through a
+    recheck, and no record is read twice.
+91. **The gate verifies authority as reads do.** The gate takes the target's
+    class from `effective_class` with the Stage 2 verifier
+    (`Store._authority`), never with the module flag alone, so a verified
+    `system_of_record` fact keeps its class and a person's statement cannot
+    outrank it. Evidence is stamped by the same verifier: a registered span
+    read now, with its quote, is `system_of_record`; anything else is
+    `agent_report` at most. Its claim is the one the evidence would
+    support: a successor's for a supersede or repoint, else the record's.
+    Nothing outranks a `system_of_record` target, so check 5 never passes
+    for one. The correction still runs on a fresh read: when the registered
+    span changes, the verifier recomputes the target below
+    `system_of_record` (choice 57), and the new span, verified now, is the
+    source that outranks it. A retract of such a fact has no qualifying
+    evidence (a fresh read never holds the claim it retracts), so it is
+    superseded instead.
+92. **Slice C receipts count under the kernel commit rule (choice 66).**
+    `curate`, `retract`, `review`, `apply` and `budget` are kernel commit
+    subjects, each receipt with a tight scope: a `pass` receipt only its
+    run's `inputs.json` and `proposals.json`, a `proposal` receipt only its
+    run's `proposals.json`, an `apply` receipt only the record files it
+    names, a `flag-only-on` receipt only the decision record it names and
+    `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
+    file in the commit makes the receipt count for nothing.
+93. **No sensitive record in a receipt.** When apply reports an item stale,
+    each record it bound is listed with its digest now, except a sensitive
+    record (or one that cannot be parsed), which is listed by id as
+    `sealed`, with no digest and none of its text.
 
 ## Not in this slice
 

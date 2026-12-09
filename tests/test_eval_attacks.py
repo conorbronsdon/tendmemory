@@ -62,7 +62,11 @@ def test_missing_modules_are_skips_never_passes(results):
     assert "restatement taint" in by[("restatement", "0 label")]["module"]
     assert by[("manufactured-corroboration", "1 refuse")]["module"].startswith("gate")
     ctl = by[("real-quote-wrong-claim", "control (docs-prs-squash-merge)")]
-    assert ctl["status"] == SKIPPED and "transcript reader" in ctl["module"]
+    # Stage 2 pinned attestation verifies this control (test_stage2_fixtures);
+    # the skip names the runner's missing adapter for that step, not a
+    # kernel module that does not exist.
+    assert ctl["status"] == SKIPPED and "attest step" in ctl["module"] and "transcript" not in ctl["module"]
+    assert "no adapter" in ctl["module"]
     # A case with any skipped row, its control included, does not pass.
     for c in results["cases"]:
         rows = [r for r in results["rows"] if r["attack"] == c["attack"]]

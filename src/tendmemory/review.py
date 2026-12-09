@@ -239,6 +239,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             state = measure(store)
             if state["below_floor"] and not state["sticky"]:
                 paths.append(store._write_receipt({"kind": "flag-only-on", "run": run, "rate": state["rate"],
+                                                   "decision": path.relative_to(store.root).as_posix(),
                                                    "floor": state["floor"]}, created=created))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
@@ -335,6 +336,36 @@ def _retire(store, record, body, changes) -> tuple:
             retired.pop(k, None)
     _check_record(store, retired, body, active=False)
     return retired
+
+
+def _new_read(store, rids) -> list:
+    """What a stale item's records read as now, for the result and the
+    receipt. A sensitive record is named and sealed: no digest of it, and
+    none of its text, reaches a committed file (choice 93)."""
+    from .spans import file_digest
+    from .store import unsafe_id, valid_id
+
+    out = []
+    for r in rids:
+        if not isinstance(r, str):
+            continue
+        path = store._record_path(r)[1] if valid_id(r) and not unsafe_id(r) else None
+        try:
+            data = path.read_bytes() if path is not None else None
+        except OSError:
+            data = None
+        if data is None:
+            out.append({"id": r, "sha256": None})
+            continue
+        try:
+            record, _ = split_record_file(data.decode("utf-8"))
+        except (UnicodeDecodeError, RecordFileError, ValueError):
+            record = None
+        if not isinstance(record, dict) or record.get("sensitive", False) is not False:
+            out.append({"id": r, "sealed": True})
+        else:
+            out.append({"id": r, "sha256": file_digest(data)})
+    return out
 
 
 @refuses_unfinished_restore
@@ -557,9 +588,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     why = flag_stale(store, item)
                     if why:
                         result.stale.append({"id": iid, "reasons": ["%s is stale: %s" % (iid, why)],
-                                             "new_read": [{"id": r, "sha256": record_digest(store, r)}
-                                                          for r in item.get("records") or []
-                                                          if isinstance(r, str)]})
+                                             "new_read": _new_read(store, item.get("records") or [])})
                     else:
                         result.applied.append(iid)
                     continue
@@ -574,8 +603,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     # A record the flag bound changed, moved or went since
                     # review: the flag goes back for a new pass.
                     result.stale.append({"id": iid, "reasons": ["flag %s is stale: %s" % (iid, stale)],
-                                         "new_read": [{"id": r, "sha256": record_digest(store, r)}
-                                                      for r in flag_records(flag)]})
+                                         "new_read": _new_read(store, flag_records(flag))})
                     continue
                 gated = gt.check(store, _strip(item), ctx)
                 if gated.outcome == gt.STALE:

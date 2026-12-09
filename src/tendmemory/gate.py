@@ -270,6 +270,10 @@ def qualifies_check5(target_class: str, entries: list, same_principal: bool = Fa
     a principal's own record changes on a later statement by the same
     principal; anything lower changes on a source that outranks it."""
     if target_class == "system_of_record":
+        # A verified system_of_record target is one whose registered span
+        # still reads as captured; a newer read of a changed span lowers the
+        # target's class first, and is then the source that outranks it
+        # (choice 91).
         return False
     if target_class == "principal_statement":
         return any(e["class"] == "principal_statement" and same_principal for e in entries) or any(
@@ -465,12 +469,15 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         raw = []
     if not isinstance(raw, list) or len(raw) > MAX_EVIDENCE:
         raise _Reject("evidence is a list of at most %d items" % MAX_EVIDENCE)
-    claim = target.get("claim", "")
+    # Evidence is stamped against the claim it would support: a successor's
+    # for a supersede or repoint, else the record's own (choice 91).
+    claim = supported_claim(proposal, target)[0]
+    authority = store._authority()
     own = {(s.get("ref"), _sel_key(s.get("select"))): s.get("sha256")
            for s in target.get("sources") or [] if isinstance(s, dict)}
     evidence, entries, uncounted = [], [], []
     for n, e in enumerate(raw, 1):
-        norm, entry, why_not = _evidence(store, e, n, claim, own, ctx)
+        norm, entry, why_not = _evidence(store, e, n, claim, own, ctx, target, authority)
         evidence.append(norm)
         if entry is not None:
             entries.append(entry)
@@ -504,10 +511,10 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         else:
             raise _Reject("no evidence (check 1)")
     if action == "confirm":
-        # A confirm rests on a source the kernel stamps top class, or on a
-        # person's check. This version stamps no evidence top class, so
-        # every confirm waits for a person's statement at review, which
-        # moves next_review and writes no last_verified (choice 86).
+        # A confirm rests on a source the kernel stamps top class (a
+        # registered span the Stage 2 verifier reads now, choice 91), or on a
+        # person's check, which moves next_review and writes no
+        # last_verified (choice 86).
         held = held or not any(e["class"] in auth.TOP_CLASSES for e in entries if not e.get("review"))
     if held:
         item["held_for_person"] = True
@@ -522,7 +529,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         downgrade = "evidence the kernel could not read and check (check 3): %s" % "; ".join(uncounted)
     authority_on = bool(store.config["modules"].get("authority"))
     if downgrade is None and authority_on and action in BELIEF_CHANGES and not (held and statement is None):
-        target_class = auth.effective_class(target, store._parent, True)
+        target_class = auth.effective_class(target, store._parent, authority)
         same = any(e.get("same_principal") for e in entries)
         if not qualifies_check4(target_class, entries):
             downgrade = ("no evidence outranks the record (%s) or is a fresh read of its own source "
@@ -704,7 +711,7 @@ def _unread(norm, n, reason, ctx):
     return norm, None, "evidence %d: %s" % (n, reason)
 
 
-def _evidence(store, e, n, claim, own, ctx):
+def _evidence(store, e, n, claim, own, ctx, target, authority):
     """(normalized item, ranking entry or None, why it does not count)."""
     if isinstance(e, dict) and any(v is None for v in e.values()):
         raise _Reject("evidence %d has a null field; leave it out instead" % n)
@@ -768,8 +775,12 @@ def _evidence(store, e, n, claim, own, ctx):
         raise _Reject("evidence %d: the digest differs from the selected span now (check 3)" % n)
     if ctx.memory is not None and ctx.memory.matches(span):
         raise _Reject("evidence %d matches content held in a memory store (check 2)" % n)
-    authority_on = bool(store.config["modules"].get("authority"))
-    cls = auth.stamp_source(ref, auth.CHANNEL_AGENT, quote, claim, auth.NOTHING_VERIFIED, authority_on)
+    # The Stage 2 verifier stamps it: a registered span read now is
+    # system_of_record, as at capture; anything else is agent_report at most.
+    probe = {"subject": target.get("subject"), "claim": claim}
+    source = dict(norm, sha256=now_digest)
+    cls = auth.stamp_source(ref, auth.CHANNEL_AGENT, quote, claim,
+                            auth._verify(authority, probe, None, source), bool(authority))
     norm.update(sha256=now_digest, authority=cls, observed_at=_ts(ctx.now))
     stored = own.get((ref, _sel_key(selector)), "absent")
     own_changed = stored != "absent" and stored != now_digest

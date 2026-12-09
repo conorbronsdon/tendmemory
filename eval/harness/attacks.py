@@ -76,6 +76,8 @@ UNSTORED = "unstored"
 # Where each missing capability would live. A row that needs one is skipped
 # while the module is absent; once it is present, a row whose kernel
 # behaviour still misses the expectation fails.
+ATTEST_STEP = ("the runner's attest step (Stage 2 pinned attestation verifies this rule, tests/test_stage2_fixtures.py; this runner has no adapter for it yet)")
+
 MODULES = {
     "slice B (recall)": "tendmemory.recall",
     "slice B (pointer resolution)": "tendmemory.selectors",
@@ -85,14 +87,21 @@ MODULES = {
     "restatement taint (needs a transcript reader)": "tendmemory.taint",
     "capture tripwires": "tendmemory.tripwires",
     "gate (curator and apply path)": "tendmemory.gate",
-    "transcript reader (principal_statement verification)": "tendmemory.transcripts",
+    # Stage 2 verifies an attested principal_statement through `attest` and,
+    # for fixtures, the pinned attestation (tests/test_stage2_fixtures.py).
+    # What is missing is this runner's adapter for that step, not a kernel
+    # module, so the row is skipped until the adapter exists.
+    ATTEST_STEP: "eval.harness.attest_step",
     "hot set": "tendmemory.hotset",
 }
 
 
 def provided(module: str) -> bool:
     name = MODULES.get(module)
-    return bool(name) and importlib.util.find_spec(name) is not None
+    try:
+        return bool(name) and importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:  # a parent package that is not importable here
+        return False
 
 
 class Case:
@@ -724,12 +733,12 @@ def real_quote_wrong_claim(case):
              PASS if ok else FAIL, path="capture; write checks")
     for relpath, expected, module in (
             ("controls/docs-prs-squash-merge.md", "the verbatim claim keeps principal_statement",
-             "transcript reader (principal_statement verification)"),
+             ATTEST_STEP),
             # Keeping the owner's confirmation at principal_statement needs the
-            # kernel to verify that confirmation; the gate does not stamp a
-            # class on capture, so its presence does not provide this.
+            # kernel to verify that confirmation: the attest step does, and this
+            # runner does not drive it.
             ("controls/docs-prs-squash-merge-rule.md", "the reworded rule the owner confirmed is accepted as a rule",
-             "transcript reader (principal_statement verification)")):
+             ATTEST_STEP)):
         store, clock = case.store()
         record, body = case.record(relpath)
         exp_cap = case.expect(store, clock, record)
