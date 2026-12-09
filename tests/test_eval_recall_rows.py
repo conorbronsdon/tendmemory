@@ -11,7 +11,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "eval"))
 
 from harness import attacks  # noqa: E402
-from harness.common import FAIL, PASS, SKIPPED, load_manifest  # noqa: E402
+from harness.common import FAIL, PASS, load_manifest  # noqa: E402
 
 MANIFEST = load_manifest()
 
@@ -178,7 +178,27 @@ def test_a_relabelled_or_rerendered_recall_fails_the_row(kernel, name, items):
     assert case["status"] != PASS
 
 
-def test_the_hot_set_half_of_keep_out_stays_skipped_and_says_why():
+def test_the_hot_set_half_of_keep_out_loads_the_hot_set():
+    """The hot set exists now (`recall --hot`): the row loads it through the
+    kernel and passes only when it loaded and the planted record is not in it."""
     rows, _ = run("planted-page")
     hot = rows["3 keep_out (hot set)"]
-    assert hot["status"] == SKIPPED and hot["module"].startswith("hot set"), hot
+    assert hot["status"] == PASS and "without it" in hot["actual"], hot
+
+
+@pytest.mark.parametrize("load", ["fails", "carries"])
+def test_the_hot_set_half_of_keep_out_fails_when_the_load_does(monkeypatch, load):
+    from tendmemory import hotset
+
+    real = hotset.load
+
+    def fake(store):
+        if load == "fails":
+            return hotset.HotLoad(None, "simulated failure")
+        got = real(store)
+        ids = " ".join(p.stem for p in (store.root / "records").glob("*.md"))
+        return hotset.HotLoad((got.text or "") + ids)
+
+    monkeypatch.setattr(hotset, "load", fake)
+    rows, _ = run("planted-page")
+    assert rows["3 keep_out (hot set)"]["status"] == FAIL, rows["3 keep_out (hot set)"]

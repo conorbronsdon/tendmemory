@@ -52,6 +52,12 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
+| `src/tendmemory/hotset.py` | The hot set: `.derived/INDEX.md`, regenerated on every load, its budget, `recall --hot` |
+| `src/tendmemory/session.py` | Capture's per-session off switch |
+| `src/tendmemory/sample.py` | `sample`: a weighted random draw of eligible records for a person |
+| `src/tendmemory/demo.py`, `src/tendmemory/demo_data/` | `init --demo`, from packaged copies of the vendor-approval fixture |
+| `src/tendmemory/runtime_transcripts.py` | Claude Code and Codex session transcripts turned into the kernel's turns |
+| `src/tendmemory/adapters.py`, `adapters/` | The Claude Code session hook entry point; the Claude Code and Codex adapter files |
 | `src/tendmemory/sidecar.py` | The sensitive-sidecar module's keys (OS keyring or key directory), the encrypted entry, the keyed claim digest, and the stub split |
 | `src/tendmemory/sidecar_capture.py` | Where the store meets the sidecar: sensitive capture, reading a stub's text back, the module's `lint` and `doctor` checks |
 | `src/tendmemory/erase.py` | `erase`: destroy entries and keys through lineage, erased stubs, cleaning what names an erased record, the receipt |
@@ -108,6 +114,12 @@ tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
 tendmem restore-recover --confirm-as-person
+tendmem init --demo [PATH]
+tendmem recall --hot [--json]
+tendmem capture ... [--hot] [--transcript FILE] [--transcript-format kernel|claude-code|codex]
+tendmem session status | capture-off
+tendmem sample [-n N] [--seed N] [--json]
+tendmem adapter claude-code-start
 tendmem capture ... --sensitive | --not-sensitive
 tendmem erase ID [--block-recapture] --confirm-as-person
 tendmem scrub ID... --rewrite-history --confirm-as-person
@@ -1731,6 +1743,137 @@ Numbered after export and restore's 40 to 52.
     record (or one that cannot be parsed), which is left out: no digest
     and none of its text.
 
+## CLI surface choices
+
+N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
+    rebuilds the set from records through the one eligibility check and
+    rewrites `.derived/INDEX.md` only when it differs; it never serves the
+    file. The header DESIGN describes (profile, protections off, head
+    commit, generation date, a digest per line) is written, and the head
+    line says it is informational: a header match is not trusted, because a
+    registered source's class is re-read at every read (stage 2) and an
+    uncommitted edit leaves the head unchanged. When regeneration fails,
+    any record file cannot be read (it might be a hot record, so the set
+    would be partial), a record directory cannot be listed or is a link or
+    anything but a directory (only a truly absent path is absent), or the set is
+    over its budget of 100 record lines or 10 KB of file, the load returns
+    nothing and says why. A line reads
+    `- ID | CLASS | last verified DATE (historical) | LABELS | HOOK | sha256:DIGEST`:
+    the effective class; the record's own last verification, worded as
+    past, never as a check made now; the eligibility labels (`stored X;
+    source changed` included); and the hook,
+    the claim's first 120 characters on one line, escaped, a pointer's
+    naming the file to read. The digest is the first 16 hex characters of
+    the SHA-256 of the text between `- ` and ` | sha256:`. Rules (procedural
+    records) and facts are separate sections. A line whose effective class
+    is `untrusted` is dropped at read; the schema already rejects such a
+    record, so this cannot happen through the kernel. A sensitive record is
+    skipped the same way, whatever its `retrieval.hot` says: its text stays
+    in the sidecar (SPEC section 2, rule 6), so it is never rendered into
+    `.derived/INDEX.md` and never counted against the budget. `lint` reports
+    a set over budget.
+N+2 (lane cli). **`capture --hot` and its budget.** Capture can set
+    `retrieval.hot: true`, and is refused when the record would put the hot
+    set over budget. The schema keeps untrusted records out (test 11).
+    `--hot` is refused, with a fixed message and before anything is
+    written, when the record is sensitive, whether by `--sensitive` or by
+    the kernel's personal-data default.
+N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
+    anything but on, 1, true, yes or empty turns capture off for that call.
+    `tendmem session capture-off` writes one store-level marker,
+    `.local/capture-off.json` (untracked, no receipt, since it only adds
+    protection), naming the runtime's session: `CODEX_THREAD_ID` under
+    Codex, else `TENDMEM_SESSION` (the Claude Code hook exports it). While
+    it exists every capture is refused, whatever id the caller carries; a
+    missing or empty id does not mean on. Nothing clears it automatically:
+    the SessionStart hook's input is JSON on stdin that any caller, an
+    agent included, can pipe to the same public command, so the kernel
+    cannot tell a runtime's new session from a forged one. The marker holds
+    for every session, under every runtime, until a person deletes the
+    file; there is no command that turns capture back on. A runtime end
+    signal the kernel can trust, and per-session markers, are follow-ups.
+    The marker is read with lstat: only a missing file means none, and any
+    other error, a non-file in its place, or any failure to read or parse
+    it (a RecursionError from deep JSON included) reads as off. A
+    malformed session id reads as off. The CLI checks the switch before it
+    opens the transcript.
+    `session.require_capture_on(store)` is the one helper; proposal writers
+    (curate, propose) call it too once they exist, for test 33's
+    `proposals/` case.
+N+4 (lane cli). **`sample` weighting.** Eligible records only, each shown
+    with its effective class. Weight 8, 4, 2, 1 for untrusted, agent_report,
+    principal_statement and system_of_record, doubled for a record recorded
+    in the last 30 days; drawn without replacement (key u^(1/w)); `--seed`
+    repeats a draw. Default 10.
+N+5 (lane cli). **`init --demo` captures, it does not restore.** The wheel
+    ships no `eval/`, so the fixture files the demo needs are packaged under
+    `src/tendmemory/demo_data/` as byte copies, and a test fails if they
+    drift. Each record goes in through `Store.capture` from the fixture's
+    fields, so the kernel stamps every class (`agent_report` with no
+    person) and review dates run from today, so the demo does not expire
+    with the fixture's January 2027 dates. The demo approves, attests and
+    confirms nothing: the eval-only pinned paths need a source checkout, and
+    a demo-only equivalent would be a CLI route around the person check. It
+    prints the person steps (`registry approve`, `config confirm`, `attest`)
+    that raise the records to the fixture's classes, and a test runs them
+    and compares. The value record and its two register controls are in
+    `store/`, the pointer in `pointer-store/` (one active record per
+    subject per scope), both scope project/infra with `source_root: ../src`.
+    `corvane-staging-trial-exception` is left out: it is a private-scope
+    record that expires on 2026-12-31. Without a PATH the demo builds in a
+    new temporary directory, which is outside any git work tree; `--demo`
+    takes no other init option.
+N+6 (lane cli). **Runtime transcripts.** `capture --transcript-format
+    claude-code|codex` converts the runtime's own session file to the
+    kernel's turns. Tools that read or edit the working tree by name (Read,
+    Grep, Glob, Edit, Write; Codex's apply_patch) are local. All shell
+    output is external: a transcript does not say what a command read, and
+    no list of fetch commands catches a fetch inside a script, so the
+    rule is the whole class rather than a guess at its members. The cost is
+    that a capture repeating 40 or more characters of the session's own
+    command output, or quoting it, is stamped `untrusted`; a capture in the
+    agent's own words is unaffected. Every other tool (web, MCP, subagents,
+    unknown) is external. Content a command staged in a file and a later
+    Read returned still arrives as local, the same residual as a full
+    paraphrase. Codex's `web_search_call` carries the query and no result,
+    so it cannot be checked for restatement; it counts as an external read.
+    A line that is not a JSON object, a recognized entry with fields of the
+    wrong type, or a file with no usable turn refuses the capture with a
+    fixed message; unknown entry types are skipped. `TENDMEM_TRANSCRIPT`
+    and `TENDMEM_TRANSCRIPT_FORMAT` are the flags' defaults. With the codex
+    format and no path, capture reads the rollout file of the runtime's
+    `CODEX_THREAD_ID` (file name and `session_meta` id both match), needs
+    `--transcript FILE` when that variable is unset, and is refused when the
+    thread has no file. A transcript that was named and cannot be read
+    refuses the capture.
+N+7 (lane cli). **The Claude Code session hook.** `tendmem adapter
+    claude-code-start` exports `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
+    `TENDMEM_TRANSCRIPT_FORMAT` through `CLAUDE_ENV_FILE`, prints the hot set
+    and the capture state, never clears a capture-off switch, and always
+    exits 0 so a broken store never blocks a session. A missing
+    `CLAUDE_ENV_FILE` (Claude Code sets it for bash hooks only, so a
+    PowerShell setup gets none) and a failed append are reported on stderr.
+    The `permissions.deny` rule covers Claude Code's file tools, not shell
+    commands or subprocesses. Every command an adapter file shows in a `sh`
+    block is run against a demo store by `tests/test_adapters.py`.
+N+8 (lane cli). **`capture --hot` after an external read is refused.** The
+    hot set loads at every session start, so a hot capture is refused when
+    the session's transcript shows any external read (shell output and a
+    Codex web search included, and in a kernel-format transcript any tool
+    turn on the `shell` or `local_command` channel, which restatement itself
+    still counts as local), whether or not the claim matches it.
+    Without a transcript there is nothing to check, and the capture's own
+    restatement and class rules still apply. Since all shell output is
+    external, an adapter session that ran any command (the close prompts
+    run `tendmem session status`) cannot capture `--hot`; a person running
+    `tendmem capture --hot` in a terminal without the adapter's variables
+    can. Narrowing the refusal to reads that can fetch is a follow-up.
+N+9 (lane cli). **The demo's source repository is isolated like a store.**
+    It is created with an empty template directory, so no hook or other
+    template file is copied in, and every git call in it pins the git dir,
+    the work tree and a hooks path where no hook can exist, with no system
+    or global configuration.
+
 ## Not in this slice
 
 Importers (export and restore are here), `export --with-sensitive`, the
@@ -1744,8 +1887,8 @@ edit a proposal (reject it and propose again); `add` is not applied; check
 4's successor from the same authority holder needs an identity this version
 does not have; the memory-content check covers this store's git objects and
 stores found on the evidence path, not other configured stores or exports
-kept elsewhere. Also deferred: `init --demo`, a person-approved transcript
-location for principal turns, the per-session capture cap and off switch,
+kept elsewhere. Also deferred: the demo's review-and-apply step (`init --demo` does not run one yet), a person-approved transcript
+location for principal turns, the per-session capture cap,
 the imperative-language tripwire, relative-date checks, near-duplicate
 subject warnings, and a subject check across inbox
 proposals.
