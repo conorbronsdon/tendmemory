@@ -155,3 +155,26 @@ def test_r11_a_reset_under_another_kernel_subject_leaves_flag_only_on(mstore, at
     forged = forge(mstore, "flag-only-reset", {"by": "someone"}, commit_message=subject)
     assert forged.name in mstore.kernel_receipts()[1]
     assert curate.measure(mstore)["flag_only"] is True
+
+
+# ------------------------------- round 12: curators never select sensitive records
+
+
+@pytest.mark.parametrize("curator", ["contradiction", "rot", "lint"])
+def test_r12_a_sensitive_record_is_in_no_plan_and_no_inputs(standard, curator):
+    from conftest import basic_input
+    from test_sidecar import sensitive_input
+
+    if curator == "contradiction":
+        req = standard.config_change("curators.contradiction", "on")
+        assert req["status"] == "applied", req
+    standard.capture(basic_input(id="ordinary-rule", subject="git/merge/squash",
+                                 claim="Always squash commits before merging."))
+    rid = standard.capture(sensitive_input()).id
+    stub = record_digest(standard, rid)
+    secret = "555-0100"
+    plan = json.dumps(curate.plan(standard, curator), default=str)
+    assert rid not in plan and secret not in plan and stub not in plan
+    result = curate.curate(standard, curator, proposals=None if curator == "lint" else [], model="m")
+    inputs = (standard.root / "proposals" / result.run / "inputs.json").read_text(encoding="utf-8")
+    assert rid not in inputs and secret not in inputs and stub not in inputs

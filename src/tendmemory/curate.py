@@ -150,7 +150,10 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     queue = ChecksFile(store.root).queue
     rechecks = []
     if curator == "contradiction":
-        pool = [(rid, found.record, found.body, found.sha256) for rid, found in store.iter_eligible()]
+        # Curators never select a sensitive record: its text would reach
+        # the model-facing plan and its digest a committed inputs.json.
+        pool = [(rid, found.record, found.body, found.sha256) for rid, found in store.iter_eligible()
+                if "sensitive" not in found.labels and not found.record.get("sensitive")]
     else:
         pool = list(_active(store))
     # A flag that needs a recheck puts its records into this pass ahead of

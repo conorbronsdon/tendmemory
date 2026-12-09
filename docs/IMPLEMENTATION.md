@@ -1436,7 +1436,11 @@ Numbered after export and restore's 40 to 52.
     run's rejected list with the reason. Raising a cap or lowering the floor
     loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate
-    --plan` take `--confirm-as-person` for it).
+    --plan` take `--confirm-as-person` for it). Curators never select a
+    sensitive record: every pool leaves it out (`rot` and `lint` read
+    only non-sensitive active records, and `contradiction` drops the
+    hydrated sensitive records eligibility returns), so neither its text
+    nor its stub's digest reaches a plan or a committed `inputs.json`.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
@@ -1706,9 +1710,9 @@ Numbered after export and restore's 40 to 52.
     names, a `flag-only-on` receipt only the decision record its commit
     subject names, when the subject's run is the receipt's run, and
     `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
-    file in the commit makes the receipt count for nothing. The two
-    Slice C kinds are listed in `RECEIPT_KINDS` beside the operation that
-    writes each (`curate`: pass, `retract`: proposal, `review`:
+    file in the commit makes the receipt count for nothing. Each Slice C
+    kind is listed in `RECEIPT_KINDS` beside the operation that writes
+    it (`curate`: pass, `retract`: proposal, `review`:
     flag-only-on, `apply`: apply and witness, `budget`: flag-only-reset).
     The two flag-only receipts are bound further (`receipt_subject_fits`):
     a `flag-only-on` receipt counts only in a
