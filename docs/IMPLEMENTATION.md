@@ -1887,7 +1887,8 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     disk leaves no receipt at all, and a receipt is never overwritten. A
     receipt's sequence number counts only the files in `receipts/` that
     parse as a JSON object, so a file an older version cut short takes no
-    number. When putting a record back fails too, or the receipt cannot be
+    number, and so does any payload that does not parse, one nested too
+    deep to parse included. When putting a record back fails too, or the receipt cannot be
     removed, or `git reset` fails to unstage what the renewal staged, the
     renewal raises an error, chained from the first failure, that names
     every file left uncommitted or still staged; a `git reset` that cannot

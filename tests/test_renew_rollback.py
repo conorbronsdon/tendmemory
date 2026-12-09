@@ -89,6 +89,22 @@ def test_a_receipt_that_does_not_parse_takes_no_sequence_number(sstore, clock):
     assert new[-1].startswith("%06d-" % (count + 1))
 
 
+def test_a_deeply_nested_receipt_takes_no_sequence_number(sstore, clock):
+    """A committed receipt nested past what JSON can parse is not a receipt.
+    The next write still runs, and the nested file takes no sequence number."""
+    first, second = _two_due(sstore, clock)
+    count = len(_receipts(sstore))
+    nested = sstore.root / "receipts" / ("%06d-20261001T000001Z-renew.json" % (count + 1))
+    depth = 100000
+    nested.write_text("[" * depth + "]" * depth, encoding="utf-8", newline="\n")
+    git(sstore.root, "add", "--", "receipts/%s" % nested.name)
+    git(sstore.root, "commit", "-qm", "hand edit: a nested receipt")
+    sstore.renew([first])
+    new = [n for n in _receipts(sstore) if n != nested.name]
+    assert len(new) == count + 1
+    assert new[-1].startswith("%06d-" % (count + 1))
+
+
 def _put_back_fails(monkeypatch, store_obj, fail_commit=True):
     """The commit fails, and so does every replace after it (the put-back)."""
     broken = {"on": False}
