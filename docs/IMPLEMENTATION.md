@@ -1699,6 +1699,9 @@ Numbered after export and restore's 40 to 52.
     and digests instead of opening them again. A record outside the pool
     (one a flag binds that the pass did not select, such as an expired
     record or an extra the contradiction scan names) is read when needed.
+    `curate` and `retract` also check the capture-off switch first
+    (`session.require_capture_on`, as `capture` does), so a session or
+    store that turned capture off writes no curator run.
 91. **The gate verifies authority as reads do.** The gate takes the target's
     class from `effective_class` with the Stage 2 verifier
     (`Store._authority`), never with the module flag alone, so a verified
