@@ -284,3 +284,46 @@ def test_a_hydrated_source_is_returned_at_its_recomputed_class(standard):
     got = standard.get(rid)
     assert got.record is not None
     assert got.record["sources"][0]["authority"] == "agent_report"
+
+
+# ------------- round 7: a restore receipt holding another pending confirmation
+
+
+def test_scrub_refuses_to_strand_another_records_pending_confirmation(tmp_path, approve):
+    from test_restore_review import RULE, bundle_of, project_store
+    from tendmemory.cli import main
+    from tendmemory.export import serialize
+    from tendmemory.store import Store
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "skip-review-for-small-prs.md").write_text(RULE, encoding="utf-8")
+    second = RULE.replace("skip-review-for-small-prs", "skip-review-for-docs-prs").replace(
+        "review/small-prs", "review/docs-prs").replace("under ten lines", "touching only docs")
+    (src / "skip-review-for-docs-prs.md").write_text(second, encoding="utf-8")
+    out = tmp_path / "b.json"
+    out.write_bytes(serialize(bundle_of(src)))
+    store = project_store(tmp_path / "s")
+    assert main(["--store", str(store.root), "restore", str(out), "--confirm-as-person"]) == 0
+    store = Store(store.root, clock=lambda: NOW)
+    head = git(store.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="skip-review-for-docs-prs"):
+        store.scrub(["skip-review-for-small-prs"], confirm_as_person=True, rewrite_history=True)
+    assert git(store.root, "rev-parse", "HEAD") == head
+    store.confirm_restored("skip-review-for-docs-prs", confirm_as_person=True)
+    store.scrub(["skip-review-for-small-prs"], confirm_as_person=True, rewrite_history=True)
+
+
+@pytest.mark.parametrize("name", ["remotes.jsonl", ".derived"])
+def test_scrub_checks_its_ledger_and_derived_paths_before_rewriting(standard, person, leaked, monkeypatch, name):
+    links_at(monkeypatch, standard.root / name)
+    head = head_of(standard)
+    with pytest.raises(StoreError, match="link"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert head_of(standard) == head
+
+
+def test_a_receipt_is_never_written_through_a_link(standard, monkeypatch):
+    links_at(monkeypatch, standard.root / "receipts")
+    with pytest.raises(StoreError, match="link"):
+        standard._write_receipt({"kind": "config"})

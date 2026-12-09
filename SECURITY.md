@@ -92,7 +92,14 @@ constrained" and avoids "enforced" for that reason.
   a store directory you did not create.
 - **Not protected against concurrent local tampering.** Another local
   process changing the store's parent directories while the kernel works
-  (for example swapping one for a link during `init`) is out of scope.
+  (for example swapping one for a link during `init`) is out of scope. So
+  is another process changing paths, the git index or the working tree
+  during `erase` or `scrub`: between the kernel's checks and its writes
+  (a link swapped in after the path check, a file changed after the index
+  check and before `git commit`), or while the person is being asked
+  (unrelated changes staged then). Erase and scrub check the store before
+  the prompt and again after it, and refuse what those checks see; they do
+  not hold the store still between a check and a write.
 - **Not a poisoning detector.** There is no classifier that tries to spot
   malicious text. The defences are how records are typed, stamped, and
   rendered.

@@ -130,7 +130,33 @@ def plan(store, ids) -> ScrubPlan:
             paths |= _record_receipts(store, chunk, rid)
     if not paths:
         raise StoreError("none of %s occupies a path in any commit; nothing to scrub" % ", ".join(ids))
+    _refuse_stranded_confirmations(store, ids, paths)
     return ScrubPlan(ids, sorted(paths), _related(store, ids, paths))
+
+
+def _refuse_stranded_confirmations(store, ids, paths) -> None:
+    """Scrub removes a restore receipt whole. When that receipt holds a
+    confirmation still waiting for a person on a record not being
+    scrubbed, removing it would lose that confirmation: refuse, and name
+    the records to confirm (or scrub) first. Receipts are never rewritten."""
+    from .store import StoreError
+
+    pending = store.pending_restore_confirmations()
+    others = set()
+    for rel in paths:
+        if not (rel.startswith("receipts/") and rel.endswith("-restore.json")):
+            continue
+        try:
+            data = json.loads((store.root / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        held = data.get("inert_confirmations") if isinstance(data, dict) else None
+        if isinstance(held, dict):
+            others |= {k for k in held if isinstance(k, str) and k in pending and k not in ids}
+    if others:
+        raise StoreError("scrubbing removes the restore receipt that holds the pending confirmation of %s; "
+                         "confirm them (tendmem restore-confirm ID --confirm-as-person) or scrub them too, "
+                         "then run scrub again. Nothing was scrubbed" % ", ".join(sorted(others)))
 
 
 def _record_receipts(store, commits, rid) -> set:
@@ -162,8 +188,13 @@ def _guard(store, the_plan, tracked) -> None:
     scrub removes from the working tree and the special heads it deletes."""
     from .store import StoreError
 
+    from .erase import derived_paths
+
     paths = [store.root / rel for rel in list(the_plan.paths) + list(tracked)]
     paths += [store.root / ".git" / name for name in _SPECIAL_HEADS]
+    # The derived files scrub cleans after the rewrite, and the ledger it
+    # appends to, are found and checked here, before anything is rewritten.
+    paths += derived_paths(store.root) + [store.root / remotes.LEDGER]
     try:
         sidecar.guard_paths(store.root, paths)
     except sidecar.SidecarError as exc:
@@ -179,9 +210,8 @@ def _snapshot(store, the_plan) -> tuple:
     refs = _git(store.root, "for-each-ref", "--format=%(refname) %(objectname)").stdout
     head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
     symbolic = _git(store.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-    lit = {"GIT_LITERAL_PATHSPECS": "1"}
-    index = _git(store.root, "ls-files", "-s", "--", *the_plan.paths, extra_env=lit).stdout
-    others = _git(store.root, "ls-files", "--others", "--", *the_plan.paths, extra_env=lit).stdout
+    index = _git(store.root, "ls-files", "-s", "--", *the_plan.paths).stdout
+    others = _git(store.root, "ls-files", "--others", "--", *the_plan.paths).stdout
     files = []
     for rel in the_plan.paths:
         base = store.root / rel
@@ -460,6 +490,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
                 parent = target.parent
                 while parent.is_dir() and not any(parent.iterdir()) and any(
                         parent == store.root / m or (store.root / m) in parent.parents for m in the_plan.paths):
+                    sidecar.guard_paths(store.root, [parent])
                     parent.rmdir()
                     parent = parent.parent
             _git(store.root, "reset", "-q")

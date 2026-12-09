@@ -1079,6 +1079,27 @@ N+22 (lane s4). **Build errors on a capture that may be sensitive** (asked
     use: a receipt whose kind is not text is outside its commit's scope.
     A hydrated sensitive record's sources are returned at no more than the
     class this read recomputed for each.
+N+23 (lane s4). **Checks, not a lock.** The guard (N+19), the byte-bound
+    commit (N+20) and the snapshot (N+21) are checks made before and after
+    the person prompt. Another process changing paths, the index or the
+    working tree between a check and the write that follows is out of
+    scope (SECURITY.md, concurrent local tampering). Paths given to git are
+    literal for every kernel git call: `git_env` sets
+    `GIT_LITERAL_PATHSPECS=1` once. Receipt writes and the remotes ledger
+    append go through the guard, and scrub checks the derived files it
+    cleans and the ledger before it rewrites anything.
+N+24 (lane s4). **The key directory may be a link.** Like the store root,
+    the key directory is where the person chose to keep keys; the guard
+    checks every component below it, not the directory itself or above.
+N+25 (lane s4). **Scrub keeps erase receipts and never rewrites a receipt.**
+    An erase receipt holds record ids and SHA-256 digests of erased stubs,
+    which carry no record text, and it is the store's record that the erase
+    happened; scrub removes it from no commit, and receipt_record_ids does
+    not name its ids. A restore receipt goes whole when it names a scrubbed
+    record, so scrub refuses while that receipt holds a confirmation still
+    waiting for a person on a record it is not scrubbing, and names those
+    records to confirm or scrub first. An attest commit may carry the
+    witness receipt attest writes with it (RECEIPT_KINDS).
 
 ## Stage 2 choices
 

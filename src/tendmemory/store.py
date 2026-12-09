@@ -192,6 +192,9 @@ def git_env() -> dict:
     env = _without_redirects()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
+    # Paths handed to git are names, never patterns: `inbox/new[1].json`
+    # cannot match `inbox/new1.json` in any kernel git call.
+    env["GIT_LITERAL_PATHSPECS"] = "1"
     return env
 
 
@@ -299,10 +302,6 @@ def _git(root, *args, check=True, store=True, identity=None, extra_env=None):
     if check and proc.returncode != 0:
         raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
     return proc
-
-
-# Paths handed to git are names, never patterns.
-LITERAL = {"GIT_LITERAL_PATHSPECS": "1"}
 
 
 def inside_git_work_tree(path: Path) -> bool:
@@ -527,7 +526,7 @@ def erase_owned(rel: str) -> bool:
 # What each kernel commit subject may add (choice 66): a receipt of another
 # kind in that commit widens its scope by nothing.
 RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
-                 "attest": {"attest"}, "erase": {"erase"}, "scrub": {"scrub"}}
+                 "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"}}
 
 
 def subject_operation(subject: str):
@@ -1011,11 +1010,12 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                if not (isinstance(data, dict) and isinstance(data.get("kind"), str) and data["kind"] in kinds):
-                    # A receipt whose kind is not text, or not one this commit's
-                    # operation writes, is outside the commit's scope itself.
+                if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+                    # A receipt without a text kind is malformed: it is outside
+                    # the commit's scope itself, and widens nothing.
                     return {path}
-                allowed |= receipt_scope(data)
+                if data["kind"] in kinds:
+                    allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
@@ -1059,6 +1059,12 @@ class Store:
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
+        from .sidecar import SidecarError, guard_paths
+
+        try:
+            guard_paths(self.root, [path])
+        except SidecarError as exc:
+            raise StoreError(str(exc)) from None
         write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
         return path
 
@@ -1098,7 +1104,7 @@ class Store:
 
     def _unstage(self, paths) -> None:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
-        _git(self.root, "reset", "-q", "--", *rel, check=False, extra_env=LITERAL)
+        _git(self.root, "reset", "-q", "--", *rel, check=False)
 
     def _require_receipted_config(self):
         if self.config_warning:
@@ -1223,20 +1229,20 @@ class Store:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
-        _git(self.root, "add", "-A", "--", *rel, extra_env=LITERAL)
+        _git(self.root, "add", "-A", "--", *rel)
         if expect is not None:
             problem = self._staged_mismatch(expect)
             if problem:
-                _git(self.root, "reset", "-q", "--", *rel, check=False, extra_env=LITERAL)
+                _git(self.root, "reset", "-q", "--", *rel, check=False)
                 raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
-             extra_env=dict(LITERAL, **(dates or self._commit_dates())))
+             extra_env=dates or self._commit_dates())
 
     def _staged_mismatch(self, expect):
         """The first path whose index entry is not what expect says, or None."""
         for p, want in expect.items():
             rel = (self.root / p).relative_to(self.root).as_posix()
-            out = _git(self.root, "ls-files", "-s", "--", rel, extra_env=LITERAL).stdout.split("\n")
+            out = _git(self.root, "ls-files", "-s", "--", rel).stdout.split("\n")
             entries = [line for line in out if line.strip()]
             got = None
             if entries:

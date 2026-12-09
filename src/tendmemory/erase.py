@@ -120,10 +120,14 @@ def _purge_paths(root: Path) -> list:
         out += sorted((root / "proposals").rglob("*.json"))
     out += sorted((root / "inbox").glob("*.json"))
     out += sorted((root / ".local" / "reads").glob("*.jsonl"))
+    return out + derived_paths(root)
+
+
+def derived_paths(root: Path) -> list:
+    """Every path purge_derived may rewrite or remove."""
     derived = root / ".derived"
-    out += [derived / "checks.json"] + sorted((derived / "queue").glob("*.json"))
-    out += [derived / n for n in ("INDEX.md", "index", "reports")]
-    return out
+    out = [derived, derived / "queue", derived / "checks.json"] + sorted((derived / "queue").glob("*.json"))
+    return out + [derived / n for n in ("INDEX.md", "index", "reports")]
 
 
 def guard_destruction(store, keys, targets, stubs, records=None) -> None:
@@ -217,7 +221,7 @@ def _git_bytes(store, *args) -> bytes:
 
     from .store import StoreError, _store_git_args, git_env
 
-    env = dict(git_env(), GIT_LITERAL_PATHSPECS="1")
+    env = git_env()
     proc = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), *args],
                           cwd=str(store.root), capture_output=True, env=env)
     if proc.returncode != 0:
@@ -528,8 +532,6 @@ def _finish(store, rid: str, receipt, payload, confirm_as_person: bool) -> Erase
     from .person import require_person
     from .store import StoreError, _git
 
-    from .store import LITERAL
-
     problem, expect = _pending_problem(store, rid, receipt, payload)
     if problem is None:
         require_person(confirm_as_person, rid, "Finishing the erase of %s" % rid,
@@ -544,8 +546,7 @@ def _finish(store, rid: str, receipt, payload, confirm_as_person: bool) -> Erase
     paths = list(expect)
     # Unstage what a failed attempt staged, so the commit below sees the same
     # state whether that attempt failed before or after `git add`.
-    _git(store.root, "reset", "-q", "--", *[p.relative_to(store.root).as_posix() for p in paths],
-         extra_env=LITERAL)
+    _git(store.root, "reset", "-q", "--", *[p.relative_to(store.root).as_posix() for p in paths])
     store._commit(paths, "tendmem erase: %s\n\nrecords: %d\nreceipt: %s\nfinished after a failed commit"
                   % (rid, len(targets), receipt.name), expect=expect)
     status = {t: (d.get("key") if isinstance(d, dict) else None)

@@ -99,7 +99,14 @@ def differences(store, via: str) -> list:
 def append(store, new) -> bool:
     if not new:
         return False
+    from .sidecar import SidecarError, guard_paths
+    from .store import StoreError
+
     path = store.root / LEDGER
+    try:
+        guard_paths(store.root, [path])
+    except SidecarError as exc:
+        raise StoreError(str(exc)) from None
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
         for e in new:
             fh.write(json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n")
