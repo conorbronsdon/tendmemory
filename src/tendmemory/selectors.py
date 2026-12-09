@@ -242,6 +242,19 @@ def _table_hits(text: str, sel) -> list:
     return hits
 
 
+def table_row_cells(text: str, sel):
+    """(header, cells) of the one row a table_row selector picks, or None
+    when it does not match exactly once. The source registry reads which
+    cells are structured from this (docs/MODULES.md section 5)."""
+    if not isinstance(text, str) or not isinstance(sel, dict) or not isinstance(sel.get("key"), str):
+        return None
+    hits = _table_hits(normalize_newlines(text), sel)
+    if len(hits) != 1:
+        return None
+    header, _, cells, _ = hits[0]
+    return list(header), list(cells)
+
+
 def _table_row(text: str, sel) -> Selection:
     key = sel.get("key")
     if not isinstance(key, str):

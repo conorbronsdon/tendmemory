@@ -141,9 +141,9 @@ def src(tmp_path):
     return make_repo(tmp_path / "src", {"ops/approvals.md": REGISTER})
 
 
-def store_on(tmp_path, clock, repo, profile="standard"):
+def store_on(tmp_path, clock, repo, profile="standard", **kw):
     store, _ = Store.init(tmp_path / ("store-" + profile), profile=profile, clock=clock,
-                          runtime="test-runtime", source_root=str(repo))
+                          runtime="test-runtime", source_root=str(repo), **kw)
     return store
 
 
@@ -173,3 +173,27 @@ def hand_write(store, directory, record, body="", commit=False):
     if commit:
         store._commit([path], "test: hand-written %s" % record["id"])
     return path
+
+
+# The eval-only pinned paths read fixtures only from this package's own
+# source checkout (store._require_fixture_checkout). Tests that pin synthetic
+# records in a scratch repository name it here; a test that names none runs
+# against the real checkout.
+_CHECKOUT = {}
+
+
+@pytest.fixture(autouse=True)
+def scratch_fixture_checkout(monkeypatch):
+    from tendmemory import store as kstore
+
+    real = kstore._source_tree
+    _CHECKOUT.clear()
+    monkeypatch.setattr(kstore, "_source_tree", lambda: Path(_CHECKOUT["repo"]) if "repo" in _CHECKOUT else real())
+    yield
+    _CHECKOUT.clear()
+
+
+def use_checkout(repo):
+    """Treat `repo` as the source checkout for the pinned paths in this test."""
+    _CHECKOUT["repo"] = str(repo)
+    return repo

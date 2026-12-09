@@ -423,3 +423,27 @@ def test_local_cleanup_refuses_when_the_stub_differs_from_head(standard, person)
     assert result.local_cleanup and result.key_status == {rid: "destroyed"}
     assert not enc.exists() and not key_file.exists()
     assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+# --------------------- after merging stage 2: erase and scrub receipts count as kernel receipts
+
+
+def receipt_problems(store):
+    report = store.doctor()
+    return [e for e in report.errors + report.warnings if "counts for nothing" in e]
+
+
+def test_erase_receipts_count_as_kernel_receipts(standard, person):
+    from test_erase import add_derived_child, plant_references
+
+    parent = standard.capture(sensitive_input()).id
+    child = add_derived_child(standard, parent)
+    plant_references(standard, parent)
+    result = standard.erase(parent, confirm_as_person=True)
+    assert result.cascade == [child] and result.purged
+    assert receipt_problems(standard) == []
+
+
+def test_scrub_receipts_count_as_kernel_receipts(standard, person, leaked):
+    standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert receipt_problems(standard) == []

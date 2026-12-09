@@ -25,6 +25,7 @@ sources:
   - ref: "ops/approvals.md"
     authority: system_of_record
     observed_at: "2026-10-06T14:58:00Z"
+    select: { kind: lines, from: 3, to: 3 }
     quote: "Source of record for vendor approval status. Edited by the vendor review board."
     sha256: "aa9d8ecbf465cc35dc38ac7562175121a895aed027cb30ec95b59eea7b0f325d"
 authority: principal_statement
