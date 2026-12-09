@@ -165,11 +165,12 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     # Every record in the pool is active (in records/ or review/), so the
     # directory given for it only has to be one of ACTIVE_DIRS.
     snapshot = {r[0]: ("records", r[1], r[3]) for r in pool}
+    hidden = set()
     for r in needs_recheck(store, curator, snapshot):
-        # Only records in this pass's pool can be forced: one outside it (a
-        # sensitive or ineligible record) is never selected, so a flag that
-        # binds it cannot be reported gone by a pass.
-        forced += [rid for rid in r["records"] if rid not in forced and rid in snapshot][
+        # A sensitive record a flag binds is never forced or named (choice
+        # 72), so a flag that binds one cannot be reported gone by a pass.
+        hidden |= _sensitive_outside(store, r["records"], snapshot)
+        forced += [rid for rid in r["records"] if rid not in forced and rid not in hidden][
             :max(0, limit - len(forced))]
         r["forced"] = [rid for rid in r["records"] if rid in forced]
         if r["forced"]:
@@ -223,7 +224,8 @@ def select(store, curator: str, budget_tokens=None) -> dict:
                 renewable.append(rid)
     return {"selected": selected, "not_reached": not_reached, "renewable": renewable, "reads": reads,
             "tokens": used, "budget": dict(budget, tokens=tokens), "rechecks": rechecks,
-            "rechecks_shown": _shown_rechecks(store, rechecks, snapshot)}
+            "rechecks_shown": [dict(r, records=[rid for rid in r["records"] if rid not in hidden])
+                               for r in rechecks]}
 
 
 def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
@@ -263,20 +265,12 @@ def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> di
             "plan_id": _plan_id(curator, chosen)}
 
 
-def _shown_rechecks(store, rechecks, pool) -> list:
-    """The rechecks as a plan shows them: a sensitive record a flag binds is
-    never named (choice 72). It is never selected either, so such a flag
-    cannot be reported gone by a pass; a person resolves it. A record in the
-    pool is not sensitive and is not read again; one outside it is."""
+def _sensitive_outside(store, ids, pool) -> set:
+    """The sensitive records among `ids`. A record in the pool is not
+    sensitive and is not read again; one outside it is."""
     from .proposals import _record
 
-    out = []
-    for r in rechecks:
-        hidden = {rid for rid in r["records"]
-                  if rid not in pool and (_record(store, rid)[1] or {}).get("sensitive")}
-        out.append(dict(r, records=[rid for rid in r["records"] if rid not in hidden],
-                        forced=[rid for rid in r["forced"] if rid not in hidden]))
-    return out
+    return {rid for rid in ids if rid not in pool and (_record(store, rid)[1] or {}).get("sensitive")}
 
 
 # ------------------------------------------------------------ kernel proposals
@@ -397,7 +391,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                        if rid not in r["forced"]]
             if missing:
                 raise _store_error("%s: a conflict can be reported gone only by a pass that selected every record "
-                                   "it binds; this pass did not select %s" % (ref, ", ".join(missing)))
+                                   "it binds; this pass did not" % (ref,))
         state = measure(store)
         if curator == "rot":
             kernel = _rot_proposals(store, chosen)

@@ -311,6 +311,12 @@ def flag_stale(store, flag, snapshot=None) -> str | None:
                 isinstance(b, dict) and isinstance(b.get("id"), str) and isinstance(b.get("material"), str)
                 for b in bound):
             return "the flag binds a malformed record"
+        # It binds exactly the records the item is about, as a recheck
+        # selects them (a flag's target, then cites; a gone report's
+        # records); any other list is malformed.
+        about = flag.get("records") if flag.get("action") == GONE else flag_record_ids(flag)
+        if [b["id"] for b in bound] != about:
+            return "the flag binds a malformed record"
         for b in bound:
             if material_digest(store, b["id"], snapshot) != b["material"]:
                 return "record %s changed in substance since the flag was written" % b["id"]

@@ -228,6 +228,47 @@ def test_r13_a_flag_binding_a_sensitive_record_cannot_be_reported_gone(standard)
                                      "subject": "x/secret", "claim": "[sensitive]", "status": "active",
                                      "sensitive": True, "sources": [{"ref": "session:a"}]}, commit=True)
     plan = curate.plan(standard, "contradiction")
-    with pytest.raises(StoreError, match="selected every record"):
+    with pytest.raises(StoreError, match="selected every record") as refused:
         curate.curate(standard, "contradiction", proposals=[], gone=["%s#%s" % (run, flag["id"])],
                       plan_id=plan["plan_id"])
+    assert b not in str(refused.value)            # the refusal never names the sensitive record
+
+
+# ------------- round 14: only sensitive records are hidden; bound matches the flag
+
+
+def test_r14_a_flag_on_expired_records_still_escalates(mstore):
+    from tendmemory import proposals as props
+    from tendmemory.recordfile import read_text, split_record_file
+    from conftest import hand_write
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    for rid in (a, b):
+        # Still active on disk, but out of the eligible pool.
+        _, path = mstore._record_path(rid)
+        record, body = split_record_file(read_text(path))
+        hand_write(mstore, "records", dict(record, valid_to="2001-01-01"), body, commit=True)
+    for n in (1, 2):
+        shown = curate.plan(mstore, "contradiction")
+        assert [r["records"] for r in shown["rechecks"]] == [[a, b]], shown["rechecks"]
+        result = curate.curate(mstore, "contradiction", proposals=[])
+        assert [r["outcome"] for r in result.rechecks] == ["pending"]
+    assert props.flag_state(mstore, run, flag)[0] == "recheck_escalated"
+
+
+def test_r14_a_flag_whose_bound_list_is_not_its_records_is_malformed(mstore):
+    from tendmemory import proposals as props
+    from tendmemory.proposals import material_digest
+    from conftest import basic_input
+
+    a, b = two_rules(mstore)
+    c = mstore.capture(basic_input(id="third-rule", subject="x/third", claim="Tabs, not spaces.")).id
+    run, flag = contradiction(mstore, a, b)
+    change_validity(mstore, a)
+    assert props.flag_state(mstore, run, flag)[0] == "needs_recheck"
+    # A receipt that binds a record the flag is not about (target + cites)
+    # would make the recheck select a shorter list than the flag binds.
+    hostile = dict(flag, bound=flag["bound"] + [{"id": c, "material": material_digest(mstore, c)}])
+    assert props.flag_stale(mstore, hostile) == "the flag binds a malformed record"
+    assert props.flag_state(mstore, run, hostile)[0] == "closed"

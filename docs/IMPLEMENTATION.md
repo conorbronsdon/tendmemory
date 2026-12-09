@@ -1453,9 +1453,12 @@ Numbered after export and restore's 40 to 52.
     only non-sensitive active records, and `contradiction` drops the
     hydrated sensitive records eligibility returns), so neither its text
     nor its stub's digest reaches a plan or a committed `inputs.json`. A
-    plan's rechecks never name one either, and only records in the pass's
-    pool are forced, so a flag that binds a sensitive record cannot be
-    reported gone by a pass; a person resolves it.
+    plan's rechecks never name one either, and it is never forced, so a
+    flag that binds a sensitive record cannot be reported gone by a pass
+    (the refusal names no record); a person resolves it. Any other record
+    a recheck binds is shown and forced as before. A flag's `bound` list
+    must be exactly its target and then its cites (a gone report's, its
+    `records`), the list a recheck selects; any other list is malformed.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
