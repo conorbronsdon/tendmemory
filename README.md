@@ -44,7 +44,13 @@ The long version of this argument is in
 A memory tool for coding agents (Claude Code, Codex, anything that can call a
 CLI or an MCP server). It runs on plain files and git for one developer, with
 a database backend planned for teams. It stores memory only. State files and
-decision logs stay where they are, and memory points at them.
+decision logs stay where they are, and memory points at them. A workspace
+that keeps those files, such as an
+[agent-context-os](https://github.com/conorbronsdon/agent-context-os)
+workspace, is a context store: the tool registers its files as systems of
+record and points at them
+([decision 29](docs/DESIGN.md#15-decisions-and-rejected-alternatives),
+[MODULES.md section 5](docs/MODULES.md#5-source-registry)).
 
 It keeps memory true in three ways, strongest first:
 
@@ -239,4 +245,4 @@ This builds on two earlier projects, alongside context-drift above:
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer, and no agent signs off on anyone's behalf.
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer.
