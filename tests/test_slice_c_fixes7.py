@@ -178,3 +178,21 @@ def test_r12_a_sensitive_record_is_in_no_plan_and_no_inputs(standard, curator):
     result = curate.curate(standard, curator, proposals=None if curator == "lint" else [], model="m")
     inputs = (standard.root / "proposals" / result.run / "inputs.json").read_text(encoding="utf-8")
     assert rid not in inputs and secret not in inputs and stub not in inputs
+
+
+# ------------------------- round 12: the capture-off marker stops curator writes
+
+
+def test_r12_the_capture_off_marker_stops_curate_and_retract(mstore):
+    from tendmemory import session
+    from conftest import basic_input
+
+    rid = mstore.capture(basic_input(id="ordinary-rule")).id
+    session.turn_off(mstore)
+    before = sorted(p.relative_to(mstore.root).as_posix() for p in mstore.root.rglob("*") if ".git" not in p.parts)
+    with pytest.raises(session.CaptureOff):
+        curate.curate(mstore, "rot", proposals=[])
+    with pytest.raises(session.CaptureOff):
+        curate.retract(mstore, rid, "withdrawn")
+    after = sorted(p.relative_to(mstore.root).as_posix() for p in mstore.root.rglob("*") if ".git" not in p.parts)
+    assert after == before

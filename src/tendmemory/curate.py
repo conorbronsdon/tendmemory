@@ -349,6 +349,10 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                            else "the lint curator is the kernel's own and takes no proposals")
     if model is not None and (not isinstance(model, str) or not model.strip() or len(model) > 200):
         raise _store_error("--model is the model name the runtime reports")
+    # The capture-off marker stops curator writes as it stops capture.
+    from .session import require_capture_on
+
+    require_capture_on(store)
     with store._lock():
         store._require_receipted_config()
         # Every read of this pass is guarded like Store.load: refused mid-restore,
@@ -509,6 +513,9 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
     """A run holding one proposal a person or agent asked for directly
     (`tendmem retract`). Not a curator pass: it has no prompt, and its
     receipt is a `proposal` receipt."""
+    from .session import require_capture_on
+
+    require_capture_on(store)
     with store._lock():
         store._require_receipted_config()
         epoch = store._read_begin()
