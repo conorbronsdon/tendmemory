@@ -2082,7 +2082,17 @@ class Store:
     # --------------------------------------------------------------- renewal
 
     def _renewable(self, rid: str, path):
-        """(record, body, None) when the record may be renewed, or (None, None, reason)."""
+        """(record, body, None) when the record may be renewed, or (None, None, reason).
+
+        A link is refused before it is read. Replacing it would swap the
+        link for a regular file, and a failed commit would put the saved
+        bytes back as one."""
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None, None, "the record file cannot be read"
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None, None, "the record file is a link or not a regular file"
         try:
             text = read_text(path)
             record, body = split_record_file(text)

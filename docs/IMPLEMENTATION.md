@@ -1879,9 +1879,11 @@ N+1 (lane iss). **Capture text from a file or stdin (issue 15).**
 
 N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     `renew` and `renew_by_person` write a record with
-    `recordfile.replace_file`. If any write, the receipt or the commit
-    fails, every record this renewal already wrote is put back to its
-    bytes from before, through the same replace, and nothing is committed.
+    `recordfile.replace_file`. A record whose path is a link, or is not a
+    regular file, is not read and not replaced. If any write, the receipt
+    or the commit fails, every record this renewal already wrote is put
+    back to its bytes from before, through the same replace, and nothing
+    is committed.
     A receipt is written through `recordfile.create_file`: a temporary
     file, fsync, then a hard link that refuses an existing name, so a full
     disk leaves no receipt at all, and a receipt is never overwritten. A

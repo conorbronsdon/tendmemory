@@ -348,3 +348,89 @@ def test_git_reset_that_cannot_launch_still_cleans_up_and_reports(sstore, clock,
     assert {p.name: p.read_bytes() for p in (sstore.root / "records").glob("*.md")} == records_before
     assert _receipts(sstore) == receipts_before
     assert any("records/%s.md" % first in e for e in sstore.doctor().errors)
+
+
+_LINK_REASON = "the record file is a link or not a regular file"
+
+
+def _commit_fails(self, paths, message, dates=None, expect=None):
+    raise StoreError("git commit failed")
+
+
+def _allow_person(monkeypatch):
+    from tendmemory import person
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask",
+                        lambda p: p.split("Type ", 1)[1].split(" to confirm", 1)[0])
+
+
+def test_a_linked_record_stays_a_link_when_the_commit_fails(sstore, clock, monkeypatch, tmp_path):
+    """A committed link to a valid in-store record is not renewed. A failing
+    commit must not replace that link with a regular file."""
+    probe = tmp_path / "probe-target"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        os.symlink(probe, tmp_path / "probe-link")
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    if not (tmp_path / "probe-link").is_symlink():
+        pytest.skip("symlinks are not available here")
+    first, _second = _two_due(sstore, clock)
+    path = sstore.root / "records" / (first + ".md")
+    held = sstore.root / "held"
+    held.mkdir()
+    target = held / (first + ".md")
+    original = path.read_bytes()
+    target.write_bytes(original)
+    path.unlink()
+    os.symlink(os.path.relpath(target, path.parent), path)
+    git(sstore.root, "add", "--", "records/%s.md" % first, "held/%s.md" % first)
+    git(sstore.root, "commit", "-qm", "a linked record")
+    if not path.is_symlink():
+        pytest.skip("git stored the link as a regular file")
+    monkeypatch.setattr(Store, "_commit", _commit_fails)
+    _allow_person(monkeypatch)
+    result = sstore.renew([first])
+    assert result["renewed"] == []
+    assert (first, _LINK_REASON) in result["kept"]
+    with pytest.raises(StoreError, match="is a link or not a regular file"):
+        sstore.renew_by_person(first, "2027-12-01", confirm_as_person=True)
+    assert path.is_symlink()
+    assert target.read_bytes() == original
+
+
+def test_renew_refuses_a_record_lstat_says_is_a_link_when_the_commit_fails(sstore, clock, monkeypatch):
+    """lstat reports the record as a link, and the commit would fail. Renewal
+    does not read through it or replace it."""
+    import stat
+
+    first, _second = _two_due(sstore, clock)
+    path = sstore.root / "records" / (first + ".md")
+    before = path.read_bytes()
+    real_lstat = os.lstat
+    key = os.path.normcase(os.fspath(path))
+    opened = []
+    real_read = store_mod.read_text
+
+    def lstat(candidate, *args, **kwargs):
+        if os.path.normcase(os.fspath(candidate)) == key:
+            return os.stat_result((stat.S_IFLNK, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        return real_lstat(candidate, *args, **kwargs)
+
+    def read_text(candidate):
+        if os.path.normcase(os.fspath(candidate)) == key:
+            opened.append(os.fspath(candidate))
+        return real_read(candidate)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(store_mod, "read_text", read_text)
+    monkeypatch.setattr(Store, "_commit", _commit_fails)
+    _allow_person(monkeypatch)
+    result = sstore.renew([first])
+    assert result["renewed"] == []
+    assert (first, _LINK_REASON) in result["kept"]
+    with pytest.raises(StoreError, match="is a link or not a regular file"):
+        sstore.renew_by_person(first, "2027-12-01", confirm_as_person=True)
+    assert opened == []
+    assert path.read_bytes() == before
