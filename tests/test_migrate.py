@@ -425,13 +425,11 @@ def test_a_failed_commit_leaves_the_store_as_it_was(tmp_path, clock, spec11, at_
     def boom(*a, **kw):
         raise StoreError("simulated commit failure")
 
-    monkeypatch.setattr(Store, "_commit", boom)
-    with pytest.raises(StoreError, match="simulated"):
-        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    monkeypatch.undo()
-    _register(monkeypatch)
-    monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", _type)
+    # Scoped, so the autouse git identity from conftest stays in place.
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_commit", boom)
+        with pytest.raises(StoreError, match="simulated"):
+            mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
     assert (store.root / "config.yaml").read_bytes() == before_cfg
     assert sorted(p.name for p in (store.root / "receipts").glob("*.json")) == before_receipts
     assert _git(store.root, "status", "--porcelain").strip() == ""
