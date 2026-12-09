@@ -250,10 +250,15 @@ def recheck_attempts(store) -> dict:
     return out
 
 
-def _record(store, rid):
-    """(directory, record) wherever the record lives, or (None, None)."""
+def _record(store, rid, snapshot=None):
+    """(directory, record) wherever the record lives, or (None, None). A
+    record in `snapshot` (id -> (directory, record, sha256), what a pass
+    already read) is taken from it and not read again (choice 90)."""
     from .recordfile import RecordFileError, split_record_file
     from .store import unsafe_id, valid_id
+
+    if snapshot is not None and isinstance(rid, str) and rid in snapshot:
+        return snapshot[rid][0], snapshot[rid][1]
 
     if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
         return None, None
@@ -272,8 +277,8 @@ def material_of(record: dict) -> str:
     return digest({k: record.get(k) for k in MATERIAL_KEYS})
 
 
-def material_digest(store, rid):
-    _, record = _record(store, rid)
+def material_digest(store, rid, snapshot=None):
+    _, record = _record(store, rid, snapshot)
     if record is None:
         return None
     return material_of(record)
@@ -293,7 +298,7 @@ def bind_flag(store, flag: dict) -> list:
     return [{"id": rid, "material": material_digest(store, rid)} for rid in flag_record_ids(flag)]
 
 
-def flag_stale(store, flag) -> str | None:
+def flag_stale(store, flag, snapshot=None) -> str | None:
     """Why a flag no longer describes the store, or None: a record it bound
     (its target, and every record it cites) changed in substance (claim,
     status, validity window or supersession) since the flag was written. A
@@ -307,7 +312,7 @@ def flag_stale(store, flag) -> str | None:
                 for b in bound):
             return "the flag binds a malformed record"
         for b in bound:
-            if material_digest(store, b["id"]) != b["material"]:
+            if material_digest(store, b["id"], snapshot) != b["material"]:
                 return "record %s changed in substance since the flag was written" % b["id"]
         return None
     bound = [(flag.get("target"), flag.get("base_sha256"))]
@@ -316,7 +321,8 @@ def flag_stale(store, flag) -> str | None:
     for rid, sha in bound:
         if not isinstance(rid, str) or not isinstance(sha, str):
             return "the flag binds a malformed record"
-        if record_digest(store, rid) != sha:
+        now = snapshot[rid][2] if snapshot is not None and rid in snapshot else record_digest(store, rid)
+        if now != sha:
             return "record %s changed since the flag was written" % rid
     return None
 
@@ -325,7 +331,7 @@ def flag_ref(run: str, flag: dict) -> str:
     return "%s#%s" % (run, flag.get("id"))
 
 
-def closed_rechecks(store) -> dict:
+def closed_rechecks(store, snapshot=None) -> dict:
     """flag ref -> the later run that settled its recheck: one that re-raised
     the flag or proposed a change, or a curator's `conflict_gone` item that
     a person accepted in review."""
@@ -345,12 +351,12 @@ def closed_rechecks(store) -> dict:
                 # Accepted by a person, and the records still as the pass
                 # read them (its material digests).
                 settled = done.get(i.get("id")) == "accepted" and isinstance(i.get("recheck_of"), str)
-                if settled and flag_stale(store, i) is None:
+                if settled and flag_stale(store, i, snapshot) is None:
                     out.setdefault(i["recheck_of"], run)
     return out
 
 
-def gone_in_review(store) -> set:
+def gone_in_review(store, snapshot=None) -> set:
     """Flag refs a curator reported gone that no review has decided yet."""
     out = set()
     for run in iter_runs(store):
@@ -362,11 +368,11 @@ def gone_in_review(store) -> set:
         if gone:
             done = decided(store, run)
             out |= {i["recheck_of"] for i in gone if i.get("id") not in done and isinstance(i.get("recheck_of"), str)
-                    and flag_stale(store, i) is None}
+                    and flag_stale(store, i, snapshot) is None}
     return out
 
 
-def flag_state(store, run: str, flag, closed=None, attempts=None) -> tuple:
+def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None) -> tuple:
     """(state, reason). `open`: it still describes the store. `needs_recheck`:
     a record it binds changed in substance, every one is still active, and
     nothing has settled it (a pass re-raising it or proposing a change, or a
@@ -377,14 +383,14 @@ def flag_state(store, run: str, flag, closed=None, attempts=None) -> tuple:
     forced to select it any more. `closed`: otherwise."""
     from .store import ACTIVE_DIRS
 
-    why = flag_stale(store, flag)
+    why = flag_stale(store, flag, snapshot)
     if why is None:
         return "open", None
-    closed = closed_rechecks(store) if closed is None else closed
+    closed = closed_rechecks(store, snapshot) if closed is None else closed
     if flag_ref(run, flag) in closed:
         return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
     ids = flag_record_ids(flag) if isinstance(flag, dict) else []
-    states = [_record(store, rid) for rid in ids]
+    states = [_record(store, rid, snapshot) for rid in ids]
     if ids and "malformed" not in why and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
         attempts = recheck_attempts(store) if attempts is None else attempts
@@ -436,16 +442,18 @@ def escalated_rechecks(store) -> list:
 
 
 @_guarded
-def needs_recheck(store, curator: str) -> list:
+def needs_recheck(store, curator: str, snapshot=None) -> list:
     """[{"flag": ref, "records": ids}] the curator's next pass must select:
     every flag that needs a recheck, except one a person is reviewing a
-    `conflict_gone` report on."""
-    closed, held, attempts = closed_rechecks(store), gone_in_review(store), recheck_attempts(store)
+    `conflict_gone` report on. A pass passes its snapshot, so the records it
+    already read are not read again (choice 90)."""
+    closed, held = closed_rechecks(store, snapshot), gone_in_review(store, snapshot)
+    attempts = recheck_attempts(store)
     return [{"flag": flag_ref(run, item), "records": flag_record_ids(item),
              "attempt": attempts.get(flag_ref(run, item), 0) + 1}
             for run, who, item in _undecided_flags(store)
             if who == curator and flag_ref(run, item) not in held
-            and flag_state(store, run, item, closed, attempts)[0] == "needs_recheck"]
+            and flag_state(store, run, item, closed, attempts, snapshot)[0] == "needs_recheck"]
 
 
 def _flag_class(item: dict, visible: dict) -> str | None:

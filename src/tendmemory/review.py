@@ -640,7 +640,15 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                           for p in paths},
             }, created=created)
             result.receipt = receipt
-            store._commit(paths + [receipt], "tendmem apply: run %s review %d\n\napplied: %s\nstale: %d\n"
+            # A new record resting on a registered span the kernel read live
+            # gets the witness capture writes, in the same commit, so a later
+            # change to that span serves it labelled (choice 57, DESIGN test 23).
+            for p in paths:
+                if before[p] is None and p.parent == store.root / "records" and p.exists():
+                    witness = store._witness_payload(split_record_file(read_text(p))[0])
+                    if witness:
+                        store._write_receipt(witness, created=created)
+            store._commit(paths + created, "tendmem apply: run %s review %d\n\napplied: %s\nstale: %d\n"
                           "refused: %d\nreview-sha256: %s"
                           % (run, seq, ", ".join(result.applied) or "none", len(result.stale),
                              len(result.refused), confirm))

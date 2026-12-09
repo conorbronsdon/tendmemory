@@ -159,7 +159,10 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     # MAX_FORCED_ATTEMPTS it escalates to a person and is not forced again.
     limit = max(1, budget["records"] // 2)
     forced = []
-    for r in needs_recheck(store, curator):
+    # Every record in the pool is active (in records/ or review/), so the
+    # directory given for it only has to be one of ACTIVE_DIRS.
+    snapshot = {r[0]: ("records", r[1], r[3]) for r in pool}
+    for r in needs_recheck(store, curator, snapshot):
         forced += [rid for rid in r["records"] if rid not in forced][:max(0, limit - len(forced))]
         r["forced"] = [rid for rid in r["records"] if rid in forced]
         if r["forced"]:
@@ -534,12 +537,10 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
 
 
 def _receipts(store):
+    """Receipts the kernel audit counts (choice 66): one a hand commit or an
+    edit produced, a reset included, counts for nothing here either."""
     out = []
-    for p in store._receipt_paths():
-        try:
-            data = json.loads(read_text(p))
-        except (OSError, ValueError):
-            continue
+    for _, data in store.counted_receipts()[0]:
         if isinstance(data, dict) and isinstance(data.get("seq"), int):
             out.append(data)
     return sorted(out, key=lambda d: d["seq"])

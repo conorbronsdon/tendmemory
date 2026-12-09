@@ -476,9 +476,9 @@ def _curation_scope(kind, data, subject) -> set:
     if kind == "apply":
         return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
                 and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
-    m = re.match(r"tendmem review: run \S+ decision ([1-9][0-9]*)$", subject.split("\n", 1)[0])
-    if kind == "flag-only-on" and m:
-        return {"proposals/%s/decisions/%s.json" % (run, m.group(1)), "rejections.jsonl"}
+    m = re.match(r"tendmem review: run (\S+) decision ([1-9][0-9]*)$", subject.split("\n", 1)[0])
+    if kind == "flag-only-on" and m and m.group(1) == run:
+        return {"proposals/%s/decisions/%s.json" % (run, m.group(2)), "rejections.jsonl"}
     return set()
 
 
@@ -1008,16 +1008,17 @@ class Store:
 
     def _write_receipt(self, payload: dict, created: list | None = None) -> Path:
         """Write a receipt atomically. A caller that may roll back passes
-        `created`: the path goes on it before any bytes reach the disk."""
+        `created`: the path goes on it once the file is ours, never when a
+        file already sat at that name."""
         seq = self._parsed_receipt_count() + 1
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
-        if created is not None:
-            created.append(path)
         # Never written in place: a temporary file, fsync, then a link that
         # refuses an existing name, so a failure leaves no receipt at all.
         create_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        if created is not None:
+            created.append(path)
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:

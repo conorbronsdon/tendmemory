@@ -1364,7 +1364,9 @@ Numbered after export and restore's 40 to 52.
     Rechecks a pass forces come from the snapshot the pass already took
     (the eligible records for `contradiction`, the active ones for `rot`),
     so a record the read path withholds never enters a plan through a
-    recheck, and no record is read twice.
+    recheck, and no record is read twice: the recheck bookkeeping
+    (`needs_recheck`, `flag_state`, `flag_stale`) takes the records and
+    digests from that snapshot instead of opening them again.
 91. **The gate verifies authority as reads do.** The gate takes the target's
     class from `effective_class` with the Stage 2 verifier
     (`Store._authority`), never with the module flag alone, so a verified
@@ -1386,8 +1388,16 @@ Numbered after export and restore's 40 to 52.
     run's `inputs.json` and `proposals.json`, a `proposal` receipt only its
     run's `proposals.json`, an `apply` receipt only the record files it
     names, a `flag-only-on` receipt only the decision record its commit
-    subject names for its run and `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
-    file in the commit makes the receipt count for nothing.
+    subject names, when the subject's run is the receipt's run, and
+    `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
+    file in the commit makes the receipt count for nothing. A receipt goes
+    on a caller's rollback list only once the kernel created it, so a file
+    already at that name is never removed. Flag-only mode reads only the
+    receipts the audit counts, so a hand-made reset clears nothing. An
+    apply that writes a new record resting on a registered span read live
+    commits the same witness receipt capture writes (choice 57), so a later
+    change to that span serves the successor labelled `source changed`
+    (DESIGN test 23) instead of withholding it.
 93. **No sensitive record in a receipt.** When apply reports an item stale,
     each record it bound is listed with its digest now, except a sensitive
     record (or one that cannot be parsed), which is left out: no digest
