@@ -240,3 +240,44 @@ def test_recognized_entries_with_invalid_fields_are_malformed(fmt, text):
     with pytest.raises(tr.TranscriptFormatError) as err:
         tr.convert(text, fmt)
     assert str(err.value) == tr.MALFORMED
+
+
+@pytest.mark.parametrize("turn", [
+    {"role": "tool", "channel": "web_fetch", "ref": "fetch"},
+    {"role": "assistant", "external": True},
+    {"role": "tool", "channel": "local_file", "ref": "https://example.com/page"},
+])
+def test_a_recorded_external_read_without_text_refuses_a_hot_capture(standard, tmp_path, capsys, turn):
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps(turn) + "\n", encoding="utf-8")
+    code = main(["--store", str(standard.root), "capture", "--claim", OWN, "--subject", "project/infra/hot",
+                 "--source", "session:a", "--invalidated-if", "event:It changes.", "--hot",
+                 "--transcript", str(path)])
+    assert code == 1 and "external content" in capsys.readouterr().err
+    assert standard.get("project-infra-hot").record is None
+
+
+def test_a_local_read_without_text_allows_a_hot_capture(standard, tmp_path, capsys):
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"role": "tool", "channel": "local_file", "ref": "notes.md"}) + "\n",
+                    encoding="utf-8")
+    code = main(["--store", str(standard.root), "capture", "--claim", OWN, "--subject", "project/infra/hot",
+                 "--source", "session:a", "--invalidated-if", "event:It changes.", "--hot",
+                 "--transcript", str(path)])
+    assert code == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fmt", ["kernel", "claude-code", "codex"])
+def test_json_nested_too_deep_is_malformed(fmt):
+    with pytest.raises(tr.TranscriptFormatError) as err:
+        tr.convert("[" * 200000 + "]" * 200000 + "\n", fmt)
+    assert str(err.value) == tr.MALFORMED
+
+
+def test_cli_refuses_json_nested_too_deep(standard, tmp_path, capsys):
+    path = tmp_path / "t.jsonl"
+    path.write_text("[" * 200000 + "]" * 200000 + "\n", encoding="utf-8")
+    code = main(["--store", str(standard.root), "capture", "--claim", OWN, "--subject", "project/x",
+                 "--source", "session:a", "--invalidated-if", "event:It changes.",
+                 "--transcript", str(path), "--transcript-format", "codex"])
+    assert code == 1 and tr.MALFORMED in capsys.readouterr().err

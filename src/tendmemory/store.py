@@ -1511,13 +1511,22 @@ class Store:
         with self._lock():
             self._require_receipted_config()
             if inp.hot is True and inp.transcript is not None:
+                from .authority import is_external_ref
                 from .restatement import external_texts
 
-                # A recorded shell or local command can fetch anything, so for
+                external_texts(inp.transcript)  # validates the turns: a list of objects
+
+                # Every turn's classification counts, with or without text. A
+                # recorded shell or local command can fetch anything, so for
                 # the hot set those channels count as external reads too.
-                shell = any(isinstance(t, dict) and t.get("role") == "tool"
-                            and t.get("channel") in ("shell", "local_command") for t in inp.transcript)
-                if shell or external_texts(inp.transcript):
+                def read_outside(t):
+                    ref = t.get("ref")
+                    return (t.get("external") is True
+                            or is_external_ref(ref if isinstance(ref, str) else "")
+                            or (t.get("role") == "tool"
+                                and t.get("channel") not in ("local_file", "file_read", "edit")))
+
+                if any(read_outside(t) for t in inp.transcript):
                     raise CaptureRejected(
                         "a hot capture is refused in a session that read external content; the hot "
                         "set loads at every session start, so capture it without --hot")

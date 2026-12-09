@@ -55,8 +55,9 @@ def test_marker_holds_whatever_id_the_caller_carries(standard, monkeypatch):
     monkeypatch.setenv("TENDMEM_SESSION", "s-1")
     session.turn_off(standard)
     before = written(standard)
-    with pytest.raises(session.CaptureOff, match="s-1"):
+    with pytest.raises(session.CaptureOff, match="s-1") as err:
         standard.capture(basic_input())
+    assert "until a person deletes .local/capture-off.json" in str(err.value)
     monkeypatch.delenv("TENDMEM_SESSION")
     with pytest.raises(session.CaptureOff):
         standard.capture(basic_input())

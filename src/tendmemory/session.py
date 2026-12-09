@@ -113,7 +113,7 @@ def capture_off_reason(store, who=None) -> str | None:
     if mark is None:
         return None
     owner = mark.get("session")
-    return "capture is off since %s, turned off in session %s; it holds until that session ends" % (
+    return "capture is off since %s, turned off in session %s; it holds until a person deletes .local/capture-off.json" % (
         mark.get("since") or "an unknown time", owner or "with no runtime identity")
 
 

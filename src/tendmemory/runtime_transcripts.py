@@ -192,6 +192,14 @@ def from_codex(text: str) -> list:
 def convert(text: str, fmt: str) -> list:
     from .restatement import parse_jsonl
 
+    try:
+        turns = _convert(text, fmt, parse_jsonl)
+    except RecursionError:  # JSON nested too deep to parse
+        raise TranscriptFormatError(MALFORMED) from None
+    return turns
+
+
+def _convert(text: str, fmt: str, parse_jsonl) -> list:
     if fmt == "kernel":
         turns = parse_jsonl(text)
         for turn in turns:
