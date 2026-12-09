@@ -1,0 +1,12 @@
+{
+  "url": "https://api.github.com/repos/example-org/infra/pulls/418",
+  "number": 418,
+  "state": "open",
+  "title": "Handle empty tables in the 2.4 migration script",
+  "user": {"login": "maintainer-a", "id": 1001},
+  "body": "Fixes #412.",
+  "merged": false,
+  "merged_at": null,
+  "head": {"label": "example-org:fix/empty-table-migration", "ref": "fix/empty-table-migration", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "base": {"label": "example-org:release-2.4", "ref": "release-2.4", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+}

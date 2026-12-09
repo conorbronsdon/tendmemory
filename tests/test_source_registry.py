@@ -130,13 +130,14 @@ def test_entries_a_local_read_cannot_serve_are_inert():
     )
     entries, problems = registry.parse(text)
     assert problems == []
+    # Stage 3: a github entry is served by the GitHub reader (remote-readers).
     assert [e.inert for e in entries] == [
-        "the github reader is not provided by this version",
+        None,
         "the locator is not a local file",
         "the locator holds a template, which only remote readers expand",
         "the selector holds a template other than a subject segment",
     ]
-    for e in entries:
+    for e in entries[1:]:
         assert registry.entry_for([e], "vendor/a/z", "ops/z.md", {"kind": "table_row", "key_column": "Vendor",
                                                                    "key": "A"}) is None
 

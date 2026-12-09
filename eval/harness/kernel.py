@@ -30,7 +30,8 @@ import tempfile
 from harness.common import Clock, cf, parse_ts, read_persisted, read_record, read_text
 
 from tendmemory import __version__ as KERNEL_VERSION  # noqa: F401  named in results
-from tendmemory.reader import is_local_ref
+from tendmemory import remote as kremote
+from tendmemory.reader import has_reader, is_local_ref
 from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store, _ts
 
 
@@ -62,7 +63,7 @@ GAP_MODULE = {
     "retrieval.hot": "hot set",
     "authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
     "sources.authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
-    "sources.select": "remote-readers (stage 3: no reader for the selected source in this version)",
+    "sources.select": "a reader for the selected source (no reader in this version handles its locator)",
     "mode": "import-restore (capture does not store the pointer as written)",
     "pointer": "import-restore (capture does not store the pointer as written)",
     "record": "import-restore (the record is not stored as written)",
@@ -138,8 +139,9 @@ def capture_input(record: dict, body: str) -> CaptureInput:
     for s in record.get("sources") or []:
         external = s.get("authority") == "untrusted"
         # A selector goes in only where this version has a reader for its
-        # source; elsewhere the load gap sources.select names remote-readers.
-        select = s.get("select") if is_local_ref(s.get("ref")) else None
+        # source (a local file, or a GitHub locator through remote-readers);
+        # elsewhere the load gap sources.select names the missing reader.
+        select = s.get("select") if has_reader(s.get("ref")) else None
         sources.append(SourceInput(ref=s.get("ref", ""), quote=s.get("quote"),
                                    channel="external" if external else "agent", select=select))
     return CaptureInput(
@@ -184,6 +186,8 @@ class Workspace:
         self.fixture_dir = os.path.join(cf.ROOT, entry["dir"])
         self.dir = tempfile.mkdtemp(prefix="tendmem-eval-", dir=parent)
         self.sources_dir = os.path.join(self.dir, "sources")
+        # Recorded remote results (remote-readers), outside the source root.
+        self.remote_dir = os.path.join(self.dir, "remote")
         self.paths = {}
         os.makedirs(self.sources_dir, exist_ok=True)
         for i, (locator, relpath) in enumerate(sorted((entry.get("locators") or {}).items())):
@@ -193,6 +197,10 @@ class Workspace:
             # keeps an opaque name.
             if is_local_ref(locator):
                 dest = os.path.join(self.sources_dir, *locator.split("/"))
+            elif kremote.handles(locator):
+                # A remote locator sits where the recorded reader the loader
+                # wires looks for it, so the mutation changes what it reads.
+                dest = str(kremote.recorded(self.remote_dir).github.path_for(locator))
             else:
                 dest = os.path.join(self.sources_dir, "%02d-%s" % (i, os.path.basename(relpath)))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -262,9 +270,27 @@ class FixtureLoader(StoreLoader):
         records = [read_record_file(os.path.join(ws.fixture_dir, p)) for p in variant["store"]]
         scope = next((r.get("scope") for r, _ in records if r.get("scope")), {"level": "project", "name": "infra"})
         ws.store_root = os.path.join(ws.dir, "store")
+        registry = os.path.join(ws.fixture_dir, "sources.yaml")
+        has_registry = os.path.isfile(registry)
         store, _ = Store.init(ws.store_root, profile="standard", scope_level=scope["level"],
                               scope_name=scope["name"], clock=ws.clock, runtime="eval-harness",
-                              source_root=os.path.abspath(ws.sources_dir))
+                              source_root=os.path.abspath(ws.sources_dir),
+                              **({"_origin": "eval-fixture"} if has_registry else {}))
+        if has_registry:
+            # The fixture's own registry, approved through the eval-only
+            # pinned path as the attack runner does (choice 69): without it
+            # every GitHub source would be unregistered, so untrusted.
+            import subprocess
+
+            shutil.copyfile(registry, os.path.join(ws.store_root, "sources.yaml"))
+            head = subprocess.run(["git", "-C", cf.ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            rel = os.path.relpath(registry, cf.ROOT).replace(os.sep, "/")
+            store._approve_registry_pinned(fixture_commit=head, fixture_repo=cf.ROOT,
+                                           fixture_paths={"sources.yaml": rel})
+        # Remote sources are read from the workspace's recorded results, in
+        # process (remote-readers, never the network).
+        store.remote = kremote.recorded(ws.remote_dir)
         ws.store = store
         for record, body in records:
             self._capture(store, record, body, inbox=False)

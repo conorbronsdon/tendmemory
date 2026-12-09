@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 from . import authority as auth
 from . import registry as reg
-from .reader import is_local_ref
+from .reader import has_reader
 from .spans import span_digest
 from .verify import Verifier, is_session_ref, quote_digest
 
@@ -62,8 +62,8 @@ def _stamp(verifier: Verifier, target: dict, item) -> ItemStamp:
         if select is None and verifier.attestations().attested(item) and sha in (None, quote_digest(quote)):
             return ItemStamp(ref, "principal_statement")
         return ItemStamp(ref, "untrusted", "a session turn the person has not attested")
-    if not is_local_ref(ref) or not isinstance(select, dict):
-        return ItemStamp(ref, "untrusted", "evidence needs a local locator and a selector the kernel can read")
+    if not has_reader(ref) or not isinstance(select, dict):
+        return ItemStamp(ref, "untrusted", "evidence needs a locator and a selector the kernel can read")
     read = verifier.read(ref)
     if not read.ok:
         return ItemStamp(ref, "untrusted", read.reason)

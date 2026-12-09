@@ -1,0 +1,102 @@
+# Memory impact for a pull request (the ci module, docs/MODULES.md section 17).
+#
+# Runs `tendmem ci report` against a project store checked out beside the
+# code, writes the report to a fresh file the runner owns ($RUNNER_TEMP) and
+# to the job summary, and fails the job with the exit codes of `impact --ci`:
+# 1 when a record whose selected span the diff changes has no accepted
+# proposal, 2 on a configuration error. The report holds record ids, read
+# states and counts, never claim text. Only a report this run wrote is
+# published; nothing in the checkout is read as a report.
+#
+# It applies nothing, needs no secret and posts no comment. Check out the
+# code and the store with full history first (fetch-depth: 0): impact needs
+# the base commit, and the store's receipts count only with their commits.
+# Every Python step runs from $RUNNER_TEMP with `python -I`, so no module
+# in the checkout, which the pull request controls, can run in place of
+# pip or tendmemory. The `package` input goes to pip as given: it is the
+# workflow author's choice, trusted as such. See docs/CI.md.
+name: tendmemory memory impact
+description: Report which memory records a pull request's diff changes, and fail on unreviewed ones.
+inputs:
+  store:
+    description: Path to the store directory, relative to the workspace.
+    required: true
+  base:
+    description: The base commit or ref to compare with. Defaults to the pull request's base commit.
+    required: false
+    default: ""
+  with-text:
+    description: Add proposal diffs to the report, for teams whose pull request readers may read the store.
+    required: false
+    default: "false"
+  install:
+    description: Install tendmemory with pip first. Set to false when the python on PATH already has it.
+    required: false
+    default: "true"
+  package:
+    description: The pip requirement to install, passed to pip as given and trusted as the workflow author's choice. Defaults to tendmemory from PyPI.
+    required: false
+    default: tendmemory
+outputs:
+  exit-code:
+    description: 0 nothing affected, 1 affected records with no accepted proposal, 2 configuration error.
+    value: ${{ steps.impact.outputs.exit-code }}
+  report-file:
+    description: The markdown report this run wrote, a fresh file under the runner's temp directory. Unset when tendmem wrote none.
+    value: ${{ steps.impact.outputs.report-file }}
+runs:
+  using: composite
+  steps:
+    - name: Install tendmemory
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        TENDMEM_PACKAGE: ${{ inputs.package }}
+      # From the runner's temp directory, isolated: the checkout is neither
+      # the working directory nor on sys.path, so its files cannot stand in
+      # for pip.
+      run: |
+        cd "${RUNNER_TEMP:?RUNNER_TEMP is not set}"
+        python -I -m pip install --disable-pip-version-check --quiet "$TENDMEM_PACKAGE"
+    - name: Memory impact
+      id: impact
+      shell: bash
+      env:
+        TENDMEM_STORE_DIR: ${{ inputs.store }}
+        TENDMEM_BASE: ${{ inputs.base }}
+        TENDMEM_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        TENDMEM_WITH_TEXT: ${{ inputs.with-text }}
+      run: |
+        set -u
+        case "$TENDMEM_WITH_TEXT" in true|false) ;; *) echo "with-text must be true or false" >&2; exit 2 ;; esac
+        # A fresh file the runner owns: never a path in the checkout, which
+        # the pull request controls.
+        report="$(mktemp "${RUNNER_TEMP:?RUNNER_TEMP is not set}/tendmem-impact.XXXXXXXX")"
+        if [[ "$report" =~ [[:cntrl:]] ]]; then
+          echo "the runner's temp path holds a control character; refusing to use it" >&2
+          rm -f -- "$report"
+          exit 2
+        fi
+        base="${TENDMEM_BASE:-$TENDMEM_PR_BASE}"
+        args=(--store "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is not set}/$TENDMEM_STORE_DIR" ci report --out "$report")
+        if [ -n "$base" ]; then args+=(--base "$base"); fi
+        if [ "$TENDMEM_WITH_TEXT" = "true" ]; then args+=(--with-text); fi
+        # Run from the runner's temp directory with `python -I`: neither the
+        # working directory nor PYTHONPATH reaches sys.path, so no module in
+        # the checkout runs in place of tendmemory's.
+        cd "$RUNNER_TEMP"
+        set +e
+        python -I -c 'import sys; from tendmemory.cli import main; sys.exit(main())' "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        # Publish only a report tendmem wrote in this run.
+        case "$code" in
+          0|1|2)
+            if [ -s "$report" ]; then
+              cat -- "$report" >> "$GITHUB_STEP_SUMMARY"
+              echo "report-file=$report" >> "$GITHUB_OUTPUT"
+            fi
+            ;;
+        esac
+        exit "$code"

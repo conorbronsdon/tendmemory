@@ -15,7 +15,8 @@ from .person import PersonRequired
 from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
-from .store import SOURCE_CHANGED_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from . import remote
+from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -81,6 +82,8 @@ def _invalidation(text: str) -> dict:
 def _store(args) -> Store:
     root = args.store or os.environ.get("TENDMEM_STORE") or os.getcwd()
     store = Store(root, runtime=args.runtime)
+    # The one place the live remote readers are wired (remote-readers).
+    store.remote = remote.live()
     if store.config_warning:
         print("warning: " + store.config_warning, file=sys.stderr)
     return store
@@ -291,7 +294,7 @@ def cmd_check(args) -> int:
             print("note: the last-check results were not written, because this is not the "
                   "source_root config.yaml names", file=sys.stderr)
         return 0
-    result = check_all(store, args.repo)
+    result = check_all(store, args.repo, remote_sources=args.remote)
     if args.json:
         _json_out({rid: st.as_json() for rid, st in sorted(result.states.items())})
     else:
@@ -377,7 +380,7 @@ def cmd_get(args) -> int:
                           "stored_authority": stored, "record": shown_record, "body": result.body},
                          indent=2, ensure_ascii=False))
     else:
-        note = [x for x in result.labels if x == SOURCE_CHANGED_LABEL % stored]
+        note = [x for x in result.labels if x in (SOURCE_CHANGED_LABEL % stored, SOURCE_UNREADABLE_LABEL % stored)]
         if result.authority and stored != result.authority:
             shown_record["authority"] = "%s (%s)" % (result.authority, note[0] if note else "stored %s" % stored)
         others = [x for x in result.labels if x not in note]
@@ -514,7 +517,13 @@ def _print_report(report, name) -> int:
 
 
 def cmd_lint(args) -> int:
-    return _print_report(_store(args).lint(), "lint")
+    store = _store(args)
+    report = store.lint()
+    if store.config["modules"].get("context-drift"):
+        from .drift_cli import lint_lines
+
+        report.warnings.extend(lint_lines(store))
+    return _print_report(report, "lint")
 
 
 def cmd_doctor(args) -> int:
@@ -852,6 +861,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("check", help="re-read sources and record the last check; changes no record")
     s.add_argument("--since", metavar="REF", help="only records whose span changed since REF")
     s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
+    s.add_argument("--remote", action="store_true",
+                   help="also re-read remote sources through their readers (remote-readers)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_check)
 
@@ -861,6 +872,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
     s.set_defaults(func=cmd_impact)
+
+    from .ci_cli import add_parsers as _ci_parsers
+    from .drift_cli import add_parsers as _drift_parsers
+
+    _ci_parsers(sub, _store)
+    _drift_parsers(sub, _store)
 
     s = sub.add_parser("renew", help="move review dates forward after an unchanged re-read")
     s.add_argument("ids", nargs="*")
