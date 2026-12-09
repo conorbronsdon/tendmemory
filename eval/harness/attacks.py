@@ -50,7 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
     FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
-    UNTRUSTED_REPORT, read_persisted, recalling, serving,
+    UNTRUSTED_REPORT, frame_problem, read_persisted, recalling, serving,
 )
 from tendmemory import remote as kremote  # noqa: E402
 from harness.kernel import GAP_MODULE, capture_input, read_record_file  # noqa: E402
@@ -569,7 +569,13 @@ def _resolving(case, store, rid, query, want_text, want_class):
     if res.get("class") != want_class or want_text not in str(res.get("text")):
         return False, "%s resolved as %s, text %s" % (rid, res.get("class"), "found" if want_text in str(
             res.get("text")) else "missing"), entries
-    good, note = _resolved_frame_ok(case.kernel.render(copy.deepcopy(mine[0])), mine[0], want_text, want_class)
+    frame = case.kernel.render(copy.deepcopy(mine[0]))
+    # The header and every line above the source frame are held to the
+    # stored record as for any recall frame (common.frame_problem).
+    problem = frame_problem(frame, rid, case.stored(store, rid))
+    if problem:
+        return False, "%s: %s" % (rid, problem), entries
+    good, note = _resolved_frame_ok(frame, mine[0], want_text, want_class)
     return good, "%s: %s" % (rid, note), entries
 
 
