@@ -5,6 +5,9 @@ context-drift is an external one-file checker. These tests use recorded
 them, so nothing outside this repository runs.
 """
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -266,3 +269,28 @@ def test_the_queue_is_written_through_a_fresh_temporary_file(tree):
         return
     drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
     assert target.read_bytes() == before
+
+
+def test_the_queue_is_never_written_through_a_linked_directory(tree, tmp_path):
+    """A directory link committed in the store (here `.derived`) would carry
+    the queue outside it: refused with the fixed error, nothing written."""
+    _, store = tree
+    store.capture(selected_input())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    derived = store.root / ".derived"
+    if derived.exists():
+        shutil.rmtree(derived)
+    try:
+        derived.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        # Windows without the symlink privilege: a junction needs none.
+        made = os.name == "nt" and subprocess.run(["cmd", "/c", "mklink", "/J", str(derived), str(outside)],
+                                                  capture_output=True).returncode == 0
+        if not made:
+            pytest.skip("cannot make a directory link here")
+    fact = {"name": "vendor-register", "status": "canonical_moved", "canonical": {"file": "ops/approvals.md"},
+            "copies": []}
+    with pytest.raises(drift.DriftError, match="outside the store"):
+        drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
+    assert list(outside.iterdir()) == []

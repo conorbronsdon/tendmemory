@@ -18,7 +18,8 @@ Reads three locator forms through the REST API with GET requests only:
 
   `base` and `head` are the branch names.
 - `github:OWNER/REPO/blob/REF/PATH`: `GET /repos/OWNER/REPO/contents/PATH?ref=REF`
-  as JSON for the entry's type, path, size and blob sha. The entry must be
+  in the object form (the default form refuses a file over 1 MB) for the
+  entry's type, path, size and blob sha. The entry must be
   a regular file at that path (not a symlink, a submodule or a directory).
   Its bytes are then fetched by that sha (`GET /repos/OWNER/REPO/git/blobs/SHA`,
   raw), so they are the same revision; the result is its text, strict UTF-8.
@@ -61,6 +62,8 @@ API_HOST = "api.github.com"
 API = "https://" + API_HOST
 TOKEN_VARS = ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 JSON_TYPE = "application/vnd.github+json"
+# The contents API answers a file over 1 MB only in the object or raw form.
+OBJECT_TYPE = "application/vnd.github.object+json"
 RAW_BLOB_TYPE = "application/vnd.github.raw+json"
 PER_PAGE = 100
 MAX_PAGES = 10
@@ -308,7 +311,7 @@ class GitHubReader:
             # submodule or a directory is refused, never read. The bytes come
             # by the blob sha that response names: the same revision, and
             # any size up to the cap (inline content stops at 1 MB).
-            resp = get("%s/contents/%s?ref=%s" % (base, path, _q(loc.ref)), JSON_TYPE)
+            resp = get("%s/contents/%s?ref=%s" % (base, path, _q(loc.ref)), OBJECT_TYPE)
             problem = _failure(resp)
             if problem:
                 return Read(None, problem)

@@ -13,7 +13,8 @@
 # the base commit, and the store's receipts count only with their commits.
 # Every Python step runs from $RUNNER_TEMP with `python -I`, so no module
 # in the checkout, which the pull request controls, can run in place of
-# pip or tendmemory. See docs/CI.md.
+# pip or tendmemory. The `package` input goes to pip as given: it is the
+# workflow author's choice, trusted as such. See docs/CI.md.
 name: tendmemory memory impact
 description: Report which memory records a pull request's diff changes, and fail on unreviewed ones.
 inputs:
@@ -33,7 +34,7 @@ inputs:
     required: false
     default: "true"
   package:
-    description: The pip requirement to install, from the package index. Never a path in the checkout.
+    description: The pip requirement to install, passed to pip as given and trusted as the workflow author's choice. Defaults to tendmemory from PyPI.
     required: false
     default: tendmemory
 outputs:

@@ -239,8 +239,16 @@ def events(store, report: dict, at: str) -> Events:
     return out
 
 
+QUEUE_OUTSIDE = "the drift queue's directory resolves outside the store"
+
+
 def _queue(store_root, marked: dict, at: str) -> None:
     path = Path(store_root) / QUEUE
+    # A directory link committed in the store would carry the write (and
+    # mkdir) outside it: the queue's directory must resolve inside the store.
+    root = Path(store_root).resolve()
+    if not path.parent.resolve().is_relative_to(root):
+        raise DriftError(QUEUE_OUTSIDE)
     try:
         current = json.loads(read_text(path))
         if not isinstance(current, dict):

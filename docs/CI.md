@@ -108,7 +108,7 @@ Inputs:
 | `base` | the pull request's base commit | The commit or ref to compare with |
 | `with-text` | `false` | Add proposal diffs to the report |
 | `install` | `true` | Install tendmemory with pip first; `false` when the `python` on `PATH` already has it |
-| `package` | `tendmemory` | The pip requirement to install, from the package index, never a path in the checkout |
+| `package` | `tendmemory` (PyPI) | The pip requirement to install, passed to pip as given |
 
 Outputs: `exit-code` and `report-file`. The report is written to a fresh
 file under the runner's temp directory, never to a path in the checkout,
@@ -124,6 +124,9 @@ by substitution into the script, so a branch name or ref cannot run as
 shell. The checkout is the pull request's, so no Python step runs from it:
 the install and the report both run from `$RUNNER_TEMP` with `python -I`,
 which keeps the working directory and `PYTHONPATH` off `sys.path`, so a
-`pip` or `tendmemory` package planted in the checkout never runs. `tests/test_ci_module.py` runs the action's steps through a local
+`pip` or `tendmemory` package planted in the checkout never runs. The
+`package` input is not checked: pip takes it as given, a path or URL
+included, so it is trusted as the workflow author's choice. Keep it a
+fixed value in the workflow file, never one the pull request can set. `tests/test_ci_module.py` runs the action's steps through a local
 harness, as a runner would, and pushes to a local bare repository through
 the hook; CI never calls GitHub for either.

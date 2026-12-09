@@ -1137,8 +1137,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     (labels as names, assignees as logins, comments as `{author,
     created_at, body}` in order); a pull request as `{number, title, state,
     merged, merged_at, base, head}` (branch names); a blob as the file's
-    text at the ref. A blob's JSON contents response names the entry's
-    type, path, size and blob sha at the ref: an entry that is not a
+    text at the ref. A blob's contents response, asked for in the object
+    media type (the default type refuses a file over 1 MB), names the
+    entry's type, path, size and blob sha at the ref: an entry that is not a
     regular file at exactly that path (a symlink, which the API answers
     under its target's path, a submodule or a directory) is unreadable.
     Its bytes are then fetched raw by that sha, so they are the same
@@ -1248,7 +1249,8 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     records with a source in the file of a fact whose status is
     `canonical_moved` or `drifted` (and in a drifted copy's file, when its `cross_repo` is `false` or absent), writes
     the marks to `.derived/queue/context-drift.json` (through a fresh
-    temporary file and a rename), and exits 1 when it
+    temporary file and a rename, refused when the queue's directory
+    resolves outside the store), and exits 1 when it
     marks any; no record changes. `tendmem drift budget` runs the checker's
     `budget --json` over the source root. With the module on, `tendmem lint`
     runs the checker's `check --json` over the source root and prints its

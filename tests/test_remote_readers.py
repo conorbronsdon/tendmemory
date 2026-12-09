@@ -629,11 +629,28 @@ def test_a_tls_context_that_cannot_be_built_is_no_network(monkeypatch, tmp_path)
     assert gh.LiveTransport(env={}).get("/repos/o/r/issues/1", gh.JSON_TYPE).status == 0
 
 
+class ContentsAPI(gh.RecordedTransport):
+    """As GitHub documents the contents API: a file over 1 MB is answered
+    only in the object (or raw) media type; the default type is refused."""
+
+    def __init__(self, responses, sizes):
+        super().__init__(responses)
+        self.sizes = sizes
+
+    def get(self, path, accept, authorized=True):
+        size = self.sizes.get(path, 0)
+        if "/contents/" in path and size > 1024 * 1024 and accept != gh.OBJECT_TYPE:
+            self.requests.append(("GET", path, accept))
+            return gh.Response(403)
+        return super().get(path, accept, authorized)
+
+
 def _large_blob(size, body):
     meta = json.dumps({"type": "file", "path": "big.txt", "encoding": "none", "content": "", "size": size,
                        "sha": "a" * 40}).encode()
-    return gh.GitHubReader(api(**{"/repos/example-org/infra/contents/big.txt?ref=main": (200, meta),
-                                  "/repos/example-org/infra/git/blobs/" + "a" * 40: (200, body)}))
+    responses = {"/repos/example-org/infra/contents/big.txt?ref=main": (200, meta),
+                 "/repos/example-org/infra/git/blobs/" + "a" * 40: (200, body)}
+    return gh.GitHubReader(ContentsAPI(responses, {"/repos/example-org/infra/contents/big.txt?ref=main": size}))
 
 
 def test_a_blob_over_one_megabyte_reads_by_its_sha_with_the_cap_on_its_bytes():
@@ -652,3 +669,14 @@ def test_a_blob_over_one_megabyte_reads_by_its_sha_with_the_cap_on_its_bytes():
     meta = json.dumps({"type": "file", "path": "big.txt", "size": 3, "sha": "../../x"}).encode()
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/big.txt?ref=main": (200, meta)}))
     assert reader.read("github:example-org/infra/blob/main/big.txt").reason == gh.MALFORMED
+
+
+def test_a_one_and_a_half_megabyte_blob_reads_through_the_object_media_type():
+    text = ("y" * 99 + chr(10)) * 15729
+    body = text.encode()
+    assert len(body) > 1.5 * 1024 * 1024 - 200 and len(body) <= gh.MAX_BYTES
+    reader = _large_blob(len(body), body)
+    read = reader.read("github:example-org/infra/blob/main/big.txt")
+    assert read.ok and read.text == text
+    accepts = {p: a for _, p, a in reader.transport.requests}
+    assert accepts["/repos/example-org/infra/contents/big.txt?ref=main"] == gh.OBJECT_TYPE
