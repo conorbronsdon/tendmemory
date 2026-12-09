@@ -8,6 +8,7 @@ Every test runs offline. The reader is tested against recorded API responses
 recorded reader results, wired in process. conftest.py makes any live
 request fail.
 """
+import dataclasses
 import json
 import shutil
 import ssl
@@ -680,3 +681,56 @@ def test_a_one_and_a_half_megabyte_blob_reads_through_the_object_media_type():
     assert read.ok and read.text == text
     accepts = {p: a for _, p, a in reader.transport.requests}
     assert accepts["/repos/example-org/infra/contents/big.txt?ref=main"] == gh.OBJECT_TYPE
+
+
+# ------------------------------------------------- review round 4 (PR 31)
+
+
+def test_a_sensitive_remote_pointer_warning_carries_no_locator_digest(rstore, results):
+    from tendmemory.store import locator_digest
+
+    target = "github:example-org/infra/issues/999"   # nothing recorded: the reader fails
+    base = freeze_pointer()
+    inp = dataclasses.replace(base, sensitive=True, pointer=dict(base.pointer, ref=target))
+    result = rstore.capture(inp)
+    warned = [w for w in result.warnings if w.startswith("pointer target ")]
+    assert warned and "cannot be read now" in warned[0]
+    digest = locator_digest(target)
+    assert not any(digest in w or "sha256" in w for w in result.warnings)
+    assert "(withheld: sensitive record)" in warned[0] and gh.NOT_FOUND in warned[0]
+
+
+def test_lint_never_fetches_a_remote_source(rstore):
+    """lint, the record checks and the hot set's included, reads no remote
+    source: a reader that is called fails the test."""
+    rstore.capture(freeze_value())
+    rstore.capture(freeze_value(subject="project/infra/deploy-freeze/state-hot", hot=True))
+    calls = []
+
+    class Refuses:
+        def read(self, locator, authorized=True):
+            calls.append(locator)
+            raise AssertionError("lint fetched %s" % locator)
+
+    rstore.remote = remote.Remote(github=Refuses())
+    report = rstore.lint()
+    assert calls == []
+    assert not any("could not be checked" in e for e in report.errors)
+
+
+def test_a_credentialed_result_is_shown_only_to_an_approved_subject(rstore):
+    """One fetch per locator still holds, but a result read with credentials
+    for one record's subject is never handed to a subject they are not
+    approved for; an anonymous result is shared."""
+    from tendmemory.reader import CREDENTIALED_FOR_ANOTHER
+
+    root = rstore.source_root()
+    ref = "github:example-org/infra/issues/431"
+    first = root.read(ref, "project/infra/deploy-freeze/status")
+    other = root.read(ref, "project/other/deploy-freeze/status")
+    assert first.ok and not other.ok and other.reason == CREDENTIALED_FOR_ANOTHER
+    assert "open" not in str(other)
+    assert [r for r in rstore.remote.github.reads if r[0] == ref] == [(ref, True)]
+    # Read anonymously first: the result is shared with every subject.
+    fresh = rstore.source_root()
+    assert fresh.read(ref, "project/other/x/y").ok and fresh.read(ref, "project/infra/deploy-freeze/status").ok

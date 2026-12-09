@@ -93,6 +93,12 @@ def _is_link(st) -> bool:
         getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
+# The reason a remote read gives a subject that may not see a result this
+# source root already read with credentials for another record's subject.
+CREDENTIALED_FOR_ANOTHER = ("this remote source was read with credentials approved for another "
+                            "record's subject")
+
+
 class SourceRoot:
     """The working tree relative locators resolve against."""
 
@@ -118,11 +124,16 @@ class SourceRoot:
         root sees the same snapshot (choice 77). Credentials are sent only
         when an approved registry entry names this locator for `subject`,
         decided once, at the first read of the locator through this root;
-        the result is never fetched again, with or without them."""
+        the result is never fetched again, with or without them. A result
+        read with credentials is shown only to a subject they are approved
+        for; any other gets the fixed reason, never that content."""
+        allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
         cached = self._remote_reads.get(ref)
         if cached is not None:
-            return cached
-        allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
+            found, credentialed = cached
+            if credentialed and not allowed:
+                return Read(None, CREDENTIALED_FOR_ANOTHER)
+            return found
         reader = self.remote.reader_for(ref) if self.remote is not None else None
         if reader is None:
             found = Read(None, self.remote_off)
@@ -130,7 +141,7 @@ class SourceRoot:
             found = reader.read(ref, authorized=allowed)
             if not isinstance(found, Read):
                 found = Read(None, "the remote reader returned no result")
-        self._remote_reads[ref] = found
+        self._remote_reads[ref] = (found, allowed)
         return found
 
     @property

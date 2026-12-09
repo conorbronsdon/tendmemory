@@ -1517,19 +1517,25 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     checks, read states and pointer resolution (`Store.shared_reads`), and
     a root fetches each locator once: whether credentials go with it is
     decided at its first read through that root, and every later read gets
-    that one result, so every part of the recall sees the same snapshot.
+    that one result, so every part of the recall sees the same snapshot. A
+    result read with credentials is shown only to a subject they are
+    approved for; any other subject gets a fixed unreadable reason, never
+    that content. An anonymous result is shared.
 78. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
     last check recorded from them. `check` with no ref reads remote sources
     only with `--remote` (DESIGN section 5); without it they are
     `unverifiable` at that check. Remote reads draw on the recall read
-    budget like local ones. `lint` never fetches.
+    budget like local ones. `lint` never fetches: every read it makes,
+    the record checks and the hot set's included, goes through a source
+    root with no remote reader.
 79. **(lane s3) Remote pointer capture.** A pointer to a GitHub target the
     kernel can read now is checked like a local one (exactly one match, no
     restated value). One it cannot read now (module off, no reader wired,
     offline) is accepted with a warning naming the reason, as a pointer
-    with no reader was before.
+    with no reader was before. For a sensitive capture both pointer
+    warnings name the field and reason only, never the locator's digest.
 80. **(lane s3) The `ci` module.** `tendmem ci report --base REF` is
     `impact --ci` as markdown with a proposal column (ids, read states,
     counts; no claim text, locator or quote) and its exit codes; with no

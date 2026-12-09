@@ -156,6 +156,18 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 
 
+def _withhold_locator(warning: str) -> str:
+    """A pointer warning with its locator digest replaced, for a sensitive
+    capture: the reason stays (a fixed vocabulary), the digest does not."""
+    head = POINTER_NO_READER.split("%s")[0]
+    if not warning.startswith(head):
+        return warning
+    return head + "(withheld: sensitive record)" + _LOCATOR_DIGEST.sub("", warning[len(head):], count=1)
+
+
+_LOCATOR_DIGEST = re.compile(r"^sha256 [0-9a-f]+")
+
+
 def _ts(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -661,6 +673,8 @@ def locator_digest(ref: str) -> str:
 redact_locator = locator_digest
 
 POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
+POINTER_UNREADABLE_NOW = ("pointer target %s cannot be read now (%s); recall returns the instruction and no value "
+                          "until it can")
 
 
 def _has_traversal(ref: str) -> bool:
@@ -1710,8 +1724,7 @@ class Store:
             if root.has_reader(ref):
                 # A remote target that cannot be read now (remote-readers):
                 # recall reads it at read time, and says unreadable until then.
-                return pointer, ("pointer target %s cannot be read now (%s); recall returns the "
-                                 "instruction and no value until it can" % (redact_locator(ref), root.read(ref, subject).reason))
+                return pointer, POINTER_UNREADABLE_NOW % (redact_locator(ref), root.read(ref, subject).reason)
             return pointer, POINTER_NO_READER % redact_locator(ref)
         self._capture_span("pointer", ref, selector, root, subject)
         read = root.read(ref, subject)
@@ -1760,10 +1773,9 @@ class Store:
             if sensitive and (record.get("retrieval") or {}).get("hot") is True:
                 raise CaptureRejected(HOT_SENSITIVE)
             if sensitive:
-                # Field names and reasons only: no locator digest either.
-                head = POINTER_NO_READER.split("%s")[0]
-                build_warnings = [POINTER_NO_READER % "(withheld: sensitive record)" if w.startswith(head)
-                                  else w for w in build_warnings]
+                # Field names and reasons only: no locator digest either, in
+                # either pointer warning.
+                build_warnings = [_withhold_locator(w) for w in build_warnings]
             build_warnings = build_warnings + notes
             if record["id"] is None:
                 record["id"] = (sidecar_capture.new_id(self._taken_ids()) if sensitive
@@ -2860,6 +2872,17 @@ class Store:
             report.errors.append(problem)
 
     def lint(self) -> Report:
+        # lint never fetches (choice 78): every read it makes, the record
+        # checks and the hot set's included, goes through one root with no
+        # remote reader, so a remote source reads as not requested.
+        previous = self._shared_root
+        self._shared_root = self.source_root(remote_sources=False)
+        try:
+            return self._lint()
+        finally:
+            self._shared_root = previous
+
+    def _lint(self) -> Report:
         report = Report()
         try:
             epoch = self._read_begin()
