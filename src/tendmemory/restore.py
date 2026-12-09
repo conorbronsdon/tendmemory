@@ -66,7 +66,6 @@ from .export import (
     value_digest,
 )
 from .recordfile import RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file
-from .schema import record_errors
 from .spans import span_digest
 from .store import StoreError
 
@@ -293,8 +292,10 @@ def bundle_class(record: dict, lookup, authority_on: bool, _seen=frozenset()) ->
     return auth.weakest(classes)
 
 
-def authority_guard(record: dict, lookup, authority_on: bool) -> list:
-    """Reasons the record's stored authority exceeds its bundled evidence."""
+def authority_guard(record: dict, lookup, authority_on: bool, declared=None) -> list:
+    """Reasons the record's stored authority exceeds its bundled evidence.
+    The core schema is the one at ``declared``, the destination store's
+    spec version."""
     recomputed = bundle_class(record, lookup, authority_on)
     reasons = []
     try:
@@ -309,7 +310,9 @@ def authority_guard(record: dict, lookup, authority_on: bool) -> list:
                 bool(record.get("sensitive")))
     stamped["authority"] = auth.weakest([recomputed] + (
         [record["authority"]] if record.get("authority") in auth.RANK else []))
-    if record_errors(stamped, "minimal", authority=False):
+    from .migrate import declared_errors
+
+    if declared_errors(stamped, "minimal", False, declared):
         reasons.append("fails the core schema with authority recomputed from the bundle as %s"
                        % recomputed)
     return reasons
@@ -359,7 +362,12 @@ def plan(bundle: dict, config: dict, at: str) -> list:
             _refuse("%s: %s" % (path, "; ".join(errors)))
         if record.get("id") != rid:
             _refuse("%s: the file name does not equal the record's id" % path)
-        errors = record_errors(record, "minimal", authority=False) + store.impossible_dates(record)
+        # The core schema at the version the destination store declares, so
+        # a later minor's field never lands in a store declared earlier.
+        from .migrate import declared_errors
+
+        errors = (declared_errors(record, "minimal", False, config.get("spec_version"))
+                  + store.impossible_dates(record))
         if errors:
             _refuse("%s fails the core schema: %s" % (path, "; ".join(errors)))
         status = record.get("status")
@@ -422,7 +430,7 @@ def plan(bundle: dict, config: dict, at: str) -> list:
         for pid in record.get("derived_from") or []:
             if lookup(pid) is None:
                 _refuse("%s: derived_from parent %s is not in the bundle" % (rid, pid))
-        reasons = authority_guard(record, lookup, authority_on)
+        reasons = authority_guard(record, lookup, authority_on, config.get("spec_version"))
         if reasons:
             _refuse("%s: %s; nothing was written" % (rid, "; ".join(reasons)))
         out.append(_rewrite(d, rid, record, body, at, exported_scope))
