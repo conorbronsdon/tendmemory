@@ -58,7 +58,7 @@ PRESETS = {
 # Modules whose behaviour this version of the kernel provides. Every other
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
-PROVIDED = ("authority", "source-registry", "extra-curators")
+PROVIDED = ("authority", "source-registry", "sensitive-sidecar", "extra-curators")
 
 # The extra-curators module's curators, each toggled on its own (MODULES
 # section 14). Only contradiction is built; pattern and lineage are v1.5.

@@ -239,7 +239,7 @@ def test_conformance_verdicts_hold_at_every_version_and_through_every_step(spec1
                         rejected = bool(mg.file_rule_errors(after, after_body))
                 assert rejected == (case["expect"] == "reject"), (case["name"], source, target)
         checked[case["expect"]] += 1
-    assert checked == {"accept": 64, "reject": 247}
+    assert checked == {"accept": 65, "reject": 247}
 
 
 def test_examples_keep_their_verdict_at_every_version(spec11):

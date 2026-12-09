@@ -145,7 +145,7 @@ def test_r11_a_receipt_only_flag_only_on_commit_for_another_run_counts_for_nothi
     git(tmp_path, "clone", "-q", str(mstore.root), str(clone))
     for store in (mstore, Store(clone, clock=mstore.clock)):
         _, problems = store.kernel_receipts()
-        assert forged.name in problems and "outside its scope" in problems[forged.name]
+        assert forged.name in problems and "not the operation that writes it" in problems[forged.name]
 
 
 @pytest.mark.parametrize("subject", ["tendmem capture: x", "tendmem review: run R decision 1",
