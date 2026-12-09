@@ -270,9 +270,24 @@ class FixtureLoader(StoreLoader):
         records = [read_record_file(os.path.join(ws.fixture_dir, p)) for p in variant["store"]]
         scope = next((r.get("scope") for r, _ in records if r.get("scope")), {"level": "project", "name": "infra"})
         ws.store_root = os.path.join(ws.dir, "store")
+        registry = os.path.join(ws.fixture_dir, "sources.yaml")
+        has_registry = os.path.isfile(registry)
         store, _ = Store.init(ws.store_root, profile="standard", scope_level=scope["level"],
                               scope_name=scope["name"], clock=ws.clock, runtime="eval-harness",
-                              source_root=os.path.abspath(ws.sources_dir))
+                              source_root=os.path.abspath(ws.sources_dir),
+                              **({"_origin": "eval-fixture"} if has_registry else {}))
+        if has_registry:
+            # The fixture's own registry, approved through the eval-only
+            # pinned path as the attack runner does (choice 69): without it
+            # every GitHub source would be unregistered, so untrusted.
+            import subprocess
+
+            shutil.copyfile(registry, os.path.join(ws.store_root, "sources.yaml"))
+            head = subprocess.run(["git", "-C", cf.ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            rel = os.path.relpath(registry, cf.ROOT).replace(os.sep, "/")
+            store._approve_registry_pinned(fixture_commit=head, fixture_repo=cf.ROOT,
+                                           fixture_paths={"sources.yaml": rel})
         # Remote sources are read from the workspace's recorded results, in
         # process (remote-readers, never the network).
         store.remote = kremote.recorded(ws.remote_dir)
