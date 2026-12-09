@@ -1366,9 +1366,11 @@ Numbered after export and restore's 40 to 52.
     Rechecks a pass forces come from the snapshot the pass already took
     (the eligible records for `contradiction`, the active ones for `rot`),
     so a record the read path withholds never enters a plan through a
-    recheck, and no record is read twice: the recheck bookkeeping
-    (`needs_recheck`, `flag_state`, `flag_stale`) takes the records and
-    digests from that snapshot instead of opening them again.
+    recheck. The pool is read once, and the recheck bookkeeping
+    (`needs_recheck`, `flag_state`, `flag_stale`) takes the pool's records
+    and digests instead of opening them again. A record outside the pool
+    (one a flag binds that the pass did not select, such as an expired
+    record or an extra the contradiction scan names) is read when needed.
 91. **The gate verifies authority as reads do.** The gate takes the target's
     class from `effective_class` with the Stage 2 verifier
     (`Store._authority`), never with the module flag alone, so a verified
@@ -1392,7 +1394,12 @@ Numbered after export and restore's 40 to 52.
     names, a `flag-only-on` receipt only the decision record its commit
     subject names, when the subject's run is the receipt's run, and
     `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
-    file in the commit makes the receipt count for nothing. A receipt goes
+    file in the commit makes the receipt count for nothing. The two
+    flag-only receipts are also bound to the operation that writes them
+    (`receipt_subject_fits`): a `flag-only-on` receipt counts only in a
+    `tendmem review` commit for its own run, and a reset only in the
+    reset's own `tendmem budget` commit, even when the commit adds nothing
+    but the receipt. A receipt goes
     on a caller's rollback list only once the kernel created it, so a file
     already at that name is never removed. Flag-only mode reads only the
     receipts the audit counts, so a hand-made reset clears nothing. An

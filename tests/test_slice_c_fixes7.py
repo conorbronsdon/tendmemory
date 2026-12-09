@@ -130,3 +130,28 @@ def test_5_a_reset_receipt_the_audit_rejects_leaves_flag_only_on(mstore, at_term
     assert curate.measure(mstore)["flag_only"] is True
     curate.reset_flag_only(mstore, confirm_as_person=True)
     assert curate.measure(mstore)["flag_only"] is False
+
+
+# ------------------------- round 11: flag-only receipts bound to their subject
+
+
+def test_r11_a_receipt_only_flag_only_on_commit_for_another_run_counts_for_nothing(mstore, tmp_path):
+    from conftest import git
+    from tendmemory.store import Store
+
+    forged = forge(mstore, "flag-only-on", {"run": "Q", "rate": 0.0, "floor": 0.5},
+                   commit_message="tendmem review: run R decision 1")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", str(mstore.root), str(clone))
+    for store in (mstore, Store(clone, clock=mstore.clock)):
+        _, problems = store.kernel_receipts()
+        assert forged.name in problems and "outside its scope" in problems[forged.name]
+
+
+@pytest.mark.parametrize("subject", ["tendmem capture: x", "tendmem review: run R decision 1",
+                                     "tendmem budget: reset flag-only mode, and more"])
+def test_r11_a_reset_under_another_kernel_subject_leaves_flag_only_on(mstore, at_terminal, subject):
+    three_rejected_passes(mstore)
+    forged = forge(mstore, "flag-only-reset", {"by": "someone"}, commit_message=subject)
+    assert forged.name in mstore.kernel_receipts()[1]
+    assert curate.measure(mstore)["flag_only"] is True

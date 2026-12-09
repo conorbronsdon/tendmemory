@@ -459,6 +459,22 @@ def receipt_scope(data, subject: str = "") -> set:
 
 
 _RECORD_FILE = re.compile(r"(records|review|history)/([^/]+)\.md")
+_REVIEW_SUBJECT = re.compile(r"tendmem review: run (\S+) decision ([1-9][0-9]*)$")
+RESET_SUBJECT = "tendmem budget: reset flag-only mode"
+
+
+def receipt_subject_fits(data, subject: str) -> bool:
+    """Whether the commit that added a receipt is the operation that writes
+    its kind (choice 92). Only the flag-only receipts are bound: flag-only-on
+    to the review of its own run, a reset to the reset itself."""
+    kind = data.get("kind") if isinstance(data, dict) else None
+    first = subject.split("\n", 1)[0]
+    if kind == "flag-only-on":
+        m = _REVIEW_SUBJECT.match(first)
+        return bool(m) and m.group(1) == data.get("run")
+    if kind == "flag-only-reset":
+        return first == RESET_SUBJECT
+    return True
 
 
 def _curation_scope(kind, data, subject) -> set:
@@ -476,7 +492,7 @@ def _curation_scope(kind, data, subject) -> set:
     if kind == "apply":
         return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
                 and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
-    m = re.match(r"tendmem review: run (\S+) decision ([1-9][0-9]*)$", subject.split("\n", 1)[0])
+    m = _REVIEW_SUBJECT.match(subject.split("\n", 1)[0])
     if kind == "flag-only-on" and m and m.group(1) == run:
         return {"proposals/%s/decisions/%s.json" % (run, m.group(2)), "rejections.jsonl"}
     return set()
@@ -956,6 +972,8 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
+                if not receipt_subject_fits(data, subject):
+                    return {path}
                 allowed |= receipt_scope(data, subject)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes

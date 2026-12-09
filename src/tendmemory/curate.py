@@ -35,7 +35,7 @@ from .proposals import (
 )
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
-from .store import refuses_unfinished_restore
+from .store import RESET_SUBJECT, refuses_unfinished_restore
 
 CURATORS = ("lint", "rot", "contradiction")
 PROMPT_DIR = Path(__file__).resolve().parent / "curators"
@@ -606,7 +606,7 @@ def reset_flag_only(store, confirm_as_person: bool) -> None:
         require_person(confirm_as_person, "reset", "Resetting the curator's flag-only mode")
         receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"],
                                         "rate": measure(store)["rate"]})
-        _commit(store, [receipt], "tendmem budget: reset flag-only mode")
+        _commit(store, [receipt], RESET_SUBJECT)
 
 
 # ------------------------------------------------------------ retract
