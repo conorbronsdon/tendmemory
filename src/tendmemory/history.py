@@ -136,12 +136,12 @@ def valid_at(store: Store, day) -> list:
             continue  # never_true, or a retraction of unknown kind: fail closed
         try:
             start = datetime.strptime(record.get("valid_from") or "", "%Y-%m-%d").date()
-        except ValueError:
+        except (ValueError, TypeError):  # an unquoted YAML date loads as a date
             continue
         end = record.get("valid_to")
         try:
             end = datetime.strptime(end, "%Y-%m-%d").date() if end else None
-        except ValueError:
+        except (ValueError, TypeError):
             continue
         if start <= day and (end is None or day <= end):
             out.append(record)

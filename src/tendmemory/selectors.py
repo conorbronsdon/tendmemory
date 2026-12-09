@@ -400,7 +400,10 @@ def parse_path(path: str):
         elif index is not None:
             steps.append(int(index))
         elif dq is not None:
-            steps.append(json.loads('"%s"' % dq))
+            try:
+                steps.append(json.loads('"%s"' % dq))
+            except ValueError:  # an invalid escape: not a path
+                return None
         else:
             steps.append(sq)
         pos = m.end()
@@ -419,7 +422,7 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             doc = json.loads(text, object_pairs_hook=_Dup)
     except (YamlAliasRefused, YamlKeyRefused) as exc:
         return _no(str(exc))
-    except (ValueError, yaml.YAMLError):
+    except (ValueError, yaml.YAMLError, RecursionError):
         return _no("the document does not parse as %s" % ("YAML" if is_yaml else "JSON"))
     value = doc
     for step in steps:
@@ -848,7 +851,7 @@ def value_tokens(text: str, selector, path_hint: str = "") -> list:
             value = doc
             for step in steps:
                 value = value[step]
-        except (ValueError, yaml.YAMLError, KeyError, IndexError, TypeError):
+        except (ValueError, yaml.YAMLError, RecursionError, KeyError, IndexError, TypeError):
             return tokens
         return tokens + _leaves(value)
     return [selection.span]

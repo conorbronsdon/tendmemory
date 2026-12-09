@@ -560,7 +560,10 @@ def _rewrite(store, paths) -> dict:
             if ref.startswith("refs/remotes/"):
                 # It says what a remote holds, and the remote still holds the
                 # old history: keeping it would keep the old objects too.
-                _git(store.root, "update-ref", "-d", ref, sha)
+                # --no-deref: deleting a symbolic ref such as
+                # refs/remotes/origin/HEAD must not delete its target too,
+                # or the target's own pass fails partway through the rewrite.
+                _git(store.root, "update-ref", "--no-deref", "-d", ref, sha)
                 deleted.append(ref)
             else:
                 _git(store.root, "update-ref", "-m", "tendmem scrub", ref, new, sha)

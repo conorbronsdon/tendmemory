@@ -621,7 +621,8 @@ def _why_unverified(cls: str) -> str:
 
 
 def valid_id(rid) -> bool:
-    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid)) and 3 <= len(rid) <= 80
+    # fullmatch: the pattern ends in $, which match() lets through before a final newline.
+    return isinstance(rid, str) and bool(RECORD_ID_RE.fullmatch(rid)) and 3 <= len(rid) <= 80
 
 
 def unsafe_id(rid: str):
