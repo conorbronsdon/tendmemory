@@ -495,8 +495,9 @@ def cmd_migrate(args) -> int:
         return 0
     if args.migrate_cmd == "plan":
         result = mg.plan(store, args.to)
-        print("planned a migration from spec %s to spec %s: %d records, none changed"
-              % (result["from"], result["to"], len(result["items"]) - 1))
+        counts = [sum(1 for i in result["items"] if i["action"] == a) for a in (mg.RECORD_ACTION, mg.INBOX_ACTION)]
+        print("planned a migration from spec %s to spec %s: %d records and %d inbox drafts, none changed"
+              % (result["from"], result["to"], counts[0], counts[1]))
         print("run %s" % result["run"])
         print("batch digest %s" % result["batch_sha256"])
         print("review it with `tendmem migrate show %s`; a person applies it with `tendmem migrate apply %s "

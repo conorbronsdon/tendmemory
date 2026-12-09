@@ -379,6 +379,48 @@ def test_an_inbox_draft_is_bound_and_its_change_refuses_the_batch(tmp_path, cloc
     assert _version(store) == "1.0"
 
 
+def test_an_ignored_file_under_a_bound_directory_refuses_the_plan(tmp_path, clock, spec11):
+    # git status does not show an ignored draft; the batch would bind a file
+    # the commit lacks.
+    store = make_store(tmp_path, clock)
+    exclude = store.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with open(exclude, "a", encoding="utf-8") as fh:
+        fh.write("\ninbox/hidden.json\n")
+    (store.root / "inbox" / "hidden.json").write_text("{}", encoding="utf-8")
+    assert _git(store.root, "status", "--porcelain").strip() == ""
+    with pytest.raises(mg.MigrateError, match="hidden.json"):
+        mg.plan(store, "1.1")
+
+
+def test_a_committed_symlink_refuses_the_plan(tmp_path, clock, spec11):
+    store = make_store(tmp_path, clock)
+    target = tmp_path / "outside.md"
+    shutil.copyfile(EXAMPLE, target)
+    link = store.root / "records" / EXAMPLE.name
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this platform cannot create a symlink")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "a symlink")
+    if _git(store.root, "ls-files", "-s", "records").split()[0] != "120000":
+        pytest.skip("git stored the link as a regular file (core.symlinks off)")
+    with pytest.raises(mg.MigrateError, match="not regular files"):
+        mg.plan(store, "1.1")
+
+
+def test_the_batch_holds_the_committed_bytes(tmp_path, clock, spec11):
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    plan = mg.plan(store, "1.1")
+    item = next(i for i in plan["items"] if i["action"] == mg.RECORD_ACTION)
+    blob = subprocess.run(["git", "show", "HEAD:records/" + EXAMPLE.name], cwd=store.root, check=True,
+                          capture_output=True).stdout
+    from tendmemory.spans import file_digest
+    assert item["base_sha256"] == file_digest(blob)
+
+
 def test_a_failed_commit_leaves_the_store_as_it_was(tmp_path, clock, spec11, at_terminal, monkeypatch):
     store = make_store(tmp_path, clock)
     plan = mg.plan(store, "1.1")
@@ -562,10 +604,8 @@ def test_restore_refuses_a_newer_field_into_an_older_store(tmp_path, clock, spec
     assert FIELD in str(exc.value) and "1.1" in str(exc.value)
     newer = make_store(tmp_path / "b", clock, scope_level="project", scope_name="infra")
     _migrate(newer, "1.1")
-    try:
-        rs.plan(bundle, Store(newer.root).config, "2026-12-07T12:00:00Z")
-    except StoreError as exc2:
-        assert FIELD not in str(exc2), str(exc2)
+    planned = rs.plan(bundle, Store(newer.root).config, "2026-12-07T12:00:00Z")
+    assert len(planned) == 1 and "staging-deploy-command" in repr(planned[0])
 
 
 # ------------------------------------------------------------ hand edits
@@ -613,6 +653,43 @@ def test_without_a_counted_receipt_a_bad_version_is_refused(tmp_path, clock, spe
         store.accept_hand_edit(confirm_as_person=True)
 
 
+def test_without_a_counted_receipt_the_older_version_is_checked_against_committed_records(tmp_path, clock,
+                                                                                         spec11, at_terminal):
+    # The accept commit holds config.yaml and its receipt; the records it
+    # leaves are HEAD's, so an uncommitted removal of the field must not pass.
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    _seed(store, [(NEWER_FIXTURE, "records")])
+    path = store.root / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("spec_version: '1.1'", "spec_version: '1.0'"),
+                    encoding="utf-8")
+    _git(store.root, "commit", "-qam", "hand edit down")
+    _break_receipts(store)
+    rec = store.root / "records" / NEWER_FIXTURE.name
+    rec.write_text("".join(l for l in read_text(rec).splitlines(True) if not l.startswith(FIELD + ":")),
+                   encoding="utf-8", newline="")
+    store = Store(store.root, clock=clock)
+    with pytest.raises(StoreError) as exc:
+        store.accept_hand_edit(confirm_as_person=True)
+    assert FIELD in str(exc.value)
+
+
+def test_renewal_and_restore_confirm_check_the_declared_version(tmp_path, clock, spec11, monkeypatch):
+    # The shipped schema here is 1.0, which already lacks the field; stand
+    # in for a tool that ships 1.1 by letting the shipped-schema check pass,
+    # so only the declared-version check can refuse.
+    import tendmemory.store as st
+
+    monkeypatch.setattr(st, "core_reasons", lambda *a, **k: [])
+    record, _ = split_record_file(read_text(NEWER_FIXTURE))
+    store = make_store(tmp_path, clock)
+    assert any(FIELD in e for e in store._declared_core_errors(record))
+    path = store.root / "records" / NEWER_FIXTURE.name
+    shutil.copyfile(NEWER_FIXTURE, path)
+    got = store._renewable(record["id"], path)
+    assert got[0] is None and got[2] == "the record fails the core schema"
+
+
 def test_without_a_counted_receipt_an_older_version_is_checked_against_the_records(tmp_path, clock, spec11,
                                                                                    at_terminal):
     store = make_store(tmp_path, clock)
@@ -639,8 +716,12 @@ def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):
     root = str(store.root)
     assert cli.main(["--store", root, "migrate"]) == 0
     assert "spec 1.0" in capsys.readouterr().out
+    (store.root / "inbox" / "d.json").write_text("{}", encoding="utf-8")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "a draft")
     assert cli.main(["--store", root, "migrate", "plan", "--to", "1.1"]) == 0
     out = capsys.readouterr().out
+    assert "0 records and 1 inbox drafts" in out, out
     run = next(line.split()[-1] for line in out.splitlines() if line.startswith("run "))
     digest = next(line.split()[-1] for line in out.splitlines() if line.startswith("batch digest "))
     assert cli.main(["--store", root, "migrate", "show", run]) == 0

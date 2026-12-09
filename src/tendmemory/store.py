@@ -40,7 +40,7 @@ from .recordfile import (
     RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file,
     write_text_lf,
 )
-from .schema import RECORD_SCHEMA, record_errors
+from .schema import RECORD_SCHEMA
 from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
@@ -945,9 +945,14 @@ class Store:
 
         Read fresh on every call; writers call it again under the lock.
         """
+        # One read: the configuration run on is the one whose digest matched.
         try:
-            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
-        except (OSError, yaml.YAMLError):
+            raw = (self.root / "config.yaml").read_bytes()
+        except OSError:
+            raw = None
+        try:
+            on_disk = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+        except (UnicodeDecodeError, yaml.YAMLError):
             on_disk = None
         last = self._last_config_receipt()
         if last is None:
@@ -958,7 +963,7 @@ class Store:
                 "the safest setting for every field, and refusing writes, until a person runs "
                 "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
             )
-        if last.get("config_sha256") == self._config_digest() and not cfg.shape_problems(on_disk):
+        if raw is not None and last.get("config_sha256") == file_digest(raw) and not cfg.shape_problems(on_disk):
             return on_disk, None
         warning = (
             "config.yaml does not match the last config receipt; it was edited by hand. "
@@ -976,10 +981,11 @@ class Store:
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
+        raw = (self.root / "config.yaml").read_bytes()
         payload = {
             "kind": "config", "action": action, "by": by,
-            "config_sha256": self._config_digest(),
-            "config": yaml.safe_load(read_text(self.root / "config.yaml")),
+            "config_sha256": file_digest(raw),
+            "config": yaml.safe_load(raw.decode("utf-8")),
         }
         if request_id:
             payload["request_id"] = request_id
@@ -1755,9 +1761,15 @@ class Store:
         if record.get("sensitive"):
             return None, None, "a sensitive stub has no source the kernel can read here"
         authority_on = self._authority()
-        if core_reasons(record, self._parent, authority_on):
+        if core_reasons(record, self._parent, authority_on) or self._declared_core_errors(record):
             return None, None, "the record fails the core schema"
         return record, body, None
+
+    def _declared_core_errors(self, record: dict) -> list:
+        """The core schema at the spec version the store declares."""
+        from .migrate import declared_errors
+
+        return declared_errors(record, "minimal", False, self.config.get("spec_version"))
 
     def renew(self, ids=None) -> dict:
         """Tier 0 renewal (decision 44): move review.next_review forward only
@@ -1981,7 +1993,7 @@ class Store:
                 raise StoreError("%s: the claim is not the one the restored confirmation was bound to; "
                                  "nothing changed" % name)
             confirmed = dict(record, confirmation=dict(held["confirmation"]))
-            errors = record_errors(confirmed, "minimal", authority=False)
+            errors = self._declared_core_errors(confirmed)
             if errors:
                 raise StoreError("%s: the record with its confirmation fails the core schema (%s); "
                                  "nothing changed" % (name, "; ".join(errors)))

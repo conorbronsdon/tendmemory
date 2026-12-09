@@ -1187,7 +1187,8 @@ choice N+8 (lane mig). **The registry ships spec 1.0 alone.** A new minor
     added is reported as "written to a newer minor version (spec V)", never
     dropped. Every write and every restore validates a record at the
     version the store declares (`migrate.declared_errors`, called from
-    `Store._validate_for_profile` and restore's core-schema check), so a
+    `Store._validate_for_profile`, renewal, restore's core-schema and
+    authority checks, and restore-confirm), so a
     tool that knows a later minor never writes or restores that minor's
     fields into a store declared at an earlier one; the error names the
     field and the version that added it. The tests register synthetic spec
@@ -1207,6 +1208,11 @@ choice N+10 (lane mig). **What is checked is what is committed.** The
     migration commit holds HEAD's records, so plan and apply both refuse
     while any of `records/`, `review/`, `history/`, `inbox/` or
     `config.yaml` differs from HEAD (modified, staged, deleted or
-    untracked), naming the paths. An uncommitted edit can therefore never
-    make a downgrade pass while the committed record still carries the
-    field.
+    untracked), naming the paths, and read every bound file from HEAD's
+    blobs at one pinned commit, not from the working tree. A bound entry in
+    HEAD that is not a regular file (a symlink or a submodule) refuses the
+    plan, and so does a file under a bound directory that HEAD lacks,
+    ignored files included. An uncommitted edit can therefore never make a
+    downgrade pass while the committed record still carries the field. The
+    hand-edit check in N+5 scans HEAD's records and drafts the same way,
+    since the accept commit holds only `config.yaml` and its receipt.

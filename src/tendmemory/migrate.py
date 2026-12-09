@@ -12,13 +12,13 @@ The batch is a proposal run (`proposals/<run>/proposals.json`, curator
 `migrate`): one item per record file and per inbox draft, bound to the
 file's digest, with the change the registered steps would make to it, which
 must be none; and one item for `config.yaml`. Plan and apply refuse while
-any of those paths differs from HEAD (uncommitted or untracked changes), so
-what is checked is what the migration commit holds. Apply is bound to the
+any of those paths differs from HEAD (uncommitted, untracked or ignored
+files), and read every file from HEAD's blobs, refusing a symlink or a
+submodule, so what is checked is what the migration commit holds. Apply is bound to the
 digest of `proposals.json`, needs a person (a `spec_version` change lowers
-protection, config.loosening_reasons), and after the person confirms it
-reads the configuration and every file again and plans again, guard
-included, right before it writes. Anything that differs from what was
-reviewed refuses the whole batch. It writes `config.yaml` with a `config`
+protection, config.loosening_reasons), and plans again from HEAD, guard
+included, before the prompt. Anything that differs from what was reviewed
+refuses the whole batch. It writes `config.yaml` with a `config`
 receipt in a `tendmem config` commit, so the configuration stays receipted.
 
 The guard (`change_problems`) holds every step to SPEC section 4 in code: a
@@ -35,7 +35,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import subprocess
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -43,7 +46,7 @@ from . import SPEC_VERSION
 from .recordfile import RecordFileError, quote_sources, split_record_file, write_text_lf
 from .schema import RECORD_SCHEMA, _messages, build_validator, record_errors
 from .spans import file_digest, span_digest
-from .store import RECORD_DIRS, StoreError, _git, _rand
+from .store import RECORD_DIRS, StoreError, _git, _rand, _store_git_args, git_env
 
 CURATOR = "migrate"
 RECORD_ACTION = "migrate_record"
@@ -305,27 +308,106 @@ def _require_clean(store) -> None:
                            "again; nothing was changed" % ", ".join(dirty[:10]))
 
 
-def _inbox_files(store) -> list:
-    base = store.root / "inbox"
-    return sorted(p for p in base.iterdir() if p.is_file() and p.name != ".gitkeep") if base.is_dir() else []
+def _head_files(store, paths) -> dict:
+    """{path: bytes} for every entry HEAD holds under ``paths``, read from
+    one pinned commit, so what is checked is what a commit made now holds.
+    Refuses an entry that is not a regular file (a symlink or a submodule),
+    and a file in the working tree under ``paths`` that HEAD lacks, ignored
+    files included."""
+    head = _git(store.root, "rev-parse", "--verify", "HEAD^{commit}", check=False)
+    if head.returncode != 0:
+        raise MigrateError("the store has no readable last commit; nothing was changed")
+    sha = head.stdout.strip()
+    ls = _git(store.root, "ls-tree", "-r", "-z", "--full-tree", sha, "--", *paths, check=False)
+    if ls.returncode != 0:
+        raise MigrateError("cannot read the store's last commit; nothing was changed")
+    blobs, odd = {}, []
+    for entry in ls.stdout.split("\0"):
+        if not entry:
+            continue
+        meta, _, rel = entry.partition("\t")
+        mode, kind, obj = meta.split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            odd.append(rel)
+            continue
+        blobs[rel] = obj
+    if odd:
+        raise MigrateError("the last commit holds entries that are not regular files: %s; nothing was "
+                           "changed" % ", ".join(sorted(odd)[:10]))
+    extra = []
+    for top in paths:
+        base = store.root / top
+        if base.is_symlink() or (base.exists() and not base.is_dir() and top not in blobs):
+            extra.append(top)
+            continue
+        if not base.is_dir():
+            continue
+        for d, dirs, files in os.walk(base):
+            for name in files + [n for n in dirs if os.path.islink(os.path.join(d, n))]:
+                rel = Path(d, name).relative_to(store.root).as_posix()
+                if rel not in blobs:
+                    extra.append(rel)
+    if extra:
+        raise MigrateError("these are in the working tree but not in the store's last commit: %s. Commit or "
+                           "remove them, then plan again; nothing was changed" % ", ".join(sorted(extra)[:10]))
+    out = {}
+    if blobs:
+        cat = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), "cat-file", "--batch"],
+                             input="".join(o + "\n" for o in blobs.values()).encode("ascii"),
+                             capture_output=True, env=git_env())
+        if cat.returncode != 0:
+            raise MigrateError("cannot read the store's last commit; nothing was changed")
+        data, pos = cat.stdout, 0
+        for rel in blobs:
+            nl = data.index(b"\n", pos)
+            size = int(data[pos:nl].split(b" ")[2])
+            out[rel] = data[nl + 1:nl + 1 + size]
+            pos = nl + 1 + size + 1
+    return out
+
+
+def _bound_files(files: dict):
+    """(kind, path, bytes) for each record file (``*.md`` directly in a
+    record directory) and each inbox draft, in HEAD's bytes."""
+    for d in RECORD_DIRS:
+        for rel in sorted(r for r in files if r.startswith(d + "/") and r.count("/") == 1 and r.endswith(".md")):
+            yield RECORD_ACTION, rel, files[rel]
+    for rel in sorted(r for r in files if r.startswith("inbox/") and r.count("/") == 1 and r != "inbox/.gitkeep"):
+        yield INBOX_ACTION, rel, files[rel]
 
 
 def _items(store, source: str, target: str) -> list:
-    """The batch for the store as it is now. Each file is read once; its
-    digest and its parse come from the same bytes. Raises MigrateError,
-    naming every file, when a step would change a record or when a downgrade
-    would leave a record or inbox draft with a field the target lacks."""
+    """The batch, read from HEAD. Each file's digest and parse come from the
+    same bytes. Raises MigrateError, naming every file, when a step would
+    change a record or when a downgrade would leave a record or inbox draft
+    with a field the target lacks."""
     down = parse_version(target) < parse_version(source)
+    files = _head_files(store, BOUND_PATHS)
+    if "config.yaml" not in files:
+        raise MigrateError("the store's last commit holds no config.yaml; nothing was planned")
     items, problems = [], []
-    for _, path in store.iter_record_files(RECORD_DIRS):
-        rel = path.relative_to(store.root).as_posix()
+    for kind, rel, raw in _bound_files(files):
+        name = rel.split("/", 1)[1]
+        if kind == INBOX_ACTION:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                problems.append("inbox draft %s cannot be read: %s" % (rel, exc))
+                continue
+            draft = data.get("record") if isinstance(data, dict) else None
+            if down and isinstance(draft, dict) and newer_fields(draft, target):
+                problems.append("inbox draft %s uses %s; spec %s lacks it" % (
+                    rel, ", ".join("%s (spec %s)" % fv for fv in newer_fields(draft, target)), target))
+                continue
+            items.append({"action": INBOX_ACTION, "target": name, "path": rel,
+                          "base_sha256": file_digest(raw), "changes": []})
+            continue
         try:
-            raw = path.read_bytes()
             record, body = split_record_file(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, RecordFileError) as exc:
+        except (UnicodeDecodeError, RecordFileError) as exc:
             problems.append("%s cannot be read: %s" % (rel, exc))
             continue
-        rid = record.get("id") if isinstance(record.get("id"), str) else path.stem
+        rid = record.get("id") if isinstance(record.get("id"), str) else name[:-3]
         if down:
             lost = newer_fields(record, target)
             if lost:
@@ -340,25 +422,10 @@ def _items(store, source: str, target: str) -> list:
             continue
         items.append({"action": RECORD_ACTION, "target": rid, "path": rel,
                       "base_sha256": file_digest(raw), "changes": []})
-    for path in _inbox_files(store):
-        rel = path.relative_to(store.root).as_posix()
-        try:
-            raw = path.read_bytes()
-            data = json.loads(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
-            problems.append("inbox draft %s cannot be read: %s" % (rel, exc))
-            continue
-        draft = data.get("record") if isinstance(data, dict) else None
-        if down and isinstance(draft, dict) and newer_fields(draft, target):
-            problems.append("inbox draft %s uses %s; spec %s lacks it" % (
-                rel, ", ".join("%s (spec %s)" % fv for fv in newer_fields(draft, target)), target))
-            continue
-        items.append({"action": INBOX_ACTION, "target": path.name, "path": rel,
-                      "base_sha256": file_digest(raw), "changes": []})
     if problems:
         raise MigrateError("nothing was planned: " + "; ".join(problems))
     items.append({"action": CONFIG_ACTION, "target": "config.yaml", "from": source, "to": target,
-                  "base_sha256": store._config_digest()})
+                  "base_sha256": file_digest(files["config.yaml"])})
     for n, item in enumerate(items, 1):
         item["id"] = "%s-%03d" % (CURATOR, n)
     return items
@@ -516,24 +583,25 @@ def hand_edit_problem(store, on_disk: dict) -> str | None:
     if value not in VERSIONS:
         return "this tool does not know spec %s (it knows %s)" % (value, ", ".join(known()))
     if parse_version(value) < parse_version(latest()):
+        # The accept commit holds config.yaml and its receipt, so the records
+        # it leaves are HEAD's: scan those.
+        try:
+            files = _head_files(store, BOUND_PATHS[:4])
+        except MigrateError as exc:
+            return str(exc)
         found = []
-        for _, path in store.iter_record_files(RECORD_DIRS):
+        for kind, rel, raw in _bound_files(files):
             try:
-                record, _ = split_record_file(path.read_bytes().decode("utf-8"))
-            except (OSError, UnicodeDecodeError, RecordFileError):
-                found.append("%s cannot be read" % path.name)
+                if kind == INBOX_ACTION:
+                    data = json.loads(raw.decode("utf-8"))
+                    record = data.get("record") if isinstance(data, dict) else None
+                else:
+                    record, _ = split_record_file(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecordFileError):
+                found.append("%s cannot be read" % rel)
                 continue
-            for f, v in newer_fields(record, value):
-                found.append("%s uses %s (spec %s)" % (path.stem, f, v))
-        for path in _inbox_files(store):
-            try:
-                data = json.loads(path.read_bytes().decode("utf-8"))
-            except (OSError, UnicodeDecodeError, ValueError):
-                found.append("inbox draft %s cannot be read" % path.name)
-                continue
-            draft = data.get("record") if isinstance(data, dict) else None
-            for f, v in newer_fields(draft, value) if isinstance(draft, dict) else []:
-                found.append("inbox draft %s uses %s (spec %s)" % (path.name, f, v))
+            for f, v in newer_fields(record, value) if isinstance(record, dict) else []:
+                found.append("%s uses %s (spec %s)" % (rel, f, v))
         if found:
             return "spec %s lacks fields the store uses: %s" % (value, "; ".join(found))
     return None
