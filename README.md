@@ -43,7 +43,13 @@ The long version of this argument is in
 A memory tool for coding agents (Claude Code, Codex, anything that can call a
 CLI or an MCP server). It runs on plain files and git for one developer, with
 a database backend planned for teams. It stores memory only. State files and
-decision logs stay where they are, and memory points at them.
+decision logs stay where they are, and memory points at them. A workspace
+that keeps those files, such as an
+[agent-context-os](https://github.com/conorbronsdon/agent-context-os)
+workspace, is a context store: the tool registers its files as systems of
+record and points at them
+([decision 29](docs/DESIGN.md#15-decisions-and-rejected-alternatives),
+[MODULES.md section 5](docs/MODULES.md#5-source-registry)).
 
 It keeps memory true in three ways, strongest first:
 
