@@ -26,6 +26,7 @@ old content.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -126,9 +127,38 @@ def plan(store, ids) -> ScrubPlan:
                     paths.add(path)
                 elif parts[0] == "proposals" and len(parts) >= 3:
                     paths.add("proposals/" + parts[1])
+            paths |= _stage2_receipts(store, chunk, rid)
     if not paths:
         raise StoreError("none of %s occupies a path in any commit; nothing to scrub" % ", ".join(ids))
     return ScrubPlan(ids, sorted(paths), _related(store, ids, paths))
+
+
+# Stage 2 receipts that carry a record's claim digest, locators, selectors
+# and span digests: scrubbing the record takes them out of history too.
+RECORD_RECEIPT_KINDS = ("witness", "attest")
+
+
+def _stage2_receipts(store, commits, rid) -> set:
+    """receipts/ paths that, at any of these commits, hold a witness or
+    attest receipt whose id is rid (read from the receipt, not its name)."""
+    from .store import StoreError, _git
+
+    proc = _git(store.root, "grep", "-l", "-F", "-e", rid, *commits, "--", "receipts", check=False)
+    if proc.returncode not in (0, 1):
+        raise StoreError("git grep failed: %s" % proc.stderr.strip())
+    found = set()
+    for line in proc.stdout.splitlines():
+        commit, _, path = line.partition(":")
+        if path in found or not path.startswith("receipts/"):
+            continue
+        shown = _git(store.root, "show", "%s:%s" % (commit, path), check=False)
+        try:
+            data = json.loads(shown.stdout)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("kind") in RECORD_RECEIPT_KINDS and data.get("id") == rid:
+            found.add(path)
+    return found
 
 
 def _related(store, ids, paths) -> list:

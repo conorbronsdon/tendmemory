@@ -166,7 +166,11 @@ def test_6_erase_destroys_the_text_everywhere_the_store_reaches(standard, person
     assert (standard.root / "records" / (plain.id + ".md")).read_bytes() == plain_bytes
     assert (standard.root / "records" / (other + ".md")).read_bytes() == other_bytes
     assert standard.get(other).record["claim"] == "Backup contact is 555-0123."
-    assert git(standard.root, "status", "--porcelain").strip() == ""
+    # The proposal and rejection files were never committed: cleaned in
+    # place, they stay out of the erase commit (choice N+10).
+    status = git(standard.root, "status", "--porcelain", "--untracked-files=all").splitlines()
+    assert sorted(line for line in status if line.strip()) == [
+        "?? proposals/20261207T120000Z-rot-abc123/proposals.json", "?? rejections.jsonl"]
     assert standard.lint().errors == []
 
 

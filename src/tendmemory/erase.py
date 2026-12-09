@@ -71,6 +71,8 @@ class EraseResult:
     # True when the record was already erased in git and this run only
     # removed this machine's copy of its entry and key (no commit).
     local_cleanup: bool = False
+    # Other things the person should know, such as receipts skipped as malformed.
+    notes: list = field(default_factory=list)
 
     @property
     def verified(self) -> bool:
@@ -78,7 +80,15 @@ class EraseResult:
 
     @property
     def warnings(self) -> list:
-        return key_warnings(self.key_status)
+        return key_warnings(self.key_status) + list(self.notes)
+
+
+def _skipped_note(skipped: int) -> list:
+    if not skipped:
+        return []
+    return ["%d receipt%s of kind erase at HEAD %s malformed (an id or cascade that is not text) and %s "
+            "skipped" % (skipped, "" if skipped == 1 else "s", "is" if skipped == 1 else "are",
+                         "was" if skipped == 1 else "were")]
 
 
 def key_warnings(key_status: dict) -> list:
@@ -112,6 +122,11 @@ def _check_keys(store, keys, targets, stubs, key_unverified):
     from .store import StoreError
 
     key_here = {}
+    for tid in targets:
+        # Nothing is overwritten or removed through a link (checked for every
+        # target before any material is touched).
+        sidecar.refuse_links([sidecar.locator_path(store.root, tid), sidecar.entry_path(store.root, tid)]
+                             + keys.files(_key_id(stubs[tid], tid)))
     for tid in targets:
         where = sidecar.read_locator(store.root, tid)
         if where is not None and keys.find(where) is None:
@@ -149,45 +164,143 @@ def _local_material(store, keys, tid, stub) -> bool:
             or keys.get(_key_id(stub, tid), strict=True) is not None)
 
 
-def _committed_erasure(store, targets) -> None:
-    """Refuse a local cleanup unless HEAD itself records each target as
-    erased: its stub in history/ at HEAD has status erased, the working tree
-    matches that blob, and an erase receipt at HEAD names it. A tombstone
-    only in the working tree, or one committed with no erase receipt, does
-    not count."""
-    from .store import StoreError, _git
+def _git_bytes(store, *args) -> bytes:
+    """Raw stdout of a git command in the store (blob bytes, -z listings)."""
+    import subprocess
 
-    erased_by_receipt = set()
-    listing = _git(store.root, "ls-tree", "-r", "--name-only", "HEAD", "--", "receipts/").stdout.splitlines()
-    for rel in listing:
-        if not rel.endswith("-erase.json"):
+    from .store import StoreError, _store_git_args, git_env
+
+    proc = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), *args],
+                          cwd=str(store.root), capture_output=True, env=git_env())
+    if proc.returncode != 0:
+        raise StoreError("git %s failed" % args[0])
+    return proc.stdout
+
+
+def _tree_entries(store, head, *paths) -> dict:
+    """{exact path: (mode, type, oid)} at head for these pathspecs, read with
+    -z so a path is compared byte for byte, case included."""
+    out = {}
+    for item in _git_bytes(store, "ls-tree", "-r", "-z", head, "--", *paths).split(b"\0"):
+        if not item:
             continue
-        proc = _git(store.root, "show", "HEAD:" + rel, check=False)
+        meta, _, path = item.partition(b"\t")
+        mode, kind, oid = meta.decode("ascii").split()
+        out[path.decode("utf-8", "surrogateescape")] = (mode, kind, oid)
+    return out
+
+
+def _index_entries(store, *paths) -> dict:
+    """{exact path: (mode, oid, stage)} in the index for these pathspecs."""
+    out = {}
+    for item in _git_bytes(store, "ls-files", "-s", "-z", "--", *paths).split(b"\0"):
+        if not item:
+            continue
+        meta, _, path = item.partition(b"\t")
+        mode, oid, stage = meta.decode("ascii").split()
+        out[path.decode("utf-8", "surrogateescape")] = (mode, oid, stage)
+    return out
+
+
+def _erase_receipts_at(store, head) -> tuple:
+    """(ids an erase receipt at head names, as its id or in its cascade;
+    count of receipts skipped as malformed). Receipts are known by their
+    parsed kind, never by file name."""
+    named, skipped = set(), 0
+    for rel, (_, kind, oid) in sorted(_tree_entries(store, head, "receipts").items()):
+        if kind != "blob" or not rel.endswith(".json"):
+            continue
         try:
-            payload = json.loads(proc.stdout)
-        except ValueError:
+            payload = json.loads(_git_bytes(store, "cat-file", "blob", oid).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue  # not JSON: not a receipt of any kind
+        if not isinstance(payload, dict) or payload.get("kind") != "erase":
             continue
-        if isinstance(payload, dict) and payload.get("kind") == "erase":
-            erased_by_receipt.add(payload.get("id"))
-            erased_by_receipt.update(c for c in payload.get("cascade") or [] if isinstance(c, str))
+        rid, cascade = payload.get("id"), payload.get("cascade") or []
+        if not isinstance(rid, str) or not isinstance(cascade, list) or \
+                not all(isinstance(c, str) for c in cascade):
+            skipped += 1
+            continue
+        named.add(rid)
+        named.update(cascade)
+    return named, skipped
+
+
+def _exact_file(path: Path):
+    """lstat of path when a regular file of exactly this name (case
+    included) is there, else None. A link is never one."""
+    import stat
+
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return None
+    if path.name not in names:
+        return None
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode) or sidecar._is_link(path):
+        return None
+    return st
+
+
+def _any_case(path: Path) -> bool:
+    """A file or directory at path under any letter case."""
+    try:
+        return any(n.lower() == path.name.lower() for n in os.listdir(path.parent))
+    except OSError:
+        return False
+
+
+def _committed_erasure(store, targets, head) -> int:
+    """Refuse a local cleanup unless the commit head itself records each
+    target as erased. Reads git objects, not `git status`, which hides
+    assume-unchanged and skip-worktree paths and ignored files:
+
+    - the tree at head has history/<id>.md, exact case, as a regular blob
+      whose stub says erased, and no records/ or review/ file for the id;
+    - the index holds that same blob at stage 0, and nothing for the id
+      in records/ or review/;
+    - the working tree file has exactly that name, is a regular file (not a
+      link) and its bytes are that blob; no records/ or review/ file for the
+      id exists under any letter case;
+    - an erase receipt at head, known by its parsed kind, names the id.
+
+    Returns how many malformed erase receipts at head were skipped."""
+    from .store import RECORD_DIRS, StoreError, _is_blob
+
+    named, skipped = _erase_receipts_at(store, head)
     for tid in targets:
         rel = "history/%s.md" % tid
-        proc = _git(store.root, "show", "HEAD:" + rel, check=False)
+        others = ["%s/%s.md" % (d, tid) for d in RECORD_DIRS if d != "history"]
+        at_head = _tree_entries(store, head, rel, *others)
+        entry = at_head.get(rel)
         committed = None
-        if proc.returncode == 0:
+        if entry is not None and entry[1] == "blob" and entry[0] in ("100644", "100755"):
+            data = _git_bytes(store, "cat-file", "blob", entry[2])
             try:
-                committed, _ = split_record_file(proc.stdout)
-            except RecordFileError:
+                committed, _ = split_record_file(data.decode("utf-8"))
+            except (UnicodeDecodeError, RecordFileError):
                 committed = None
-        if not isinstance(committed, dict) or committed.get("status") != "erased":
+        if not isinstance(committed, dict) or committed.get("status") != "erased" or \
+                any(o in at_head for o in others):
             raise StoreError("%s is erased only in the working tree: HEAD does not hold its erased stub. "
                              "Nothing was removed" % tid)
-        if _git(store.root, "status", "--porcelain", "--", rel, "records/%s.md" % tid).stdout.strip():
+        index = _index_entries(store, rel, *others)
+        if index.get(rel, (None, None, None))[1:] != (entry[2], "0") or len(index) != 1:
+            raise StoreError("the index holds another version of %s than HEAD does; nothing was removed"
+                             % tid)
+        path = store.root / "history" / (tid + ".md")
+        if _exact_file(path) is None or not _is_blob(path.read_bytes(), entry[2]):
             raise StoreError("the erased stub of %s differs from HEAD in the working tree; nothing was "
                              "removed" % tid)
-        if tid not in erased_by_receipt:
+        for o in others:
+            if _any_case(store.root / o):
+                raise StoreError("%s is in the working tree although HEAD records %s as erased; nothing "
+                                 "was removed" % (o, tid))
+        if tid not in named:
             raise StoreError("HEAD holds no erase receipt for %s, so its erased stub was not written by an "
                              "erase; nothing was removed" % tid)
+    return skipped
 
 
 def _local_cleanup(store, rid, records, keys, confirm_as_person, key_unverified) -> EraseResult:
@@ -195,21 +308,29 @@ def _local_cleanup(store, rid, records, keys, confirm_as_person, key_unverified)
     one pulled the tombstone), but this machine still holds its entry or key.
     Remove them here. Git already has the erased stub and its receipt, so
     this writes no commit and no receipt; the result says it was a local
-    cleanup."""
+    cleanup. HEAD is pinned before the checks, and everything is checked
+    again after the person answers, right before anything is removed."""
     from .person import require_person
+    from .store import StoreError, _git
 
+    head = _git(store.root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
     targets = [t for t in [rid] + descendants(records, rid)
                if records[t][2].get("status") == "erased" and _local_material(store, keys, t, records[t][2])]
-    _committed_erasure(store, targets)
+    skipped = _committed_erasure(store, targets, head)
     _check_keys(store, keys, targets, {t: records[t][2] for t in targets}, key_unverified)
     require_person(confirm_as_person, rid, "Removing this machine's copy of erased %s" % rid,
                    "%s is already erased in git. This removes the encrypted entry and key this machine "
                    "still holds for: %s. No commit is written." % (rid, ", ".join(targets)),
                    consequence="removes text that cannot be recovered")
+    if _git(store.root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip() != head:
+        raise StoreError("HEAD moved while the person was asked; nothing was removed. Run erase again")
+    _committed_erasure(store, targets, head)
+    _check_keys(store, keys, targets, {t: records[t][2] for t in targets}, key_unverified)
     status = {}
     for tid in targets:
         _, status[tid] = _remove_local(store, keys, tid, records[tid][2])
-    return EraseResult(rid, targets[1:], None, list(RESIDUE), [], False, status, True)
+    return EraseResult(rid, targets[1:], None, list(RESIDUE), [], False, status, True,
+                       _skipped_note(skipped))
 
 
 # ------------------------------------------------------------- the records
@@ -291,13 +412,62 @@ def _pending_receipt(store, rid: str):
     return None
 
 
-def _finish(store, rid: str, receipt, payload) -> EraseResult:
+def _pending_problem(store, rid: str, receipt, payload):
+    """Why the working tree does not match an uncommitted erase receipt, or
+    None. The receipt is a regular file (not a link); each stub it lists is
+    history/<id>.md for the id or its cascade, a regular file with exactly
+    the digest the receipt recorded and status erased; each purged path is
+    one erase owns and, when present, a regular file."""
+    from .store import erase_owned, sha256_bytes, valid_id
+
+    if _exact_file(receipt) is None:
+        return "the receipt is not a regular file"
+    cascade = payload.get("cascade") or []
+    if not isinstance(cascade, list) or not all(isinstance(c, str) and valid_id(c) for c in cascade):
+        return "its cascade is not a list of record ids"
+    targets = [rid] + cascade
+    files = payload.get("files")
+    if not isinstance(files, dict) or set(files) != {"history/%s.md" % t for t in targets}:
+        return "it does not list exactly the erased stubs"
+    for rel, digest in files.items():
+        path = store.root / rel
+        if _exact_file(path) is None or sha256_bytes(path.read_bytes()) != digest:
+            return "%s is not the file it recorded" % rel
+        try:
+            stub, _ = split_record_file(read_text(path))
+        except (OSError, UnicodeDecodeError, RecordFileError):
+            return "%s cannot be read" % rel
+        if not isinstance(stub, dict) or stub.get("status") != "erased":
+            return "%s is not an erased stub" % rel
+    purged = payload.get("purged") or []
+    if not isinstance(purged, list) or not all(isinstance(x, str) and erase_owned(x) for x in purged):
+        return "it lists a purged path erase does not own"
+    for rel in purged:
+        path = store.root / rel
+        if os.path.lexists(path) and _exact_file(path) is None:
+            return "%s is not a regular file" % rel
+    return None
+
+
+def _finish(store, rid: str, receipt, payload, confirm_as_person: bool) -> EraseResult:
     """Commit an erase whose text and keys are gone but whose commit failed:
     exactly the files its receipt names, the records it moved to history/,
-    and the receipt. Nothing is destroyed or rewritten again."""
-    from .store import _git
+    and the receipt. Nothing is destroyed or rewritten again. The working
+    tree must match the receipt, and a person confirms, before and after."""
+    from .person import require_person
+    from .store import StoreError, _git
 
-    targets = [rid] + [t for t in payload.get("cascade") or [] if isinstance(t, str)]
+    problem = _pending_problem(store, rid, receipt, payload)
+    if problem is None:
+        require_person(confirm_as_person, rid, "Finishing the erase of %s" % rid,
+                       "An erase of %s removed its text and keys, and its commit failed. This commits the "
+                       "erased stubs and the receipt %s." % (rid, receipt.name),
+                       consequence="commits an erase")
+        problem = _pending_problem(store, rid, receipt, payload)
+    if problem is not None:
+        raise StoreError("the working tree does not match its erase receipt %s (%s); nothing was "
+                         "committed" % (receipt.name, problem))
+    targets = [rid] + list(payload.get("cascade") or [])
     paths = [store.root / rel for rel in list(payload.get("files") or {}) + list(payload.get("purged") or [])]
     for tid in targets:
         moved = "records/%s.md" % tid
@@ -335,7 +505,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
         if record.get("status") == "erased":
             pending = _pending_receipt(store, rid)
             if pending is not None:
-                return _finish(store, rid, *pending)
+                return _finish(store, rid, *pending, confirm_as_person)
             keys = sidecar.key_store(store.root, everywhere=True)
             if _local_material(store, keys, rid, record) or any(
                     records[c][2].get("status") == "erased" and _local_material(store, keys, c, records[c][2])
@@ -376,8 +546,10 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
         if absent:
             detail.append("No key for %s is on this machine, so this erase will remove no key for it."
                           % ", ".join(absent))
+        _refuse_dirty_inputs(store, targets)
         require_person(confirm_as_person, rid, "Erasing %s" % rid, "\n".join(detail),
                        consequence="destroys text that cannot be recovered")
+        _refuse_dirty_inputs(store, targets)
         recapture_digests = {}
         if recapture:
             store_key = keys.get_or_create(store_key_id(store))
@@ -556,10 +728,63 @@ def _rewrite_jsonl(path: Path, ids) -> bool:
     return changed
 
 
+def _tracked_inputs(store) -> set:
+    """The erase-owned paths git tracks (in the index)."""
+    return set(_index_entries(store, "proposals", "rejections.jsonl", "inbox"))
+
+
+def _input_candidates(store, ids) -> list:
+    """Erase-owned files in the working tree whose text names an id."""
+    root = store.root
+    found = [p for p in sorted((root / "proposals").rglob("*.json")) if p.is_file()]
+    found += [root / "rejections.jsonl"] if (root / "rejections.jsonl").is_file() else []
+    found += [p for p in sorted((root / "inbox").glob("*.json")) if p.is_file()]
+    out = []
+    for p in found:
+        try:
+            text = read_text(p)
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        if _names(text, ids):
+            out.append(p)
+    return out
+
+
+def _refuse_dirty_inputs(store, ids) -> None:
+    from .store import StoreError
+
+    dirty = dirty_inputs(store, set(ids))
+    if dirty:
+        raise StoreError("%s name an erased record and have uncommitted changes; erase commits the files "
+                         "it cleans whole, so commit or discard those changes first. Nothing was erased"
+                         % ", ".join(dirty))
+
+
+def dirty_inputs(store, ids) -> list:
+    """Tracked erase-owned files that name an id and whose working-tree
+    bytes or index entry differ from HEAD. Erase commits the files it
+    cleans whole, so an edit in one would ride along in the erase commit."""
+    from .store import _is_blob
+
+    head = _tree_entries(store, "HEAD", "proposals", "rejections.jsonl", "inbox")
+    index = _index_entries(store, "proposals", "rejections.jsonl", "inbox")
+    out = []
+    for p in _input_candidates(store, ids):
+        rel = p.relative_to(store.root).as_posix()
+        if rel not in index and rel not in head:
+            continue  # untracked: cleaned here, never committed
+        at_head, staged = head.get(rel), index.get(rel)
+        if (at_head is None or staged is None or staged[1] != at_head[2] or staged[2] != "0"
+                or _exact_file(p) is None or not _is_blob(p.read_bytes(), at_head[2])):
+            out.append(rel)
+    return out
+
+
 def purge_references(store, ids) -> dict:
     """Clean every place outside the sidecar that can name the erased
     records. Returns {"tracked": [paths changed or removed in git],
-    "local": [untracked paths changed]}.
+    "local": [untracked paths changed]}. A file git does not track is
+    cleaned in place and left out of the erase commit.
 
     proposals/**.json, rejections.jsonl and .local/reads/*.jsonl: an object
     that names an erased id keeps its ids, actions, kinds and times, and
@@ -570,12 +795,17 @@ def purge_references(store, ids) -> dict:
     index files are deleted so they are rebuilt from eligible records."""
     root = store.root
     tracked, local = [], []
+    in_git = _tracked_inputs(store)
+
+    def note(path):
+        (tracked if path.relative_to(root).as_posix() in in_git else local).append(path)
+
     for path in sorted((root / "proposals").rglob("*.json")):
         if path.is_file() and _rewrite_json(path, ids):
-            tracked.append(path)
+            note(path)
     rej = root / "rejections.jsonl"
     if rej.is_file() and _rewrite_jsonl(rej, ids):
-        tracked.append(rej)
+        note(rej)
     for path in sorted((root / "inbox").glob("*.json")):
         try:
             data = json.loads(read_text(path))
@@ -583,7 +813,7 @@ def purge_references(store, ids) -> dict:
             data = None
         if (data is not None and refers(data, ids, deep=True)) or (data is None and _names(read_text(path), ids)):
             os.remove(path)
-            tracked.append(path)
+            note(path)
     for path in sorted((root / ".local" / "reads").glob("*.jsonl")) if (root / ".local" / "reads").is_dir() else []:
         if _rewrite_jsonl(path, ids):
             local.append(path)

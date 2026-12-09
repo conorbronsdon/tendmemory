@@ -959,12 +959,23 @@ N+10 (lane s4). **What erase cleans outside the sidecar.** In
     working tree; git history is not rewritten, so test 6 holds only if the
     writers of those files never commit a quote or a plain digest for a
     sensitive record (MODULES section 7, one rule outside the sidecar).
+    Erase commits only the files git already tracks, whole: a tracked
+    proposal file, rejections log or inbox draft that names an erased id
+    and differs from HEAD (in its bytes or its index entry) stops the
+    erase before anything is removed, so no unrelated edit rides along.
+    An untracked one is cleaned in place and left out of the commit. An
+    erase receipt's `purged` list scopes only these places (`erase_owned`
+    in store.py), and only an erase commit's own erase receipt widens what
+    that commit may change (choice 66, `RECEIPT_KINDS`).
 N+11 (lane s4). **Scrub finds paths by id.** The record's file under
     `records/`, `history/` and `review/` when any commit holds it, every
     inbox file and every `proposals/<run>/` directory whose content at any
     commit names the id as a whole word (`git grep` over every commit). It
     lists, and never adds, current records that mention the id or share a
-    target's subject. It needs `--rewrite-history` and the phrase
+    target's subject. It also takes every `receipts/` file that, at any
+    commit, holds a stage 2 witness or attest receipt whose id is a target
+    (read from the receipt), since those carry its claim digest, locators,
+    selectors and span digests. It needs `--rewrite-history` and the phrase
     `rewrite-history` typed by a person, and refuses with uncommitted
     changes or linked worktrees.
 N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
@@ -1003,6 +1014,37 @@ N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
     same path as config receipts, with subjects `tendmem erase:` and
     `tendmem scrub:`; ledger commits are `tendmem remote:` and carry no
     receipt.
+N+16 (lane s4). **A sensitive record's class is what its stub supports.**
+    Every read, lint, `why` and `history` recompute a record's class from
+    the file in git. A sensitive stub keeps no quote, locator or selector,
+    so a class only those can verify (`system_of_record`,
+    `principal_statement`) could never be read back, and the record would
+    be withheld as stored above its class. Capture therefore stamps the
+    stub, and each of its sources, at the weakest of the class stamped from
+    the full record and the class the stub alone supports, and says so in
+    a capture warning. Recomputing from the decrypted entry instead would
+    make a record's class depend on whether a machine holds its key, and
+    the core schema refuses a merged record (text fields on a sensitive
+    record). A sensitive record that must be read at a top class is
+    captured as not sensitive.
+N+17 (lane s4). **Erase checks git objects, not `git status`.** Local
+    cleanup pins HEAD, then for each target reads the tree at that commit
+    (exact-case paths, `ls-tree -z`), the index (`ls-files -s`) and the
+    working-tree bytes and file type, which `git status` can hide
+    (assume-unchanged, skip-worktree, ignored files). Erase receipts at
+    HEAD are found by their parsed kind, and a malformed one is skipped
+    with a counted warning. After the person confirms, HEAD and every check
+    are read again before anything is removed. A retry after a failed
+    commit checks the receipt (a regular file, the stubs at the digests it
+    recorded, purged paths erase owns) and asks the person again. Nothing
+    is overwritten or removed through a symbolic link or junction: every
+    target's entry, locator and key files are checked first.
+N+18 (lane s4). **Diagnostics on a sensitive capture** carry field names and
+    reasons only: an impossible date names its field, not its value, and
+    the no-reader pointer warning carries no locator digest. The session
+    transcript is not scanned for personal-data shapes: it is never stored,
+    so it does not decide where the record's text goes. `sensitive` is the
+    last `CaptureInput` field, so positional callers keep their bindings.
 
 ## Stage 2 choices
 

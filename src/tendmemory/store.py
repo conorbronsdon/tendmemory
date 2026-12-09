@@ -340,14 +340,15 @@ class CaptureInput:
     body: str = ""
     run_id: str | None = None
     pointer: dict | None = None
-    # True: sensitive (the sensitive-sidecar module must be on). None: the
-    # kernel decides, defaulting a personal-data shape to sensitive. False:
-    # the caller keeps it in git.
-    sensitive: bool | None = None
     # The session transcript the runtime's adapter hands over, as a list of
     # turns. Read only for restatement taint (restatement.py); never stored,
     # and it can only lower a class.
     transcript: list | None = None
+    # True: sensitive (the sensitive-sidecar module must be on). None: the
+    # kernel decides, defaulting a personal-data shape to sensitive. False:
+    # the caller keeps it in git. Last, so a positional caller written
+    # before this field still binds every earlier one where it did.
+    sensitive: bool | None = None
 
 
 @dataclass
@@ -462,13 +463,40 @@ def receipt_scope(data) -> set:
         return {k for k in data["files"] if isinstance(k, str)}
     if kind == "erase" and isinstance(data.get("id"), str):
         # The erased record and its cascade, moved to history/, and the
-        # tracked files whose references to them were purged.
-        ids = [data["id"]] + [c for c in data.get("cascade") or [] if isinstance(c, str)]
+        # tracked files whose references to them were purged, which are
+        # only ever in the places erase cleans (erase_owned).
+        cascade = data.get("cascade") if isinstance(data.get("cascade"), list) else []
+        purged = data.get("purged") if isinstance(data.get("purged"), list) else []
+        ids = [data["id"]] + [c for c in cascade if isinstance(c, str)]
         scope = {"%s/%s.md" % (d, i) for i in ids if valid_id(i) for d in RECORD_DIRS}
-        return scope | {p for p in data.get("purged") or [] if isinstance(p, str)}
+        return scope | {p for p in purged if isinstance(p, str) and erase_owned(p)}
     if kind == "scrub":
         return {"remotes.jsonl"}  # the ledger, when it records what each remote needs
     return set()
+
+
+_ERASE_OWNED = (re.compile(r"^proposals/(?:[^/]+/)*[^/]+\.json$"), re.compile(r"^rejections\.jsonl$"),
+                re.compile(r"^inbox/[^/]+\.json$"))
+
+
+def erase_owned(rel: str) -> bool:
+    """A path erase may rewrite or remove when it purges references: a
+    proposal file, the rejections log, or an inbox draft (erase.py,
+    purge_references). Nothing else, and no `.` or `..` segment."""
+    parts = rel.split("/")
+    return (not any(p in ("", ".", "..") for p in parts) and "\\" not in rel
+            and any(pattern.match(rel) for pattern in _ERASE_OWNED))
+
+
+# What each kernel commit subject may add (choice 66): a receipt of another
+# kind in that commit widens its scope by nothing.
+RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
+                 "attest": {"attest"}, "erase": {"erase"}, "scrub": {"scrub"}}
+
+
+def subject_operation(subject: str):
+    match = KERNEL_COMMIT.match(subject)
+    return match.group(1) if match else None
 
 
 @dataclass
@@ -495,9 +523,10 @@ class Report:
 _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
 
 
-def impossible_dates(record) -> list:
+def impossible_dates(record, show_values: bool = True) -> list:
     """Date and timestamp strings that match the schema's pattern but name no
-    real day, such as 2026-02-31. The pattern alone cannot catch them."""
+    real day, such as 2026-02-31. The pattern alone cannot catch them.
+    show_values False (a sensitive capture): the field only, never the value."""
     out = []
 
     def walk(value, path):
@@ -511,7 +540,8 @@ def impossible_dates(record) -> list:
             try:
                 datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ" if "T" in value else "%Y-%m-%d")
             except ValueError:
-                out.append("%s: %s is not a real date" % ("/".join(path), value))
+                out.append("%s: %s is not a real date" % ("/".join(path), value) if show_values
+                           else "%s: not a real date" % "/".join(path))
 
     walk(record, ())
     return out
@@ -572,6 +602,8 @@ def locator_digest(ref: str) -> str:
 
 # The earlier name, kept for callers; it no longer shows any of the locator.
 redact_locator = locator_digest
+
+POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
 
 
 def _has_traversal(ref: str) -> bool:
@@ -930,7 +962,9 @@ class Store:
 
     def _outside_scope(self, subject, changes, blobs) -> set:
         """Paths the commit changed beyond its receipts and what they name,
-        as the receipts read in the commit itself."""
+        as the receipts read in the commit itself. Only a receipt of a kind
+        the commit's operation writes (RECEIPT_KINDS) widens it."""
+        kinds = RECEIPT_KINDS.get(subject_operation(subject), set())
         allowed = set()
         for st, path, blob in changes:
             if path.startswith("receipts/") and path.endswith(".json"):
@@ -941,7 +975,8 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                allowed |= receipt_scope(data)
+                if isinstance(data, dict) and data.get("kind") in kinds:
+                    allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
@@ -1489,8 +1524,7 @@ class Store:
             problem = selectors.validate(selector)
             if problem:
                 raise CaptureRejected("pointer: the selector cannot run: %s" % problem)
-            return pointer, ("pointer target %s has no reader in this version; recall returns the "
-                             "instruction and no value" % redact_locator(ref))
+            return pointer, POINTER_NO_READER % redact_locator(ref)
         self._capture_span("pointer", ref, selector, root)
         read = root.read(ref)
         if read.ok and selectors.restated_value(claim, selectors.value_tokens(read.text, selector, ref)):
@@ -1505,6 +1539,11 @@ class Store:
             record, body, build_warnings = self._build(inp)
             self._reject_credentials(record, body)
             sensitive, notes = sidecar_capture.decide(self, inp, record, body)
+            if sensitive:
+                # Field names and reasons only: no locator digest either.
+                head = POINTER_NO_READER.split("%s")[0]
+                build_warnings = [POINTER_NO_READER % "(withheld: sensitive record)" if w.startswith(head)
+                                  else w for w in build_warnings]
             build_warnings = build_warnings + notes
             if record["id"] is None:
                 record["id"] = (sidecar_capture.new_id(self._taken_ids()) if sensitive
@@ -1518,7 +1557,7 @@ class Store:
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
             record = self.stamp_authority(record)
             errors = ((sidecar_capture.profile_errors(self, record) if sensitive
-                       else self._validate_for_profile(record)) + impossible_dates(record))
+                       else self._validate_for_profile(record)) + impossible_dates(record, not sensitive))
             p_errors, warnings = policy_findings(record, self.config["profile"])
             warnings = build_warnings + warnings
             if errors or p_errors:
@@ -1567,6 +1606,8 @@ class Store:
                 if sealed is not None:
                     sealed.discard()  # no stub was committed: drop its entry and key
                 raise
+            if sealed is not None:
+                warnings = warnings + sealed.notes
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
 
     @staticmethod
@@ -1677,6 +1718,8 @@ class Store:
         found = eligibility_reasons(record, today, lookup, authority_on,
                                     _memo=memo["reasons"], _auth_memo=memo["authority"])
         # Check 7: a sensitive stub is returned only with its sidecar entry.
+        # Its class is recomputed from the stub, which capture stamped at the
+        # class the stub alone supports (choice N+16).
         opened = sidecar_capture.hydrate(self, record) if record.get("sensitive") else None
         if opened is not None:
             found = [r for r in found if r != sidecar_capture.sidecar.UNAVAILABLE]

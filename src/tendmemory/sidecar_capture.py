@@ -63,6 +63,7 @@ class Sealed:
 
     def __init__(self, root, rid, keys):
         self.root, self.rid, self.keys = root, rid, keys
+        self.notes = []
 
     def discard(self) -> None:
         sidecar.delete_entry(self.root, self.rid)
@@ -95,6 +96,28 @@ def _paths_only(errors) -> str:
     return "; ".join(sorted({e.split(":", 1)[0] for e in errors}))
 
 
+def _cap_to_stub(store, stub: dict) -> list:
+    """Stamp a sensitive stub at the class the stub alone supports (choice
+    N+16). Every read, lint and history recompute a class from the stub,
+    which keeps no quote, locator or selector, so a class only those can
+    verify (system_of_record, principal_statement) could never be read
+    back: the record would be withheld as stored above its class."""
+    from . import authority as auth
+    from .eligibility import with_recomputed_authority
+
+    stamped, recomputed = with_recomputed_authority(stub, store._parent, store._authority())
+    for source, now in zip(stub.get("sources") or [], stamped.get("sources") or []):
+        if isinstance(source, dict) and isinstance(now, dict) and source.get("authority") in auth.RANK:
+            source["authority"] = auth.weakest([source["authority"], now["authority"]])
+    before = stub.get("authority")
+    if before in auth.RANK:
+        stub["authority"] = auth.weakest([before, recomputed])
+    if stub.get("authority") != before:
+        return ["stamped %s, not %s: a sensitive record keeps its quotes, locators and selectors in the "
+                "sidecar, so its class is what its stub alone supports" % (stub["authority"], before)]
+    return []
+
+
 def seal(store, record: dict, body: str) -> tuple:
     """Write the entry and the record's key, and return (stub, "", Sealed).
     The stub is validated for the profile in force before anything is
@@ -122,6 +145,7 @@ def seal(store, record: dict, body: str) -> tuple:
     try:
         sidecar.write_locator(store.root, rid, keys.primary.locator())
         stub, entry = sidecar.split(record, body, key)
+        sealed.notes = _cap_to_stub(store, stub)
         if store.config["profile"] == "strict" and not (entry.get("access") or {}).get("readers"):
             raise CaptureRejected("the strict profile needs readers (access.readers); a sensitive record "
                                   "keeps them in its sidecar entry")

@@ -114,6 +114,31 @@ def _check_kid(kid) -> str:
     return kid
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link or a Windows junction (or reparse point). Erase never
+    overwrites or removes through one: the bytes it would destroy are not
+    the store's."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if os.path.islink(path):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def links(paths) -> list:
+    """The paths (or their directories) that are links."""
+    return [str(p) for p in paths if _is_link(Path(p)) or _is_link(Path(p).parent)]
+
+
+def refuse_links(paths) -> None:
+    found = links(paths)
+    if found:
+        raise SidecarError("%s is a link; erase removes no material through a link, and nothing was "
+                           "removed" % ", ".join(found))
+
+
 class DirKeys:
     """Keys as files in a directory outside the store, one per key id. The
     user keeps this directory out of backups and sync folders; a backup
@@ -163,6 +188,7 @@ class DirKeys:
 
     def destroy(self, kid) -> bool:
         path = self._file(kid)
+        refuse_links([path])
         try:
             size = path.stat().st_size
         except FileNotFoundError:
@@ -271,6 +297,10 @@ class Keys:
         if self.get(kid, strict=True) is not None:
             raise SidecarError("a key is still present after it was destroyed")
         return found
+
+    def files(self, kid) -> list:
+        """The key files this key id would have in every key directory."""
+        return [b._file(kid) for b in self.backends if isinstance(b, DirKeys)]
 
     def find(self, where):
         """The backend a locator names, when it is reachable now, else None."""
@@ -423,6 +453,7 @@ def read_locator(root, rid: str):
 
 
 def delete_entry(root, rid: str) -> bool:
+    refuse_links([locator_path(root, rid), entry_path(root, rid)])
     try:
         os.remove(locator_path(root, rid))
     except FileNotFoundError:
@@ -586,10 +617,15 @@ def personal_data_shapes(text) -> list:
     return found
 
 
+NOT_STORED_INPUT = ("transcript",)
+
+
 def capture_text(inp, body: str = "") -> list:
     """Every caller-supplied string a personal-data shape is looked for in:
     every field of the capture input, nested ones included (locators,
-    selectors, quotes, details, readers, run ids), and the body."""
+    selectors, quotes, details, readers, run ids), and the body. Not the
+    session transcript: it is read for restatement taint only and never
+    stored, so it cannot decide where the record's text is kept."""
     import dataclasses
 
     out = []
@@ -599,6 +635,8 @@ def capture_text(inp, body: str = "") -> list:
             out.append(value)
         elif dataclasses.is_dataclass(value) and not isinstance(value, type):
             for f in dataclasses.fields(value):
+                if f.name in NOT_STORED_INPUT:
+                    continue
                 walk(getattr(value, f.name))
         elif isinstance(value, dict):
             for k, v in value.items():
