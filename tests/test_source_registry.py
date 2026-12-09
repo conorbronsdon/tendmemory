@@ -111,6 +111,45 @@ def test_a_malformed_registry_is_refused_whole(text, problem):
     assert problems and any(problem in p for p in problems)
 
 
+MALFORMED_SCALAR_TAGS = [
+    ("int", "- subject_prefix: !!int PRIVATEREGISTRYTOKEN\n", "ValueError"),
+    ("float", "- subject_prefix: !!float PRIVATEREGISTRYTOKEN\n", "ValueError"),
+    ("bool", "- subject_prefix: !!bool PRIVATEREGISTRYTOKEN\n", "KeyError"),
+    ("timestamp-bad-text", "- subject_prefix: !!timestamp PRIVATEREGISTRYTOKEN\n", "AttributeError"),
+    ("timestamp-bad-date", "- subject_prefix: !!timestamp 2026-99-01\n", "ValueError"),
+    ("binary", "- subject_prefix: !!binary PRIVATEREGISTRYTOKENA\n", "ConstructorError"),
+    ("parser", "- [PRIVATEREGISTRYTOKEN\n", "ParserError"),
+]
+
+
+@pytest.mark.parametrize("name, text, exc_name", MALFORMED_SCALAR_TAGS,
+                         ids=[c[0] for c in MALFORMED_SCALAR_TAGS])
+def test_malformed_yaml_scalars_return_redacted_problem(name, text, exc_name):
+    entries, problems = registry.parse(text)
+    assert entries == []
+    assert len(problems) == 1
+    msg = problems[0]
+    assert msg.startswith("sources.yaml is not valid YAML: " + exc_name), msg
+    assert "PRIVATEREGISTRYTOKEN" not in msg and "2026-99-01" not in msg, msg
+    if exc_name in ("ConstructorError", "ParserError"):
+        assert " at line " in msg and ", column " in msg, msg
+    else:
+        assert "(line and column unknown)" in msg, msg
+
+
+def test_malformed_sources_yaml_scalar_does_not_abort_lint_or_doctor(reg_store):
+    for name, text, exc_name in MALFORMED_SCALAR_TAGS:
+        (reg_store.root / "sources.yaml").write_text(text, encoding="utf-8", newline="\n")
+        state = reg_store.registry()
+        assert not state.approved and state.usable_entries() == (), name
+        lint = reg_store.lint()
+        doc = reg_store.doctor()
+        assert any("sources.yaml cannot be used" in w and exc_name in w for w in lint.warnings), (name, lint.warnings)
+        assert any("sources.yaml cannot be used" in e and exc_name in e for e in doc.errors), (name, doc.errors)
+        for bucket in (lint.errors, lint.warnings, lint.info, doc.errors, doc.warnings, doc.info):
+            assert not any("PRIVATEREGISTRYTOKEN" in line or "2026-99-01" in line for line in bucket), (name, bucket)
+
+
 def test_entries_a_local_read_cannot_serve_are_inert():
     text = (
         "- subject_prefix: project/infra/deploy-freeze/*\n"
