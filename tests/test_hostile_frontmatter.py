@@ -114,12 +114,24 @@ CASES = _cases()
 
 @pytest.fixture(scope="module")
 def hostile_store(tmp_path_factory):
-    root = tmp_path_factory.mktemp("hostile") / "store"
-    assert main(["init", str(root), "--profile", "standard"]) == 0
-    for rid, text in CASES:
-        (root / "records" / (rid + ".md")).write_bytes(text.encode("utf-8"))
-    git(root, "add", "-A")
-    git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "hostile")
+    # Module scope runs before the autouse isolated_git fixture, so it sets
+    # the same isolated git config and identity itself (CI has none).
+    with pytest.MonkeyPatch.context() as mp:
+        empty = tmp_path_factory.mktemp("hostile-gitcfg") / "gitconfig"
+        empty.write_text("", encoding="utf-8")
+        mp.setenv("GIT_CONFIG_GLOBAL", str(empty))
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for k in ("GIT_AUTHOR", "GIT_COMMITTER"):
+            mp.setenv(k + "_NAME", "Test Author")
+            mp.setenv(k + "_EMAIL", "author@example.invalid")
+        mp.delenv("TENDMEM_STORE", raising=False)
+        mp.delenv("TENDMEM_RUNTIME", raising=False)
+        root = tmp_path_factory.mktemp("hostile") / "store"
+        assert main(["init", str(root), "--profile", "standard"]) == 0
+        for rid, text in CASES:
+            (root / "records" / (rid + ".md")).write_bytes(text.encode("utf-8"))
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "hostile")
     return str(root)
 
 
