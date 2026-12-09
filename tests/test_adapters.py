@@ -139,10 +139,50 @@ def test_claude_code_hook_without_env_file_or_hot_set_still_starts(tmp_path, mon
     from tendmemory import hotset
 
     monkeypatch.setattr(hotset, "MAX_LINES", 0)
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "../bad"})))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s-1", "transcript_path": "t"})))
     assert main(["adapter", "claude-code-start"]) == 0
-    out = capsys.readouterr().out
-    assert "nothing loaded" in out and "corvane-approval-pending" not in out
+    out = capsys.readouterr()
+    assert "nothing loaded" in out.out and "corvane-approval-pending" not in out.out
+    assert "CLAUDE_ENV_FILE is not set" in out.err
+
+
+def test_claude_code_hook_reports_an_env_file_it_cannot_write(tmp_path, monkeypatch, capsys):
+    demo = _demo(tmp_path)
+    monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(tmp_path))  # a directory: the append fails
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s-1"})))
+    assert main(["adapter", "claude-code-start"]) == 0
+    out = capsys.readouterr()
+    assert "could not write CLAUDE_ENV_FILE" in out.err and "corvane-approval-pending" in out.out
+
+
+def _hook(monkeypatch, capsys, sid):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": sid} if sid else {})))
+    assert main(["adapter", "claude-code-start"]) == 0
+    return capsys.readouterr().out
+
+
+def test_claude_code_new_session_ends_the_switch_and_a_resume_keeps_it(tmp_path, monkeypatch, capsys):
+    demo = _demo(tmp_path)
+    monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
+    monkeypatch.setenv("TENDMEM_SESSION", "s-1")
+    assert main(["session", "capture-off"]) == 0
+    monkeypatch.delenv("TENDMEM_SESSION")
+    capsys.readouterr()
+    assert "capture: off" in _hook(monkeypatch, capsys, "s-1")  # resumed or compacted
+    assert "capture: off" in _hook(monkeypatch, capsys, None)  # no runtime identity
+    out = _hook(monkeypatch, capsys, "s-2")
+    assert "capture: on" in out and "earlier session" in out
+
+
+def _rollout(home, thread, body, cwd):
+    day = home / "sessions" / "2026" / "12" / "08"
+    day.mkdir(parents=True, exist_ok=True)
+    meta = json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": str(cwd),
+                                                           "timestamp": "2026-12-08T10:00:00Z"}})
+    path = day / ("rollout-2026-12-08T10-00-00-%s.jsonl" % thread)
+    path.write_text(meta + "\n" + body, encoding="utf-8")
+    return path
 
 
 def test_codex_adapter_runs_against_a_demo_store(tmp_path, monkeypatch, capsys):
@@ -151,29 +191,57 @@ def test_codex_adapter_runs_against_a_demo_store(tmp_path, monkeypatch, capsys):
     work.mkdir()
     monkeypatch.chdir(work)
     home = tmp_path / "codex"
-    day = home / "sessions" / "2026" / "12" / "08"
-    day.mkdir(parents=True)
-    meta = json.dumps({"type": "session_meta", "payload": {"id": "s", "cwd": str(work)}})
-    (day / "rollout-2026-12-08T10-00-00-s.jsonl").write_text(meta + "\n" + codex_sample(), encoding="utf-8")
-    # A newer session started elsewhere, which read no page: never picked.
-    other = json.dumps({"type": "session_meta", "payload": {"id": "o", "cwd": str(tmp_path)}})
-    newer = day / "rollout-2026-12-08T11-00-00-o.jsonl"
-    newer.write_text(other + "\n", encoding="utf-8")
+    _rollout(home, "01a2-this", codex_sample(), work)
+    # Another thread in the same directory, newer, which read no page: never
+    # picked, because only the runtime's own thread id is matched.
+    newer = _rollout(home, "01a2-other", jsonl_user(), work)
     os.utime(newer, (2_000_000_000, 2_000_000_000))
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_THREAD_ID", "01a2-this")
     monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
-    _check_adapter("codex", demo, monkeypatch, capsys)
-    # The documented capture found the rollout file: a restated page is untrusted.
+    # The documented capture found this thread's rollout: a restated page is untrusted.
     line = [c for c in commands(ADAPTERS / "codex" / "AGENTS.md") if c.startswith("tendmem capture")][0]
     code, _, err = run_line(line.replace('"CLAIM"', shlex.quote(RESTATED)), 99, monkeypatch, capsys)
     assert code == 0, err
     assert demo.store.get("project-infra-adapter-99").record["authority"] == "untrusted"
+    _check_adapter("codex", demo, monkeypatch, capsys)
+    # After the documented off switch, a call that drops the thread id is refused too.
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    assert main(["capture", "--claim", "A claim.", "--subject", "project/y", "--source", "session:a",
+                 "--invalidated-if", "event:It changes."]) == 1
+    assert "capture is off" in capsys.readouterr().err
 
 
-def test_codex_transcript_not_found_is_refused(tmp_path, monkeypatch, capsys):
+def jsonl_user():
+    return json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                           "content": [{"type": "input_text", "text": "hi"}]}}) + "\n"
+
+
+def test_codex_transcript_needs_the_thread_id_or_a_path(tmp_path, monkeypatch, capsys):
     demo = _demo(tmp_path)
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty"))
+    home = tmp_path / "codex"
+    _rollout(home, "01a2-this", codex_sample(), tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
+    args = ["capture", "--claim", "A claim.", "--subject", "project/x", "--source", "session:a",
+            "--invalidated-if", "event:It changes.", "--transcript-format", "codex"]
+    assert main(args) == 1
+    assert "needs CODEX_THREAD_ID" in capsys.readouterr().err
+    monkeypatch.setenv("CODEX_THREAD_ID", "01a2-missing")
+    assert main(args) == 1
+    assert "no Codex session transcript" in capsys.readouterr().err
+    assert demo.store.get("project-x").record is None
+
+
+def test_codex_rollout_named_for_the_thread_but_for_another_session_is_not_used(tmp_path, monkeypatch, capsys):
+    demo = _demo(tmp_path)
+    home = tmp_path / "codex"
+    path = _rollout(home, "01a2-this", codex_sample(), tmp_path)
+    text = path.read_text(encoding="utf-8").replace('"id": "01a2-this"', '"id": "01a2-other"', 1)
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_THREAD_ID", "01a2-this")
     monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
     assert main(["capture", "--claim", "A claim.", "--subject", "project/x", "--source", "session:a",
-                 "--transcript-format", "codex"]) == 1
+                 "--invalidated-if", "event:It changes.", "--transcript-format", "codex"]) == 1
     assert "no Codex session transcript" in capsys.readouterr().err

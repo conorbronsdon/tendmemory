@@ -2,13 +2,18 @@
 description: Turn tendmem capture off for the rest of this session
 ---
 
-Turn memory capture off for the rest of this session. Codex starts each
-shell command fresh, so put `TENDMEM_CAPTURE=off` in front of every
-`tendmem` call from now until the session ends, and check it:
+Turn memory capture off for the rest of this session, and check it:
 
 ```sh
-TENDMEM_CAPTURE=off tendmem session status
+tendmem session capture-off
 ```
 
-Recall still works. Capture writes nothing while the variable is set. There
-is no command to turn capture back on in this session.
+```sh
+tendmem session status
+```
+
+Codex gives every shell command the session's thread id in
+`CODEX_THREAD_ID`; the switch records it in the store. Every later capture
+is refused, whatever id the call carries or leaves out, until a person
+deletes `.local/capture-off.json` in the store. Recall still works. There is no command to turn capture back
+on in this session.

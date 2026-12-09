@@ -99,7 +99,19 @@ def capture_input(text: str) -> CaptureInput:
 
 
 def _src_git(src: Path, identity: dict, *args):
-    return _git(src, *args, store=False, identity=identity)
+    """git in the demo's source repository, with a store's isolation: no
+    system or global configuration, the git dir and work tree pinned, and a
+    hooks path where no hook can exist."""
+    return _git(src, *args, store=True, identity=identity)
+
+
+def _src_init(src: Path, identity: dict) -> None:
+    # An empty template: nothing from the person's git templates (hooks
+    # included) is copied into the new repository.
+    with tempfile.TemporaryDirectory(prefix="tendmem-demo-template-") as empty:
+        _src_git(src, identity, "init", "-q", "--template=" + empty)
+    _src_git(src, identity, "config", "core.hooksPath", str(src / ".git" / "HEAD" / "no-hooks"))
+    _src_git(src, identity, "config", "core.autocrlf", "false")
 
 
 def _commit_register(src: Path, identity: dict, rel_data: str, message: str) -> None:
@@ -129,8 +141,7 @@ def build(path=None, clock=None, runtime="demo") -> Demo:
         src = root / "src"
         src.mkdir()
         made.append(src)
-        _src_git(src, identity, "init", "-q")
-        _src_git(src, identity, "config", "core.autocrlf", "false")
+        _src_init(src, identity)
         _commit_register(src, identity, "sources/ops/approvals.md", "approvals register")
         stores = []
         for name in ("store", "pointer-store"):
@@ -225,5 +236,3 @@ def run(path=None, clock=None) -> tuple:
 
 def remove(demo: Demo) -> None:
     shutil.rmtree(demo.root, ignore_errors=True)
-
-

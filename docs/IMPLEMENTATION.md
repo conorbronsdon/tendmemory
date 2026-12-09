@@ -1100,14 +1100,21 @@ N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     rebuilds the set from records through the one eligibility check and
     rewrites `.derived/INDEX.md` only when it differs; it never serves the
     file. The header DESIGN describes (profile, protections off, head
-    commit, generation date, a digest per line) is written, but a header
-    match is not trusted, because a registered source's class is re-read at
-    every read (stage 2) and an uncommitted edit leaves the head unchanged.
-    When regeneration fails, or the set is over its budget of 100 record
-    lines or 10 KB of file, the load returns nothing and says why. A line
-    reads `- ID | CLASS | verified DATE | HOOK | sha256:DIGEST`, with the
-    effective class, the hook the claim's first 120 characters on one line,
-    escaped, and a pointer's hook naming the file to read. Rules (procedural
+    commit, generation date, a digest per line) is written, and the head
+    line says it is informational: a header match is not trusted, because a
+    registered source's class is re-read at every read (stage 2) and an
+    uncommitted edit leaves the head unchanged. When regeneration fails,
+    any record file cannot be read (it might be a hot record, so the set
+    would be partial), a record directory cannot be listed, or the set is
+    over its budget of 100 record lines or 10 KB of file, the load returns
+    nothing and says why. A line reads
+    `- ID | CLASS | last verified DATE (historical) | LABELS | HOOK | sha256:DIGEST`:
+    the effective class; the record's own last verification, worded as
+    past, never as a check made now; the eligibility labels (`stored X;
+    source changed` included); and the hook,
+    the claim's first 120 characters on one line, escaped, a pointer's
+    naming the file to read. The digest is the first 16 hex characters of
+    the SHA-256 of the text between `- ` and ` | sha256:`. Rules (procedural
     records) and facts are separate sections. A line whose effective class
     is `untrusted` is dropped at read; the schema already rejects such a
     record, so this cannot happen through the kernel. `lint` reports a set
@@ -1116,13 +1123,24 @@ N+2 (lane cli). **`capture --hot` and its budget.** Capture can set
     `retrieval.hot: true`, and is refused when the record would put the hot
     set over budget. The schema keeps untrusted records out (test 11).
 N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
-    anything but on, 1, true, yes or empty turns capture off for that call;
-    `tendmem session capture-off` writes a marker under
-    `.local/sessions/<TENDMEM_SESSION>.capture-off` (untracked, no receipt,
-    since it only adds protection) that every later call with the same
-    session id honours. A malformed session id or an unreadable marker reads
-    as off. There is no command that turns capture back on: a new session
-    starts on. Capture checks it before anything else.
+    anything but on, 1, true, yes or empty turns capture off for that call.
+    `tendmem session capture-off` writes one store-level marker,
+    `.local/capture-off.json` (untracked, no receipt, since it only adds
+    protection), naming the runtime's session: `CODEX_THREAD_ID` under
+    Codex, else `TENDMEM_SESSION` (the Claude Code hook exports it). While
+    it exists every capture is refused, whatever id the caller carries; a
+    missing or empty id does not mean on. The one end signal is the Claude
+    Code SessionStart hook, which removes a marker that names another
+    session id (a resume keeps the id, so keeps the marker). Codex reports
+    no session end, so a Codex marker, like one with no runtime identity,
+    holds until a person deletes the file; there is still no command that
+    turns capture back on. One marker serves the store, so a second
+    session's start clears a marker a live session left; per-session
+    markers and a Codex end signal are follow-ups.
+    The marker is read with lstat: only a missing file means none, and any
+    other error, a non-file in its place or bad JSON reads as off. A
+    malformed session id reads as off. The CLI checks the switch before it
+    opens the transcript.
     `session.require_capture_on(store)` is the one helper; proposal writers
     (curate, propose) call it too once they exist, for test 33's
     `proposals/` case.
@@ -1151,24 +1169,52 @@ N+5 (lane cli). **`init --demo` captures, it does not restore.** The wheel
     takes no other init option.
 N+6 (lane cli). **Runtime transcripts.** `capture --transcript-format
     claude-code|codex` converts the runtime's own session file to the
-    kernel's turns. Tools that read or edit the working tree, and shell
-    commands, are local; every other tool (web, MCP, subagents, unknown) is
-    external. Shell output counts as local even when a command fetched a
-    page: the transcript does not say what it read, and treating commands
-    as external would taint every capture about the agent's own test runs.
-    Unrecognized entries are skipped. `TENDMEM_TRANSCRIPT` and
-    `TENDMEM_TRANSCRIPT_FORMAT` are the flags' defaults. With the codex
-    format and no path, capture reads the newest rollout under
-    `$CODEX_HOME/sessions` whose session started in the current directory,
-    and is refused when there is none. A transcript that was named and
-    cannot be read refuses the capture.
+    kernel's turns. Tools that read or edit the working tree by name (Read,
+    Grep, Glob, Edit, Write; Codex's apply_patch) are local. All shell
+    output is external: a transcript does not say what a command read, and
+    no list of fetch commands catches a fetch inside a script, so the
+    rule is the whole class rather than a guess at its members. The cost is
+    that a capture repeating 40 or more characters of the session's own
+    command output, or quoting it, is stamped `untrusted`; a capture in the
+    agent's own words is unaffected. Every other tool (web, MCP, subagents,
+    unknown) is external. Content a command staged in a file and a later
+    Read returned still arrives as local, the same residual as a full
+    paraphrase. Codex's `web_search_call` carries the query and no result,
+    so it cannot be checked for restatement; it counts as an external read.
+    A line that is not a JSON object, a recognized entry with fields of the
+    wrong type, or a file with no usable turn refuses the capture with a
+    fixed message; unknown entry types are skipped. `TENDMEM_TRANSCRIPT`
+    and `TENDMEM_TRANSCRIPT_FORMAT` are the flags' defaults. With the codex
+    format and no path, capture reads the rollout file of the runtime's
+    `CODEX_THREAD_ID` (file name and `session_meta` id both match), needs
+    `--transcript FILE` when that variable is unset, and is refused when the
+    thread has no file. A transcript that was named and cannot be read
+    refuses the capture.
 N+7 (lane cli). **The Claude Code session hook.** `tendmem adapter
     claude-code-start` exports `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
     `TENDMEM_TRANSCRIPT_FORMAT` through `CLAUDE_ENV_FILE`, prints the hot set
-    and the capture state, and always exits 0 so a broken store never
-    blocks a session. Codex has no such hook, so its capture-off is
-    `TENDMEM_CAPTURE=off` on each call. Every command an adapter file shows
-    in a `sh` block is run against a demo store by `tests/test_adapters.py`.
+    and the capture state, ends a capture-off switch an earlier session left,
+    and always exits 0 so a broken store never blocks a session. A missing
+    `CLAUDE_ENV_FILE` (Claude Code sets it for bash hooks only, so a
+    PowerShell setup gets none) and a failed append are reported on stderr.
+    The `permissions.deny` rule covers Claude Code's file tools, not shell
+    commands or subprocesses. Every command an adapter file shows in a `sh`
+    block is run against a demo store by `tests/test_adapters.py`.
+N+8 (lane cli). **`capture --hot` after an external read is refused.** The
+    hot set loads at every session start, so a hot capture is refused when
+    the session's transcript shows any external read (shell output and a
+    Codex web search included), whether or not the claim matches it.
+    Without a transcript there is nothing to check, and the capture's own
+    restatement and class rules still apply. Since all shell output is
+    external, an adapter session that ran any command (the close prompts
+    run `tendmem session status`) cannot capture `--hot`; a person running
+    `tendmem capture --hot` in a terminal without the adapter's variables
+    can. Narrowing the refusal to reads that can fetch is a follow-up.
+N+9 (lane cli). **The demo's source repository is isolated like a store.**
+    It is created with an empty template directory, so no hook or other
+    template file is copied in, and every git call in it pins the git dir,
+    the work tree and a hooks path where no hook can exist, with no system
+    or global configuration.
 
 ## Not in this slice
 

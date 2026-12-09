@@ -73,3 +73,16 @@ def test_cli_sample_escapes_record_text(standard, capsys):
     assert run("--store", str(standard.root), "sample", "--seed", "1") == 0
     out = capsys.readouterr().out
     assert "‮" not in out
+
+
+def test_an_id_eligible_twice_is_drawn_once(standard, monkeypatch):
+    rid = standard.capture(basic_input()).id
+    real = type(standard).iter_eligible
+
+    def twice(self):
+        items = list(real(self))
+        return iter(items + items)
+
+    monkeypatch.setattr(type(standard), "iter_eligible", twice)
+    got = smp.sample(standard, 5, seed=1)
+    assert [g["id"] for g in got] == [rid] and smp.total(standard) == 1

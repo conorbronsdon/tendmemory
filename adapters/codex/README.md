@@ -17,21 +17,30 @@ An instruction file and custom prompts over the `tendmem` CLI.
 ## The transcript
 
 Codex writes each session to a rollout file under `$CODEX_HOME/sessions`
-(default `~/.codex/sessions`). `tendmem capture --transcript-format codex`
-with no `--transcript` path finds the newest rollout file whose session was
-started in the current directory, and reads it for restatement taint. When
-it finds none the capture is refused with the reason; capturing again
-without `--transcript-format` works, with restatement matching unavailable.
+(default `~/.codex/sessions`) and gives every shell command the session's
+thread id in `CODEX_THREAD_ID`. `tendmem capture --transcript-format codex`
+with no `--transcript` path reads the rollout file of that thread, and only
+that one: the file name ends with the thread id and its `session_meta`
+names it. Without `CODEX_THREAD_ID` the capture needs `--transcript FILE`;
+when the thread has no rollout file it is refused with the reason, and
+capturing again without `--transcript-format` works, with restatement
+matching unavailable.
 
-If two Codex sessions run in one directory at once, the newest rollout may
-be the other session's. A transcript can only lower a class, so the cost of
-the wrong one is a capture stamped `untrusted` that need not have been, or a
-restatement that goes unmatched.
+What counts as read from outside: every tool output except a file edit
+(`apply_patch`), shell output included, since a command can fetch anything.
+Codex's built-in web search records the query and no result text, so what
+it returned cannot be checked for restatement; it still counts as an
+external read, so `capture --hot` is refused after one.
+
+## Capture off
+
+`/prompts:tendmem-off` runs `tendmem session capture-off`, which records the
+thread id in the store. Every later capture is refused, whatever thread id
+a call carries or leaves out. Codex reports no session end, so the switch
+holds, in later threads too, until a person deletes
+`.local/capture-off.json` in the store.
 
 ## Limits
 
 Codex has no rule that denies the agent a read of one directory, so the
 instruction file asks it not to read the store's `history/` directly.
-Capture off is per call: Codex starts each shell command fresh, so the
-instruction file has the agent prefix every `tendmem` call with
-`TENDMEM_CAPTURE=off` for the rest of the session.

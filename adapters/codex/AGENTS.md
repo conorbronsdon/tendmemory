@@ -26,6 +26,6 @@ what would make the claim false, such as `event:The make target is renamed`:
 tendmem capture --claim "CLAIM" --subject "SUBJECT" --source "SOURCE" --invalidated-if "event:CONDITION" --transcript-format codex
 ```
 
-If the user asks you not to remember anything from this session, put
-`TENDMEM_CAPTURE=off` in front of every `tendmem` call for the rest of the
-session, and capture nothing.
+If the user asks you not to remember anything from this session, run
+`/prompts:tendmem-off` (or `tendmem session capture-off`) and capture
+nothing.

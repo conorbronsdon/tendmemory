@@ -69,6 +69,18 @@ def test_walkthrough_shows_hot_set_pointer_and_source_change(tmp_path):
         assert line in text
 
 
+def test_the_source_repository_gets_no_templates_or_hooks(tmp_path):
+    """The demo's src repository is isolated like a store: an empty
+    template (no hooks or other template files copied) and a hooks path
+    where no hook can exist."""
+    demo = dm.build(tmp_path / "d")
+    git_dir = demo.src / ".git"
+    assert not (git_dir / "hooks").exists() and not (git_dir / "description").exists()
+    hooks_path = subprocess.run(["git", "-C", str(demo.src), "config", "--local", "core.hooksPath"],
+                                capture_output=True, text=True).stdout.strip()
+    assert hooks_path == str(git_dir / "HEAD" / "no-hooks")
+
+
 def test_demo_runs_after_the_fixture_dates(tmp_path):
     """The fixture's own review dates pass in January 2027; the demo captures
     with today's dates, so it keeps working."""

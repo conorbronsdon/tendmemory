@@ -1495,6 +1495,13 @@ class Store:
         require_capture_on(self)
         with self._lock():
             self._require_receipted_config()
+            if inp.hot is True and inp.transcript is not None:
+                from .restatement import external_texts
+
+                if external_texts(inp.transcript):
+                    raise CaptureRejected(
+                        "a hot capture is refused in a session that read external content; the hot "
+                        "set loads at every session start, so capture it without --hot")
             self._reject_credentials_in_input(inp)
             record, body, build_warnings = self._build(inp)
             self._reject_credentials(record, body)
@@ -1724,6 +1731,32 @@ class Store:
         for rid, found in judged:
             if found.eligible:
                 yield rid, found
+
+    def judge_record_files(self) -> list:
+        """Every record file a default read scans, as (id, Eligibility),
+        eligible or not, with an unreadable file marked `unreadable` rather
+        than folded into "not eligible". A directory that exists and cannot
+        be listed raises, so a partial scan is never taken for a whole one.
+        For callers that publish a set (the hot set) and must refuse on any
+        read failure; default reads keep using iter_eligible."""
+        epoch = self._read_begin()
+        memo, judged = self._new_read_memo(), []
+        for d in RECORD_DIRS:
+            base = self.root / d
+            try:
+                names = sorted(e.name for e in os.scandir(base) if e.name.endswith(".md"))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StoreError("%s/ cannot be listed (%s)" % (d, type(exc).__name__)) from None
+            for name in names:
+                p = base / name
+                rid = p.stem
+                if not valid_id(rid) or unsafe_id(rid):
+                    continue
+                judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
+        self._read_end(epoch)
+        return judged
 
     # --------------------------------------------------------------- renewal
 

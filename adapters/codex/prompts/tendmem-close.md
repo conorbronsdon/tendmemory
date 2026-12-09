@@ -10,8 +10,7 @@ Session close for tendmem memory.
    tendmem session status
    ```
 
-   If it says capture is off, or you have been putting `TENDMEM_CAPTURE=off`
-   in front of `tendmem` calls this session, stop here and capture nothing.
+   If it says capture is off, stop here and capture nothing.
 
 2. Ask one question of the session: was there a point where a memory would
    have prevented a mistake or a wasted step? Do not propose anything the

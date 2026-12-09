@@ -42,13 +42,22 @@ def _age_days(record, now) -> int | None:
     return max(0, (now - when).days)
 
 
+def _unique(store: Store) -> list:
+    """Eligible records by id, one entry per id: a file left under the same
+    name in two directories is drawn once."""
+    seen = {}
+    for rid, found in store.iter_eligible():
+        seen.setdefault(rid, found)
+    return sorted(seen.items(), key=lambda item: item[0])
+
+
 def sample(store: Store, n: int, seed=None) -> list:
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError("sample size must be a whole number of at least 1")
     rng = random.Random(seed)
     now = store.clock()
     keyed = []
-    for rid, found in sorted(store.iter_eligible(), key=lambda item: item[0]):
+    for rid, found in _unique(store):
         record = found.record
         age = _age_days(record, now)
         w = weight(found.authority, age)
@@ -71,4 +80,4 @@ def sample(store: Store, n: int, seed=None) -> list:
 
 
 def total(store: Store) -> int:
-    return sum(1 for _ in store.iter_eligible())
+    return len(_unique(store))

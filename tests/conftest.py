@@ -31,7 +31,8 @@ def isolated_git(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("TENDMEM_RUNTIME", raising=False)
     monkeypatch.delenv("TENDMEM_CAPTURE", raising=False)
     monkeypatch.delenv("TENDMEM_SESSION", raising=False)
-    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "CLAUDE_ENV_FILE", "CODEX_HOME"):
+    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "CLAUDE_ENV_FILE", "CODEX_HOME",
+                 "CODEX_THREAD_ID"):
         monkeypatch.delenv(name, raising=False)
 
 

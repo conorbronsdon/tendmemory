@@ -99,8 +99,9 @@ def _transcript(path, fmt=None):
 
     `--transcript` and `--transcript-format` default to TENDMEM_TRANSCRIPT
     and TENDMEM_TRANSCRIPT_FORMAT, which an adapter's session hook sets.
-    Codex's format with no path finds the session's rollout file. A
-    transcript that was named and cannot be read refuses the capture."""
+    Codex's format with no path reads the rollout file of the runtime's
+    CODEX_THREAD_ID; without that id a path is required. A transcript that
+    was named and cannot be read or parsed refuses the capture."""
     from . import runtime_transcripts as transcripts
 
     if path is None:
@@ -108,9 +109,13 @@ def _transcript(path, fmt=None):
     if fmt is None:
         fmt = os.environ.get("TENDMEM_TRANSCRIPT_FORMAT") or None
     if path is None and fmt == "codex":
-        path = transcripts.find_codex_transcript(os.getcwd())
+        thread = os.environ.get("CODEX_THREAD_ID")
+        if not thread:
+            raise ValueError("--transcript-format codex needs CODEX_THREAD_ID, which Codex sets in its "
+                             "shell, or --transcript FILE")
+        path = transcripts.find_codex_transcript(thread)
         if path is None:
-            raise ValueError("no Codex session transcript was found for this directory under %s; "
+            raise ValueError("no Codex session transcript was found for this thread under %s; "
                              "capture without --transcript-format, and restatement matching is "
                              "unavailable" % os.path.join(transcripts.codex_home(), "sessions"))
     if path is None:
@@ -129,7 +134,11 @@ def _transcript(path, fmt=None):
 
 
 def cmd_capture(args) -> int:
+    from .session import require_capture_on
+
     store = _store(args)
+    # Before the transcript is opened: with capture off nothing is read.
+    require_capture_on(store)
     transcript = _transcript(args.transcript, args.transcript_format)
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
@@ -448,14 +457,10 @@ def cmd_session(args) -> int:
 
     store = _store(args)
     if args.session_cmd == "capture-off":
-        sid = os.environ.get(session.ENV_SESSION)
-        if not sid:
-            print("refused: name the session in %s; or set %s=off for every call this session makes"
-                  % (session.ENV_SESSION, session.ENV_CAPTURE), file=sys.stderr)
-            return EXIT_REFUSED
-        session.turn_off(store, sid)
-        print("capture is off for session %s until it ends; it reads and recalls, and capture "
-              "writes nothing" % sid)
+        data = session.turn_off(store)
+        who = data["session"] or ("this session (the runtime gives no session id, so it holds until "
+                                  "a new session's start or a person clears it)")
+        print("capture is off for %s; it reads and recalls, and capture writes nothing" % who)
         return 0
     reason = session.capture_off_reason(store)
     print("capture: off (%s)" % reason if reason else "capture: on")

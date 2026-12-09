@@ -4,11 +4,14 @@
 `retrieval.hot: true`, has a hard budget, and is loaded only through the
 kernel (`recall --hot`), which regenerates it and loads nothing when it
 cannot."""
+import hashlib
+import os
 import shutil
+import sys
 
 import pytest
 
-from conftest import basic_input, hand_write
+from conftest import basic_input, git, hand_write
 from tendmemory import hotset
 from tendmemory.cli import main
 from tendmemory.recordfile import split_record_file
@@ -45,9 +48,14 @@ def test_load_lists_hot_records_in_sections_with_a_header(standard):
     assert load.ok, load.reason
     assert fact in load.text and cold not in load.text
     assert "profile: standard" in load.text and "## Facts" in load.text and "## Rules" in load.text
-    assert "head: " in load.text and "generated: 2026-12-07" in load.text
+    assert "generated: 2026-12-07" in load.text
+    head = git(standard.root, "rev-parse", "HEAD").strip()
+    assert ("head (informational; a load regenerates the set and never trusts this): %s" % head)         in load.text.splitlines()
     line = [x for x in load.text.splitlines() if fact in x][0]
-    assert "agent_report" in line and "sha256:" in line
+    assert "agent_report" in line and "never verified" in line
+    body, digest = line[2:].rsplit(" | sha256:", 1)
+    assert digest == hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+    assert hotset.line_digest_ok(line) and not hotset.line_digest_ok(line.replace("number 1", "number 2"))
     assert (standard.root / ".derived" / "INDEX.md").read_text(encoding="utf-8") == load.text
 
 
@@ -91,7 +99,7 @@ def test_load_returns_nothing_when_it_cannot_regenerate(standard, monkeypatch):
     def broken(*a, **k):
         raise StoreError("simulated read failure")
 
-    monkeypatch.setattr(type(standard), "iter_eligible", broken)
+    monkeypatch.setattr(type(standard), "judge_record_files", broken)
     load = hotset.load(standard)
     assert not load.ok and load.text is None and "simulated read failure" in load.reason
 
@@ -112,8 +120,8 @@ def test_over_budget_loads_nothing_and_capture_fails(standard, monkeypatch):
 
 
 def test_byte_budget(standard, monkeypatch):
-    monkeypatch.setattr(hotset, "MAX_BYTES", 400)
     hot(standard, 1)
+    monkeypatch.setattr(hotset, "MAX_BYTES", len(hotset.load(standard).text.encode("utf-8")) + 20)
     with pytest.raises(CaptureRejected, match="hot set"):
         hot(standard, 2, claim="x" * 300)
 
@@ -157,3 +165,72 @@ def test_lint_reports_a_hot_set_over_budget(standard, monkeypatch):
     assert not [e for e in standard.lint().errors if "hot set" in e]
     monkeypatch.setattr(hotset, "MAX_LINES", 1)
     assert [e for e in standard.lint().errors if "over its budget" in e]
+
+
+def test_the_verified_date_reads_as_historical(standard):
+    rid = hot(standard, 1)
+    edit(standard, rid, lambda r: r["review"].update(last_verified={
+        "at": "2026-11-01T00:00:00Z", "source_ref": "notes.md", "basis": "live"}))
+    load = hotset.load(standard)
+    assert load.ok, load.reason
+    line = [x for x in load.text.splitlines() if rid in x][0]
+    assert "last verified 2026-11-01 (historical)" in line
+    assert "| verified 2026" not in line
+
+
+def test_one_unreadable_record_refuses_the_load(standard):
+    """A single unreadable record file, not a broken scan: the file might
+    be a hot record, so the set would be partial."""
+    keep = hot(standard, 1)
+    gone = hot(standard, 2)
+    (standard.root / "records" / (gone + ".md")).write_bytes(bytes([255, 254]) + b" not a record")
+    load = hotset.load(standard)
+    assert not load.ok and load.text is None
+    assert gone in load.reason and "cannot be read" in load.reason
+    assert keep not in (load.text or "")
+
+
+def test_one_record_raising_on_read_refuses_the_load(standard, monkeypatch):
+    hot(standard, 1)
+    gone = hot(standard, 2)
+    real = type(standard)._read_record_text
+
+    def flaky(path, memo=None):
+        if path.stem == gone:
+            raise PermissionError(13, "denied")
+        return real(path, memo)
+
+    monkeypatch.setattr(type(standard), "_read_record_text", staticmethod(flaky))
+    load = hotset.load(standard)
+    assert not load.ok and gone in load.reason
+
+
+@pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions and a non-root user")
+def test_an_unlistable_record_directory_refuses_the_load(standard):
+    hot(standard, 1)
+    d = standard.root / "history"
+    d.mkdir(exist_ok=True)
+    os.chmod(d, 0)
+    try:
+        load = hotset.load(standard)
+    finally:
+        os.chmod(d, 0o755)
+    assert not load.ok and load.text is None
+
+
+
+def test_eligibility_labels_are_rendered(standard, monkeypatch):
+    rid = hot(standard, 1)
+    real = type(standard).judge_record_files
+
+    def labeled(self):
+        out = real(self)
+        for r, found in out:
+            if r == rid:
+                found.labels.append("stored system_of_record; source changed")
+        return out
+
+    monkeypatch.setattr(type(standard), "judge_record_files", labeled)
+    line = [x for x in hotset.load(standard).text.splitlines() if rid in x][0]
+    assert "stored system_of_record; source changed" in line and hotset.line_digest_ok(line)
