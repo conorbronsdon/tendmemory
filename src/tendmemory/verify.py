@@ -203,6 +203,21 @@ class Verifier:
         entry = reg.entry_for(self.entries(), subject, ref, select)
         return entry is not None and reg.rendered_fields_structured(entry, select)
 
+    def _remote_unverified(self, subject, source) -> bool:
+        """The live read of this remote source succeeded and does not give
+        back its stored quote and digest. A failed read is not this: an
+        outage proves nothing, and choice 77 caps it instead."""
+        ref, select = source.get("ref"), source.get("select")
+        read = self.read(ref, subject)
+        if not read.ok:
+            return False
+        selection = selectors.select(read.text, select, ref)
+        quote, sha = source.get("quote"), source.get("sha256")
+        if not selection.ok or not isinstance(quote, str) or not isinstance(sha, str):
+            return True
+        live = span_digest(selection.span)
+        return not (sha == live and span_digest(quote) == live)
+
     def _changed_since_witnessed(self, record, source):
         """The entry, when this source is a registered span the kernel
         witnessed as system_of_record for this record and claim, whose live
@@ -277,8 +292,15 @@ class Verifier:
             sha = source.get("sha256")
             if sha is None or sha == quote_digest(source.get("quote")):
                 return auth.Verification(principal_quote=True, claim_confirmed=confirmed)
-        return auth.Verification(claim_confirmed=confirmed,
-                                 remote_registered=self.remote_registered(record.get("subject"), source))
+        subject = record.get("subject")
+        registered = self.remote_registered(subject, source)
+        # A registered remote value that a live read does not give back is
+        # unverified, so untrusted. The relaxed verifier (choice 57) asks
+        # what the class would be if it still read as captured; the record
+        # is then served at the lower class, labelled source changed.
+        if registered and self.span_changed_for != record.get("id") and self._remote_unverified(subject, source):
+            registered = False
+        return auth.Verification(claim_confirmed=confirmed, remote_registered=registered)
 
 
 def context(store, memo=None) -> auth.Context:

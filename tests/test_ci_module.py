@@ -189,7 +189,9 @@ def run_action(inputs, workspace, extra_env=None, path_first=None, runner_temp=N
         env.update({k: fill(str(v)) for k, v in (step.get("env") or {}).items()})
         temp = runner_temp or (workspace.parent / "runner-temp")
         temp.mkdir(exist_ok=True)
-        env.update(GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(temp))
+        env.update(GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(temp),
+                   GITHUB_WORKSPACE=str(workspace))
+        env.update({k: v for k, v in (extra_env or {}).items() if k != "PR_BASE"})
         proc = subprocess.run([bash(), "-e", "-c", step["run"]], cwd=str(workspace), env=env,
                               capture_output=True, text=True)
         code = proc.returncode
@@ -244,8 +246,8 @@ def test_action_publishes_only_the_report_this_run_produced(setup, tmp_path):
     assert "report-file" not in spec["inputs"]
     fake = tmp_path / "fakebin"
     fake.mkdir()
-    (fake / "tendmem").write_text("#!/bin/sh" + NL + "exit 3" + NL, encoding="utf-8", newline=NL)
-    os.chmod(fake / "tendmem", 0o755)
+    (fake / "python").write_text("#!/bin/sh" + NL + "exit 3" + NL, encoding="utf-8", newline=NL)
+    os.chmod(fake / "python", 0o755)
     code, outputs, summary = run_action({"store": os.path.relpath(store.root, ws), "install": "false",
                                          "base": base}, ws, path_first=fake)
     assert code == 3 and summary == "" and outputs.get("exit-code") == "3"
@@ -300,3 +302,24 @@ def test_install_hook_needs_its_exact_header(setup):
     assert ci.install_hook(store, force=True).read_text(encoding="utf-8").startswith(ci.HOOK_HEADER)
     # Its own hook it replaces without --force.
     assert ci.install_hook(store).read_text(encoding="utf-8").startswith(ci.HOOK_HEADER)
+
+
+def test_action_runs_no_module_from_the_checkout(setup, tmp_path):
+    """The checkout is the pull request's: a `pip` or `tendmemory` package
+    planted in it never runs in place of the real one, in the install step
+    or the report step."""
+    if bash() is None:
+        pytest.skip("no bash")
+    src, store, base = setup
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    marker = tmp_path / "planted-ran"
+    hostile = "open(%r, 'a').write('ran' + chr(10))" % str(marker) + NL
+    for pkg, mod in (("pip", "__main__.py"), ("tendmemory", "cli.py")):
+        (ws / pkg).mkdir()
+        (ws / pkg / "__init__.py").write_text(hostile, encoding="utf-8")
+        (ws / pkg / mod).write_text(hostile + "def main(argv=None):" + NL + "    return 0" + NL, encoding="utf-8")
+    code, outputs, summary = run_action({"store": os.path.relpath(store.root, ws), "install": "true",
+                                         "base": base}, ws, {"PIP_NO_INDEX": "1"})
+    assert not marker.exists()
+    assert code == 0 and outputs["exit-code"] == "0" and "0 records with a changed span" in summary

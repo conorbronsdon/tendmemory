@@ -1118,8 +1118,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     unredirected header, and no redirect is followed (urllib would otherwise
     copy it to the new host). The connection uses no proxy (urllib's default
     takes proxies from the environment and the platform) and a TLS context
-    with certificate and host checks and no key log (the default writes
-    session keys to `$SSLKEYLOGFILE`). Requests are GET only; reading needs
+    with certificate and host checks and no key log, built directly rather
+    than by the default, which writes session keys to `$SSLKEYLOGFILE`; a
+    context that cannot be built is the no-network failure. Requests are GET only; reading needs
     no write scope.
 73. **(lane s3) Failure reasons are a fixed vocabulary.** No network, a
     redirect, 401, 403, a rate limit (403 with the limit spent, or 429),
@@ -1134,11 +1135,13 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     (labels as names, assignees as logins, comments as `{author,
     created_at, body}` in order); a pull request as `{number, title, state,
     merged, merged_at, base, head}` (branch names); a blob as the file's
-    text at the ref. A blob is read through the JSON contents response, which
-    names the entry's type and path with its content at one revision: an
-    entry that is not a regular file at exactly that path (a symlink, which
-    the API answers with its target's content under the target's path, a
-    submodule or a directory) is unreadable. Results render as JSON with two-space indentation, in
+    text at the ref. A blob's JSON contents response names the entry's
+    type, path, size and blob sha at the ref: an entry that is not a
+    regular file at exactly that path (a symlink, which the API answers
+    under its target's path, a submodule or a directory) is unreadable.
+    Its bytes are then fetched raw by that sha, so they are the same
+    revision; the size cap applies to those bytes, which must be the size
+    the metadata gave. Results render as JSON with two-space indentation, in
     that key order, non-ASCII kept. The eval fixtures' recorded files are
     this shape, and `tests/data/github-api` holds raw API responses that a
     test normalizes to the same result. A blob's REF is one segment (a
@@ -1178,10 +1181,16 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     span the reader could not read now is returned at the class the read
     recomputes, labelled `stored system_of_record; source unreadable`, as a
     changed span is (choice 57). It is never served above the recomputed
-    class. A local file that cannot be read still withholds. A recall
-    shares one source root across its eligibility checks, read states and
-    pointer resolution (`Store.shared_reads`), so each locator is fetched
-    once and every part of the recall sees the same snapshot.
+    class. A local file that cannot be read still withholds. A read that
+    succeeds and does not give back a remote source's stored quote and
+    digest is not an outage: the value is unverified, so the source is
+    `untrusted`, and the record is served at that class labelled `source
+    changed` when it is a valid record there (withheld otherwise, as choice
+    57 says). A recall shares one source root across its eligibility
+    checks, read states and pointer resolution (`Store.shared_reads`), and
+    a root fetches each locator once: whether credentials go with it is
+    decided at its first read through that root, and every later read gets
+    that one result, so every part of the recall sees the same snapshot.
 78. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
@@ -1214,13 +1223,16 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     under `$RUNNER_TEMP` (never a path in the checkout, which the pull
     request controls), and only a report tendmem wrote in that run (exit 0,
     1 or 2, file not empty) reaches the job summary and the `report-file`
-    output; an output value holding a control character is refused. No proposal exists before the
+    output; an output value holding a control character is refused. The
+    install and the report run from `$RUNNER_TEMP` with `python -I`, so no
+    module in the checkout can run in place of pip or tendmemory, and the
+    documented checkouts set `persist-credentials: false`. No proposal exists before the
     curator and apply path, so every affected record counts toward exit 1.
 81. **(lane s3) The `context-drift` integration.** The checker is external
     (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
-    run as an argument list with no shell and with every environment
-    variable whose name looks like a credential removed, its standard error
-    discarded. Its JSON is untrusted input: every value is type-checked,
+    run as an argument list with no shell and with only named environment
+    variables (`PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TEMP`, `TMP`,
+    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded. Its JSON is untrusted input: every value is type-checked,
     and a malformed entry names no file.
     `tendmem drift sources` prints a `sources.yaml` entry per canonical
     (subject prefix `ssot/<fact name>`, the file, a `regex` or `json_path`
@@ -1232,8 +1244,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     in another repository, a file that is not a local locator, or no single
     match now. `tendmem drift events --report FILE` marks the active
     records with a source in the file of a fact whose status is
-    `canonical_moved` or `drifted` (and in a drifted copy's file), writes
-    the marks to `.derived/queue/context-drift.json`, and exits 1 when it
+    `canonical_moved` or `drifted` (and in a drifted copy's file, when its `cross_repo` is `false` or absent), writes
+    the marks to `.derived/queue/context-drift.json` (through a fresh
+    temporary file and a rename), and exits 1 when it
     marks any; no record changes. `tendmem drift budget` runs the checker's
     `budget --json` over the source root. With the module on, `tendmem lint`
     runs the checker's `check --json` over the source root and prints its

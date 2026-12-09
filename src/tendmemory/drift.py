@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -203,7 +204,9 @@ def _files(fact: dict) -> list:
     copies = fact.get("copies")
     if status == "drifted" and isinstance(copies, list):
         for c in copies:
-            if isinstance(c, dict) and c.get("status") == "drifted" and c.get("cross_repo") in (None, False) \
+            # cross_repo is false or absent; 0, null or any other value is
+            # not the boolean and names no file.
+            if isinstance(c, dict) and c.get("status") == "drifted" and c.get("cross_repo", False) is False \
                     and _local_file(c.get("file")):
                 files.append(c["file"])
     return files
@@ -248,10 +251,19 @@ def _queue(store_root, marked: dict, at: str) -> None:
         current[rid] = {"at": at, "marks": marks}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline=chr(10)) as fh:
-            fh.write(json.dumps(current, indent=2, sort_keys=True) + chr(10))
-        os.replace(tmp, path)
+        # A fresh temporary file, never a fixed name: a link planted at a
+        # fixed name would be followed to whatever it points at.
+        fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline=chr(10)) as fh:
+                fh.write(json.dumps(current, indent=2, sort_keys=True) + chr(10))
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         pass   # derived data, like the source-changed queue
 
@@ -266,15 +278,15 @@ def find_checker(given=None) -> str | None:
     return None
 
 
-_CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH|COOKIE|"
-                         r"SESSION|(^|_)KEY($|_)", re.IGNORECASE)
+_CHECKER_ENV = {"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG"}
 
 
 def checker_env() -> dict:
-    """The environment the checker runs with: this process's, minus every
-    variable whose name looks like a credential. It reads files; it needs
-    no token."""
-    return {k: v for k, v in os.environ.items() if not _CREDENTIAL.search(k)}
+    """The environment the checker runs with: only the named variables it
+    needs to start and find files (paths, home, temp, locale), so nothing
+    else this process holds (a token, a database URL) reaches it. It reads
+    files; it needs no credential."""
+    return {k: v for k, v in os.environ.items() if k.upper() in _CHECKER_ENV or k.upper().startswith("LC_")}
 
 
 def run_checker(checker: str, args: list, timeout: int = 120) -> tuple:

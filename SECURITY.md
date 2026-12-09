@@ -59,7 +59,8 @@ constrained" and avoids "enforced" for that reason.
   context that keeps no key log, follow no redirect, and carry the token
   only for a locator an approved registry entry names for the record's
   subject; use a token with read access only. The context-drift checker
-  runs with every credential-looking environment variable removed. Everything fetched is
+  runs with an environment of named variables only (paths, home, temp
+  and locale), so no credential reaches it. Everything fetched is
   untrusted data unless the registry declares the field structured. The
   network is reached only through the reader the `tendmem` command wires;
   no setting points it at another host or at recorded files.

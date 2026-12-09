@@ -116,12 +116,13 @@ class SourceRoot:
     def read_remote(self, ref, subject=None) -> Read:
         """One fetch per locator for this root's life: every reader of the
         root sees the same snapshot (choice 77). Credentials are sent only
-        when an approved registry entry names this locator for `subject`;
-        a read that failed without them is tried once more with them."""
-        allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
+        when an approved registry entry names this locator for `subject`,
+        decided once, at the first read of the locator through this root;
+        the result is never fetched again, with or without them."""
         cached = self._remote_reads.get(ref)
-        if cached is not None and (cached[0].ok or cached[1] or not allowed):
-            return cached[0]
+        if cached is not None:
+            return cached
+        allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
         reader = self.remote.reader_for(ref) if self.remote is not None else None
         if reader is None:
             found = Read(None, self.remote_off)
@@ -129,7 +130,7 @@ class SourceRoot:
             found = reader.read(ref, authorized=allowed)
             if not isinstance(found, Read):
                 found = Read(None, "the remote reader returned no result")
-        self._remote_reads[ref] = (found, allowed)
+        self._remote_reads[ref] = found
         return found
 
     @property

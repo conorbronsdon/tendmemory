@@ -1,0 +1,5 @@
+# Deploy settings, read at a pinned ref.
+environments:
+  production:
+    freeze: true
+    approvers: 2

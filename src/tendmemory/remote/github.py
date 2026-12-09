@@ -18,8 +18,10 @@ Reads three locator forms through the REST API with GET requests only:
 
   `base` and `head` are the branch names.
 - `github:OWNER/REPO/blob/REF/PATH`: `GET /repos/OWNER/REPO/contents/PATH?ref=REF`
-  as JSON. The entry must be a regular file at that path (not a symlink,
-  a submodule or a directory); the result is its text, strict UTF-8.
+  as JSON for the entry's type, path, size and blob sha. The entry must be
+  a regular file at that path (not a symlink, a submodule or a directory).
+  Its bytes are then fetched by that sha (`GET /repos/OWNER/REPO/git/blobs/SHA`,
+  raw), so they are the same revision; the result is its text, strict UTF-8.
   REF is one segment: a commit id, a tag or a branch name without `/`.
 
 Results are rendered as JSON with two-space indentation, keys in the order
@@ -41,10 +43,9 @@ read-only access to the repositories the registry names.
 from __future__ import annotations
 
 import http.client
-import base64
-import binascii
 import json
 import os
+import re
 import ssl
 import urllib.error
 import urllib.parse
@@ -60,6 +61,7 @@ API_HOST = "api.github.com"
 API = "https://" + API_HOST
 TOKEN_VARS = ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 JSON_TYPE = "application/vnd.github+json"
+RAW_BLOB_TYPE = "application/vnd.github.raw+json"
 PER_PAGE = 100
 MAX_PAGES = 10
 FAIL = "GitHub read failed: "
@@ -80,6 +82,9 @@ NOT_TEXT = FAIL + "the file is not UTF-8 text"
 NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
+_HEX_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -95,11 +100,12 @@ class Response:
 
 
 def _tls_context() -> ssl.SSLContext:
-    """Certificate and host checks on, and no TLS key log: the default
-    context writes session keys to $SSLKEYLOGFILE when it is set, which
-    would let whoever reads that file decrypt the token."""
-    ctx = ssl.create_default_context()
-    ctx.keylog_filename = None
+    """Certificate and host checks on, and no TLS key log. Built directly,
+    not with ssl.create_default_context, which reads $SSLKEYLOGFILE and
+    would write session keys there (letting whoever reads that file decrypt
+    the token), and raises when that file cannot be opened."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
     return ctx
 
 
@@ -140,9 +146,11 @@ class LiveTransport:
         # No proxy: urllib's default handler takes proxies from the
         # environment and the platform, which would route the token through
         # whatever they name. A direct connection, certificate-checked.
-        opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}),
-                                             urllib.request.HTTPSHandler(context=_tls_context()))
         try:
+            # Built here, inside the handler: any failure building the TLS
+            # context is the fixed no-network reason, like any other.
+            opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=_tls_context()))
             with opener.open(req, timeout=self.timeout) as resp:
                 if urllib.parse.urlsplit(resp.geturl()).hostname != API_HOST:
                     return Response(301)
@@ -295,28 +303,30 @@ class GitHubReader:
         base = "/repos/%s/%s" % (_q(loc.owner), _q(loc.repo))
         if loc.kind == "blob":
             path = "/".join(_q(seg) for seg in loc.path.split("/"))
-            # The JSON form, not the raw one: one response names the entry's
-            # type, path and content at the same revision, so a symlink (which
-            # the API answers with its target's content, under the target's
-            # path), a submodule or a directory is refused, never read.
+            # The JSON metadata names the entry's type and path at the ref, so
+            # a symlink (which the API answers under its target's path), a
+            # submodule or a directory is refused, never read. The bytes come
+            # by the blob sha that response names: the same revision, and
+            # any size up to the cap (inline content stops at 1 MB).
             resp = get("%s/contents/%s?ref=%s" % (base, path, _q(loc.ref)), JSON_TYPE)
             problem = _failure(resp)
             if problem:
                 return Read(None, problem)
-            if resp.body is not None and len(resp.body) > 2 * MAX_BYTES:
-                return Read(None, TOO_LARGE)
             data, problem = _json(resp)
             if problem:
                 return Read(None, problem)
             if not isinstance(data, dict) or data.get("type") != "file" or data.get("path") != loc.path:
                 return Read(None, NOT_A_FILE)
-            size = data.get("size")
-            if not isinstance(size, int) or isinstance(size, bool) or size > MAX_BYTES or data.get("encoding") != "base64"                     or not isinstance(data.get("content"), str):
-                return Read(None, TOO_LARGE if isinstance(size, int) and size > MAX_BYTES else MALFORMED)
-            try:
-                raw = base64.b64decode("".join(data["content"].split()), validate=True)
-            except (binascii.Error, ValueError):
+            size, sha = data.get("size"), data.get("sha")
+            if not isinstance(size, int) or isinstance(size, bool) or not isinstance(sha, str)                     or not _HEX_SHA.fullmatch(sha):
                 return Read(None, MALFORMED)
+            if size > MAX_BYTES:
+                return Read(None, TOO_LARGE)
+            resp = get("%s/git/blobs/%s" % (base, sha), RAW_BLOB_TYPE)
+            problem = _failure(resp)
+            if problem:
+                return Read(None, problem)
+            raw = resp.body
             if len(raw) != size:
                 return Read(None, MALFORMED)
             read = decode(raw)

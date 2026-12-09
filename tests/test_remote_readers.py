@@ -10,6 +10,7 @@ request fail.
 """
 import json
 import shutil
+import ssl
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from conftest import make_repo, store_on
 from tendmemory import person, registry
 from tendmemory import remote
 from tendmemory.checks import Budget, ChecksFile, read_state
+from tendmemory.reader import Read
 from tendmemory.recall import recall, render
 from tendmemory.remote import github as gh
 from tendmemory.store import CaptureInput, CaptureRejected, SourceInput
@@ -51,6 +53,8 @@ REGISTRY = (
 
 # ------------------------------------------------------------ the reader
 
+BLOB_SHA = "3d21ec53a331a6f037a91c368710b99387d012c1"
+
 
 def api(**extra):
     responses = {
@@ -59,6 +63,7 @@ def api(**extra):
         "/repos/example-org/infra/pulls/418": (200, DATA / "pull-418.json"),
         "/repos/example-org/infra/issues/418": (200, DATA / "issue-418-as-issue.json"),
         "/repos/example-org/infra/contents/deploy/settings.yaml?ref=v2.4.0": (200, DATA / "blob-deploy.json"),
+        "/repos/example-org/infra/git/blobs/" + BLOB_SHA: (200, DATA / "blob-deploy.raw"),
     }
     responses.update(extra)
     return gh.RecordedTransport(responses)
@@ -122,7 +127,8 @@ def test_failures_are_unreadable_with_a_fixed_reason(status, limited, reason):
 def test_malformed_oversized_and_inconsistent_responses_are_unreadable():
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/pulls/418": (200, b"[1, 2]")}))
     assert reader.read("github:example-org/infra/pull/418").reason == gh.MALFORMED
-    big = json.dumps({"type": "file", "path": "a.md", "encoding": "none", "content": "", "size": gh.MAX_BYTES + 1})
+    big = json.dumps({"type": "file", "path": "a.md", "encoding": "none", "content": "", "size": gh.MAX_BYTES + 1,
+                      "sha": BLOB_SHA})
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/a.md?ref=main": (200, big.encode())}))
     assert reader.read("github:example-org/infra/blob/main/a.md").reason == gh.TOO_LARGE
     # The issue says 1 comment; the comment page holds 0: not the thread it describes.
@@ -347,7 +353,8 @@ def test_a_value_captured_from_a_comment_is_untrusted(rstore):
 
 
 def test_read_state_follows_the_remote_source(rstore, results):
-    rid = rstore.capture(freeze_value()).id
+    rid = rstore.capture(freeze_value(stance="reported")).id
+    assert rstore.get(rid).authority == "system_of_record"
 
     def state():
         record = rstore.get(rid).record
@@ -357,8 +364,10 @@ def test_read_state_follows_the_remote_source(rstore, results):
     write_result(results, "github:example-org/infra/issues/431", dict(ISSUE, state="closed"))
     st = state()
     assert st.state == "source changed"
-    # A changed span is served capped and labelled (choice 57), still returned.
-    assert "stored system_of_record; source changed" in rstore.get(rid).labels
+    # A changed span is served at the class the live read supports, labelled
+    # (choice 57): the live value is unverified, so untrusted.
+    got = rstore.get(rid)
+    assert got.authority == "untrusted" and "stored system_of_record; source changed" in got.labels
     shutil.rmtree(results / "github")
     assert state().state == "unverifiable"
 
@@ -562,3 +571,84 @@ def test_wrongly_typed_issue_fields_are_malformed_not_an_error(field, value):
     data[field] = value
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/issues/412": (200, json.dumps(data).encode())}))
     assert reader.read("github:example-org/infra/issues/412").reason == gh.MALFORMED
+
+
+# ------------------------------------------------- review round 2 (PR 31)
+
+
+def test_a_registered_remote_value_a_live_read_contradicts_is_untrusted_and_labelled(rstore, results):
+    """A live read that succeeds and no longer gives back the captured span
+    leaves the value unverified: served untrusted, labelled source changed,
+    never at agent_report. An outage is not that: it keeps the class."""
+    rid = rstore.capture(freeze_value(claim="The deploy freeze issue is open", stance="reported")).id
+    assert rstore.get(rid).authority == "agent_report"
+    write_result(results, "github:example-org/infra/issues/431", dict(ISSUE, state="closed"))
+    got = rstore.get(rid)
+    assert got.record is not None and got.authority == "untrusted"
+    assert "stored agent_report; source changed" in got.labels
+    entry = next(e for e in recall(rstore, "deploy freeze issue open").entries if e["id"] == rid)
+    assert entry["section"] == "untrusted"
+
+
+def test_an_outage_keeps_a_registered_remote_value_at_its_class(rstore, results):
+    rid = rstore.capture(freeze_value(claim="The deploy freeze issue is open")).id
+    shutil.rmtree(results / "github")
+    got = rstore.get(rid)
+    assert got.record is not None and got.authority == "agent_report"
+    assert not any("source changed" in label for label in got.labels)
+
+
+def test_a_root_reads_each_locator_once_whatever_the_credentials(rstore):
+    """No anonymous-then-credentialed retry: the first read through a root
+    decides credentials for the locator, and every later read gets that one
+    result, so one recall never sees two snapshots."""
+    class NeedsToken:
+        def __init__(self):
+            self.reads = []
+
+        def read(self, locator, authorized=True):
+            self.reads.append(authorized)
+            return Read("{}", None) if authorized else Read(None, gh.NOT_FOUND)
+
+    reader = NeedsToken()
+    rstore.remote = remote.Remote(github=reader)
+    root = rstore.source_root()
+    first = root.read("github:example-org/infra/issues/431")
+    second = root.read("github:example-org/infra/issues/431", "project/infra/deploy-freeze/status")
+    assert reader.reads == [False] and not first.ok and second is first
+
+
+def test_a_tls_context_that_cannot_be_built_is_no_network(monkeypatch, tmp_path):
+    """An unwritable $SSLKEYLOGFILE (here a directory) never raises out of
+    the transport: the failure is the fixed no-network reason."""
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path))
+    monkeypatch.setattr(gh.urllib.request, "build_opener", lambda *h: _Opener(OSError("offline")))
+    resp = gh.LiveTransport(env={"GITHUB_TOKEN": TOKEN}).get("/repos/o/r/issues/1", gh.JSON_TYPE)
+    assert resp.status == 0 and gh._failure(resp) == gh.NO_NETWORK
+    monkeypatch.setattr(gh, "_tls_context", lambda: (_ for _ in ()).throw(ssl.SSLError("bad")))
+    assert gh.LiveTransport(env={}).get("/repos/o/r/issues/1", gh.JSON_TYPE).status == 0
+
+
+def _large_blob(size, body):
+    meta = json.dumps({"type": "file", "path": "big.txt", "encoding": "none", "content": "", "size": size,
+                       "sha": "a" * 40}).encode()
+    return gh.GitHubReader(api(**{"/repos/example-org/infra/contents/big.txt?ref=main": (200, meta),
+                                  "/repos/example-org/infra/git/blobs/" + "a" * 40: (200, body)}))
+
+
+def test_a_blob_over_one_megabyte_reads_by_its_sha_with_the_cap_on_its_bytes():
+    """The contents API inlines content only up to 1 MB. The bytes come by
+    the sha the metadata names, and the cap applies to them, not to an
+    envelope."""
+    text = ("x" * 99 + chr(10)) * 15000
+    body = text.encode()
+    assert 1024 * 1024 < len(body) <= gh.MAX_BYTES
+    read = _large_blob(len(body), body).read("github:example-org/infra/blob/main/big.txt")
+    assert read.ok and read.text == text
+    over = b"x" * (gh.MAX_BYTES + 1)
+    assert _large_blob(len(over), over).read("github:example-org/infra/blob/main/big.txt").reason == gh.TOO_LARGE
+    # Bytes that are not the size the metadata gave are not that blob.
+    assert _large_blob(len(body) - 1, body).read("github:example-org/infra/blob/main/big.txt").reason == gh.MALFORMED
+    meta = json.dumps({"type": "file", "path": "big.txt", "size": 3, "sha": "../../x"}).encode()
+    reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/big.txt?ref=main": (200, meta)}))
+    assert reader.read("github:example-org/infra/blob/main/big.txt").reason == gh.MALFORMED

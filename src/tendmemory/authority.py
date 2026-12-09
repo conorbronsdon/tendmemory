@@ -56,8 +56,9 @@ class Verification:
     claim_scope: Optional[tuple] = None
     # Stage 3. remote_registered: an approved registry entry covers this
     # remote locator for the record's subject and the selector reads only
-    # fields it declares structured. Decided without reading the source, so
-    # an outage caps the class (choice 77) and never makes it untrusted.
+    # fields it declares structured. An outage leaves it set, so the class
+    # is capped (choice 77), never untrusted; a live read that does not give
+    # back the stored quote and digest clears it (the value is unverified).
     remote_registered: bool = False
     # unregistered_field: the locator is a registered source, but the
     # selector reads a field its entry does not declare structured (choice

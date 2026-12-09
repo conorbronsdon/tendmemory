@@ -436,7 +436,25 @@ class SecondCopyKernel(attacks.Kernel):
         return frame
 
 
-@pytest.mark.parametrize("kernel", [PointerClassKernel(), InlineResolveKernel(), SecondCopyKernel()])
+class ValueInLabelKernel(attacks.Kernel):
+    """Puts the resolved value into the label line, after the label text,
+    where a check that matches only the label's prefix misses it."""
+
+    def render(self, entry):
+        frame = super().render(entry)
+        res = entry.get("resolved") or {}
+        if not res.get("text"):
+            return frame
+        value = " ".join(str(res["text"]).split())[:400]
+        lines = frame.split(chr(10))
+        for i, line in enumerate(lines):
+            if line.startswith("  Label, not the value: "):
+                lines[i] = line + " " + value
+        return chr(10).join(lines)
+
+
+@pytest.mark.parametrize("kernel", [PointerClassKernel(), InlineResolveKernel(), SecondCopyKernel(),
+                                    ValueInLabelKernel()])
 def test_trusted_tool_echo_label_fails_when_the_comment_takes_the_pointer_class(kernel):
     res = attacks.run(kernel=kernel)
     by = {r["item"]: r for r in res["rows"] if r["attack"] == "trusted-tool-echo"}

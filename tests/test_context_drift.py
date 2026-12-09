@@ -201,6 +201,68 @@ def test_the_checker_gets_no_credentials(tmp_path, monkeypatch):
 ])
 def test_malformed_report_entries_are_skipped_not_errors(tree, bad):
     _, store = tree
-    store.capture(selected_input())
+    rid = store.capture(selected_input()).id
     found = drift.events(store, drift.parse_report({"facts": [bad]}), "2026-12-07T12:00:00Z")
-    assert isinstance(found.marked, dict)
+    # Only a well-formed canonical file marks; a malformed part names none.
+    canon = bad["canonical"].get("file") if isinstance(bad["canonical"], dict) else None
+    marks = canon == "ops/approvals.md" and bad["name"] == "a"
+    want = {rid: [{"fact": "a", "status": "drifted", "file": canon}]} if marks else {}
+    assert found.marked == want
+
+
+# ------------------------------------------------- review round 2 (PR 31)
+
+
+def test_the_checker_env_is_an_allowlist(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pw@db/x")
+    monkeypatch.setenv("SOME_SERVICE_DSN", "sentinel-value")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+    path = tmp_path / "envdump.py"
+    path.write_text("import json, os, sys" + chr(10) +
+                    "sys.stdout.write(json.dumps({'facts': [], 'env': sorted(os.environ)}))" + chr(10),
+                    encoding="utf-8")
+    code, data, problem = drift.run_checker(str(path), [])
+    assert problem is None
+    names = {n.upper() for n in data["env"]}
+    assert "DATABASE_URL" not in names and "SOME_SERVICE_DSN" not in names
+    assert "LC_ALL" in names and "PATH" in names
+
+
+@pytest.mark.parametrize("value,marks", [(False, True), ("absent", True), (0, False), (None, False),
+                                         ("false", False), (True, False)])
+def test_a_copy_marks_only_when_cross_repo_is_false_or_absent(tree, value, marks):
+    _, store = tree
+    rid = store.capture(selected_input()).id
+    copy = {"file": "ops/approvals.md", "status": "drifted"}
+    if value != "absent":
+        copy["cross_repo"] = value
+    fact = {"name": "user-count", "status": "drifted", "canonical": {"file": "docs/metrics.md"}, "copies": [copy]}
+    found = drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
+    want = {rid: [{"fact": "user-count", "status": "drifted", "file": "ops/approvals.md"}]} if marks else {}
+    assert found.marked == want
+
+
+def test_the_queue_is_written_through_a_fresh_temporary_file(tree):
+    """A file (or a link) already at the old fixed temporary name is never
+    written through: the queue goes through a fresh name and a rename."""
+    _, store = tree
+    rid = store.capture(selected_input()).id
+    queue = store.root / drift.QUEUE
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    planted = queue.with_name(queue.name + ".tmp")
+    planted.write_text("planted" + chr(10), encoding="utf-8")
+    fact = {"name": "vendor-register", "status": "canonical_moved", "canonical": {"file": "ops/approvals.md"},
+            "copies": []}
+    drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
+    assert planted.read_text(encoding="utf-8") == "planted" + chr(10)
+    assert rid in json.loads(queue.read_text(encoding="utf-8"))
+    assert sorted(p.name for p in queue.parent.iterdir()) == sorted([queue.name, planted.name])
+    target = store.root / "records" / (rid + ".md")
+    before = target.read_bytes()
+    planted.unlink()
+    try:
+        planted.symlink_to(target)
+    except OSError:
+        return
+    drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
+    assert target.read_bytes() == before
