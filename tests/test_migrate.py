@@ -403,6 +403,35 @@ def test_a_hand_edit_cannot_move_the_spec_version(tmp_path, clock, spec11, at_te
     assert Store(store.root).config["spec_version"] == "1.0"
 
 
+def test_a_store_without_a_counted_receipt_can_still_accept_its_version(tmp_path, clock, spec11, at_terminal):
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    # Every receipt stops counting: changed in a commit the kernel did not make.
+    for p in (store.root / "receipts").glob("*.json"):
+        p.write_bytes(p.read_bytes() + b" ")
+    _git(store.root, "commit", "-qam", "touch receipts")
+    store = Store(store.root, clock=clock)
+    assert store.config_warning and store.config["spec_version"] == "1.0"
+    store.accept_hand_edit(confirm_as_person=True)
+    assert Store(store.root).config["spec_version"] == "1.1"
+
+
+def test_a_newer_store_is_reported_and_its_newer_records_withheld(tmp_path, clock, monkeypatch, at_terminal):
+    versions, steps = _spec11()
+    monkeypatch.setattr(mg, "VERSIONS", versions)
+    monkeypatch.setattr(mg, "STEPS", steps)
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    _seed(store, [(NEWER_FIXTURE / "records" / "staging-deploy-command.md", "records")])
+    monkeypatch.setattr(mg, "VERSIONS", {"1.0": mg.VERSIONS["1.0"]})
+    monkeypatch.setattr(mg, "STEPS", ())
+    store = Store(store.root, clock=clock)
+    got = store.get("staging-deploy-command")
+    assert got.record is None and got.body is None
+    for report in (store.lint(), store.doctor()):
+        assert any("written to a newer minor version" in e and "1.1" in e for e in report.errors), report.errors
+
+
 def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):
     from tendmemory import cli
 

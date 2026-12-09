@@ -1151,11 +1151,14 @@ choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     tendmemory; nothing was changed." A different major, or a
     `spec_version` that is not a quoted `major.minor` string, is refused the
     same way. Reads are not refused: a record using a field the tool does
-    not know already fails the schema and is withheld. `tendmem migrate`
-    with no subcommand prints both versions and exits 1 on such a store.
-    Accepting a hand-edited `config.yaml` is refused when the edit changes
-    `spec_version`: the version moves only through `migrate`, which checks
-    every record.
+    not know fails the schema and is withheld (`get` gives no content), and
+    `lint` and `doctor` report the store's newer version as an error.
+    `tendmem migrate` with no subcommand prints both versions and exits 1
+    on such a store. Accepting a hand-edited `config.yaml` is refused when
+    the edit changes `spec_version` from the last receipted configuration:
+    the version moves only through `migrate`, which checks every record.
+    With no counted config receipt there is nothing to compare with, and
+    the person accepts the file's version.
 choice N+6 (lane mig). **Downgrades are lossless or refused.** A move to an
     older minor of the same major is planned only when no record file and
     no inbox draft uses a field that a later registered version added. The

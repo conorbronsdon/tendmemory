@@ -1095,7 +1095,11 @@ class Store:
                 raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
             if on_disk.get(cfg.ORIGIN_KEY) != self.config.get(cfg.ORIGIN_KEY):
                 raise StoreError("a store's origin is set at init and never changes")
-            if on_disk.get("spec_version") != self.config.get("spec_version"):
+            # Against the last receipted configuration: with none, the
+            # running config is the safest preset, whose version is this
+            # tool's, not the store's.
+            last = self._last_config_receipt()
+            if last is not None and on_disk.get("spec_version") != last["config"].get("spec_version"):
                 raise StoreError("spec_version changes only through `tendmem migrate`, which checks every record")
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
@@ -2418,6 +2422,15 @@ class Store:
         for req in self.config.get("pending", []):
             report.info.append("pending request %s: %s=%s, needs a person" % (req["id"], req["key"], req["value"]))
 
+    def _version_lines(self, report: Report) -> None:
+        """A store written to a newer minor version than this tool knows
+        (the migrate module's wording), as an error."""
+        from .migrate import newer_problem
+
+        problem = newer_problem(self.config)
+        if problem:
+            report.errors.append(problem)
+
     def lint(self) -> Report:
         report = Report()
         try:
@@ -2427,6 +2440,7 @@ class Store:
             return report
         if self.config_warning:
             report.errors.append(self.config_warning)
+        self._version_lines(report)
         active_subjects = {}
         for d, p in self.iter_record_files():
             rel = p.relative_to(self.root).as_posix()
@@ -2543,6 +2557,7 @@ class Store:
         from .restore import restore_epoch
 
         report = Report()
+        self._version_lines(report)
         epoch = restore_epoch(self.root)
         unfinished = self._unfinished_restore()
         if unfinished:
