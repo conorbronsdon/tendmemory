@@ -1,7 +1,8 @@
 # Modules and profiles
 
 Status: design draft. Of the modules, `authority` and `source-registry` have
-code so far, for local sources (slice A and stage 2); every other module here
+code so far, for local sources (slice A and stage 2), and `sensitive-sidecar`
+has code with erase and break-glass scrub (stage 4); every other module here
 is still to be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
@@ -367,7 +368,10 @@ rejects a stub that carries any field from the right-hand column.
 - **Encrypted per record.** Each entry is encrypted with a key used for that
   record only. Keys live in the operating system keyring, or in a key
   directory outside the store that the user keeps out of backups. A copy of
-  `.sidecar/` in a backup or a sync folder is ciphertext.
+  `.sidecar/` in a backup or a sync folder is ciphertext. The keyring is used
+  when one is available; on a machine without one (a CI runner, say) the key
+  directory is the fallback. Neither location is written into the store's
+  configuration, because that file is committed.
 
 **One rule outside the sidecar.** A sensitive record appears only as its
 opaque id and as digests keyed with its own key. That holds for proposal

@@ -993,7 +993,12 @@ puts text in git that only break-glass removes. Sensitive records cannot be
 read in a plain `git diff`, which is the one place the design gives up
 plain-text inspection. Attestable erasure is a database-backend property: the
 file backend cannot prove that no backup captured the keyring. With the
-module off, nothing is erasable and forgetting means retract.
+module off, nothing is erasable and forgetting means retract. A sensitive
+record's class is what its stub alone supports, since the stub keeps no
+quote, locator or selector, so with the `authority` module on a sensitive
+standing rule cannot meet the procedural record's authority requirement, even
+when the principal's evidence is genuine: a rule that must stand is captured
+as not sensitive.
 
 ### Break-glass: sensitive content that reached git
 
@@ -1013,17 +1018,21 @@ a normal workflow.
 3. The person confirms the list with a typed confirmation.
 4. The kernel rewrites the store's history so those paths exist in no commit,
    expires reflogs, prunes unreachable objects, and rebuilds `.derived/`.
-5. For each remote, the kernel force-updates it or records why it could not.
+5. The kernel never pushes or force-pushes, to any remote. It rewrites the
+   local store only. Pushing a rewritten history is the user's act, so for
+   each remote the receipt says what it still holds and what replacing its
+   history would take.
 6. The kernel writes a scrub receipt.
 
 **Former remotes are on the receipt.** `remotes.jsonl` is an append-only
 ledger: every remote added through the tool, with the dates it was added and
 removed, and `doctor` compares it with the repository's configured remotes and
 adds any it finds. A scrub receipt lists every remote in the ledger, current
-or former, with one of three outcomes: force-updated to the new head,
-unreachable, or removed before the scrub and not updated. The last two are
-residue. Removing a remote before scrubbing does not make its copy disappear
-from the record.
+or former, with one of two outcomes: not updated, with the force-push that
+would replace its history, or removed before the scrub and not updated. Both
+are residue until the user acts: a remote that was not pushed to still holds
+every scrubbed path, and a fetch from it brings them back. Removing a remote
+before scrubbing does not make its copy disappear from the record.
 
 **The guarantee is narrow.** After a scrub, the named paths are absent from
 this repository's history. The tool does not search for paraphrases, does not
@@ -1580,6 +1589,7 @@ from experience.
 | 46 | Accepted 2026-12-07: v1.0 adds a capture off switch, an invisible-character tripwire, `open flag` at recall, provenance on pass receipts, `init --demo`, and the `contradiction` curator. v1.x adds suggested selectors and a session-start check line. | Each closes a gap found against practice: hidden text, invisible disputes, unauditable passes, all-or-nothing capture, and claims that have a source nobody named. | Leaving them to later releases. A content classifier for hidden instructions. |
 | 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
 | 48 | Accepted 2026-12-08, superseding the release labels of 46 and 47: everything planned for v1.0, v1.5, and Later is 0.x work. 0.1 is stages 1 and 2, 0.2 stages 3 and 4 plus `migrate`, 0.3 stages 5 and 6, 0.4 stage 7 and the rest of stage 8, and 0.5 stage 11 (`db-backend`, `shared-scope`). 1.0 freezes the file format, the CLI, and the storage contract after outside-user feedback, and may include features that feedback calls for; nothing new is planned for it in advance. Stages 9 and 10 stay after 1.0. | 1.0 is a compatibility promise, and making it before outside users run the tool would be a guess. Teams come before 1.0 because server-resolved identity can change the storage contract. The risk is building the team backend before solo users validate the core, so it is last among the 0.x releases. | A feature-complete 1.0 with the format frozen before outside use. Teams after 1.0, with the contract changing under them in a major version. |
+| 49 | `scrub` never pushes or force-pushes. It rewrites the local store, deletes remote-tracking refs, and its receipt lists every remote in the ledger with what it still holds and the push that would replace it. | A force-push rewrites history for everyone who shares the remote and cannot be taken back, so it is the user's act, made knowingly. A receipt that says "not updated" is honest about what the scrub reached. | The kernel force-updating each remote itself (the earlier step 5 of break-glass). Refusing to scrub while a remote exists (the user removes the remote and it vanishes from the record). |
 
 ## 16. Open questions
 

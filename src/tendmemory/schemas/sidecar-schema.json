@@ -64,6 +64,15 @@
         "read": { "type": "string", "maxLength": 300 }
       }
     },
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readers"],
+      "description": "The record's readers as the capture named them. They are caller-supplied names, so they stay off the stub in git.",
+      "properties": {
+        "readers": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "retraction": {
       "type": "object",
       "additionalProperties": false,
