@@ -40,7 +40,7 @@ from .recordfile import (
     RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
     split_record_file, write_text_lf,
 )
-from .schema import RECORD_SCHEMA, record_errors
+from .schema import RECORD_SCHEMA, key_label, record_errors
 from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
@@ -490,7 +490,7 @@ def impossible_dates(record) -> list:
     def walk(value, path):
         if isinstance(value, dict):
             for k, v in value.items():
-                walk(v, path + (str(k),))
+                walk(v, path + (key_label(k),))
         elif isinstance(value, list):
             for i, v in enumerate(value):
                 walk(v, path + (str(i),))
@@ -498,7 +498,8 @@ def impossible_dates(record) -> list:
             try:
                 datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ" if "T" in value else "%Y-%m-%d")
             except ValueError:
-                out.append("%s: %s is not a real date" % ("/".join(path), value))
+                # The value is data: name the field, never the text.
+                out.append("%s: is not a real date" % ("/".join(path) or "top level"))
 
     walk(record, ())
     return out
@@ -1781,43 +1782,45 @@ class Store:
                            if valid_id(p.stem) and not unsafe_id(p.stem)]
             renewed, kept, written, before = [], [], [], {}
             checks = ChecksFile(self.root)
-            for rid, path in targets:
-                record, body, reason = self._renewable(rid, path)
-                if reason:
-                    kept.append((rid, reason))
-                    continue
-                sources = record.get("sources") or []
-                checkable = checkable_sources(record)
-                if len(checkable) != len(sources):
-                    kept.append((rid, "a source has no local file, selector and stored digest to re-read"))
-                    continue
-                outcomes = [compare(s, root.read(s["ref"])) for _, s in checkable]
-                bad = [o for o in outcomes if o.outcome != VERIFIED]
-                if bad:
-                    kept.append((rid, "%s: %s" % (bad[0].ref, bad[0].reason or bad[0].outcome)))
-                    continue
-                review = dict(record.get("review") or {})
-                vol = review.get("volatility", "slow")
-                con = review.get("consequence", "low")
-                new_date = (today + timedelta(days=self.config["review_days"][vol][con])).isoformat()
-                if review.get("next_review") and review["next_review"] >= new_date:
-                    kept.append((rid, "next_review is already %s" % review["next_review"]))
-                    continue
-                # A renewal moves next_review only. last_verified records a
-                # confirmation, which renewal is not.
-                review["next_review"] = new_date
-                record = dict(record, review=review)
-                checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
-                data = render_record_file(record, body).encode("utf-8")
-                before[path] = path.read_bytes()
-                try:
+            # Anything that fails after the first replace (reading or rendering
+            # a later record, a later replace) puts back every record written.
+            try:
+                for rid, path in targets:
+                    record, body, reason = self._renewable(rid, path)
+                    if reason:
+                        kept.append((rid, reason))
+                        continue
+                    sources = record.get("sources") or []
+                    checkable = checkable_sources(record)
+                    if len(checkable) != len(sources):
+                        kept.append((rid, "a source has no local file, selector and stored digest to re-read"))
+                        continue
+                    outcomes = [compare(s, root.read(s["ref"])) for _, s in checkable]
+                    bad = [o for o in outcomes if o.outcome != VERIFIED]
+                    if bad:
+                        kept.append((rid, "%s: %s" % (bad[0].ref, bad[0].reason or bad[0].outcome)))
+                        continue
+                    review = dict(record.get("review") or {})
+                    vol = review.get("volatility", "slow")
+                    con = review.get("consequence", "low")
+                    new_date = (today + timedelta(days=self.config["review_days"][vol][con])).isoformat()
+                    if review.get("next_review") and review["next_review"] >= new_date:
+                        kept.append((rid, "next_review is already %s" % review["next_review"]))
+                        continue
+                    # A renewal moves next_review only. last_verified records a
+                    # confirmation, which renewal is not.
+                    review["next_review"] = new_date
+                    record = dict(record, review=review)
+                    checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
+                    data = render_record_file(record, body).encode("utf-8")
+                    before[path] = path.read_bytes()
                     # Never written in place: a temporary file, fsync, os.replace.
                     replace_file(path, data)
-                except BaseException as exc:
-                    self._undo_renewal(written, before, None, exc, staged=False)
-                    raise
-                renewed.append(rid)
-                written.append(path)
+                    renewed.append(rid)
+                    written.append(path)
+            except BaseException as exc:
+                self._undo_renewal(written, before, None, exc, staged=False)
+                raise
             if written:
                 receipt = None
                 try:
@@ -1890,7 +1893,11 @@ class Store:
         staged_left = []
         if staged:
             paths = list(written) + ([receipt] if receipt else [])
-            if not self._unstage(paths):
+            try:
+                unstaged = self._unstage(paths)
+            except Exception:  # noqa: BLE001 (git could not launch): reported, cleanup goes on
+                unstaged = False
+            if not unstaged:
                 staged_left = paths
         left = []
         for p in written:

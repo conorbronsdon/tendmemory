@@ -190,3 +190,59 @@ def test_a_failed_unstage_names_the_staged_files(sstore, clock, monkeypatch):
     errors = sstore.doctor().errors
     assert any("records/%s.md" % first in e for e in errors), errors
     assert any(e.startswith("receipts/") for e in errors), errors
+
+
+def test_a_failed_read_of_a_later_record_puts_the_first_back(sstore, clock, monkeypatch):
+    """Reading the second record's bytes fails after the first was replaced:
+    the first goes back, and nothing is committed."""
+    import pathlib
+
+    first, second = _two_due(sstore, clock)
+    before = _state(sstore)
+    target = sstore.root / "records" / (second + ".md")
+    real = pathlib.Path.read_bytes
+    armed = {"on": False}
+
+    def read_bytes(self):
+        if armed["on"] and self == target:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(self)
+
+    real_replace = store_mod.replace_file
+
+    def replace(path, data):
+        armed["on"] = True  # from the first record's replace on
+        return real_replace(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(pathlib.Path, "read_bytes", read_bytes)
+        m.setattr(store_mod, "replace_file", replace)
+        with pytest.raises(OSError):
+            sstore.renew([first, second])
+    assert _state(sstore) == before
+    assert git(sstore.root, "status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_git_reset_that_cannot_launch_still_cleans_up_and_reports(sstore, clock, monkeypatch):
+    first, second = _two_due(sstore, clock)
+    records_before = {p.name: p.read_bytes() for p in (sstore.root / "records").glob("*.md")}
+    receipts_before = _receipts(sstore)
+
+    def commit(self, paths, message, dates=None):
+        git(self.root, "add", "--", *[str(p) for p in paths])
+        raise StoreError("git commit failed")
+
+    def unstage(self, paths):
+        raise FileNotFoundError(errno.ENOENT, "git: not found")
+
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_commit", commit)
+        m.setattr(Store, "_unstage", unstage)
+        with pytest.raises(StoreError) as exc:
+            sstore.renew([first, second])
+    msg = str(exc.value)
+    assert "still staged" in msg and "records/%s.md" % first in msg, msg
+    # The records were put back and the receipt removed despite the failure.
+    assert {p.name: p.read_bytes() for p in (sstore.root / "records").glob("*.md")} == records_before
+    assert _receipts(sstore) == receipts_before
+    assert any("records/%s.md" % first in e for e in sstore.doctor().errors)

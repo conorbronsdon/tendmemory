@@ -119,7 +119,12 @@ def key_label(key) -> str:
     length: enough to find it, nothing of what it says."""
     if isinstance(key, str) and key in _KNOWN:
         return key
-    text = key if isinstance(key, str) else repr(key)
+    return fingerprint(key if isinstance(key, str) else repr(key))
+
+
+def fingerprint(text: str) -> str:
+    """`key#` and the first 8 hex digits of the SHA-256 of text, with its
+    length: how any key that is data is printed."""
     return "key#%s(%d chars)" % (hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8],
                                  len(text))
 

@@ -1130,7 +1130,10 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     number. When putting a record back fails too, or the receipt cannot be
     removed, or `git reset` fails to unstage what the renewal staged, the
     renewal raises an error, chained from the first failure, that names
-    every file left uncommitted or still staged. `doctor` reports, as an error,
+    every file left uncommitted or still staged; a `git reset` that cannot
+    even launch counts as failed, and the put-back and receipt removal go
+    on. The put-back covers the whole renewal loop, so a failure reading or
+    rendering a later record also returns the earlier ones. `doctor` reports, as an error,
     every file under `records/`, `review/`, `history/` or `receipts/` that
     differs from the last commit, whatever left it.
 
@@ -1150,7 +1153,9 @@ N+4 (lane iss). **A schema error never echoes the rejected value.**
     (a YAMLError, the ValueError of a bad `!!int`, a RecursionError) into
     one error that gives the exception's class and, when the parser has
     one, the line and column in the file (`ScannerError at line 3, column
-    8`), never the exception's text, which quotes the source.
+    8`), never the exception's text, which quotes the source. The same
+    fingerprint names a non-string key a YAML source file was refused for,
+    and an impossible date is reported by its field alone, never its value.
 
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then

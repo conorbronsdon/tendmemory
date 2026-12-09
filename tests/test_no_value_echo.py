@@ -151,3 +151,23 @@ def test_a_frontmatter_yaml_error_never_quotes_the_source(frontmatter):
     assert SECRET not in msg, msg
     assert "line" in msg and "column" in msg, msg
     assert not any(SECRET in e for e in file_errors(text))
+
+
+def test_an_impossible_date_names_the_field_not_the_value():
+    from tendmemory.schema import fingerprint
+    from tendmemory.store import impossible_dates
+
+    found = impossible_dates({"valid_from": "2026-02-31", SECRET: {"at": "2026-04-31"}})
+    assert found and not any("2026-02-31" in e or "2026-04-31" in e or SECRET in e for e in found), found
+    assert any(e.startswith("valid_from:") for e in found)
+    assert any(e.startswith(fingerprint(SECRET) + "/at:") for e in found), found
+
+
+def test_a_non_string_source_key_is_fingerprinted():
+    from tendmemory import selectors as sel_mod
+    from tendmemory.schema import fingerprint
+
+    doc = "state: {? [%s, b] : x}\n" % SECRET
+    found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
+    assert not found.ok and SECRET not in found.reason
+    assert fingerprint("[%s, b]" % SECRET) in found.reason

@@ -6,14 +6,19 @@ carrying a marker, go through get, lint, renew and doctor on the command
 line, and the marker never appears in stdout or stderr. Every generated
 file is invalid, so no command has a reason to show its content."""
 import random
+import secrets
+import string
 
 import pytest
 
 from tendmemory.cli import main
+from tendmemory.schema import fingerprint
 
 from conftest import git
 
-MARK = "ZQXMARK"
+# A fresh marker each run; upper case, so no id, subject or enum pattern
+# can accept it and let a record through.
+MARK = "ZQX" + "".join(secrets.choice(string.ascii_uppercase) for _ in range(9))
 
 VALID = """schema_version: 1
 id: {rid}
@@ -54,6 +59,12 @@ LINES = [
     MARK + ": [",
     MARK + ": *" + MARK,
     MARK + ": &" + MARK + " x",
+    MARK + ": '2026-02-31'",
+    "valid_to: '2026-02-30'\n" + MARK + "_at: '2026-04-31T10:00:00Z'",
+    "notes: 'ghp_" + "a" * 36 + " " + MARK + "'",
+    MARK + ": 'Bearer " + "b" * 30 + "'",
+    "retrieval: {hot: !!bool " + MARK + "}",
+    "review: {next_review: !!timestamp 2026-99-" + MARK + "}",
 ]
 CLAIMS = [
     "claim: !!int " + MARK,
@@ -154,4 +165,10 @@ def test_an_undeclared_key_in_an_error_path_is_labelled():
     assert msgs and not any(MARK in m for m in msgs), msgs
     assert key_label(MARK + " private") in msgs[0]
     assert key_label("claim") == "claim"
-    assert key_label(MARK).startswith("key#") and "(7 chars)" in key_label(MARK)
+    assert key_label(MARK) == fingerprint(MARK) and "(%d chars)" % len(MARK) in key_label(MARK)
+
+
+def test_an_undeclared_key_shows_as_its_fingerprint(hostile_store, capsys):
+    text = _run(capsys, "--store", hostile_store, "lint")
+    assert fingerprint(MARK) in text  # the `MARK: 1` record, named by label
+    assert "key#" in text and "(%d chars)" % len(MARK) in text
