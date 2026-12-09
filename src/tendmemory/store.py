@@ -41,7 +41,7 @@ from .recordfile import (
     split_record_file, write_text_lf,
 )
 from .schema import RECORD_SCHEMA, record_errors
-from .spans import span_digest
+from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
 LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
@@ -339,6 +339,10 @@ class CaptureInput:
     body: str = ""
     run_id: str | None = None
     pointer: dict | None = None
+    # The session transcript the runtime's adapter hands over, as a list of
+    # turns. Read only for restatement taint (restatement.py); never stored,
+    # and it can only lower a class.
+    transcript: list | None = None
 
 
 @dataclass
@@ -358,6 +362,100 @@ class GetResult:
     reasons: list
     labels: list = field(default_factory=list)
     authority: str | None = None
+
+
+SOURCE_CHANGED_LABEL = "stored %s; source changed"
+# A record withheld or text resolved below its class because sources.yaml
+# no longer matches what a person approved says so, never silently.
+REGISTRY_MISMATCH = "registry approval does not match sources.yaml"
+STORED_ABOVE = "stored authority "
+
+# History audits of receipts/ by store root, reused while HEAD's commit and
+# the index are unchanged. Only the history is cached: a receipt's bytes are
+# read and hashed on every read (choice 66).
+_RECEIPT_AUDITS = {}
+
+# Written by init and committed with it: store files are compared byte for
+# byte, so git must never convert their line endings (choice 66).
+GITATTRIBUTES = (
+    "# tendmem: store files are compared byte for byte; never convert line endings.\n"
+    "receipts/** -text\nrecords/** -text\nreview/** -text\nhistory/** -text\n"
+    "config.yaml -text\nsources.yaml -text\n"
+)
+
+PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewritten history): "
+                          "approvals need re-confirming")
+
+# The subjects of the commits the kernel makes (choice 66).
+KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest)\b")
+
+
+def _blob_id(data: bytes, like: str) -> str:
+    """The git blob id of these bytes, in the hash the repository uses (told
+    by the length of an id it gave)."""
+    algo = hashlib.sha256 if len(like) == 64 else hashlib.sha1
+    return algo(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# Where the eval-only pinned paths (choices 65 and 69) may read fixtures:
+# only these directories of the source checkout that holds this package.
+FIXTURE_ROOTS = ("eval/fixtures/", "eval/attacks/")
+
+
+def _source_tree() -> Path:
+    """The source tree holding the running tendmemory package (src/tendmemory
+    sits two levels below it). An installed package has no eval/ here."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _require_fixture_checkout(fixture_repo, rid, rel) -> None:
+    """The pinned paths read fixtures only from this package's own source
+    checkout, and only under FIXTURE_ROOTS: the repository must resolve to
+    the source tree, and the path, resolved through any link or `..`, must
+    stay inside eval/fixtures/ or eval/attacks/ there."""
+    try:
+        repo = os.path.normcase(os.path.realpath(fixture_repo))
+    except (TypeError, ValueError, OSError):
+        raise StoreError("%s: the fixture repository is not this tendmemory source checkout" % rid) from None
+    tree = os.path.normcase(os.path.realpath(_source_tree()))
+    if repo != tree:
+        raise StoreError("%s: the fixture repository is not this tendmemory source checkout" % rid)
+    # A root counts only where resolving it changes nothing: neither eval/
+    # nor the root itself may be a link or junction, so every root is a real
+    # directory inside the resolved checkout.
+    roots = []
+    for r in FIXTURE_ROOTS:
+        literal = os.path.normcase(os.path.normpath(os.path.join(tree, r)))
+        if os.path.normcase(os.path.realpath(literal)) == literal and literal.startswith(tree + os.sep):
+            roots.append(literal)
+    target = os.path.normcase(os.path.realpath(os.path.join(tree, rel)))
+    if ".." in rel.replace("\\", "/").split("/") or not any(
+            target.startswith(root + os.sep) for root in roots):
+        raise StoreError("%s: the pinned fixture path %s is not under %s"
+                         % (rid, rel, " or ".join(FIXTURE_ROOTS)))
+
+
+def _is_blob(data: bytes, blob: str) -> bool:
+    """Whether bytes read from the working tree are that committed blob. A
+    checkout that converted LF to CRLF (a clone with core.autocrlf before
+    the store had .gitattributes) still matches once line endings are
+    normalised back."""
+    return _blob_id(data, blob) == blob or (
+        b"\r\n" in data and _blob_id(data.replace(b"\r\n", b"\n"), blob) == blob)
+
+
+def receipt_scope(data) -> set:
+    """The store files a receipt names, which its commit may also change."""
+    if not isinstance(data, dict):
+        return set()
+    kind = data.get("kind")
+    if kind == "config":
+        return {"config.yaml"}
+    if kind in ("attest", "witness") and isinstance(data.get("id"), str) and valid_id(data["id"]):
+        return {"%s/%s.md" % (d, data["id"]) for d in RECORD_DIRS}
+    if kind == "renew" and isinstance(data.get("files"), dict):
+        return {k for k in data["files"] if isinstance(k, str)}
+    return set()
 
 
 @dataclass
@@ -424,6 +522,14 @@ _WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1
     | {"lpt%d" % i for i in range(1, 10)}
 
 
+def _why_unverified(cls: str) -> str:
+    if cls == "system_of_record":
+        return ("system_of_record needs an approved registry entry for its subject, locator and selector, "
+                "the span unchanged at this read, and the claim in a structured field or confirmed")
+    return ("principal_statement needs a session quote a person attested with `tendmem attest`, and the "
+            "claim verbatim in it or confirmed")
+
+
 def valid_id(rid) -> bool:
     return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid)) and 3 <= len(rid) <= 80
 
@@ -474,8 +580,11 @@ class Store:
     @classmethod
     def init(cls, path, profile="standard", import_mode="propose", scope_level="private",
              scope_name=None, principal="owner", writers="one", clock=None, runtime=None,
-             source_root=None):
-        """Create a store. Returns (store, pending request ids)."""
+             source_root=None, _origin=None):
+        """Create a store. Returns (store, pending request ids).
+
+        `_origin` is for the eval support module only: `eval-fixture` marks a
+        store that holds a fixture, the one kind `_attest_pinned` runs on."""
         root = Path(path).resolve()
         if root.exists() and any(root.iterdir()):
             raise StoreError("%s exists and is not empty" % root)
@@ -494,6 +603,10 @@ class Store:
             config = cfg.default_config(profile, scope_level, scope_name, principal, writers, source_root)
         except cfg.ConfigError as exc:
             raise StoreError(str(exc)) from None
+        if _origin is not None:
+            if _origin != cfg.EVAL_ORIGIN:
+                raise StoreError("unknown store origin")
+            config[cfg.ORIGIN_KEY] = _origin
         # Resolve everything that can fail for want of a setting before any
         # file exists, so a refusal leaves nothing behind.
         identity = commit_identity(root)
@@ -621,6 +734,7 @@ class Store:
             (root / d).mkdir(parents=True, exist_ok=True)
             write_text_lf(root / d / PLACEHOLDER, "")
         write_text_lf(root / ".gitignore", "".join(e + "\n" for e in GITIGNORE_ENTRIES))
+        write_text_lf(root / ".gitattributes", GITATTRIBUTES)
         clock = clock or utcnow
         runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
         pending = []
@@ -657,17 +771,171 @@ class Store:
         os.replace(tmp, root / "config.yaml")
 
     def _config_digest(self) -> str:
-        return sha256_bytes((self.root / "config.yaml").read_bytes())
+        return file_digest((self.root / "config.yaml").read_bytes())
 
     def _receipt_paths(self):
         return sorted(p for p in (self.root / "receipts").glob("*.json"))
 
-    def _last_config_receipt(self):
-        for p in reversed(self._receipt_paths()):
+    def kernel_receipts(self) -> tuple:
+        """(paths of receipts that count, {receipt name: why it does not})."""
+        loaded, problems = self.counted_receipts()
+        return {p for p, _ in loaded}, problems
+
+    def counted_receipts(self) -> tuple:
+        """([(path, data)] for receipts that count, {name: why not}).
+
+        A receipt counts only when a commit the kernel made added it (its
+        subject starts `tendmem init|config|capture|renew|attest`), no other
+        commit touched it, the commit changed nothing outside the receipts
+        it added and the files they name, and the bytes read here, once,
+        are the blob that commit added; the data returned is parsed from
+        those same bytes (choice 66). On a file store this is a tripwire: a
+        process with file access can make such a commit too (SECURITY.md)."""
+        audit = self._receipt_audit()
+        writing = set(getattr(self, "_writing_receipts", ()))
+        loaded, problems = [], {}
+        for p in self._receipt_paths():
+            entry = audit.get(p.relative_to(self.root).as_posix())
+            if p not in writing:
+                if entry is None:
+                    problems[p.name] = "is not in a commit the kernel made"
+                    continue
+                if entry[1]:
+                    problems[p.name] = entry[1]
+                    continue
             try:
-                data = json.loads(read_text(p))
-            except (OSError, ValueError):
+                data = p.read_bytes()
+            except OSError:
+                problems[p.name] = "cannot be read"
                 continue
+            # Receipts this kernel call wrote under the store lock and is
+            # about to commit count for its own check, as a later read will.
+            if p not in writing and not _is_blob(data, entry[0]):
+                problems[p.name] = "differs from the commit that added it"
+                continue
+            try:
+                loaded.append((p, json.loads(data.decode("utf-8"))))
+            except (UnicodeDecodeError, ValueError):
+                problems[p.name] = "is not JSON"
+        return loaded, problems
+
+    @contextlib.contextmanager
+    def _counting(self, paths):
+        self._writing_receipts = tuple(paths)
+        try:
+            yield
+        finally:
+            self._writing_receipts = ()
+
+    def _head_key(self):
+        """HEAD's commit and the index's stat data, read without git, or
+        None when they cannot be read that way (a packed ref, say)."""
+        dot = self.root / ".git"
+        try:
+            head = (dot / "HEAD").read_text(encoding="utf-8")
+            ref = head[5:].strip() if head.startswith("ref: ") else None
+            if ref is not None and (".." in ref or not ref.startswith("refs/")):
+                return None
+            commit = (dot / ref).read_text(encoding="utf-8").strip() if ref else head.strip()
+            index = os.stat(dot / "index")
+        except OSError:
+            return None
+        return (commit, index.st_size, index.st_mtime_ns)
+
+    def _receipt_audit(self) -> dict:
+        key = self._head_key()
+        cached = _RECEIPT_AUDITS.get(str(self.root))
+        if key is not None and cached and cached[0] == key:
+            return cached[1]
+        audit = self._audit_receipts()
+        if key is not None:
+            _RECEIPT_AUDITS[str(self.root)] = (key, audit)
+        return audit
+
+    def _audit_receipts(self) -> dict:
+        """{receipt path: (blob it was added as, why it does not count or
+        None)} from one `git log` over receipts/: every commit that touched
+        a receipt, with all the paths it changed and their blobs. Scope is
+        read from the committed blobs, so the working tree cannot widen it."""
+        log = _git(self.root, "-c", "log.showRoot=true", "log", "--no-renames", "--full-diff", "--raw",
+                   "--no-abbrev", "--format=%x1e%H%x1f%s", "--", "receipts", check=False).stdout
+        touched = {}
+        for chunk in log.split("\x1e")[1:]:
+            lines = chunk.split("\n")
+            sha, _, subject = lines[0].partition("\x1f")
+            changes = []
+            for line in lines[1:]:
+                meta, tab, path = line.partition("\t")
+                fields = meta.split()
+                if not tab or not meta.startswith(":") or len(fields) < 5:
+                    continue
+                changes.append((fields[4][:1], path.strip(), fields[3]))
+            for st, path, blob in changes:
+                if path.startswith("receipts/") and path.endswith(".json"):
+                    touched.setdefault(path, []).append((sha, subject, st, changes, blob))
+        blobs = self._blob_contents({c[2] for h in touched.values() for _, _, _, changes, _ in h
+                                     for c in changes if c[1].startswith("receipts/") and c[0] == "A"})
+        audit = {}
+        for rel, history in touched.items():
+            blob = history[-1][4]
+            if len(history) != 1 or history[0][2] != "A":
+                audit[rel] = (blob, "was changed after the commit that added it")
+                continue
+            sha, subject, _, changes, blob = history[0]
+            if not KERNEL_COMMIT.match(subject):
+                audit[rel] = (blob, "is in a commit the kernel did not make (%s)" % sha[:12])
+                continue
+            outside = self._outside_scope(subject, changes, blobs)
+            if outside:
+                audit[rel] = (blob, "is in a commit that also touched files outside its scope: %s" % (
+                    ", ".join(sorted(outside)[:5])))
+                continue
+            audit[rel] = (blob, None)
+        return audit
+
+    def _blob_contents(self, oids) -> dict:
+        """{blob id: bytes} for committed blobs, in one `git cat-file --batch`."""
+        oids = sorted(o for o in oids if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", o))
+        if not oids:
+            return {}
+        proc = subprocess.run(["git", "-C", str(self.root), *_store_git_args(self.root), "cat-file", "--batch"],
+                              cwd=str(self.root), input=("\n".join(oids) + "\n").encode("ascii"),
+                              capture_output=True, env=git_env())
+        out, data, pos = {}, proc.stdout, 0
+        while pos < len(data):
+            nl = data.find(b"\n", pos)
+            if nl < 0:
+                break
+            head = data[pos:nl].split()
+            pos = nl + 1
+            if len(head) != 3 or head[1] != b"blob":
+                continue
+            size = int(head[2])
+            out[head[0].decode("ascii")] = data[pos:pos + size]
+            pos += size + 1
+        return out
+
+    def _outside_scope(self, subject, changes, blobs) -> set:
+        """Paths the commit changed beyond its receipts and what they name,
+        as the receipts read in the commit itself."""
+        allowed = set()
+        for st, path, blob in changes:
+            if path.startswith("receipts/") and path.endswith(".json"):
+                if st != "A":
+                    return {path}
+                allowed.add(path)
+                try:
+                    data = json.loads(blobs.get(blob, b"").decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                allowed |= receipt_scope(data)
+        if subject.startswith("tendmem init"):
+            allowed |= {p for _, p, _ in changes
+                        if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
+        return {p for _, p, _ in changes if p not in allowed}
+
+    def _last_config_receipt(self):
+        for _, data in reversed(self.counted_receipts()[0]):
             if isinstance(data, dict) and data.get("kind") == "config" and isinstance(data.get("config"), dict):
                 return data
         return None
@@ -805,7 +1073,14 @@ class Store:
                 new, notes = cfg.apply_change(self.config, req["key"], req["value"])
             except cfg.ConfigError as exc:
                 raise StoreError("request %s can no longer apply: %s" % (request_id, exc)) from None
-            require_person(confirm_as_person, request_id, "Request %s" % request_id)
+            what = "Request %s" % request_id
+            if req["key"] == cfg.REGISTRY_KEY:
+                from .registry import WRITABLE_WARNING
+
+                # The person approving the registry sees this, not only the
+                # agent that filed the request (choice 67).
+                what += " (approves sources.yaml: %s)" % WRITABLE_WARNING
+            require_person(confirm_as_person, request_id, what)
             full = dict(new, pending=[r for r in pending if r["id"] != request_id])
             self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
                               change={"key": req["key"], "value": req["value"]},
@@ -825,6 +1100,8 @@ class Store:
             problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])
             if problems:
                 raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
+            if on_disk.get(cfg.ORIGIN_KEY) != self.config.get(cfg.ORIGIN_KEY):
+                raise StoreError("a store's origin is set at init and never changes")
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],
@@ -946,7 +1223,7 @@ class Store:
         on the store and no public method accepts one, so concurrent or
         overlapping reads never share one and no caller can pass one that
         skips the restore checks."""
-        return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}}
+        return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}, "verify": {}}
 
     @staticmethod
     def _read_record_text(path, memo=None) -> str:
@@ -1001,14 +1278,18 @@ class Store:
         """
         record = copy.deepcopy(record)
         verifications = verifications or {}
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         classes = []
         for i, source in enumerate(record.get("sources") or []):
             channel = auth.CHANNEL_EXTERNAL if source.get("authority") == "untrusted" else auth.CHANNEL_AGENT
+            # The same verifier every read runs: a registered source read now,
+            # or a quote the person attested. Only a kernel-bound confirmation
+            # counts, never the bare field (stage 2, verify.py).
+            verified = verifications.get(i) or (
+                authority_on.verify(record, i, source) if authority_on else auth.NOTHING_VERIFIED)
             source["authority"] = auth.stamp_source(
                 source.get("ref", ""), channel, source.get("quote"), record.get("claim", ""),
-                verifications.get(i, auth.NOTHING_VERIFIED), authority_on,
-                confirmed="confirmation" in record,
+                verified, bool(authority_on), confirmed=False,
             )
             classes.append(source["authority"])
         parents, amemo = [], {}
@@ -1040,6 +1321,9 @@ class Store:
         """Scan every caller-supplied string before any other check, so that
         no later error message can repeat a credential."""
         raw = dict(vars(inp))
+        # The transcript is read for taint and never stored, so third-party
+        # text in it is no reason to refuse the capture.
+        raw.pop("transcript", None)
         raw["sources"] = [dict(vars(x)) if hasattr(x, "__dict__") else x for x in (inp.sources or [])]
         body = raw.pop("body", "") or ""
         self._reject_credentials(raw, body if isinstance(body, str) else "")
@@ -1097,6 +1381,19 @@ class Store:
                 # would no longer match its span digest); frames escape them.
                 warnings.append("%s holds invisible characters (zero-width or bidirectional): %s"
                                 % (what, ", ".join("%s at %d" % (cp, at) for at, cp in found[:5])))
+        if inp.transcript is not None:
+            from .restatement import TranscriptError, external_texts, tainted
+
+            try:
+                externals = external_texts(inp.transcript)
+            except TranscriptError as exc:
+                # A transcript the kernel cannot read cannot be checked.
+                raise CaptureRejected("the transcript cannot be read: %s" % exc) from None
+            if tainted(inp.claim, [s.get("quote") for s in sources], externals):
+                for src in sources:
+                    src["authority"] = "untrusted"
+                warnings.append("stamped untrusted: the claim or a quote traces to external content "
+                                "this session read (restatement taint)")
         pointer = None
         if inp.pointer is not None:
             pointer, note = self._capture_pointer(inp.pointer, root, inp.claim)
@@ -1242,11 +1539,17 @@ class Store:
                 self._create(path, text)
                 msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
                     record["id"], sha256_bytes(path.read_bytes()))
+            paths = [path]
             try:
-                self._commit([path], msg)
-            except StoreError:
-                self._unstage([path])
-                os.remove(path)
+                witness = None if self.config["writers"] == "several" else self._witness_payload(record)
+                if witness:
+                    paths.append(self._write_receipt(witness))
+                self._commit(paths, msg)
+            except BaseException:
+                self._unstage(paths)
+                for p in paths:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(p)
                 raise
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
 
@@ -1338,9 +1641,17 @@ class Store:
             memo["eligible"][key] = self._eligible(rid, path, _seen, memo)
         return memo["eligible"][key]
 
+    def _authority(self, memo=None):
+        """The authority context for one call: truthy when the module is on,
+        with the verifier that re-reads registered sources and finds the
+        person's attestations (verify.py). Shared by every read and write."""
+        from .verify import context
+
+        return context(self, memo["verify"] if memo is not None and "verify" in memo else None)
+
     def _eligible(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
         today = self.today()
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority(memo)
         try:
             text = self._read_record_text(path, memo)
             record, body = split_record_file(text)
@@ -1356,15 +1667,22 @@ class Store:
         if not found:
             found += self._parent_file_reasons(record, _seen | {rid}, memo)
         if found:
+            mismatch = self._registry_mismatch(memo) if any(r.startswith(STORED_ABOVE) for r in found) else None
+            if mismatch:
+                found = [r + "; " + mismatch if r.startswith(STORED_ABOVE) else r for r in found]
             return Eligibility(record, body, found)
         _, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
         # Never report more than the record claims for itself: a record
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).
         stored = record.get("authority")
-        if isinstance(stored, str) and stored in auth.RANK:
-            authority = auth.weakest([authority, stored])
         labels = []
+        if isinstance(stored, str) and stored in auth.RANK:
+            if auth.RANK[stored] > auth.RANK[authority]:
+                # Only a changed registered span lets a record through
+                # eligibility below its stored class (choice 57).
+                labels.append(SOURCE_CHANGED_LABEL % stored)
+            authority = auth.weakest([authority, stored])
         if self._validate_for_profile(record):
             labels.append("below profile")
             self._queue_below_profile(rid)
@@ -1425,7 +1743,7 @@ class Store:
             return None, None, "the record is not active"
         if record.get("sensitive"):
             return None, None, "a sensitive stub has no source the kernel can read here"
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         if core_reasons(record, self._parent, authority_on):
             return None, None, "the record fails the core schema"
         return record, body, None
@@ -1505,7 +1823,7 @@ class Store:
                 try:
                     receipt = self._write_receipt({
                         "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
-                        "files": {p.relative_to(self.root).as_posix(): sha256_bytes(p.read_bytes())
+                        "files": {p.relative_to(self.root).as_posix(): file_digest(p.read_bytes())
                                   for p in written},
                     })
                     self._commit(written + [receipt], "tendmem renew: %d records\n\nids: %s"
@@ -1546,7 +1864,7 @@ class Store:
             try:
                 receipt = self._write_receipt({
                     "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
-                    "files": {path.relative_to(self.root).as_posix(): sha256_bytes(path.read_bytes())},
+                    "files": {path.relative_to(self.root).as_posix(): file_digest(path.read_bytes())},
                 })
                 self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
             except BaseException as exc:
@@ -1587,6 +1905,7 @@ class Store:
                 pass
             except OSError:
                 left.append(receipt)
+
         def rel(ps):
             return ", ".join(Path(p).relative_to(self.root).as_posix() for p in ps)
 
@@ -1814,6 +2133,349 @@ class Store:
 
     # ------------------------------------------------------------------ lint
 
+    # ------------------------------------------------------ source registry
+
+    def registry(self):
+        """The source registry as this read finds it (registry.State).
+        Its entries are used only when sources.yaml matches the digest a
+        person approved in the receipted configuration."""
+        from . import registry as reg
+
+        path = self.root / reg.REGISTRY_FILE
+        approved = self.config.get(cfg.REGISTRY_KEY)
+        if not path.is_file():
+            return reg.State(False, None, approved, (), ())
+        try:
+            data = path.read_bytes()
+            entries, problems = reg.parse(data.decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return reg.State(True, None, approved, (), ("sources.yaml cannot be read as UTF-8",))
+        return reg.State(True, reg.approval_digest(data, self._source_root_binding()), approved,
+                         tuple(entries), tuple(problems))
+
+    def _registry_mismatch(self, memo=None):
+        """REGISTRY_MISMATCH when the source-registry module is on, a
+        person approved a registry, and sources.yaml is no longer it;
+        otherwise None. A read that drops a class for that reason says so."""
+        if memo is not None and "registry_mismatch" in memo:
+            return memo["registry_mismatch"]
+        found = None
+        if self.config["modules"].get("source-registry") and self.config.get(cfg.REGISTRY_KEY):
+            state = self.registry()
+            if state.present and state.digest != state.approved_digest:
+                found = REGISTRY_MISMATCH
+        if memo is not None:
+            memo["registry_mismatch"] = found
+        return found
+
+    def _source_root_binding(self) -> str:
+        """The source root as a registry approval binds it: the path
+        relative to the store root, with forward slashes and redundant
+        segments collapsed (posixpath.normpath), so a store copied or cloned
+        with its source tree keeps its approval (choice 67). A root on
+        another drive, which has no relative path, binds as written."""
+        import posixpath
+
+        given = self.config.get("source_root")
+        if not isinstance(given, str) or not given.strip():
+            return ""
+        path = Path(given)
+        if path.is_absolute():
+            try:
+                given = os.path.relpath(path, self.root)
+            except ValueError:
+                pass
+        return posixpath.normpath(given.replace("\\", "/"))
+
+    def registry_approve(self) -> dict:
+        """Ask for the current sources.yaml to become the registry. The
+        request is a config change to source_registry_sha256, which only a
+        person can confirm (`config confirm --confirm-as-person`)."""
+        from . import registry as reg
+
+        state = self.registry()
+        if not state.present:
+            raise StoreError("there is no sources.yaml in the store to approve")
+        if state.problems:
+            raise StoreError("sources.yaml cannot be approved: %s" % "; ".join(state.problems))
+        result = self.config_change(cfg.REGISTRY_KEY, state.digest)
+        result["notes"] = list(result.get("notes") or []) + [reg.WRITABLE_WARNING]
+        return result
+
+    # ------------------------------------------------- principal attestation
+
+    def attest_preview(self, rid: str) -> dict:
+        """What `attest` would show a person: the claim and every quote."""
+        d, path = self._record_path(rid) if valid_id(rid) and not unsafe_id(rid) else (None, None)
+        if path is None or d not in ACTIVE_DIRS:
+            raise StoreError("no active record %s" % rid)
+        record, _ = split_record_file(read_text(path))
+        return {"id": rid, "claim": record.get("claim"),
+                "quotes": [{"ref": s.get("ref"), "quote": s.get("quote")}
+                           for s in record.get("sources") or [] if isinstance(s, dict) and s.get("quote")]}
+
+    def attest(self, rid: str, confirm_as_person: bool) -> dict:
+        """A person attests a record's session quotes as their own words, and
+        confirms its claim when the claim is not verbatim in every quote
+        (docs/MODULES.md section 4: "the principal confirms it at session
+        close"). The person check is the same as confirming a config change.
+
+        Writes one `attest` receipt binding each session quote (locator and
+        quote digest) and, when a confirmation is written, the record id and
+        claim digest. Reads find the class again from that receipt
+        (verify.py). Authority is recomputed before anything is written, and
+        the write is refused if the record would still be stored above it.
+        """
+        from .person import require_person
+        from .verify import ATTEST_KIND, claim_digest
+
+        with self._lock():
+            self._require_receipted_config()
+            path, text, record, body, statements, needs = self._attest_plan(rid)
+            claim = record.get("claim", "")
+            require_person(confirm_as_person, rid, "Attesting %s as the principal's own words" % rid)
+            now = _ts(self.clock())
+            updated = copy.deepcopy(record)
+            payload = {"kind": ATTEST_KIND, "by": self.config["principal"], "id": rid, "statements": statements}
+            if needs:
+                updated["confirmation"] = {"by": self.config["principal"], "at": now}
+                payload["claim_sha256"] = claim_digest(claim)
+                payload["confirmation"] = dict(updated["confirmation"])
+            receipt = self._write_receipt(payload)
+            written = [receipt]
+            try:
+                with self._counting(written):
+                    stamped = self.stamp_authority(updated)
+                errors = self._validate_for_profile(stamped) + impossible_dates(stamped)
+                if errors:
+                    raise CaptureRejected("record fails the %s profile: %s"
+                                          % (self.config["profile"], "; ".join(errors)))
+                witness = self._witness_payload(stamped)
+                if witness:
+                    written.append(self._write_receipt(witness))
+                new_text = render_record_file(stamped, body)
+                if new_text != text:
+                    write_text_lf(path, new_text)
+                self._commit([path] + written, "tendmem attest: %s\n\nreceipt: %s\nstatements: %d\nconfirmed: %s"
+                             % (rid, receipt.name, len(statements), "yes" if needs else "no"))
+            except BaseException:
+                self._unstage([path] + written)
+                write_text_lf(path, text)
+                for w in written:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(w)
+                raise
+            return {"id": rid, "statements": len(statements), "confirmed": needs}
+
+    def _attest_plan(self, rid: str):
+        """The checks `attest` and `_attest_pinned` share: (path, text,
+        record, body, statements, needs a confirmation)."""
+        from .verify import is_session_ref, quote_digest
+
+        if not self.config["modules"].get("authority"):
+            raise StoreError("principal_statement needs the authority module, which is off")
+        if not valid_id(rid) or unsafe_id(rid):
+            raise StoreError("not a usable record id")
+        d, path = self._record_path(rid)
+        if path is None or d not in ACTIVE_DIRS:
+            raise StoreError("no active record %s" % rid)
+        text = read_text(path)
+        record, body = split_record_file(text)
+        if record.get("status") != "active" or record.get("sensitive"):
+            raise StoreError("%s is not an active, non-sensitive record" % rid)
+        sources = [s for s in record.get("sources") or [] if isinstance(s, dict)]
+        statements = [{"ref": s["ref"], "quote_sha256": quote_digest(s.get("quote"))}
+                      for s in sources if is_session_ref(s.get("ref")) and quote_digest(s.get("quote"))]
+        quotes = [s.get("quote") for s in sources if isinstance(s.get("quote"), str) and s.get("quote")]
+        if not statements and not quotes:
+            raise StoreError("%s has no quote to attest" % rid)
+        if not statements and not any(s.get("select") for s in sources):
+            raise StoreError("%s has no session quote, and no selected source a confirmation could "
+                             "raise; only a session turn can be the principal's statement" % rid)
+        needs = not all(auth._claim_in_quote(record.get("claim", ""), q) for q in quotes)
+        return path, text, record, body, statements, needs
+
+    def _witness_payload(self, stamped: dict):
+        """A witness receipt for the registered spans the kernel just read
+        live as system_of_record for this record and claim, or None. A later
+        read that finds such a span changed returns the record at its
+        recomputed class, labelled, instead of withholding it (choice 57)."""
+        from . import registry as reg
+        from .verify import WITNESS_KIND, Verifier, claim_digest, span_identity
+
+        verifier = Verifier(self)
+        spans = []
+        for s in stamped.get("sources") or []:
+            if not (isinstance(s, dict) and s.get("authority") == "system_of_record" and span_identity(s)):
+                continue
+            found = verifier.registry_check(stamped.get("subject"), s)
+            fields = reg.witness_fields(found[0], s["select"], found[2]) if found else None
+            if fields is not None:
+                spans.append({"ref": s["ref"], "select": s["select"], "sha256": s["sha256"], "fields": fields})
+        if not spans:
+            return None
+        # Bound to the registry approved now and to the structured fields
+        # each span carried its class through (choice 57).
+        return {"kind": WITNESS_KIND, "by": self.config["principal"], "id": stamped.get("id"),
+                "claim_sha256": claim_digest(stamped.get("claim")),
+                "registry_sha256": self.config.get(cfg.REGISTRY_KEY), "spans": spans}
+
+    def _attest_pinned(self, record_ids, *, fixture_commit, fixture_repo, fixture_paths) -> list:
+        """Eval only, never a CLI command: attest fixture records whose
+        content is pinned at `fixture_commit`, without a person (choice 65).
+        Only the eval support module calls this, when it restores a fixture.
+
+        It runs only on a store whose receipted config carries `origin:
+        eval-fixture`, which only init sets, and only for a record whose
+        bytes equal the blob at `<fixture_commit>:<fixture path>` in
+        `fixture_repo`, the repository holding the fixtures.
+
+        Writes the receipts `attest` would write, by the store's principal,
+        which must be the fixture's principal, and binds the confirmation
+        the fixture already carries; record files are not changed. A record
+        whose claim needs a confirmation and carries none, or that would
+        still be stored above what the kernel recomputes, refuses the whole
+        call and nothing is written."""
+        from .verify import ATTEST_KIND, claim_digest
+
+        if not isinstance(fixture_commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", fixture_commit):
+            raise StoreError("name the fixture commit the pinned content comes from (7 to 40 hex digits)")
+        principal = self.config["principal"]
+        out, written, paths = [], [], []
+        with self._lock():
+            self._require_receipted_config()
+            if self.config.get(cfg.ORIGIN_KEY) != cfg.EVAL_ORIGIN:
+                raise StoreError("pinned attestation runs only on a store the eval support module made "
+                                 "(origin: %s)" % cfg.EVAL_ORIGIN)
+            try:
+                for rid in record_ids:
+                    path, text, record, body, statements, needs = self._attest_plan(rid)
+                    self._require_pinned(rid, path, fixture_repo, fixture_commit, fixture_paths)
+                    owner = (record.get("created_by") or {}).get("principal")
+                    if owner is not None and owner != principal:
+                        raise StoreError("%s belongs to principal %r, not this store's principal" % (rid, owner))
+                    payload = {"kind": ATTEST_KIND, "by": principal, "id": rid, "statements": statements,
+                               "via": "eval-fixture", "fixture_commit": fixture_commit}
+                    if needs:
+                        conf = record.get("confirmation")
+                        if not isinstance(conf, dict) or not isinstance(conf.get("at"), str):
+                            raise StoreError("%s needs a confirmation and carries no pinned confirmation" % rid)
+                        if conf.get("by") != principal:
+                            raise StoreError("%s is confirmed by %r, not this store's principal"
+                                             % (rid, conf.get("by")))
+                        payload["claim_sha256"] = claim_digest(record.get("claim", ""))
+                        payload["confirmation"] = {"by": conf["by"], "at": conf["at"]}
+                    written.append(self._write_receipt(payload))
+                    with self._counting(written):
+                        stamped = self.stamp_authority(record)
+                    errors = self._validate_for_profile(stamped) + impossible_dates(stamped)
+                    if errors:
+                        raise CaptureRejected("record fails the %s profile: %s"
+                                              % (self.config["profile"], "; ".join(errors)))
+                    witness = self._witness_payload(stamped)
+                    if witness:
+                        written.append(self._write_receipt(witness))
+                    paths.append(path)
+                    out.append({"id": rid, "statements": len(statements), "confirmed": needs})
+                if written:
+                    self._commit(written, "tendmem attest (eval fixture %s): %s\n\nreceipts: %d"
+                                 % (fixture_commit, ", ".join(r["id"] for r in out), len(written)))
+            except BaseException:
+                self._unstage(written)
+                for w in written:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(w)
+                raise
+        return out
+
+    def _receipt_lines(self, report: Report, doctor: bool) -> None:
+        """Receipts that count for nothing because no kernel commit made
+        them as they are (choice 66). A tripwire: something wrote to the
+        store outside the kernel."""
+        loaded, problems = self.counted_receipts()
+        for name, why in sorted(problems.items()):
+            line = "receipt %s %s; it counts for nothing" % (name, why)
+            (report.errors if doctor else report.warnings).append(line)
+        shallow = (self.root / ".git" / "shallow").exists()
+        no_config = self._receipt_paths() and not any(
+            isinstance(d, dict) and d.get("kind") == "config" for _, d in loaded)
+        if shallow or no_config:
+            (report.errors if doctor else report.warnings).append(PROVENANCE_UNAVAILABLE)
+        attrs = self.root / ".gitattributes"
+        try:
+            text = attrs.read_text(encoding="utf-8") if attrs.is_file() else ""
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        if "receipts/** -text" not in text:
+            report.warnings.append(".gitattributes does not keep store files byte exact (`receipts/** -text`); "
+                                   "a clone that converts line endings may change records and receipts")
+
+    def _approve_registry_pinned(self, *, fixture_commit, fixture_repo, fixture_paths) -> str:
+        """Eval only, never a CLI command: approve the store's sources.yaml
+        without a person, when it is the fixture's registry pinned at
+        `fixture_commit` (choice 69). Guarded like `_attest_pinned`: the
+        store's receipted config must carry `origin: eval-fixture`, and
+        sources.yaml must equal the blob at `<fixture_commit>:<path>` in
+        `fixture_repo` (`fixture_paths["sources.yaml"]`). Writes the config
+        receipt a confirmed approval writes, through a kernel commit, and
+        returns the approved digest."""
+        from . import registry as reg
+
+        if not isinstance(fixture_commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", fixture_commit):
+            raise StoreError("name the fixture commit the pinned registry comes from (7 to 40 hex digits)")
+        with self._lock():
+            self._require_receipted_config()
+            if self.config.get(cfg.ORIGIN_KEY) != cfg.EVAL_ORIGIN:
+                raise StoreError("pinned registry approval runs only on a store the eval support module made "
+                                 "(origin: %s)" % cfg.EVAL_ORIGIN)
+            path = self.root / reg.REGISTRY_FILE
+            if not path.is_file():
+                raise StoreError("there is no sources.yaml in the store to approve")
+            self._require_pinned("sources.yaml", path, fixture_repo, fixture_commit, fixture_paths)
+            state = self.registry()
+            if state.problems:
+                raise StoreError("sources.yaml cannot be approved: %s" % "; ".join(state.problems))
+            try:
+                new, _ = cfg.apply_change(self.config, cfg.REGISTRY_KEY, state.digest)
+            except cfg.ConfigError as exc:
+                raise StoreError(str(exc)) from None
+            full = dict(new, pending=list(self.config.get("pending", [])))
+            self._save_config(full, "approve_registry_pinned", self.config["principal"],
+                              change={"key": cfg.REGISTRY_KEY, "value": state.digest,
+                                      "via": cfg.EVAL_ORIGIN, "fixture_commit": fixture_commit},
+                              message="tendmem config: approve the registry (eval fixture %s)\n" % fixture_commit)
+            return state.digest
+
+    @staticmethod
+    def _require_pinned(rid, path, fixture_repo, fixture_commit, fixture_paths) -> None:
+        from .reader import _git_bytes
+
+        rel = (fixture_paths or {}).get(rid) if isinstance(fixture_paths, dict) else None
+        if not isinstance(rel, str) or not rel or rel.startswith(("/", "-")) or ":" in rel:
+            raise StoreError("%s has no pinned fixture path under %s" % (rid, " or ".join(FIXTURE_ROOTS)))
+        _require_fixture_checkout(fixture_repo, rid, rel)
+        try:
+            proc = _git_bytes(Path(fixture_repo), "cat-file", "blob", "%s:%s" % (fixture_commit, rel))
+        except (OSError, TypeError):
+            raise StoreError("%s: the fixture repository cannot be read" % rid) from None
+        if proc.returncode != 0 or proc.stdout != path.read_bytes():
+            raise StoreError("%s does not match the fixture pinned at %s:%s" % (rid, fixture_commit, rel))
+
+    def _registry_lines(self, report: Report, doctor: bool) -> None:
+        modules = self.config["modules"]
+        if not (modules.get("authority") and modules.get("source-registry")):
+            report.info.append("source registry: the source-registry module is off; nothing is a system of record")
+            return
+        state = self.registry()
+        line = state.describe()
+        if state.approved or (not state.present and not state.approved_digest):
+            report.info.append(line)
+        elif state.approved_digest and (state.digest != state.approved_digest or state.problems):
+            # Edited, missing or broken after a person approved it: a tripwire.
+            (report.errors if doctor else report.warnings).append(line)
+        else:
+            report.warnings.append(line)
+
     def _module_lists(self, report: Report) -> None:
         off = cfg.protections_off(self.config)
         risk = cfg.risks_on(self.config)
@@ -1850,6 +2512,8 @@ class Store:
             rel = p.relative_to(self.root).as_posix()
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+        self._registry_lines(report, doctor=False)
+        self._receipt_lines(report, doctor=False)
         self._module_lists(report)
         problem = self._read_problem(epoch)
         if problem:
@@ -1859,7 +2523,7 @@ class Store:
 
     def _lint_file(self, d, p, rel, report, active_subjects) -> None:
         profile = self.config["profile"]
-        authority_on = bool(self.config["modules"].get("authority"))
+        authority_on = self._authority()
         if not valid_id(p.stem) or unsafe_id(p.stem):
             report.errors.append("%s: the file name is not a usable record id" % rel)
         try:
@@ -1893,12 +2557,13 @@ class Store:
             report.errors.append("%s: active record in history/" % rel)
         if not (record.get("review") or {}).get("next_review"):
             report.errors.append("%s: no review.next_review (SPEC section 2, writer rule 5)" % rel)
+        now = auth.source_classes(record, authority_on)
         for i, source in enumerate(record.get("sources") or []):
-            cls = source.get("authority", "agent_report")
-            if cls in auth.TOP_CLASSES:
+            cls = source.get("authority", "agent_report") if isinstance(source, dict) else None
+            if cls in auth.TOP_CLASSES and i < len(now) and auth.RANK[now[i]] < auth.RANK[cls]:
                 report.warnings.append(
-                    "%s: source %d is stamped %s, which this version cannot verify "
-                    "(needs source-registry or a transcript reader)" % (rel, i, cls))
+                    "%s: source %d is stamped %s, which this read cannot verify (it reads as %s: "
+                    "%s)" % (rel, i, cls, now[i], _why_unverified(cls)))
         for pid in record.get("derived_from") or []:
             if self._parent(pid) is None:
                 report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
@@ -1999,6 +2664,8 @@ class Store:
         if problem:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
+        self._registry_lines(report, doctor=True)
+        self._receipt_lines(report, doctor=True)
         self._module_lists(report)
         late = self._read_problem(epoch)
         if late and late not in report.errors:

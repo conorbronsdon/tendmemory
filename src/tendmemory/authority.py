@@ -9,14 +9,17 @@ Two functions carry the rules:
 - record_authority() is the weakest class among a record's sources and its
   derived_from parents. The kernel recomputes it on every write.
 
-Slice A has no source registry, no transcript reader and no apply step, so no
-Verification it builds ever claims a top class. The Verification type is the
-seam those later slices fill in.
+Stage 2 fills the Verification seam. A read or write that can verify passes
+a Context whose verifier the store builds (verify.py): it reads a registered
+source now, or finds the person's attestation of a quote. Without a verifier
+nothing is verified, so a missed call site withholds a top-class record
+rather than serving it.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 # Highest first, as in record-schema.json #/$defs/authority.
 CLASSES = ("system_of_record", "principal_statement", "agent_report", "untrusted")
@@ -45,9 +48,44 @@ class Verification:
 
     registry_match: bool = False
     principal_quote: bool = False
+    # Stage 2. claim_confirmed: a person confirmed this exact claim through
+    # the kernel (a receipt binds it), not merely a `confirmation` field.
+    # claim_scope: for a registered source with named fields, the structured
+    # values a verbatim claim must lie in; None means the whole quote.
+    claim_confirmed: bool = False
+    claim_scope: Optional[tuple] = None
+    # unregistered_field: the locator is a registered source, but the
+    # selector reads a field its entry does not declare structured (choice
+    # 67). The source is untrusted, whatever else holds.
+    unregistered_field: bool = False
 
 
 NOTHING_VERIFIED = Verification()
+
+
+@dataclass(frozen=True)
+class Context:
+    """Whether the authority module is on, and the verifier a read or write
+    uses. It is truthy exactly when the module is on, so every function that
+    takes `authority_module` accepts a Context or a plain bool. A bool means
+    nothing is verified (fail closed)."""
+
+    module_on: bool
+    verify: Optional[Callable] = None   # verify(record, index, source) -> Verification
+
+    def __bool__(self) -> bool:
+        return bool(self.module_on)
+
+
+def _verify(authority_module, record, index, source) -> Verification:
+    fn = getattr(authority_module, "verify", None)
+    if not authority_module or fn is None or not isinstance(record, dict):
+        return NOTHING_VERIFIED
+    try:
+        v = fn(record, index, source)
+    except Exception:  # noqa: BLE001 - a verifier that fails verifies nothing
+        return NOTHING_VERIFIED
+    return v if isinstance(v, Verification) else NOTHING_VERIFIED
 
 
 def weakest(classes) -> str:
@@ -66,7 +104,15 @@ def is_external_ref(ref: str) -> bool:
 
 def _claim_in_quote(claim: str, quote: str) -> bool:
     norm = lambda s: " ".join(s.split())  # noqa: E731
-    return bool(claim) and norm(claim) in norm(quote)
+    return bool(claim) and bool(norm(claim)) and norm(claim) in norm(quote)
+
+
+def _claim_in(claim: str, quote: str, scope) -> bool:
+    """Verbatim test. With a scope, the claim must lie in one structured
+    value of the source, not anywhere in the quote."""
+    if scope is None:
+        return _claim_in_quote(claim, quote)
+    return any(isinstance(t, str) and _claim_in_quote(claim, t) for t in scope)
 
 
 def stamp_source(
@@ -85,6 +131,8 @@ def stamp_source(
         return "untrusted"
     if not authority_module:
         return "agent_report"
+    if verification.unregistered_field:
+        return "untrusted"
     if verification.registry_match:
         top = "system_of_record"
     elif verification.principal_quote:
@@ -95,7 +143,8 @@ def stamp_source(
     # in it or confirmed by a principal. Otherwise it is an agent_report.
     if not quote:
         return "agent_report"
-    if not (_claim_in_quote(claim, quote) or confirmed):
+    scope = verification.claim_scope if verification.registry_match else None
+    if not (_claim_in(claim, quote, scope) or confirmed or verification.claim_confirmed):
         return "agent_report"
     return top
 
@@ -105,19 +154,20 @@ def record_authority(source_classes, parent_classes=()) -> str:
     return weakest(list(source_classes) + list(parent_classes))
 
 
-def read_class(source, claim, authority_module: bool, confirmed: bool = False) -> str:
+def read_class(source, claim, authority_module, confirmed: bool = False, record=None, index=None) -> str:
     """The class of a stored source, recomputed with the capture function.
 
     Used on every read and on every write of a stored record. The kernel
-    re-applies everything it can check without the source itself: an
-    unstamped or stamped locator with a URL scheme is untrusted, a stored
-    untrusted stamp stays untrusted, a top class needs the authority module,
-    its quote, and a claim verbatim in the quote or confirmed. A stored stamp
-    can lower the result and never raises it. Nothing is taken from the stamp
-    as verification: this version has no source registry or transcript reader
-    to repeat the top-class checks, so a stored system_of_record or
-    principal_statement stamp reads as agent_report at most (fails closed).
-    Anything malformed is untrusted.
+    re-applies everything it can check: an unstamped or stamped locator with
+    a URL scheme is untrusted, a stored untrusted stamp stays untrusted, a
+    top class needs the authority module, its quote, a claim verbatim in the
+    quote (or in a structured value) or confirmed, and what the verifier in
+    `authority_module` establishes now: a registered source read again, or a
+    quote a person attested. A stored stamp can lower the result and never
+    raises it. Nothing is taken from the stamp as verification. With no
+    verifier, a top-class stamp reads as agent_report at most (fails closed).
+    When a verifier is present, only a kernel-bound confirmation counts; a
+    `confirmation` field alone does not. Anything malformed is untrusted.
     """
     if not isinstance(source, dict):
         return "untrusted"
@@ -129,8 +179,12 @@ def read_class(source, claim, authority_module: bool, confirmed: bool = False) -
     if not isinstance(ref, str) or (quote is not None and not isinstance(quote, str)):
         return "untrusted"
     channel = CHANNEL_EXTERNAL if stored == "untrusted" else CHANNEL_AGENT
+    verification = NOTHING_VERIFIED
+    if getattr(authority_module, "verify", None) is not None:
+        verification = _verify(authority_module, record, index, source)
+        confirmed = False
     kernel = stamp_source(ref, channel, quote, claim if isinstance(claim, str) else "",
-                          NOTHING_VERIFIED, authority_module, confirmed)
+                          verification, bool(authority_module), confirmed)
     return weakest([stored, kernel])
 
 
@@ -155,7 +209,8 @@ def source_classes(record: dict, authority_module: bool) -> list:
     if not isinstance(sources, list):
         return ["untrusted"]
     confirmed = isinstance(record.get("confirmation"), dict)
-    return [read_class(s, record.get("claim", ""), authority_module, confirmed) for s in sources]
+    return [read_class(s, record.get("claim", ""), authority_module, confirmed, record=record, index=i)
+            for i, s in enumerate(sources)]
 
 
 def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset(), memo=None) -> str:

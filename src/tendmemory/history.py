@@ -232,7 +232,7 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
         record, _ = split_record_file(read_text(path))
     except (OSError, UnicodeDecodeError, RecordFileError) as exc:
         raise StoreError("%s: unreadable record file: %s" % (rid, type(exc).__name__)) from None
-    authority_on = bool(store.config["modules"].get("authority"))
+    authority_on = store._authority()
     eligibility = store.eligible(rid, path)
     out = {"class": "history", "evidence": False, "notice": NOT_EVIDENCE, "id": rid,
            "banner": banner(record), "directory": d, "status": record.get("status"),
@@ -249,8 +249,12 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
     if isinstance(stored, str) and stored in auth.RANK:
         recomputed = auth.weakest([recomputed, stored])
     classes = auth.source_classes(record, authority_on)
+    if isinstance(stored, str) and stored in auth.RANK and auth.RANK[stored] > auth.RANK[recomputed]:
+        changed = [x for x in eligibility.labels if x.startswith("stored ") and x.endswith("; source changed")]
+        out["authority_note"] = changed[0] if changed else "stored %s" % stored
     out.update({
-        "kind": kind_of(record, recomputed), "authority": recomputed, "subject": record.get("subject"),
+        "kind": kind_of(record, recomputed), "authority": recomputed, "stored_authority": stored,
+        "subject": record.get("subject"),
         "claim": record.get("claim"), "valid_from": record.get("valid_from"),
         "valid_to": record.get("valid_to"), "recorded_at": record.get("recorded_at"),
         "review": record.get("review"), "invalidated_if": record.get("invalidated_if") or [],
@@ -309,7 +313,8 @@ def render_why(w: dict) -> str:
         lines.append(w["note"])
         return visible("\n".join(lines) + "\n")
     last = w.get("last_check")
-    head = ["why " + w["id"], w["kind"], w["authority"], inline(w["status"]), "read state " + w["read_state"],
+    shown = w["authority"] + (" (%s)" % w["authority_note"] if w.get("authority_note") else "")
+    head = ["why " + w["id"], w["kind"], shown, inline(w["status"]), "read state " + w["read_state"],
             "last check %s %s" % (last["outcome"], last["at"][:10]) if last else "no check yet"]
     lines.append("[" + " | ".join(head) + "]")
     lines += [escape_line(x) for x in sel.normalize_newlines(w.get("claim") or "").split("\n")]

@@ -38,6 +38,16 @@ constrained" and avoids "enforced" for that reason.
 - **Not a sandbox.** A process with the user's file access can read history,
   edit records by hand, and forge receipts. Controls against that are
   tripwires, and the docs label them as tripwires.
+- **Not proof of who attested or configured.** On a file store an agent
+  with file access can forge an attest or config receipt, including the
+  commit that adds it. The kernel ignores receipts that no kernel commit
+  added and `doctor` names them, but that is a tripwire, not a control.
+  The database backend is the fix.
+- **Not a guard on registered files.** A file in the source registry is
+  only as trustworthy as who can write it; don't register files an agent
+  edits. Its content is read as the system of record by design. Paths
+  that pass through a link or junction are not verified, and an approval
+  holds only for the source root it was made against.
 - **Not a secret store.** Credential shapes are rejected at capture.
 - **Not access control on plain files.** Anyone who can read a store's
   repository can read every record in it. Per-record access needs the
