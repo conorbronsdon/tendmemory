@@ -1,10 +1,11 @@
 """`tendmem migrate`: moving a store between spec minor versions (SPEC section 4,
 ROADMAP stage 8, the 0.2 gate).
 
-The shipped registry holds spec 1.0 only. The `spec11` fixture registers a
-test-only spec 1.1 that adds one optional field, `test_only_note`, so the
-upgrade, the lossless downgrade and the downgrade refusal all run for real.
-No release ships 1.1.
+The shipped registry holds spec 1.0 only. The `spec11` fixture registers two
+test-only minors: 1.1 adds the optional field `test_only_note`, 1.2 adds
+`test_only_tag`. So the upgrade, the lossless downgrade, a round trip of a
+store using a newer field, and the downgrade refusal all run for real. No
+release ships either.
 """
 import json
 import shutil
@@ -24,36 +25,50 @@ from tendmemory.store import Store, StoreError
 from conftest import REPO, basic_input, make_store
 
 FIELD = "test_only_note"
-NEWER_FIXTURE = REPO / "tests" / "data" / "migrate-newer-field"
+FIELD12 = "test_only_tag"
+NEWER_FIXTURE = REPO / "tests" / "data" / "migrate-newer-field" / "records" / "staging-deploy-command.md"
+EXAMPLE = REPO / "examples" / "records" / "staging-deploy-command.md"
 EXAMPLE_PROFILES = {"fast-test-command": "minimal", "billing-event-sourcing-declined": "strict"}
+VERSIONS = ("1.0", "1.1", "1.2")
+
+
+def _type(prompt):
+    return prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]
 
 
 @pytest.fixture
 def at_terminal(monkeypatch):
-    def ask(prompt):
-        return prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]
-
     monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", ask)
+    monkeypatch.setattr(person, "ask", _type)
 
 
 def _spec11(upgrade=None):
     versions = dict(mg.VERSIONS)
     versions["1.1"] = mg.Version("1.1", added={FIELD: {"type": "string", "minLength": 1, "maxLength": 200}})
-    step = mg.Step("1.0", "1.1", upgrade=upgrade) if upgrade else mg.Step("1.0", "1.1")
-    return versions, (step,)
+    versions["1.2"] = mg.Version("1.2", added={FIELD12: {"type": "string", "minLength": 1, "maxLength": 50}})
+    first = mg.Step("1.0", "1.1", upgrade=upgrade) if upgrade else mg.Step("1.0", "1.1")
+    return versions, (first, mg.Step("1.1", "1.2"))
+
+
+def _register(monkeypatch, upgrade=None):
+    versions, steps = _spec11(upgrade)
+    monkeypatch.setattr(mg, "VERSIONS", versions)
+    monkeypatch.setattr(mg, "STEPS", steps)
+
+
+def _only_10(monkeypatch):
+    monkeypatch.setattr(mg, "VERSIONS", {"1.0": mg.Version("1.0")})
+    monkeypatch.setattr(mg, "STEPS", ())
 
 
 @pytest.fixture
 def spec11(monkeypatch):
-    versions, steps = _spec11()
-    monkeypatch.setattr(mg, "VERSIONS", versions)
-    monkeypatch.setattr(mg, "STEPS", steps)
+    _register(monkeypatch)
     return monkeypatch
 
 
 def _git(root, *args):
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
 def _seed(store, files):
@@ -69,8 +84,9 @@ def _seed(store, files):
 def _record_bytes(store):
     out = {}
     for d in ("records", "review", "history", "inbox"):
-        for p in sorted((store.root / d).glob("*.md")):
-            out[p.relative_to(store.root).as_posix()] = p.read_bytes()
+        for p in sorted((store.root / d).glob("*")):
+            if p.name != ".gitkeep":
+                out[p.relative_to(store.root).as_posix()] = p.read_bytes()
     return out
 
 
@@ -78,6 +94,12 @@ def _migrate(store, to):
     plan = mg.plan(store, to)
     result = mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
     return plan, result
+
+
+def _version(store):
+    s = Store(store.root)
+    assert s.config_warning is None
+    return s.config["spec_version"]
 
 
 def _example_files():
@@ -103,27 +125,38 @@ def _fixture_stores():
     return out
 
 
+def _break_receipts(store):
+    """Make every config receipt stop counting: changed in a commit the
+    kernel did not make."""
+    for p in (store.root / "receipts").glob("*.json"):
+        p.write_bytes(p.read_bytes() + b" ")
+    _git(store.root, "commit", "-qam", "touch receipts")
+
+
 # ------------------------------------------------------------ the registry
 
 
 def test_shipped_registry_tops_out_at_the_spec_version():
     assert mg.latest() == SPEC_VERSION
     assert sorted(mg.VERSIONS) == ["1.0"] and mg.STEPS == ()
-    assert FIELD not in sch.RECORD_SCHEMA["properties"]
+    assert FIELD not in sch.RECORD_SCHEMA["properties"] and FIELD12 not in sch.RECORD_SCHEMA["properties"]
 
 
 def test_versions_are_quoted_major_minor_strings():
     assert mg.parse_version("1.0") == (1, 0)
     assert mg.parse_version("1.10") == (1, 10)
-    for bad in (1.0, "1", "1.0.0", "v1.0", None, True, " 1.0"):
+    assert mg.parse_version("9999.9999") == (9999, 9999)
+    for bad in (1.0, "1", "1.0.0", "v1.0", None, True, " 1.0", "1.0 ", "1.0\n", "01.0", "1.00",
+                "10000.0", "1.10000", "1.-1"):
         with pytest.raises(mg.MigrateError):
             mg.parse_version(bad)
 
 
-def test_the_newer_field_fixture_is_valid_only_at_spec_11(spec11):
-    record, _ = split_record_file(read_text(NEWER_FIXTURE / "records" / "staging-deploy-command.md"))
+def test_the_newer_field_fixture_is_valid_from_spec_11_only(spec11):
+    record, _ = split_record_file(read_text(NEWER_FIXTURE))
     assert record[FIELD]
     assert mg.record_errors_at(record, "standard", "1.1") == []
+    assert mg.record_errors_at(record, "standard", "1.2") == []
     errors = mg.record_errors_at(record, "standard", "1.0")
     assert any("written to a newer minor version" in e and "1.1" in e and FIELD in e for e in errors), errors
 
@@ -136,16 +169,14 @@ def test_every_example_round_trips_unchanged(tmp_path, clock, spec11, at_termina
     store = make_store(tmp_path, clock, profile)
     _seed(store, _example_files())
     before = _record_bytes(store)
-    plan, result = _migrate(store, "1.1")
+    plan, _ = _migrate(store, "1.1")
     assert plan["from"] == "1.0" and plan["to"] == "1.1"
     assert len([i for i in plan["items"] if i["action"] == mg.RECORD_ACTION]) == len(before)
-    assert Store(store.root).config["spec_version"] == "1.1"
-    assert Store(store.root).config_warning is None
-    assert _record_bytes(store) == before
+    assert _version(store) == "1.1" and _record_bytes(store) == before
+    _migrate(store, "1.2")
+    assert _version(store) == "1.2" and _record_bytes(store) == before
     _migrate(store, "1.0")
-    again = Store(store.root)
-    assert again.config["spec_version"] == "1.0" and again.config_warning is None
-    assert _record_bytes(store) == before
+    assert _version(store) == "1.0" and _record_bytes(store) == before
 
 
 def test_every_store_fixture_round_trips_unchanged(tmp_path, clock, spec11, at_terminal):
@@ -154,25 +185,33 @@ def test_every_store_fixture_round_trips_unchanged(tmp_path, clock, spec11, at_t
         _seed(store, files)
         before = _record_bytes(store)
         assert len(before) == len(files)
-        _migrate(store, "1.1")
+        _migrate(store, "1.2")
         assert _record_bytes(store) == before, d
         _migrate(store, "1.0")
         assert _record_bytes(store) == before, d
-        assert Store(store.root).config["spec_version"] == "1.0"
+        assert _version(store) == "1.0"
 
 
-def test_a_store_using_the_newer_field_upgrades_and_refuses_to_downgrade(tmp_path, clock, spec11, at_terminal):
+def test_a_store_using_a_newer_field_round_trips_and_refuses_to_drop_it(tmp_path, clock, spec11, at_terminal):
+    # A store declared 1.1 holding the 1.1 field goes to 1.2 and back with
+    # every byte kept; its downgrade below 1.1 is refused.
     store = make_store(tmp_path, clock)
     _migrate(store, "1.1")
-    _seed(store, [(NEWER_FIXTURE / "records" / "staging-deploy-command.md", "records")])
+    _seed(store, [(NEWER_FIXTURE, "records")])
+    store = Store(store.root, clock=clock)
+    record, _ = split_record_file(read_text(store.root / "records" / NEWER_FIXTURE.name))
+    assert store._validate_for_profile(record) == []
     before = _record_bytes(store)
+    _migrate(store, "1.2")
+    assert _version(store) == "1.2" and _record_bytes(store) == before
+    _migrate(store, "1.1")
+    assert _version(store) == "1.1" and _record_bytes(store) == before
     runs = sorted((store.root / "proposals").glob("*-migrate-*"))
     with pytest.raises(mg.MigrateError) as exc:
         mg.plan(store, "1.0")
     msg = str(exc.value)
     assert "staging-deploy-command" in msg and FIELD in msg and "1.1" in msg
-    assert Store(store.root).config["spec_version"] == "1.1"
-    assert _record_bytes(store) == before
+    assert _version(store) == "1.1" and _record_bytes(store) == before
     assert sorted((store.root / "proposals").glob("*-migrate-*")) == runs
 
 
@@ -182,12 +221,12 @@ def test_conformance_verdicts_hold_at_every_version_and_through_every_step(spec1
     for case in cases:
         if case["schema"] == "sidecar":
             continue
-        for version in ("1.0", "1.1"):
-            for target in ("1.0", "1.1"):
+        for source in VERSIONS:
+            for target in VERSIONS:
                 if case["schema"] == "record":
                     record, body = case["record"], ""
-                    after, _ = mg.migrate_record(record, body, version, target)
-                    assert not mg.change_problems(record, after, body, body)
+                    after, after_body = mg.migrate_record(record, body, source, target)
+                    assert not mg.change_problems(record, after, body, after_body)
                     rejected = bool(mg.record_errors_at(after, case["profile"], target))
                 else:
                     try:
@@ -195,22 +234,31 @@ def test_conformance_verdicts_hold_at_every_version_and_through_every_step(spec1
                     except Exception:
                         rejected = True
                     else:
-                        after, after_body = mg.migrate_record(record, body, version, target)
+                        after, after_body = mg.migrate_record(record, body, source, target)
                         assert not mg.change_problems(record, after, body, after_body)
-                        rejected = bool(mg.file_errors_at(case["file"], target))
-                assert rejected == (case["expect"] == "reject"), (case["name"], version, target)
+                        rejected = bool(mg.file_rule_errors(after, after_body))
+                assert rejected == (case["expect"] == "reject"), (case["name"], source, target)
         checked[case["expect"]] += 1
-    assert checked["accept"] > 50 and checked["reject"] > 50
+    assert checked == {"accept": 64, "reject": 247}
 
 
 def test_examples_keep_their_verdict_at_every_version(spec11):
     for path, _ in _example_files():
-        text = read_text(path)
-        record, _ = split_record_file(text)
+        record, body = split_record_file(read_text(path))
         profile = EXAMPLE_PROFILES.get(record["id"], "standard")
-        for version in ("1.0", "1.1"):
-            assert mg.record_errors_at(record, profile, version) == [], (path, version)
-            assert mg.file_errors_at(text, version) == []
+        for source in VERSIONS:
+            for target in VERSIONS:
+                after, after_body = mg.migrate_record(record, body, source, target)
+                assert mg.record_errors_at(after, profile, target) == [], (path, target)
+                assert mg.file_rule_errors(after, after_body) == []
+
+
+def test_file_rules_still_reject_after_a_step(spec11):
+    # The file-rule check runs on the record as the step leaves it, not on
+    # the original text.
+    record, body = split_record_file(read_text(REPO / "examples" / "records" / "s-7k2m9x4q1d8f.md"))
+    assert mg.file_rule_errors(record, body) == []
+    assert mg.file_rule_errors(record, "text\n") == ["sensitive stub has a markdown body"]
 
 
 # ------------------------------------------------------------ the guard
@@ -224,11 +272,9 @@ def test_examples_keep_their_verdict_at_every_version(spec11):
     ("dropped", lambda r: {k: v for k, v in r.items() if k != "review"}, "changes review, which"),
 ])
 def test_a_step_that_changes_a_record_is_refused_at_plan(tmp_path, clock, monkeypatch, field, change, needle):
-    versions, steps = _spec11(upgrade=lambda record, body: (change(record), body))
-    monkeypatch.setattr(mg, "VERSIONS", versions)
-    monkeypatch.setattr(mg, "STEPS", steps)
+    _register(monkeypatch, upgrade=lambda record, body: (change(record), body))
     store = make_store(tmp_path, clock)
-    _seed(store, [(REPO / "examples" / "records" / "staging-deploy-command.md", "records")])
+    _seed(store, [(EXAMPLE, "records")])
     with pytest.raises(mg.MigrateError) as exc:
         mg.plan(store, "1.1")
     assert needle in str(exc.value) and "staging-deploy-command" in str(exc.value)
@@ -236,11 +282,9 @@ def test_a_step_that_changes_a_record_is_refused_at_plan(tmp_path, clock, monkey
 
 
 def test_a_step_that_changes_the_body_is_refused(tmp_path, clock, monkeypatch):
-    versions, steps = _spec11(upgrade=lambda record, body: (record, body + "\nmore\n"))
-    monkeypatch.setattr(mg, "VERSIONS", versions)
-    monkeypatch.setattr(mg, "STEPS", steps)
+    _register(monkeypatch, upgrade=lambda record, body: (record, body + "\nmore\n"))
     store = make_store(tmp_path, clock)
-    _seed(store, [(REPO / "examples" / "records" / "staging-deploy-command.md", "records")])
+    _seed(store, [(EXAMPLE, "records")])
     with pytest.raises(mg.MigrateError, match="body"):
         mg.plan(store, "1.1")
 
@@ -260,13 +304,139 @@ def test_change_problems_names_each_protected_field():
 
 def test_the_guard_runs_again_at_apply(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
-    _seed(store, [(REPO / "examples" / "records" / "staging-deploy-command.md", "records")])
+    _seed(store, [(EXAMPLE, "records")])
     plan = mg.plan(store, "1.1")
-    versions, steps = _spec11(upgrade=lambda record, body: (dict(record, claim="changed"), body))
-    spec11.setattr(mg, "STEPS", steps)
+    _register(spec11, upgrade=lambda record, body: (dict(record, claim="changed"), body))
     with pytest.raises(mg.MigrateError, match="claim"):
         mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
+
+
+# ------------------------------------------------------------ binding to HEAD
+
+
+def test_plan_refuses_while_the_store_differs_from_its_last_commit(tmp_path, clock, spec11):
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    p = store.root / "records" / EXAMPLE.name
+    original = p.read_bytes()
+    p.write_bytes(original + b"\nedited\n")
+    with pytest.raises(mg.MigrateError, match="last commit"):
+        mg.plan(store, "1.1")
+    _git(store.root, "add", "-A")  # staged, not committed
+    with pytest.raises(mg.MigrateError, match="last commit"):
+        mg.plan(store, "1.1")
+    _git(store.root, "reset", "-q", "--hard")
+    (store.root / "records" / "untracked.md").write_bytes(original)
+    with pytest.raises(mg.MigrateError, match="untracked.md"):
+        mg.plan(store, "1.1")
+
+
+def test_a_downgrade_is_checked_against_the_committed_records(tmp_path, clock, spec11, at_terminal):
+    # The commit still holds the 1.1 field; an uncommitted edit that drops it
+    # must not let the downgrade through, at plan or at apply.
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    p = store.root / "records" / NEWER_FIXTURE.name
+    stripped = read_text(NEWER_FIXTURE).replace("test_only_note: Added by the test-only spec 1.1, which no "
+                                                 "release ships.\n", "")
+    assert stripped != read_text(NEWER_FIXTURE)
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(stripped, encoding="utf-8", newline="\n")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "without the field")
+    plan = mg.plan(store, "1.0")
+    # After the plan, the committed record gains the field; the working tree
+    # is put back without it.
+    shutil.copyfile(NEWER_FIXTURE, p)
+    _git(store.root, "commit", "-qam", "with the field")
+    p.write_text(stripped, encoding="utf-8", newline="\n")
+    with pytest.raises(mg.MigrateError, match="last commit"):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _version(store) == "1.1"
+
+
+def test_a_record_committed_during_the_prompt_refuses_the_batch(tmp_path, clock, spec11, monkeypatch):
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    plan = mg.plan(store, "1.1")
+    p = store.root / "records" / EXAMPLE.name
+
+    def ask(prompt):
+        p.write_bytes(p.read_bytes() + b"\nedited during the prompt\n")
+        _git(store.root, "commit", "-qam", "edit during the prompt")
+        return _type(prompt)
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", ask)
+    with pytest.raises(mg.MigrateError, match="stale"):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _version(store) == "1.0"
+
+
+def test_a_config_edit_during_the_prompt_is_never_overwritten(tmp_path, clock, spec11, monkeypatch):
+    store = make_store(tmp_path, clock)
+    plan = mg.plan(store, "1.1")
+    cfg_path = store.root / "config.yaml"
+    edited = {}
+
+    def ask(prompt):
+        edited["bytes"] = cfg_path.read_bytes().replace(b"principal: owner", b"principal: someone-else")
+        assert edited["bytes"] != cfg_path.read_bytes()
+        cfg_path.write_bytes(edited["bytes"])
+        return _type(prompt)
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", ask)
+    with pytest.raises(StoreError):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert cfg_path.read_bytes() == edited["bytes"]
+
+
+def test_an_inbox_draft_is_bound_and_its_change_refuses_the_batch(tmp_path, clock, spec11, at_terminal):
+    store = make_store(tmp_path, clock)
+    draft = store.root / "inbox" / "draft-1.json"
+    draft.write_text(json.dumps({"record": {"id": "draft-1", "claim": "x"}}), encoding="utf-8")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "draft")
+    plan = mg.plan(store, "1.1")
+    inbox = [i for i in plan["items"] if i["action"] == mg.INBOX_ACTION]
+    assert [i["path"] for i in inbox] == ["inbox/draft-1.json"]
+    assert "inbox/draft-1.json" in mg.show(store, plan["run"])
+    draft.write_text(json.dumps({"record": {"id": "draft-1", "claim": "y"}}), encoding="utf-8")
+    _git(store.root, "commit", "-qam", "edit draft")
+    with pytest.raises(mg.MigrateError, match="stale"):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    plan = mg.plan(store, "1.1")
+    (store.root / "inbox" / "draft-2.json").write_text("{}", encoding="utf-8")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "another draft")
+    with pytest.raises(mg.MigrateError, match="stale"):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _version(store) == "1.0"
+
+
+def test_a_failed_commit_leaves_the_store_as_it_was(tmp_path, clock, spec11, at_terminal, monkeypatch):
+    store = make_store(tmp_path, clock)
+    plan = mg.plan(store, "1.1")
+    before_cfg = (store.root / "config.yaml").read_bytes()
+    before_receipts = sorted(p.name for p in (store.root / "receipts").glob("*.json"))
+
+    def boom(*a, **kw):
+        raise StoreError("simulated commit failure")
+
+    monkeypatch.setattr(Store, "_commit", boom)
+    with pytest.raises(StoreError, match="simulated"):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    monkeypatch.undo()
+    _register(monkeypatch)
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", _type)
+    assert (store.root / "config.yaml").read_bytes() == before_cfg
+    assert sorted(p.name for p in (store.root / "receipts").glob("*.json")) == before_receipts
+    assert _git(store.root, "status", "--porcelain").strip() == ""
+    mg.apply(Store(store.root, clock=clock), plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _version(store) == "1.1"
 
 
 # ------------------------------------------------------------ apply binding
@@ -283,7 +453,7 @@ def test_apply_needs_the_batch_digest(tmp_path, clock, spec11, at_terminal):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(mg.MigrateError, match="digest"):
         mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
 
 
 def test_apply_needs_a_person(tmp_path, clock, spec11, monkeypatch):
@@ -294,19 +464,19 @@ def test_apply_needs_a_person(tmp_path, clock, spec11, monkeypatch):
     monkeypatch.setattr(person, "is_interactive", lambda: False)
     with pytest.raises(PersonRequired):
         mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
 
 
 def test_a_record_changed_since_the_plan_makes_the_batch_stale(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
-    _seed(store, [(REPO / "examples" / "records" / "staging-deploy-command.md", "records")])
+    _seed(store, [(EXAMPLE, "records")])
     plan = mg.plan(store, "1.1")
-    p = store.root / "records" / "staging-deploy-command.md"
+    p = store.root / "records" / EXAMPLE.name
     p.write_bytes(p.read_bytes() + b"\nedited\n")
     _git(store.root, "commit", "-qam", "edit")
     with pytest.raises(mg.MigrateError, match="stale"):
         mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
 
 
 def test_a_record_added_since_the_plan_makes_the_batch_stale(tmp_path, clock, spec11, at_terminal):
@@ -315,7 +485,7 @@ def test_a_record_added_since_the_plan_makes_the_batch_stale(tmp_path, clock, sp
     store.capture(basic_input())
     with pytest.raises(mg.MigrateError, match="stale"):
         mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
 
 
 def test_a_batch_applies_once(tmp_path, clock, spec11, at_terminal):
@@ -331,7 +501,23 @@ def test_an_applied_batch_cannot_be_replayed_after_a_round_trip(tmp_path, clock,
     _migrate(store, "1.0")
     with pytest.raises(mg.MigrateError, match="already applied"):
         mg.apply(store, up["run"], up["batch_sha256"], confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.0"
+    assert _version(store) == "1.0"
+
+
+@pytest.mark.parametrize("how", ["altered", "removed"])
+def test_replay_is_refused_when_the_receipt_no_longer_counts(tmp_path, clock, spec11, at_terminal, how):
+    store = make_store(tmp_path, clock)
+    up, result = _migrate(store, "1.1")
+    _migrate(store, "1.0")
+    receipt = Path(result["receipt"])
+    if how == "altered":
+        receipt.write_bytes(receipt.read_bytes().replace(b'"run"', b'"was_run"'))
+        _git(store.root, "commit", "-qam", "alter a receipt")
+    else:
+        _git(store.root, "rm", "-q", str(receipt))
+        _git(store.root, "commit", "-qm", "remove a receipt")
+    with pytest.raises(mg.MigrateError, match="already applied"):
+        mg.apply(Store(store.root, clock=clock), up["run"], up["batch_sha256"], confirm_as_person=True)
 
 
 def test_the_apply_is_a_receipted_config_change(tmp_path, clock, spec11, at_terminal):
@@ -345,23 +531,20 @@ def test_the_apply_is_a_receipted_config_change(tmp_path, clock, spec11, at_term
 
 
 def test_the_batch_uses_the_proposal_run_layout(tmp_path, clock, spec11):
-    store = make_store(tmp_path, clock)
-    _seed(store, [(REPO / "examples" / "records" / "staging-deploy-command.md", "records")])
-    plan = mg.plan(store, "1.1")
     import re
 
-    assert re.match(r"^\d{8}T\d{6}Z-migrate-[a-z0-9]{6}$", plan["run"])
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    plan = mg.plan(store, "1.1")
+    assert re.fullmatch(r"\d{8}T\d{6}Z-migrate-[a-z0-9]{6}", plan["run"])
     data = json.loads((store.root / "proposals" / plan["run"] / "proposals.json").read_text(encoding="utf-8"))
     assert data["run"] == plan["run"] and data["curator"] == "migrate" and data["rejected"] == []
-    actions = [i["action"] for i in data["items"]]
-    assert actions == [mg.RECORD_ACTION, mg.CONFIG_ACTION]
+    assert [i["action"] for i in data["items"]] == [mg.RECORD_ACTION, mg.CONFIG_ACTION]
     assert [i["id"] for i in data["items"]] == ["migrate-001", "migrate-002"]
     rec = data["items"][0]
     assert rec["target"] == "staging-deploy-command" and rec["changes"] == []
     assert len(rec["base_sha256"]) == 64
-    # The plan is committed, so it is part of the store's record.
-    out = subprocess.run(["git", "status", "--porcelain"], cwd=store.root, capture_output=True, text=True).stdout
-    assert out.strip() == ""
+    assert _git(store.root, "status", "--porcelain").strip() == ""
 
 
 # ------------------------------------------------------------ refusals
@@ -369,26 +552,66 @@ def test_the_batch_uses_the_proposal_run_layout(tmp_path, clock, spec11):
 
 def test_unknown_same_and_cross_major_targets_are_refused(tmp_path, clock, spec11):
     store = make_store(tmp_path, clock)
-    for target, needle in (("1.2", "does not know"), ("1.0", "already"), ("2.0", "major"), ("x", "major.minor")):
+    for target, needle in (("1.3", "does not know"), ("1.0", "already"), ("2.0", "major"), ("x", "major.minor")):
         with pytest.raises(mg.MigrateError, match=needle):
             mg.plan(store, target)
 
 
 def test_a_store_newer_than_the_tool_is_refused(tmp_path, clock, monkeypatch, at_terminal):
-    versions, steps = _spec11()
-    monkeypatch.setattr(mg, "VERSIONS", versions)
-    monkeypatch.setattr(mg, "STEPS", steps)
+    _register(monkeypatch)
     store = make_store(tmp_path, clock)
     _migrate(store, "1.1")
-    # The installed tool knows only 1.0 again.
-    monkeypatch.setattr(mg, "VERSIONS", {"1.0": mg.VERSIONS["1.0"]})
-    monkeypatch.setattr(mg, "STEPS", ())
+    _only_10(monkeypatch)
     store = Store(store.root, clock=clock)
     for call in (lambda: mg.plan(store, "1.0"), lambda: store.capture(basic_input())):
         with pytest.raises(StoreError) as exc:
             call()
         assert "written to a newer minor version" in str(exc.value) and "1.1" in str(exc.value)
     assert not list((store.root / "records").glob("*.md"))
+
+
+def test_a_newer_store_is_reported_and_its_newer_records_withheld(tmp_path, clock, monkeypatch, at_terminal):
+    _register(monkeypatch)
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    _seed(store, [(NEWER_FIXTURE, "records")])
+    _only_10(monkeypatch)
+    store = Store(store.root, clock=clock)
+    got = store.get("staging-deploy-command")
+    assert got.record is None and got.body is None
+    for report in (store.lint(), store.doctor()):
+        assert any("written to a newer minor version" in e and "1.1" in e for e in report.errors), report.errors
+
+
+def test_records_are_validated_at_the_version_the_store_declares(tmp_path, clock, spec11, at_terminal):
+    # A tool that knows 1.1 checks a store declared 1.0 against 1.0, naming
+    # the field and the version that added it.
+    record, _ = split_record_file(read_text(NEWER_FIXTURE))
+    store = make_store(tmp_path, clock)
+    errors = store._validate_for_profile(record)
+    assert any(FIELD in e and "written to a newer minor version (spec 1.1)" in e for e in errors), errors
+    _migrate(store, "1.1")
+    assert Store(store.root)._validate_for_profile(record) == []
+
+
+def test_restore_refuses_a_newer_field_into_an_older_store(tmp_path, clock, spec11, at_terminal):
+    from tendmemory import restore as rs
+    from tendmemory.export import bundle_from_files
+
+    bundle = bundle_from_files([NEWER_FIXTURE], scope=("project", "infra"))
+    older = make_store(tmp_path / "a", clock, scope_level="project", scope_name="infra")
+    with pytest.raises(StoreError) as exc:
+        rs.plan(bundle, older.config, "2026-12-07T12:00:00Z")
+    assert FIELD in str(exc.value) and "1.1" in str(exc.value)
+    newer = make_store(tmp_path / "b", clock, scope_level="project", scope_name="infra")
+    _migrate(newer, "1.1")
+    try:
+        rs.plan(bundle, Store(newer.root).config, "2026-12-07T12:00:00Z")
+    except StoreError as exc2:
+        assert FIELD not in str(exc2), str(exc2)
+
+
+# ------------------------------------------------------------ hand edits
 
 
 def test_a_hand_edit_cannot_move_the_spec_version(tmp_path, clock, spec11, at_terminal):
@@ -403,33 +626,53 @@ def test_a_hand_edit_cannot_move_the_spec_version(tmp_path, clock, spec11, at_te
     assert Store(store.root).config["spec_version"] == "1.0"
 
 
-def test_a_store_without_a_counted_receipt_can_still_accept_its_version(tmp_path, clock, spec11, at_terminal):
+def test_without_a_counted_receipt_a_known_version_can_be_accepted(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
     _migrate(store, "1.1")
-    # Every receipt stops counting: changed in a commit the kernel did not make.
-    for p in (store.root / "receipts").glob("*.json"):
-        p.write_bytes(p.read_bytes() + b" ")
-    _git(store.root, "commit", "-qam", "touch receipts")
+    _break_receipts(store)
     store = Store(store.root, clock=clock)
-    assert store.config_warning and store.config["spec_version"] == "1.0"
+    # The safest preset carries the shipped SPEC_VERSION, not the store's.
+    assert store.config_warning and store.config["spec_version"] == SPEC_VERSION
     store.accept_hand_edit(confirm_as_person=True)
-    assert Store(store.root).config["spec_version"] == "1.1"
+    assert _version(store) == "1.1"
 
 
-def test_a_newer_store_is_reported_and_its_newer_records_withheld(tmp_path, clock, monkeypatch, at_terminal):
-    versions, steps = _spec11()
-    monkeypatch.setattr(mg, "VERSIONS", versions)
-    monkeypatch.setattr(mg, "STEPS", steps)
+@pytest.mark.parametrize("value,needle", [
+    (None, "no spec_version"), ("'1.0.0'", "major.minor"), ("1.1", "major.minor"),
+    ("'1.7'", "newer minor version"), ("'2.0'", "different major"),
+])
+def test_without_a_counted_receipt_a_bad_version_is_refused(tmp_path, clock, spec11, at_terminal, value, needle):
+    store = make_store(tmp_path, clock)
+    path = store.root / "config.yaml"
+    text = path.read_text(encoding="utf-8")
+    line = "spec_version: '1.0'\n"
+    assert line in text
+    path.write_text(text.replace(line, "" if value is None else "spec_version: %s\n" % value), encoding="utf-8")
+    _git(store.root, "commit", "-qam", "hand edit")
+    _break_receipts(store)
+    store = Store(store.root, clock=clock)
+    assert store.config_warning
+    with pytest.raises(StoreError, match=needle):
+        store.accept_hand_edit(confirm_as_person=True)
+
+
+def test_without_a_counted_receipt_an_older_version_is_checked_against_the_records(tmp_path, clock, spec11,
+                                                                                   at_terminal):
     store = make_store(tmp_path, clock)
     _migrate(store, "1.1")
-    _seed(store, [(NEWER_FIXTURE / "records" / "staging-deploy-command.md", "records")])
-    monkeypatch.setattr(mg, "VERSIONS", {"1.0": mg.VERSIONS["1.0"]})
-    monkeypatch.setattr(mg, "STEPS", ())
+    _seed(store, [(NEWER_FIXTURE, "records")])
+    path = store.root / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("spec_version: '1.1'", "spec_version: '1.0'"),
+                    encoding="utf-8")
+    _git(store.root, "commit", "-qam", "hand edit down")
+    _break_receipts(store)
     store = Store(store.root, clock=clock)
-    got = store.get("staging-deploy-command")
-    assert got.record is None and got.body is None
-    for report in (store.lint(), store.doctor()):
-        assert any("written to a newer minor version" in e and "1.1" in e for e in report.errors), report.errors
+    with pytest.raises(StoreError) as exc:
+        store.accept_hand_edit(confirm_as_person=True)
+    assert "staging-deploy-command" in str(exc.value) and FIELD in str(exc.value)
+
+
+# ------------------------------------------------------------ the command
 
 
 def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):

@@ -359,7 +359,12 @@ def plan(bundle: dict, config: dict, at: str) -> list:
             _refuse("%s: %s" % (path, "; ".join(errors)))
         if record.get("id") != rid:
             _refuse("%s: the file name does not equal the record's id" % path)
-        errors = record_errors(record, "minimal", authority=False) + store.impossible_dates(record)
+        # The core schema at the version the destination store declares, so
+        # a later minor's field never lands in a store declared earlier.
+        from .migrate import declared_errors
+
+        errors = (declared_errors(record, "minimal", False, config.get("spec_version"))
+                  + store.impossible_dates(record))
         if errors:
             _refuse("%s fails the core schema: %s" % (path, "; ".join(errors)))
         status = record.get("status")

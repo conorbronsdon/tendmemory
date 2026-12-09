@@ -1126,12 +1126,15 @@ choice N+3 (lane mig). **The batch is a proposal run, applied whole or not
     and `inputs.json` in the curator run layout (run id
     `<UTC>-migrate-<six characters>`, curator `migrate`): one
     `migrate_record` item per file in `records/`, `review/` and `history/`,
-    bound to the file's digest with an empty change list, and one
-    `migrate_config` item bound to the digest of `config.yaml`. The plan is
-    committed and changes nothing else. The version is store-wide, so unlike
-    a curator run's per-item apply, one stale item (a record changed, added
-    or removed since the plan, or the store at another version) refuses the
-    whole batch and nothing is written; the person plans again.
+    one `migrate_inbox` item per inbox draft, each bound to the file's
+    digest with an empty change list, and one `migrate_config` item bound
+    to the digest of `config.yaml`. Each file is read once, and its digest
+    and its parse come from the same bytes. The plan is committed and
+    changes nothing else. The version is store-wide, so unlike a curator
+    run's per-item apply, one stale item (a record or inbox draft changed,
+    added or removed since the plan, or the store at another version)
+    refuses the whole batch and nothing is written; the person plans
+    again.
 choice N+4 (lane mig). **Apply is a person's receipted config change.**
     `migrate apply RUN --confirm DIGEST --confirm-as-person` takes the
     digest of `proposals.json` that `plan` printed, needs the person check
@@ -1139,9 +1142,16 @@ choice N+4 (lane mig). **Apply is a person's receipted config change.**
     it), and writes `config.yaml` with a `config` receipt, action
     `migrate`, whose `change` names the version moved from and to, the run
     and the batch digest, in a `tendmem config` commit. So the store's
-    configuration stays receipted, and a run already named by a counted
-    receipt is refused, even after a round trip has put the store back
-    where the run started.
+    configuration stays receipted. The person can take any time over the
+    prompt, so after they confirm, apply reads the configuration, the batch
+    and every bound file again and plans again, guard included, right
+    before it writes; anything that changed refuses the batch. A run is
+    refused as already applied on any evidence, counted or not: a receipt
+    in the tree that names it, or a `tendmem config: migrate` commit in the
+    store's history whose message names it. Absence is trusted only in a
+    full history, so a shallow or unreadable history refuses the apply.
+    This holds after a round trip, and after the old receipt is altered or
+    removed.
 choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     for writes.** When `spec_version` in the configuration is a later minor
     than the newest version this tool's registry knows, every write that
@@ -1157,8 +1167,11 @@ choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     on such a store. Accepting a hand-edited `config.yaml` is refused when
     the edit changes `spec_version` from the last receipted configuration:
     the version moves only through `migrate`, which checks every record.
-    With no counted config receipt there is nothing to compare with, and
-    the person accepts the file's version.
+    With no counted config receipt there is nothing to compare with, so
+    the file's version is checked on its own: it must be present, a
+    well-formed `major.minor`, known to this tool and not newer than it,
+    and, when it is older than the tool's newest, no record or inbox draft
+    may use a field it lacks.
 choice N+6 (lane mig). **Downgrades are lossless or refused.** A move to an
     older minor of the same major is planned only when no record file and
     no inbox draft uses a field that a later registered version added. The
@@ -1167,18 +1180,27 @@ choice N+6 (lane mig). **Downgrades are lossless or refused.** A move to an
     registry does not know, or to the version the store is at, is refused.
 choice N+7 (lane mig). **Versions are quoted `major.minor` strings,
     compared as integer pairs.** An unquoted YAML `1.10` loads as the float
-    1.1, so anything but a string is refused rather than read.
+    1.1, so anything but a string is refused rather than read. The whole
+    string must match: each part is 0 or a number with no leading zero, at
+    most four digits, with nothing before or after (no trailing newline or
+    space).
 choice N+8 (lane mig). **The registry ships spec 1.0 alone.** A new minor
     adds a `Version` entry with its added fields (name and sub-schema) and a
     `Step`, together with the fields in `docs/record-schema.json`.
     `migrate.schema_at(V)` builds each version's schema from the shipped one
     by adding or removing registered fields, and a field a later version
     added is reported as "written to a newer minor version (spec V)", never
-    dropped. The tests register a synthetic spec 1.1 with one optional
-    field, `test_only_note`, and a fixture under `tests/data/` that uses it,
-    to run the upgrade, the lossless downgrade, and the downgrade refusal
-    for real. A test pins that the shipped registry tops out at
-    `SPEC_VERSION`.
+    dropped. Every write and every restore validates a record at the
+    version the store declares (`migrate.declared_errors`, called from
+    `Store._validate_for_profile` and restore's core-schema check), so a
+    tool that knows a later minor never writes or restores that minor's
+    fields into a store declared at an earlier one; the error names the
+    field and the version that added it. The tests register synthetic spec
+    1.1 (`test_only_note`) and 1.2 (`test_only_tag`) and a fixture under
+    `tests/data/` that uses the 1.1 field, to run the upgrade, a round trip
+    of a store using the newer field, the lossless downgrade, and the
+    downgrade refusal for real. A test pins that the shipped registry tops
+    out at `SPEC_VERSION`.
 choice N+9 (lane mig). **Seam with the curator review path.** This version
     has no `tendmem review` or `apply` (slice C), so a migration batch is
     reviewed with `migrate show` and applied with `migrate apply`. The run
@@ -1186,3 +1208,10 @@ choice N+9 (lane mig). **Seam with the curator review path.** This version
     lands, its `review`/`apply` can route a run whose curator is `migrate`
     to `migrate.apply` (the gate's action list does not carry migration
     items, and a migration item targets a file, not a record).
+choice N+10 (lane mig). **What is checked is what is committed.** The
+    migration commit holds HEAD's records, so plan and apply both refuse
+    while any of `records/`, `review/`, `history/`, `inbox/` or
+    `config.yaml` differs from HEAD (modified, staged, deleted or
+    untracked), naming the paths. An uncommitted edit can therefore never
+    make a downgrade pass while the committed record still carries the
+    field.

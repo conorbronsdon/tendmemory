@@ -1097,10 +1097,17 @@ class Store:
                 raise StoreError("a store's origin is set at init and never changes")
             # Against the last receipted configuration: with none, the
             # running config is the safest preset, whose version is this
-            # tool's, not the store's.
+            # tool's, not the store's, so the file's version is checked on
+            # its own (present, known, not newer, no field it lacks in use).
             last = self._last_config_receipt()
             if last is not None and on_disk.get("spec_version") != last["config"].get("spec_version"):
                 raise StoreError("spec_version changes only through `tendmem migrate`, which checks every record")
+            if last is None:
+                from .migrate import hand_edit_problem
+
+                problem = hand_edit_problem(self, on_disk)
+                if problem:
+                    raise StoreError("cannot accept this config.yaml: %s" % problem)
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],
@@ -1265,7 +1272,12 @@ class Store:
         return rid
 
     def _validate_for_profile(self, record: dict) -> list:
-        return record_errors(record, self.config["profile"], authority=self.config["modules"].get("authority"))
+        # At the spec version the store declares (SPEC section 4), never a
+        # later minor this tool also knows.
+        from .migrate import declared_errors
+
+        return declared_errors(record, self.config["profile"], self.config["modules"].get("authority"),
+                               self.config.get("spec_version"))
 
     def stamp_authority(self, record: dict, verifications=None) -> dict:
         """Recompute every source's class and the record's authority.
