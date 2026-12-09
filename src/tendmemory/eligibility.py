@@ -48,14 +48,28 @@ def with_recomputed_authority(record: dict, lookup_parent, authority_module: boo
     return stamped, recomputed
 
 
-def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None) -> list:
+def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None, schema_errors=None) -> list:
     """Check 6: the file passes the core schema with authority recomputed,
-    and its stored authority is not above the recomputed value."""
-    if not isinstance(record, dict) or record_errors(record, "minimal", authority=False):
+    and its stored authority is not above the recomputed value.
+
+    ``schema_errors(record)`` is the core-schema check; by default the
+    shipped schema's. A writer passes the check at its store's declared
+    spec version, whose messages name a field a later version added."""
+    if not isinstance(record, dict):
         return ["fails the core schema"]
+    if schema_errors is None:
+        if record_errors(record, "minimal", authority=False):
+            return ["fails the core schema"]
+
+        def schema_errors(r):
+            return record_errors(r, "minimal", authority=False)
+    else:
+        errors = schema_errors(record)
+        if errors:
+            return ["fails the core schema (%s)" % "; ".join(errors)]
     reasons = []
     stamped, recomputed = with_recomputed_authority(record, lookup_parent, authority_module, _auth_memo)
-    if record_errors(stamped, "minimal", authority=False):
+    if schema_errors(stamped):
         reasons.append("fails the core schema with authority recomputed as %s" % recomputed)
     try:
         auth.check_stored(record.get("authority"), recomputed)

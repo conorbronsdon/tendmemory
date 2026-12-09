@@ -41,7 +41,7 @@ from .recordfile import (
     RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
     split_record_file, write_text_lf,
 )
-from .schema import RECORD_SCHEMA, key_label, record_errors
+from .schema import RECORD_SCHEMA, key_label
 from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
@@ -1052,9 +1052,14 @@ class Store:
 
         Read fresh on every call; writers call it again under the lock.
         """
+        # One read: the configuration run on is the one whose digest matched.
         try:
-            on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
-        except (OSError, yaml.YAMLError):
+            raw = (self.root / "config.yaml").read_bytes()
+        except OSError:
+            raw = None
+        try:
+            on_disk = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+        except (UnicodeDecodeError, yaml.YAMLError):
             on_disk = None
         last = self._last_config_receipt()
         if last is None:
@@ -1065,7 +1070,7 @@ class Store:
                 "the safest setting for every field, and refusing writes, until a person runs "
                 "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
             )
-        if last.get("config_sha256") == self._config_digest() and not cfg.shape_problems(on_disk):
+        if raw is not None and last.get("config_sha256") == file_digest(raw) and not cfg.shape_problems(on_disk):
             return on_disk, None
         warning = (
             "config.yaml does not match the last config receipt; it was edited by hand. "
@@ -1109,10 +1114,11 @@ class Store:
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
+        raw = (self.root / "config.yaml").read_bytes()
         payload = {
             "kind": "config", "action": action, "by": by,
-            "config_sha256": self._config_digest(),
-            "config": yaml.safe_load(read_text(self.root / "config.yaml")),
+            "config_sha256": file_digest(raw),
+            "config": yaml.safe_load(raw.decode("utf-8")),
         }
         if request_id:
             payload["request_id"] = request_id
@@ -1150,6 +1156,13 @@ class Store:
     def _require_receipted_config(self):
         if self.config_warning:
             raise StoreError(self.config_warning)
+        # A store written to a newer minor version than this tool knows is
+        # never written to (SPEC section 4; the migrate module decides).
+        from .migrate import newer_problem
+
+        problem = newer_problem(self.config)
+        if problem:
+            raise StoreError(problem)
 
     def config_change(self, key: str, value) -> dict:
         """Apply a change that adds protection at once; queue one that lowers it.
@@ -1222,6 +1235,19 @@ class Store:
                 raise StoreError("hand-edited config fails the dependency check: " + "; ".join(problems))
             if on_disk.get(cfg.ORIGIN_KEY) != self.config.get(cfg.ORIGIN_KEY):
                 raise StoreError("a store's origin is set at init and never changes")
+            # Against the last receipted configuration: with none, the
+            # running config is the safest preset, whose version is this
+            # tool's, not the store's, so the file's version is checked on
+            # its own (present, known, not newer, no field it lacks in use).
+            last = self._last_config_receipt()
+            if last is not None and on_disk.get("spec_version") != last["config"].get("spec_version"):
+                raise StoreError("spec_version changes only through `tendmem migrate`, which checks every record")
+            if last is None:
+                from .migrate import hand_edit_problem
+
+                problem = hand_edit_problem(self, on_disk)
+                if problem:
+                    raise StoreError("cannot accept this config.yaml: %s" % problem)
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],
@@ -1412,7 +1438,12 @@ class Store:
         return rid
 
     def _validate_for_profile(self, record: dict) -> list:
-        return record_errors(record, self.config["profile"], authority=self.config["modules"].get("authority"))
+        # At the spec version the store declares (SPEC section 4), never a
+        # later minor this tool also knows.
+        from .migrate import declared_errors
+
+        return declared_errors(record, self.config["profile"], self.config["modules"].get("authority"),
+                               self.config.get("spec_version"))
 
     def stamp_authority(self, record: dict, verifications=None) -> dict:
         """Recompute every source's class and the record's authority.
@@ -1935,9 +1966,19 @@ class Store:
         if record.get("sensitive"):
             return None, None, "a sensitive stub has no source the kernel can read here"
         authority_on = self._authority()
-        if core_reasons(record, self._parent, authority_on):
-            return None, None, "the record fails the core schema"
+        # The core schema at the version the store declares, naming a field
+        # a later version added.
+        reasons = core_reasons(record, self._parent, authority_on, schema_errors=self._declared_core_errors)
+        if reasons:
+            detail = reasons[0] if reasons[0].startswith("fails the core schema (") else "fails the core schema"
+            return None, None, "the record %s" % detail
         return record, body, None
+
+    def _declared_core_errors(self, record: dict) -> list:
+        """The core schema at the spec version the store declares."""
+        from .migrate import declared_errors
+
+        return declared_errors(record, "minimal", False, self.config.get("spec_version"))
 
     def renew(self, ids=None) -> dict:
         """Tier 0 renewal (decision 44): move review.next_review forward only
@@ -2231,7 +2272,7 @@ class Store:
                 raise StoreError("%s: the claim is not the one the restored confirmation was bound to; "
                                  "nothing changed" % name)
             confirmed = dict(record, confirmation=dict(held["confirmation"]))
-            errors = record_errors(confirmed, "minimal", authority=False)
+            errors = self._declared_core_errors(confirmed)
             if errors:
                 raise StoreError("%s: the record with its confirmation fails the core schema (%s); "
                                  "nothing changed" % (name, "; ".join(errors)))
@@ -2700,6 +2741,15 @@ class Store:
         for req in self.config.get("pending", []):
             report.info.append("pending request %s: %s=%s, needs a person" % (req["id"], req["key"], req["value"]))
 
+    def _version_lines(self, report: Report) -> None:
+        """A store written to a newer minor version than this tool knows
+        (the migrate module's wording), as an error."""
+        from .migrate import newer_problem
+
+        problem = newer_problem(self.config)
+        if problem:
+            report.errors.append(problem)
+
     def lint(self) -> Report:
         report = Report()
         try:
@@ -2709,6 +2759,7 @@ class Store:
             return report
         if self.config_warning:
             report.errors.append(self.config_warning)
+        self._version_lines(report)
         active_subjects = {}
         for d, p in self.iter_record_files():
             rel = p.relative_to(self.root).as_posix()
@@ -2826,6 +2877,7 @@ class Store:
         from .restore import restore_epoch
 
         report = Report()
+        self._version_lines(report)
         epoch = restore_epoch(self.root)
         unfinished = self._unfinished_restore()
         if unfinished:
