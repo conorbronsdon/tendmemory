@@ -240,6 +240,8 @@ def find_codex_transcript(thread):
         try:
             with open(path, encoding="utf-8") as fh:
                 first = json.loads(fh.readline() or "null")
+        except RecursionError:  # a header nested too deep to parse
+            raise TranscriptFormatError(MALFORMED) from None
         except (OSError, UnicodeDecodeError, ValueError):
             continue
         payload = first.get("payload") if isinstance(first, dict) and first.get("type") == "session_meta" else None

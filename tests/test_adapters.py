@@ -248,3 +248,21 @@ def test_codex_rollout_named_for_the_thread_but_for_another_session_is_not_used(
     assert main(["capture", "--claim", "A claim.", "--subject", "project/x", "--source", "session:a",
                  "--invalidated-if", "event:It changes.", "--transcript-format", "codex"]) == 1
     assert "no Codex session transcript" in capsys.readouterr().err
+
+
+def test_codex_discovery_refuses_a_rollout_nested_too_deep(tmp_path, monkeypatch, capsys):
+    from tendmemory import runtime_transcripts as tr
+
+    demo = _demo(tmp_path)
+    home = tmp_path / "codex"
+    day = home / "sessions" / "2026" / "12" / "08"
+    day.mkdir(parents=True)
+    (day / "rollout-2026-12-08T10-00-00-01a2-deep.jsonl").write_text(
+        "[" * 200000 + "]" * 200000 + "\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_THREAD_ID", "01a2-deep")
+    monkeypatch.setenv("TENDMEM_STORE", str(demo.store.root))
+    assert main(["capture", "--claim", "A claim.", "--subject", "project/x", "--source", "session:a",
+                 "--invalidated-if", "event:It changes.", "--transcript-format", "codex"]) == 1
+    assert tr.MALFORMED in capsys.readouterr().err
+    assert demo.store.get("project-x").record is None
