@@ -444,7 +444,7 @@ def _is_blob(data: bytes, blob: str) -> bool:
         b"\r\n" in data and _blob_id(data.replace(b"\r\n", b"\n"), blob) == blob)
 
 
-def receipt_scope(data) -> set:
+def receipt_scope(data, subject: str = "") -> set:
     """The store files a receipt names, which its commit may also change."""
     if not isinstance(data, dict):
         return set()
@@ -455,16 +455,17 @@ def receipt_scope(data) -> set:
         return {"%s/%s.md" % (d, data["id"]) for d in RECORD_DIRS}
     if kind == "renew" and isinstance(data.get("files"), dict):
         return {k for k in data["files"] if isinstance(k, str)}
-    return _curation_scope(kind, data)
+    return _curation_scope(kind, data, subject)
 
 
 _RECORD_FILE = re.compile(r"(records|review|history)/([^/]+)\.md")
 
 
-def _curation_scope(kind, data) -> set:
+def _curation_scope(kind, data, subject) -> set:
     """Slice C receipts (choice 92): a pass or a request run names only its
     own run's files, an apply only record files, a flag-only-on receipt only
-    the decision record it was committed with and the rejections log."""
+    the decision record its commit subject names, for its run, and the
+    rejections log."""
     run = data.get("run")
     files = data.get("files") if isinstance(data.get("files"), dict) else {}
     if not isinstance(run, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z-]{0,99}", run):
@@ -475,10 +476,9 @@ def _curation_scope(kind, data) -> set:
     if kind == "apply":
         return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
                 and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
-    decision = data.get("decision")
-    if kind == "flag-only-on" and isinstance(decision, str) and re.fullmatch(
-            r"proposals/%s/decisions/[1-9][0-9]*\.json" % re.escape(run), decision):
-        return {decision, "rejections.jsonl"}
+    m = re.match(r"tendmem review: run \S+ decision ([1-9][0-9]*)$", subject.split("\n", 1)[0])
+    if kind == "flag-only-on" and m:
+        return {"proposals/%s/decisions/%s.json" % (run, m.group(1)), "rejections.jsonl"}
     return set()
 
 
@@ -955,7 +955,7 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                allowed |= receipt_scope(data)
+                allowed |= receipt_scope(data, subject)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}

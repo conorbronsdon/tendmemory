@@ -1384,13 +1384,13 @@ Numbered after export and restore's 40 to 52.
     subjects, each receipt with a tight scope: a `pass` receipt only its
     run's `inputs.json` and `proposals.json`, a `proposal` receipt only its
     run's `proposals.json`, an `apply` receipt only the record files it
-    names, a `flag-only-on` receipt only the decision record it names and
-    `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
+    names, a `flag-only-on` receipt only the decision record its commit
+    subject names for its run and `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
     file in the commit makes the receipt count for nothing.
 93. **No sensitive record in a receipt.** When apply reports an item stale,
     each record it bound is listed with its digest now, except a sensitive
-    record (or one that cannot be parsed), which is listed by id as
-    `sealed`, with no digest and none of its text.
+    record (or one that cannot be parsed), which is left out: no digest
+    and none of its text.
 
 ## Not in this slice
 

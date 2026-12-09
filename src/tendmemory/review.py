@@ -239,7 +239,6 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             state = measure(store)
             if state["below_floor"] and not state["sticky"]:
                 paths.append(store._write_receipt({"kind": "flag-only-on", "run": run, "rate": state["rate"],
-                                                   "decision": path.relative_to(store.root).as_posix(),
                                                    "floor": state["floor"]}, created=created))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
@@ -340,8 +339,9 @@ def _retire(store, record, body, changes) -> tuple:
 
 def _new_read(store, rids) -> list:
     """What a stale item's records read as now, for the result and the
-    receipt. A sensitive record is named and sealed: no digest of it, and
-    none of its text, reaches a committed file (choice 93)."""
+    receipt. A sensitive record, or one that cannot be parsed, is left
+    out: no digest of it, and none of its text, reaches a committed file
+    (choice 93)."""
     from .spans import file_digest
     from .store import unsafe_id, valid_id
 
@@ -361,9 +361,7 @@ def _new_read(store, rids) -> list:
             record, _ = split_record_file(data.decode("utf-8"))
         except (UnicodeDecodeError, RecordFileError, ValueError):
             record = None
-        if not isinstance(record, dict) or record.get("sensitive", False) is not False:
-            out.append({"id": r, "sealed": True})
-        else:
+        if isinstance(record, dict) and record.get("sensitive", False) is False:
             out.append({"id": r, "sha256": file_digest(data)})
     return out
 

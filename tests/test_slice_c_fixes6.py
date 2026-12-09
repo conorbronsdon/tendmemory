@@ -92,7 +92,7 @@ def test_2_every_slice_c_receipt_counts(mstore, at_terminal):
     ("tendmem retract: run R", "proposal", {"run": "R", "files": {"proposals/R/proposals.json": "0" * 64}}),
     ("tendmem apply: run R review 1", "apply", {"run": "R", "files": {"records/x-rule.md": "0" * 64}}),
     ("tendmem budget: reset flag-only mode", "flag-only-reset", {}),
-    ("tendmem review: run R decision 1", "flag-only-on", {"run": "R", "decision": "proposals/R/decisions/1.json"}),
+    ("tendmem review: run R decision 1", "flag-only-on", {"run": "R"}),
 ])
 def test_2_an_out_of_scope_file_in_a_slice_c_commit_does_not_count(mstore, subject, kind, payload):
     from test_stage2_review import forge
@@ -186,7 +186,7 @@ def test_1_a_confirm_on_a_verified_registered_read_needs_no_statement(reg):
     ("tendmem retract: run R", "proposal", {"run": "R", "files": {"proposals/R/inputs.json": "0" * 64}},
      "proposals/R/inputs.json"),
     ("tendmem apply: run R review 1", "apply", {"run": "R", "files": {"config.yaml": "0" * 64}}, "config.yaml"),
-    ("tendmem review: run R decision 1", "flag-only-on", {"run": "R", "decision": "config.yaml"}, "config.yaml"),
+    ("tendmem review: run Q decision 1", "flag-only-on", {"run": "R"}, "proposals/Q/decisions/1.json"),
 ])
 def test_2_a_receipt_cannot_widen_its_scope_by_naming_a_file(mstore, subject, kind, payload, touched):
     from test_stage2_review import forge
