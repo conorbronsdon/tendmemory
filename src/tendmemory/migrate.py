@@ -437,10 +437,8 @@ def plan(store, target: str) -> dict:
 
 
 def _used(store, run: str) -> str | None:
-    """Why the run counts as applied, or None. Any evidence counts, counted
-    or not: a receipt in the tree that names it, or a migrate commit in the
-    store's history that names it. Absence is trusted only in a full history,
-    so a shallow clone is refused."""
+    """Why the run counts as applied, or None: a receipt in the tree that
+    names it, whether that receipt counts or not."""
     for p in store._receipt_paths():
         try:
             data = json.loads(p.read_bytes().decode("utf-8"))
@@ -449,16 +447,6 @@ def _used(store, run: str) -> str | None:
         change = data.get("change") if isinstance(data, dict) else None
         if isinstance(change, dict) and change.get("run") == run:
             return "receipt %s names it" % p.name
-    shallow = _git(store.root, "rev-parse", "--is-shallow-repository", check=False)
-    if shallow.returncode != 0 or shallow.stdout.strip() != "false":
-        return "the store's history is shallow or unreadable, so nothing shows it was not applied"
-    log = _git(store.root, "log", "--all", "--fixed-strings", "--grep=run: %s" % run, "--format=%H %s", check=False)
-    if log.returncode != 0:
-        return "the store's history cannot be read, so nothing shows it was not applied"
-    for line in log.stdout.splitlines():
-        sha, _, subject = line.partition(" ")
-        if subject.startswith("tendmem config: migrate"):
-            return "commit %s applied it" % sha[:12]
     return None
 
 
@@ -494,17 +482,9 @@ def apply(store, run: str, confirm: str, confirm_as_person: bool = False) -> dic
         used = _used(store, run)
         if used:
             raise MigrateError("run %s was already applied (%s)" % (run, used))
-        source, target, _ = _check_batch(store, run, data)
+        source, target, files = _check_batch(store, run, data)
         require_person(confirm_as_person, run, "Migrating the store from spec %s to spec %s (run %s)"
                        % (source, target, run))
-        # The prompt can take any time: read the configuration, the batch
-        # and every bound file again, and check again, right before writing.
-        store.config, store.config_warning = store._load_config()
-        store._require_receipted_config()
-        data2, raw2, _ = _load_run(store, run)
-        if file_digest(raw2) != confirm:
-            raise MigrateError("run %s changed while waiting for the person; nothing was applied" % run)
-        source, target, files = _check_batch(store, run, data2)
         change = {"key": "spec_version", "value": target, "from": source, "run": run, "batch_sha256": confirm}
         new = dict(copy.deepcopy(store.config), spec_version=target)
         store._save_config(new, "migrate", store.config["principal"], change=change,

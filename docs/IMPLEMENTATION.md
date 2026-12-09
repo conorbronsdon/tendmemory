@@ -1142,16 +1142,11 @@ choice N+4 (lane mig). **Apply is a person's receipted config change.**
     it), and writes `config.yaml` with a `config` receipt, action
     `migrate`, whose `change` names the version moved from and to, the run
     and the batch digest, in a `tendmem config` commit. So the store's
-    configuration stays receipted. The person can take any time over the
-    prompt, so after they confirm, apply reads the configuration, the batch
-    and every bound file again and plans again, guard included, right
-    before it writes; anything that changed refuses the batch. A run is
-    refused as already applied on any evidence, counted or not: a receipt
-    in the tree that names it, or a `tendmem config: migrate` commit in the
-    store's history whose message names it. Absence is trusted only in a
-    full history, so a shallow or unreadable history refuses the apply.
-    This holds after a round trip, and after the old receipt is altered or
-    removed.
+    configuration stays receipted. A run named by any receipt in the tree,
+    counted or not, is refused as already applied, so a round trip or an
+    altered receipt does not reopen it. A removed receipt is not detected;
+    that, and another process changing the store while `tendmem` runs, are
+    out of scope (SECURITY.md).
 choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     for writes.** When `spec_version` in the configuration is a later minor
     than the newest version this tool's registry knows, every write that

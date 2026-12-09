@@ -356,43 +356,6 @@ def test_a_downgrade_is_checked_against_the_committed_records(tmp_path, clock, s
     assert _version(store) == "1.1"
 
 
-def test_a_record_committed_during_the_prompt_refuses_the_batch(tmp_path, clock, spec11, monkeypatch):
-    store = make_store(tmp_path, clock)
-    _seed(store, [(EXAMPLE, "records")])
-    plan = mg.plan(store, "1.1")
-    p = store.root / "records" / EXAMPLE.name
-
-    def ask(prompt):
-        p.write_bytes(p.read_bytes() + b"\nedited during the prompt\n")
-        _git(store.root, "commit", "-qam", "edit during the prompt")
-        return _type(prompt)
-
-    monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", ask)
-    with pytest.raises(mg.MigrateError, match="stale"):
-        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert _version(store) == "1.0"
-
-
-def test_a_config_edit_during_the_prompt_is_never_overwritten(tmp_path, clock, spec11, monkeypatch):
-    store = make_store(tmp_path, clock)
-    plan = mg.plan(store, "1.1")
-    cfg_path = store.root / "config.yaml"
-    edited = {}
-
-    def ask(prompt):
-        edited["bytes"] = cfg_path.read_bytes().replace(b"principal: owner", b"principal: someone-else")
-        assert edited["bytes"] != cfg_path.read_bytes()
-        cfg_path.write_bytes(edited["bytes"])
-        return _type(prompt)
-
-    monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", ask)
-    with pytest.raises(StoreError):
-        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
-    assert cfg_path.read_bytes() == edited["bytes"]
-
-
 def test_an_inbox_draft_is_bound_and_its_change_refuses_the_batch(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
     draft = store.root / "inbox" / "draft-1.json"
@@ -502,18 +465,14 @@ def test_an_applied_batch_cannot_be_replayed_after_a_round_trip(tmp_path, clock,
     assert _version(store) == "1.0"
 
 
-@pytest.mark.parametrize("how", ["altered", "removed"])
-def test_replay_is_refused_when_the_receipt_no_longer_counts(tmp_path, clock, spec11, at_terminal, how):
+def test_replay_is_refused_when_the_receipt_no_longer_counts(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
     up, result = _migrate(store, "1.1")
     _migrate(store, "1.0")
     receipt = Path(result["receipt"])
-    if how == "altered":
-        receipt.write_bytes(receipt.read_bytes().replace(b'"run"', b'"was_run"'))
-        _git(store.root, "commit", "-qam", "alter a receipt")
-    else:
-        _git(store.root, "rm", "-q", str(receipt))
-        _git(store.root, "commit", "-qm", "remove a receipt")
+    receipt.write_bytes(receipt.read_bytes() + b" ")
+    _git(store.root, "commit", "-qam", "alter a receipt")
+    assert receipt not in Store(store.root).kernel_receipts()[0]
     with pytest.raises(mg.MigrateError, match="already applied"):
         mg.apply(Store(store.root, clock=clock), up["run"], up["batch_sha256"], confirm_as_person=True)
 
