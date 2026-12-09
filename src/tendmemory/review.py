@@ -34,7 +34,7 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     GONE, Malformed, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids, flag_stale,
-    flag_state, load_decisions, load_run, malformed, record_digest, run_dir, write_json,
+    flag_state, load_decisions, load_run, malformed_label, record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
@@ -66,7 +66,7 @@ def _ts(store) -> str:
 
 def flag_records(flag: dict) -> list:
     """The records a flag is about: its target, then the records it cites.
-    Only for a flag `malformed` passed."""
+    Only for a flag the loader accepted (`load_run`)."""
     return flag_record_ids(flag)
 
 
@@ -129,7 +129,8 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         store._require_receipted_config()
         epoch = store._read_begin()
         data = load_run(store, run)
-        items = {i["id"]: i for i in data["items"] if isinstance(i, dict) and isinstance(i.get("id"), str)}
+        items = {i["id"]: i for i in data["items"]}
+        bad = {m["id"]: m["reason"] for m in data["malformed"] if m["id"]}
         named = accept + reject + acknowledge + list(resolve)
         if not named:
             raise _err("name at least one item to accept, reject, acknowledge or resolve")
@@ -137,6 +138,8 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             raise _err("an item can be decided only one way")
         done = decided(store, run)
         for iid in named:
+            if isinstance(iid, str) and iid in bad:
+                raise _err("item %s of run %s is malformed (%s); it cannot be decided" % (iid, run, bad[iid]))
             if iid not in items:
                 raise _err("run %s has no item %s" % (run, iid))
             if iid in done:
@@ -223,11 +226,11 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         store._read_end(epoch)
         write_json(path, record)
         paths = [path]
-        for iid in reject:
-            paths.append(append_rejection(store, run, items[iid]))
         sha = file_digest(path)
         created = []
         try:
+            for iid in reject:
+                paths.append(append_rejection(store, run, items[iid]))
             # Flag-only mode is recorded the moment a review brings the rate
             # under the floor, so nothing decided later can undo it; only a
             # person's reset clears it.
@@ -504,8 +507,10 @@ def _strip(item: dict) -> dict:
 
 def _derivation_problem(data: dict, item: dict, iid: str):
     """Why an accepted item is not what the run proposed, or None."""
-    run_items = {i.get("id"): i for i in data["items"] if isinstance(i, dict)}
+    run_items = {i["id"]: i for i in data["items"]}
     base = run_items.get(iid)
+    if any(m["id"] == iid for m in data["malformed"]):
+        return "the run's item %s is malformed" % iid
     if base is None or item.get("id") != iid:
         return "the run has no item %s" % iid
     if "resolved_from" not in item:
@@ -513,8 +518,6 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         return None if mine == base else "the payload differs from the proposal in the run"
     if item["resolved_from"] != iid or base.get("action") != "flag":
         return "the resolution does not name its flag"
-    if malformed(base):
-        return "the flag it resolves is malformed"
     drop = ("review_source", "resolved_from", "held_for_person", "id", "review_tier")
     mine = {k: v for k, v in item.items() if k not in drop}
     if isinstance(base.get("original"), dict):
@@ -567,11 +570,14 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
         result = ApplyResult(run)
         before, created = {}, []
+        # An entry the loader found malformed is refused and nothing of it is read.
+        for m in decision["malformed"]:
+            result.refused.append({"id": malformed_label(m), "reasons": ["the decision entry is malformed: %s"
+                                                                         % m["reason"]]})
         try:
-            for entry in decision.get("accepted") or []:
-                iid = entry.get("id") if isinstance(entry, dict) else None
-                item = entry.get("item") if isinstance(entry, dict) else None
-                if not isinstance(item, dict) or digest(item) != entry.get("digest"):
+            for entry in decision["accepted"]:
+                iid, item = entry["id"], entry["item"]
+                if digest(item) != entry["digest"]:
                     result.refused.append({"id": iid, "reasons": ["the payload differs from the reviewed one "
                                                                   "(item digest)"]})
                     continue
@@ -679,13 +685,15 @@ def show(store, run: str, fmt: str = "text"):
     data = load_run(store, run)
     done = decided(store, run)
     if fmt == "json":
-        return {"run": run, "curator": data.get("curator"), "items": data["items"],
+        return {"run": run, "curator": data.get("curator"), "items": data["items"], "malformed": data["malformed"],
                 "rejected": data.get("rejected") or [], "decided": done}
     out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
     for item in data["items"]:
-        out += _render_item(store, item, done.get(item.get("id")) if isinstance(item, dict) else None,
-                            fmt == "diff", run)
+        out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run)
+    for m in data["malformed"]:
+        # Shown as malformed; none of its fields is read.
+        out += ["", "[%s | malformed: %s]" % (malformed_label(m), m["reason"])]
     for r in data.get("rejected") or []:
         out.append("[gate rejected | %s %s | %s | target %s]" % (r.get("origin"), r.get("index"), r.get("action"),
                                                                r.get("target")))
@@ -694,15 +702,6 @@ def show(store, run: str, fmt: str = "text"):
 
 
 def _render_item(store, item, decision, as_diff, run) -> list:
-    # Every item that carries a flag's fields is shape-checked first.
-    flagish = not isinstance(item, dict) or item.get("action") in ("flag", GONE) or any(
-        k in item for k in ("cites", "records", "bound"))
-    bad = malformed(item) if flagish else None
-    if bad:
-        # Shown as malformed; none of its fields is read.
-        iid = item.get("id") if isinstance(item, dict) else None
-        return ["", "[item %s | malformed: %s | %s]" % (str(iid).replace("|", "/"), bad,
-                                                        "decided: %s" % decision if decision else "open")]
     head = ["item %s" % item.get("id"), item.get("action"), "target %s" % item.get("target"),
             "tier %s" % item.get("review_tier")]
     if item.get("downgraded_from"):

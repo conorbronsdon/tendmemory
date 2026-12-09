@@ -28,6 +28,8 @@ from .recordfile import read_text, write_text_lf
 RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}$")
 ITEM_RE = re.compile(r"^[a-z]+-\d{3}$")
 REVIEW_REF_RE = re.compile(r"^review:(?P<run>[^/#]+)/(?P<seq>\d+)#(?P<item>[a-z]+-\d{3})$")
+# The proposal actions (DESIGN section 5, Propose).
+ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "add", "flag")
 
 
 class ProposalError(ValueError):
@@ -75,6 +77,10 @@ def run_dir(store, run: str) -> Path:
 
 
 def load_run(store, run: str) -> dict:
+    """A run's proposals.json, every item checked once here (`item_problem`).
+    An item that fails is moved out of `items` into `malformed` as an opaque
+    entry (its id when that is an item id, its position, the reason), so no
+    reader ever reads a field of it."""
     path = run_dir(store, run)
     try:
         data = read_json(path / "proposals.json")
@@ -82,7 +88,29 @@ def load_run(store, run: str) -> dict:
         raise ProposalError("run %s has an unreadable proposals.json" % run) from None
     if not (isinstance(data, dict) and data.get("run") == run and isinstance(data.get("items"), list)):
         raise ProposalError("run %s has a malformed proposals.json" % run)
+    items, bad = [], []
+    for n, item in enumerate(data["items"]):
+        why = item_problem(item)
+        if why:
+            bad.append({"id": _usable_id(item), "position": n, "reason": why})
+        else:
+            items.append(item)
+    data["items"], data["malformed"] = items, bad
+    # The gate's rejections are shown as text: an entry that is not one is dropped.
+    rejected = data.get("rejected")
+    data["rejected"] = [r for r in rejected if isinstance(r, dict) and isinstance(r.get("reasons", []), list)
+                        and all(isinstance(x, str) for x in r.get("reasons", []))] if isinstance(rejected, list) else []
     return data
+
+
+def _usable_id(item):
+    iid = item.get("id") if isinstance(item, dict) else None
+    return iid if isinstance(iid, str) and ITEM_RE.match(iid) else None
+
+
+def malformed_label(entry: dict) -> str:
+    """How an opaque malformed entry is named: its id, else its position."""
+    return entry["id"] if entry.get("id") else "%s %d" % (entry.get("where", "item at position"), entry["position"])
 
 
 def iter_runs(store):
@@ -103,7 +131,12 @@ def decision_files(store, run: str) -> list:
 
 
 def load_decisions(store, run: str) -> list:
-    """[(seq, path, data)] for every readable decision record of a run."""
+    """[(seq, path, data)] for every readable decision record of a run, each
+    accepted entry checked once here: an entry that is not {id, digest,
+    item, resolution?} with an item that passes `item_problem` and has the
+    entry's id is moved into `malformed` (opaque, as in load_run). The id
+    lists keep only item ids, and a statement that is not text by and at
+    someone is dropped."""
     out = []
     for seq, path in decision_files(store, run):
         try:
@@ -111,8 +144,35 @@ def load_decisions(store, run: str) -> list:
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and data.get("run") == run and data.get("seq") == seq:
-            out.append((seq, path, data))
+            out.append((seq, path, _checked_decision(data)))
     return out
+
+
+def _checked_decision(data: dict) -> dict:
+    accepted, bad = [], []
+    raw = data.get("accepted")
+    for n, e in enumerate(raw if isinstance(raw, list) else []):
+        why = None
+        if not isinstance(e, dict) or _usable_id(e) is None:
+            why = "the entry has no item id"
+        elif not isinstance(e.get("digest"), str) or not isinstance(e.get("resolution", ""), str):
+            why = "the entry's digest or resolution is not text"
+        else:
+            why = item_problem(e.get("item"))
+            if why is None and e["item"]["id"] != e["id"]:
+                why = "the entry's item has another id"
+        if why:
+            bad.append({"id": _usable_id(e), "position": n, "where": "accepted entry", "reason": why})
+        else:
+            accepted.append(e)
+    data["accepted"], data["malformed"] = accepted, bad
+    for key in ("rejected", "acknowledged"):
+        ids = data.get(key)
+        data[key] = [i for i in ids if isinstance(i, str) and ITEM_RE.match(i)] if isinstance(ids, list) else []
+    said = data.get("statements")
+    data["statements"] = {k: v for k, v in said.items() if isinstance(k, str) and isinstance(v, dict) and all(
+        isinstance(v.get(f), str) for f in ("by", "at", "text"))} if isinstance(said, dict) else {}
+    return data
 
 
 def _reopened(store, run: str) -> dict:
@@ -142,16 +202,14 @@ def decided(store, run: str) -> dict:
     out = {}
     reopened = _reopened(store, run)
     for seq, _, data in load_decisions(store, run):
-        for entry in data.get("accepted") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                if entry["id"] in reopened.get(seq, ()):
-                    out.pop(entry["id"], None)
-                else:
-                    out.setdefault(entry["id"], "accepted")
+        for entry in data["accepted"]:
+            if entry["id"] in reopened.get(seq, ()):
+                out.pop(entry["id"], None)
+            else:
+                out.setdefault(entry["id"], "accepted")
         for key in ("rejected", "acknowledged"):
-            for iid in data.get(key) or []:
-                if isinstance(iid, str):
-                    out.setdefault(iid, key)
+            for iid in data[key]:
+                out.setdefault(iid, key)
     return out
 
 
@@ -296,6 +354,71 @@ def flag_record_ids(flag: dict) -> list:
 def bind_flag(store, flag: dict) -> list:
     """What a flag binds when it is written: each record's material digest."""
     return [{"id": rid, "material": material_digest(store, rid)} for rid in flag_record_ids(flag)]
+
+
+# The type of every field a stored item may carry (a proposal's fields, as
+# the gate checks them, and the kernel's own). A field is checked wherever
+# it is present; bool is never taken for a number.
+STORED_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
+                "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
+                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
+                "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
+                "original": dict, "held_for_person": bool, "origin": str, "gate": list, "bound": list,
+                "records": list, "recheck_of": str}
+_NESTED_TYPES = {
+    "evidence": {"ref": str, "select": dict, "quote": str, "sha256": str, "authority": str, "observed_at": str,
+                 "unverified": str},
+    "successor": {"id": str, "claim": str, "mode": str, "pointer": dict, "body": str},
+    "review_source": {"ref": str, "observed_at": str, "quote": str, "authority": str},
+}
+
+
+def record_id_ok(rid) -> bool:
+    """The kernel's record-id check (store.valid_id and unsafe_id): an id
+    that passes names a file inside the store and nowhere else."""
+    from .store import unsafe_id, valid_id
+
+    return valid_id(rid) and not unsafe_id(rid)
+
+
+def item_problem(item, top: bool = True) -> str | None:
+    """Why a stored item (a run's, or a decision entry's) cannot be read, or
+    None. Checked once, where proposal and decision files are loaded: an id
+    that is an item id and an action the kernel knows, every field of its
+    type, every record it names (target, survivor, successor, cites,
+    records, bound) a usable record id, and, for a flag or gone report,
+    the shape rules of `malformed`. `original` is checked the same way."""
+    if not isinstance(item, dict):
+        return "the item is not an object"
+    if top and _usable_id(item) is None:
+        return "its id is not an item id"
+    if item.get("action") not in ACTIONS + (GONE,):
+        return "its action is not one the kernel knows"
+    for key, kind in STORED_TYPES.items():
+        if key in item and (not isinstance(item[key], kind) or isinstance(item[key], bool) and kind is not bool):
+            return "its %s is not of its type" % key
+    for key, fields in _NESTED_TYPES.items():
+        values = item.get(key, [])
+        for v in values if isinstance(values, list) else [values]:
+            if not isinstance(v, dict) or any(f in v and not isinstance(v[f], t) for f, t in fields.items()):
+                return "its %s is not of its type" % key
+    if not all(isinstance(g, str) for g in item.get("gate", [])):
+        return "its gate reasons are not text"
+    named = [item["target"]] + [item[k] for k in ("survivor",) if k in item]
+    named += [item["successor"]["id"]] if "id" in item.get("successor", {}) else []
+    named += [c.get("id") for c in item.get("cites", []) if isinstance(c, dict)]
+    named += list(item.get("records", [])) + [b.get("id") for b in item.get("bound", []) if isinstance(b, dict)]
+    if not all(record_id_ok(rid) for rid in named):
+        return "it names something that is not a record id"
+    if not all(isinstance(c, dict) and isinstance(c.get("sha256"), str) for c in item.get("cites", [])):
+        return "its cites are not records with digests"
+    if "original" in item:
+        why = item_problem(item["original"], top=False)
+        if why:
+            return "its original proposal: " + why
+    if item["action"] in ("flag", GONE):
+        return malformed(item)
+    return None
 
 
 class Malformed(str):

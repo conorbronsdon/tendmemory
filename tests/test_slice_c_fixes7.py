@@ -341,7 +341,9 @@ def test_r15_apply_sets_a_malformed_gone_report_aside_and_applies_the_rest(mstor
     dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
     applied = review.apply(mstore, result.run, file_digest(dpath))
     assert applied.applied == [g["id"]]
-    assert [s["id"] for s in applied.stale] == [bad["id"]] and applied.stale[0]["new_read"] == []
+    # Round 17: the loader finds it malformed, so apply refuses it unread.
+    assert applied.stale == [] and [r["id"] for r in applied.refused] == [bad["id"]]
+    assert "malformed" in applied.refused[0]["reasons"][0]
 
 
 # ------------- round 16: one shape check for a flag's and a gone report's fields
@@ -401,7 +403,7 @@ def test_r16_review_run_shows_a_flag_with_scalar_cites_as_malformed(mstore):
     _rewrite_run(mstore, run, bad)
     for fmt in ("text", "diff"):
         out = review.show(mstore, run, fmt)
-        assert "[item %s | malformed: the flag is malformed | open]" % flag["id"] in out
+        assert "[%s | malformed: its cites is not of its type]" % flag["id"] in out
 
 
 @pytest.mark.parametrize("digest_matches,scalar", [(True, True), (False, True), (True, False)])
@@ -422,7 +424,9 @@ def test_r16_a_gone_report_without_bound_and_scalar_records_is_set_aside(mstore,
     dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
     applied = review.apply(mstore, result.run, file_digest(dpath))
     assert applied.applied == [g["id"]]
-    assert [s["id"] for s in applied.stale] == [bad["id"]] and applied.stale[0]["new_read"] == []
+    # Round 17: the loader finds it malformed, so apply refuses it unread.
+    assert applied.stale == [] and [r["id"] for r in applied.refused] == [bad["id"]]
+    assert "malformed" in applied.refused[0]["reasons"][0]
 
 
 def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read(mstore, at_terminal):
@@ -466,4 +470,31 @@ def test_r16_apply_refuses_a_resolution_of_a_flag_whose_cites_became_scalar(msto
     _rewrite_run(mstore, run, bad)
     result = review.apply(mstore, run, out["review_sha256"])
     assert result.applied == [] and result.refused == [
-        {"id": flag["id"], "reasons": ["the flag it resolves is malformed"]}]
+        {"id": flag["id"], "reasons": ["the run's item %s is malformed" % flag["id"]]}]
+
+
+# ------------- round 17: stored items are checked once, where they are loaded
+
+
+@pytest.mark.parametrize("sha", [None, 5])
+def test_r17_a_bound_flag_whose_cite_digest_is_not_text_is_malformed_at_load(mstore, sha):
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+
+    def bad(data):
+        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
+        item["cites"][1]["sha256"] = sha
+    _rewrite_run(mstore, run, bad)
+    for fmt in ("text", "diff"):
+        assert "[%s | malformed: its cites are not records with digests]" % flag["id"] in review.show(mstore, run, fmt)
+    assert proposals.load_run(mstore, run)["items"] == []
+
+
+@pytest.mark.parametrize("key", ["id", "action"])
+def test_r17_an_item_missing_its_id_or_action_is_malformed_at_load(mstore, key):
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    _rewrite_run(mstore, run, lambda data: data["items"][0].pop(key))
+    shown = review.show(mstore, run, "text")
+    assert "malformed: its %s" % ("id is not an item id" if key == "id" else "action is not one the kernel knows") in shown
+    assert proposals.load_run(mstore, run)["items"] == []

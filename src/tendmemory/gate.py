@@ -37,14 +37,13 @@ from pathlib import Path
 from . import authority as auth
 from . import selectors as sel
 from .credentials import credential_findings
-from .proposals import REVIEW_REF_RE, record_digest, repeats_rejection
+from .proposals import ACTIONS, REVIEW_REF_RE, record_digest, repeats_rejection
 from .reader import EXCLUDED_DIRS, is_local_ref
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
 
 PASS, FLAG, REJECT, STALE = "pass", "flag", "reject", "stale"
 
-ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "add", "flag")
 # Actions that change what the store believes (DESIGN section 5, Propose).
 BELIEF_CHANGES = ("supersede", "retract", "repoint", "add")
 # Actions this version can apply. `add` passes no gate yet (IMPLEMENTATION,

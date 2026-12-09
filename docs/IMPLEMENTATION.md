@@ -1462,18 +1462,24 @@ Numbered after export and restore's 40 to 52.
     (the refusal names no record); a person resolves it. Any other record
     a recheck binds is shown and forced as before, but a pass reports a
     conflict gone only when it selected every record the flag binds, not
-    only forced it. One shape check (`proposals.malformed`) runs before
-    any reader of a stored flag's or gone report's `target`, `cites`,
-    `records` or `bound`: `target` is a record id, `cites` absent or a list
-    of records with ids, `records` (required on a gone report) a list of
-    record ids, and `bound` exactly the records the item is about (a flag's
-    target then cites, a gone report's records), the list a recheck
-    selects; a gone report always carries `bound`, and a flag without one
-    carries the file digests of its target and cites. A malformed item is
-    closed: the stale check returns a `Malformed` reason, which callers
-    test by type, apply sets a malformed gone report aside as stale without
-    reading its records and refuses a person's resolution of a malformed
-    flag, and `review RUN` shows it as malformed.
+    only forced it. Stored items are checked once, where proposal and
+    decision files are loaded (`load_run`, `load_decisions`): each item has
+    an item id and a known action, every field its type (a number is never
+    a bool), every record it names (target, survivor, successor, cites,
+    records, bound) passes the kernel's record-id check (`valid_id` and
+    `unsafe_id`), each cite carries a digest, `original` passes the same
+    check, and a flag or gone report meets the shape rules: `bound` is
+    exactly the records it is about (a flag's target then cites, a gone
+    report's records), a gone report always carries `bound` and
+    `records`, and a flag without `bound` carries the file digests of its
+    target and cites. A decision entry is {id, digest, item, resolution?}
+    with an item that passes and has the entry's id. An item or entry that
+    fails becomes an opaque malformed entry, named by its id or its
+    position: `review RUN` shows it as malformed, `decide` refuses it,
+    apply refuses it, and the flag readers, the stale check and curation
+    never see it. The stale check still returns a `Malformed` reason for
+    an item handed to it directly, and callers test the type, never the
+    text.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
