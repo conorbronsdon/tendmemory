@@ -330,3 +330,49 @@ def test_a_sensitive_stub_marked_hot_is_not_counted_at_the_budget(standard, monk
     load = hotset.load(standard)
     assert load.ok, load.reason
     assert len(load.text.encode("utf-8")) == size
+
+
+# ---------------------------------------- the write stays in .derived (#42)
+
+
+def _dir_link(link, target):
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        if sys.platform != "win32":
+            raise
+        import _winapi  # a junction needs no privilege on Windows
+
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_derived_link_never_carries_the_write_onto_a_tracked_file(standard):
+    """`.derived` linked to a directory holding a tracked INDEX.md: a load
+    refuses and the tracked file keeps its content."""
+    hot(standard, 1)
+    tracked = standard.root / "notes" / "INDEX.md"
+    tracked.parent.mkdir()
+    tracked.write_text("tracked content\n", encoding="utf-8", newline="\n")
+    git(standard.root, "add", "notes/INDEX.md")
+    git(standard.root, "commit", "-q", "-m", "test: a tracked INDEX.md")
+    derived = standard.root / ".derived"
+    if derived.exists():
+        shutil.rmtree(derived)
+    _dir_link(derived, tracked.parent)
+    load = hotset.load(standard)
+    assert not load.ok and ".derived" in load.reason
+    assert tracked.read_text(encoding="utf-8") == "tracked content\n"
+    assert sorted(p.name for p in tracked.parent.iterdir()) == ["INDEX.md"]
+
+
+def test_a_tracked_index_is_never_replaced(standard):
+    hot(standard, 1)
+    index = hotset.index_path(standard)
+    index.parent.mkdir(exist_ok=True)
+    index.write_text("tracked content\n", encoding="utf-8", newline="\n")
+    git(standard.root, "add", "-f", ".derived/INDEX.md")
+    git(standard.root, "commit", "-q", "-m", "test: a tracked hot set file")
+    load = hotset.load(standard)
+    assert not load.ok and "tracked" in load.reason
+    assert index.read_text(encoding="utf-8") == "tracked content\n"
+    assert git(standard.root, "status", "--porcelain") == ""

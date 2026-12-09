@@ -1598,7 +1598,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
 N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     rebuilds the set from records through the one eligibility check and
     rewrites `.derived/INDEX.md` only when it differs; it never serves the
-    file. The header DESIGN describes (profile, protections off, head
+    file. The load refuses, and writes nothing, when `.derived` resolves
+    anywhere but the store's own `.derived` (a committed link, say) or git
+    tracks `.derived/INDEX.md`, so a read never changes tracked content. The header DESIGN describes (profile, protections off, head
     commit, generation date, a digest per line) is written, and the head
     line says it is informational: a header match is not trusted, because a
     registered source's class is re-read at every read (stage 2) and an

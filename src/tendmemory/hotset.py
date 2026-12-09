@@ -169,8 +169,21 @@ def generate(store) -> str:
     return text
 
 
+def _check_destination(store, path) -> None:
+    """The file is an untracked cache: a link at `.derived` (one committed
+    in a checkout, say) could carry the replace onto a tracked file, so the
+    directory must resolve to the store's own `.derived`, and git must not
+    track the file."""
+    if path.parent.resolve() != store.root.resolve() / ".derived":
+        raise HotSetError(".derived resolves outside the store's .derived directory; refusing to write the hot set")
+    rel = path.relative_to(store.root).as_posix()
+    if _git(store.root, "ls-files", "--", rel, check=False).stdout.strip():
+        raise HotSetError("%s is tracked by git; refusing to replace it" % rel)
+
+
 def _write(store, text) -> bool:
     path = index_path(store)
+    _check_destination(store, path)
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             return False
