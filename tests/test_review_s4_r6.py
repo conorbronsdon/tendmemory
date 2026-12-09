@@ -368,3 +368,37 @@ def test_scrub_checks_its_receipt_path_before_rewriting(standard, person, leaked
     with pytest.raises(StoreError, match="link"):
         standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
     assert head_of(standard) == head
+
+
+# ------------- round 9: the receipt name must be vacant; malformed siblings
+
+
+def test_erase_refuses_when_its_receipt_name_is_taken(standard, person):
+    rid = standard.capture(sensitive_input()).id
+    standard._receipt_destination("erase")[1].write_text("not a receipt", encoding="utf-8")
+    head = head_of(standard)
+    with pytest.raises(StoreError, match="already exists"):
+        standard.erase(rid, confirm_as_person=True)
+    assert (standard.root / ".sidecar" / (rid + ".enc")).exists() and key_file_of(standard, rid).exists()
+    assert head_of(standard) == head
+
+
+def test_scrub_refuses_when_its_receipt_name_is_taken(standard, person, leaked):
+    standard._receipt_destination("scrub")[1].write_text("not a receipt", encoding="utf-8")
+    head = head_of(standard)
+    with pytest.raises(StoreError, match="already exists"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert head_of(standard) == head
+
+
+def test_a_malformed_sibling_receipt_does_not_void_the_commit(standard):
+    rid = standard.capture(basic_input()).id
+    witness = {"kind": "witness", "id": rid, "claim_sha256": "0" * 64, "spans": []}
+    names = ["000090-20261207T120000Z-witness.json", "000091-20261207T120000Z-witness.json"]
+    (standard.root / "receipts" / names[0]).write_text(json.dumps(witness), encoding="utf-8")
+    (standard.root / "receipts" / names[1]).write_text(json.dumps({"kind": ["witness"]}), encoding="utf-8")
+    git(standard.root, "add", "-A")
+    git(standard.root, "commit", "-q", "-m", "tendmem capture: %s" % rid)
+    counted, problems = standard.counted_receipts()
+    assert names[0] in {p.name for p, _ in counted}
+    assert names[1] in problems

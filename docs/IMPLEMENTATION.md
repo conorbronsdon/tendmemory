@@ -1077,7 +1077,9 @@ N+22 (lane s4). **Build errors on a capture that may be sensitive** (asked
     for, or left to the kernel with the module on and a personal-data shape
     in the input) name the field and the kind of problem only: no locator
     digest, value or selector part. Receipt fields are type-checked before
-    use: a receipt whose kind is not text is outside its commit's scope.
+    use: a receipt whose kind is missing or not text widens nothing and is
+    not counted (doctor reports it), like a receipt of a kind its commit's
+    operation does not write (N+26); the commit's other receipts still count.
     A hydrated sensitive record's sources are returned at no more than the
     class this read recomputed for each.
 N+23 (lane s4). **Checks, not a lock.** The guard (N+19), the byte-bound
@@ -1107,7 +1109,8 @@ N+26 (lane s4). **A receipt counts only under an operation that writes its
     capture commit never becomes configuration; the commit stays valid for
     its own receipts. Erase and scrub fix their receipt's path before they
     destroy anything, check it with the other targets, and write the
-    receipt to exactly that path. git_env drops inherited
+    receipt to exactly that path, which must not exist yet (checked with
+    the other targets, before and after the prompt). git_env drops inherited
     GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, which
     git refuses alongside literal mode.
 

@@ -1031,9 +1031,9 @@ class Store:
                 except (UnicodeDecodeError, ValueError):
                     continue
                 if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
-                    # A receipt without a text kind is malformed: it is outside
-                    # the commit's scope itself, and widens nothing.
-                    return {path}
+                    # Malformed: it widens nothing, and the audit reports it
+                    # and does not count it; the commit's other receipts do.
+                    continue
                 if data["kind"] in kinds:
                     allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):

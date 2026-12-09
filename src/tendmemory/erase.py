@@ -145,6 +145,9 @@ def guard_destruction(store, keys, targets, stubs, records=None, receipt=None) -
         paths += [store.root / "receipts"] + _purge_paths(store.root)
     if receipt is not None:
         paths.append(receipt)
+        if os.path.lexists(receipt):
+            raise sidecar.SidecarError("%s already exists, and the erase receipt is written there; "
+                                       "nothing was removed" % receipt)
     sidecar.guard_paths(store.root, paths)
 
 

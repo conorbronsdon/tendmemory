@@ -195,6 +195,9 @@ def _guard(store, the_plan, tracked, receipt) -> None:
     # The derived files scrub cleans after the rewrite, and the ledger it
     # appends to, are found and checked here, before anything is rewritten.
     paths += derived_paths(store.root) + [store.root / remotes.LEDGER, receipt]
+    if os.path.lexists(receipt):
+        raise StoreError("scrub stopped: %s already exists, and the scrub receipt is written there; "
+                         "nothing was scrubbed" % receipt)
     try:
         sidecar.guard_paths(store.root, paths)
     except sidecar.SidecarError as exc:
