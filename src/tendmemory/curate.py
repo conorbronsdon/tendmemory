@@ -166,7 +166,11 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     # directory given for it only has to be one of ACTIVE_DIRS.
     snapshot = {r[0]: ("records", r[1], r[3]) for r in pool}
     for r in needs_recheck(store, curator, snapshot):
-        forced += [rid for rid in r["records"] if rid not in forced][:max(0, limit - len(forced))]
+        # Only records in this pass's pool can be forced: one outside it (a
+        # sensitive or ineligible record) is never selected, so a flag that
+        # binds it cannot be reported gone by a pass.
+        forced += [rid for rid in r["records"] if rid not in forced and rid in snapshot][
+            :max(0, limit - len(forced))]
         r["forced"] = [rid for rid in r["records"] if rid in forced]
         if r["forced"]:
             rechecks.append(r)
@@ -218,7 +222,8 @@ def select(store, curator: str, budget_tokens=None) -> dict:
                     r["outcome"] == "verified" for r in entry["reads"]):
                 renewable.append(rid)
     return {"selected": selected, "not_reached": not_reached, "renewable": renewable, "reads": reads,
-            "tokens": used, "budget": dict(budget, tokens=tokens), "rechecks": rechecks}
+            "tokens": used, "budget": dict(budget, tokens=tokens), "rechecks": rechecks,
+            "rechecks_shown": _shown_rechecks(store, rechecks, snapshot)}
 
 
 def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
@@ -254,8 +259,24 @@ def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> di
     return {"curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
             "selection": chosen["selected"], "not_reached": chosen["not_reached"],
             "renewable": chosen["renewable"], "reads": chosen["reads"], "budget": chosen["budget"],
-            "flag_only": measure(store)["flag_only"], "rechecks": chosen["rechecks"],
+            "flag_only": measure(store)["flag_only"], "rechecks": chosen["rechecks_shown"],
             "plan_id": _plan_id(curator, chosen)}
+
+
+def _shown_rechecks(store, rechecks, pool) -> list:
+    """The rechecks as a plan shows them: a sensitive record a flag binds is
+    never named (choice 72). It is never selected either, so such a flag
+    cannot be reported gone by a pass; a person resolves it. A record in the
+    pool is not sensitive and is not read again; one outside it is."""
+    from .proposals import _record
+
+    out = []
+    for r in rechecks:
+        hidden = {rid for rid in r["records"]
+                  if rid not in pool and (_record(store, rid)[1] or {}).get("sensitive")}
+        out.append(dict(r, records=[rid for rid in r["records"] if rid not in hidden],
+                        forced=[rid for rid in r["forced"] if rid not in hidden]))
+    return out
 
 
 # ------------------------------------------------------------ kernel proposals

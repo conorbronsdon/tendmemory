@@ -1452,7 +1452,10 @@ Numbered after export and restore's 40 to 52.
     sensitive record: every pool leaves it out (`rot` and `lint` read
     only non-sensitive active records, and `contradiction` drops the
     hydrated sensitive records eligibility returns), so neither its text
-    nor its stub's digest reaches a plan or a committed `inputs.json`.
+    nor its stub's digest reaches a plan or a committed `inputs.json`. A
+    plan's rechecks never name one either, and only records in the pass's
+    pool are forced, so a flag that binds a sensitive record cannot be
+    reported gone by a pass; a person resolves it.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
@@ -1800,9 +1803,9 @@ N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
     it (a RecursionError from deep JSON included) reads as off. A
     malformed session id reads as off. The CLI checks the switch before it
     opens the transcript.
-    `session.require_capture_on(store)` is the one helper; proposal writers
-    (curate, propose) call it too once they exist, for test 33's
-    `proposals/` case.
+    `session.require_capture_on(store)` is the one helper; the curator
+    writers (`curate` and `retract`) call it too, before the store lock,
+    for test 33's `proposals/` case (choice 90).
 N+4 (lane cli). **`sample` weighting.** Eligible records only, each shown
     with its effective class. Weight 8, 4, 2, 1 for untrusted, agent_report,
     principal_statement and system_of_record, doubled for a record recorded
@@ -1881,8 +1884,7 @@ N+9 (lane cli). **The demo's source repository is isolated like a store.**
 
 Importers (export and restore are here), `export --with-sensitive`, the
 MCP server and the UI. The `pattern` and `lineage` curators (v1.5) and
-`model-reviewers`. From slice B's area: the hot set (`recall --hot`),
-`check --remote` and remote readers (stage 3, so `reader: github` entries
+`model-reviewers`. From slice B's area: `check --remote` and remote readers (stage 3, so `reader: github` entries
 are inert), the `imported, not yet reviewed` label, and maintenance moving
 records into `review/`. From slice C's area: `impact --ci` still counts
 every affected record, without matching accepted proposals; review cannot

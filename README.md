@@ -17,9 +17,11 @@ with deterministic selectors over local files, and recall them with a
 read-time source check and its read states. It also has `why`, `history`,
 `check`, `impact`, and review-date renewal, and the curator loop: `curate`
 with the `lint`, `rot` and `contradiction` curators, a gate, `review` by a
-person, a separate `apply`, `retract`, and `budget`. The correction-eval and
-attack fixtures exist too, with a validator, but not the harness that runs
-them. Adapters and everything else in the design are still to be built
+person, a separate `apply`, `retract`, and `budget`; the hot set
+(`recall --hot`), `init --demo`, `sample`, a capture off switch, and
+adapters for Claude Code and Codex. The correction-eval and attack fixtures
+exist too, with a validator and the harness that runs them. Everything else
+in the design is still to be built
 ([implementation notes](docs/IMPLEMENTATION.md)). This repository holds the
 design, a record schema, example records, the eval fixtures, and that code. Read the
 [design doc](docs/DESIGN.md) and open an issue where you think it is wrong.

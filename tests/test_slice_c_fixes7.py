@@ -171,13 +171,30 @@ def test_r12_a_sensitive_record_is_in_no_plan_and_no_inputs(standard, curator):
     standard.capture(basic_input(id="ordinary-rule", subject="git/merge/squash",
                                  claim="Always squash commits before merging."))
     rid = standard.capture(sensitive_input()).id
-    stub = record_digest(standard, rid)
+    hidden = [rid]
+    if curator == "contradiction":
+        # A stale flag that binds one ordinary record and one that is now a
+        # sensitive stub: the recheck stays in the plan, naming only the
+        # ordinary record.
+        from conftest import hand_write
+
+        other = standard.capture(basic_input(id="squash-never", subject="git/history/keep",
+                                             claim="Never squash commits before merging.")).id
+        contradiction(standard, "ordinary-rule", other)
+        hand_write(standard, "records", {"schema_version": 1, "id": other, "type": "semantic", "mode": "value",
+                                         "subject": "x/secret", "claim": "[sensitive]", "status": "active",
+                                         "sensitive": True, "sources": [{"ref": "session:a"}]}, commit=True)
+        hidden.append(other)
+    stubs = [record_digest(standard, h) for h in hidden]
     secret = "555-0100"
-    plan = json.dumps(curate.plan(standard, curator), default=str)
-    assert rid not in plan and secret not in plan and stub not in plan
+    shown = curate.plan(standard, curator)
+    if curator == "contradiction":
+        assert [r["records"] for r in shown["rechecks"]] == [["ordinary-rule"]], (shown["rechecks"], [e["id"] for e in shown["selection"]])
+    plan = json.dumps(shown, default=str)
+    assert secret not in plan and not any(x in plan for x in hidden + stubs)
     result = curate.curate(standard, curator, proposals=None if curator == "lint" else [], model="m")
     inputs = (standard.root / "proposals" / result.run / "inputs.json").read_text(encoding="utf-8")
-    assert rid not in inputs and secret not in inputs and stub not in inputs
+    assert secret not in inputs and not any(x in inputs for x in hidden + stubs)
 
 
 # ------------------------- round 12: the capture-off marker stops curator writes
@@ -196,3 +213,21 @@ def test_r12_the_capture_off_marker_stops_curate_and_retract(mstore):
         curate.retract(mstore, rid, "withdrawn")
     after = sorted(p.relative_to(mstore.root).as_posix() for p in mstore.root.rglob("*") if ".git" not in p.parts)
     assert after == before
+
+
+def test_r13_a_flag_binding_a_sensitive_record_cannot_be_reported_gone(standard):
+    from conftest import basic_input, hand_write
+
+    assert standard.config_change("curators.contradiction", "on")["status"] == "applied"
+    a = standard.capture(basic_input(id="ordinary-rule", subject="git/merge/squash",
+                                     claim="Always squash commits before merging.")).id
+    b = standard.capture(basic_input(id="squash-never", subject="git/history/keep",
+                                     claim="Never squash commits before merging.")).id
+    run, flag = contradiction(standard, a, b)
+    hand_write(standard, "records", {"schema_version": 1, "id": b, "type": "semantic", "mode": "value",
+                                     "subject": "x/secret", "claim": "[sensitive]", "status": "active",
+                                     "sensitive": True, "sources": [{"ref": "session:a"}]}, commit=True)
+    plan = curate.plan(standard, "contradiction")
+    with pytest.raises(StoreError, match="selected every record"):
+        curate.curate(standard, "contradiction", proposals=[], gone=["%s#%s" % (run, flag["id"])],
+                      plan_id=plan["plan_id"])
