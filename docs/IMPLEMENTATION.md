@@ -245,7 +245,9 @@ a capture to supply.
     `[labels: below profile]` line before the file in text output, a
     `labels` list in `--json`) and queued in
     `.derived/queue/below-profile.json`, which is untracked, so a read never
-    changes a tracked file (DESIGN test 31).
+    changes a tracked file (DESIGN test 31). When `.derived` (or its
+    `queue` directory) resolves anywhere but the store's own, or git tracks
+    the queue file, the queue write is skipped and the read still succeeds.
 19. **Source classes at read time.** Reads and `lint` classify every stored
     source with the same function capture uses (`authority.read_class`),
     and parents recursively the same way, instead of reading stored stamps.
@@ -428,7 +430,9 @@ a capture to supply.
     writes or overwrites it. Recall, `why`, `check` and renewal write it. A record found
     `source changed` is queued in `.derived/queue/source-changed.json`, the
     input the next curator pass starts from, and leaves the queue at its
-    next `verified` check. Both files are untracked and disposable: a
+    next `verified` check. Either file is skipped, never written, when its
+    directory resolves anywhere but under the store's own `.derived` or git
+    tracks it. Both files are untracked and disposable: a
     missing, corrupt or older-version file counts as empty, so records read
     as `never checked` until the next completed check.
 31. **Renewal is its own verb.** DESIGN says the read path never acts and

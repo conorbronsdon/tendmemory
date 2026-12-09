@@ -376,3 +376,57 @@ def test_a_tracked_index_is_never_replaced(standard):
     assert not load.ok and "tracked" in load.reason
     assert index.read_text(encoding="utf-8") == "tracked content\n"
     assert git(standard.root, "status", "--porcelain") == ""
+
+
+# ------------------- every .derived write a read makes stays in .derived (#42)
+
+TRACKED = '{"tracked": true}\n'
+
+
+def _below_profile_behind_a_derived_link(tmp_path, clock, name):
+    """Grok's case: a hot record below the profile, a tracked
+    notes/queue/<name>, and `.derived` linked to notes."""
+    from conftest import make_store
+    from tendmemory.store import Store
+
+    store = make_store(tmp_path, clock, "minimal")
+    rid = store.capture(basic_input(invalidated_if=[], hot=True)).id
+    assert store.config_change("profile", "standard")["status"] == "applied"
+    store = Store(store.root, clock=clock)
+    tracked = store.root / "notes" / "queue" / name
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text(TRACKED, encoding="utf-8", newline="\n")
+    git(store.root, "add", "notes")
+    git(store.root, "commit", "-q", "-m", "test: a tracked file under notes")
+    derived = store.root / ".derived"
+    if derived.exists():
+        shutil.rmtree(derived)
+    _dir_link(derived, store.root / "notes")
+    return store, rid, tracked
+
+
+def test_recall_hot_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock, capsys):
+    store, _, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "below-profile.json")
+    assert run("--store", str(store.root), "recall", "--hot") != 0
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    assert git(store.root, "status", "--porcelain") == ""
+
+
+def test_get_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock):
+    store, rid, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "below-profile.json")
+    got = store.get(rid)
+    # The read still succeeds with its label; only the queue write is skipped.
+    assert got.record is not None and "below profile" in got.labels
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    assert git(store.root, "status", "--porcelain") == ""
+
+
+def test_the_checks_file_is_never_saved_through_a_derived_link(tmp_path, clock):
+    from tendmemory.checks import ChecksFile
+
+    store, rid, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "source-changed.json")
+    checks = ChecksFile(store.root)
+    checks.record(rid, {"source_root": None, "sources": []}, "changed", "2026-12-09T00:00:00Z")
+    checks.save()
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    assert sorted(p.name for p in (store.root / "notes").iterdir()) == ["queue"]

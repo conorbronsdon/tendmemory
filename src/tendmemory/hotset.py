@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 from . import config as cfg
 from .recall import inline
-from .store import StoreError, _git
+from .store import StoreError, _git, derived_write_problem
 from .textsafe import visible
 
 # DESIGN section 12: 100 lines and 10 KB, whichever is hit first. Lines are
@@ -174,11 +174,9 @@ def _check_destination(store, path) -> None:
     in a checkout, say) could carry the replace onto a tracked file, so the
     directory must resolve to the store's own `.derived`, and git must not
     track the file."""
-    if path.parent.resolve() != store.root.resolve() / ".derived":
-        raise HotSetError(".derived resolves outside the store's .derived directory; refusing to write the hot set")
-    rel = path.relative_to(store.root).as_posix()
-    if _git(store.root, "ls-files", "--", rel, check=False).stdout.strip():
-        raise HotSetError("%s is tracked by git; refusing to replace it" % rel)
+    problem = derived_write_problem(store.root, path)
+    if problem:
+        raise HotSetError("%s; refusing to write the hot set" % problem)
 
 
 def _write(store, text) -> bool:

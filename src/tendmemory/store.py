@@ -308,6 +308,25 @@ def _store_git_args(root) -> list:
             "-c", "core.fsmonitor=false"]
 
 
+def derived_write_problem(root, path) -> str | None:
+    """Why `path`, a file under the store's .derived/, must not be written,
+    or None. .derived/ is an untracked cache: a link there (one committed
+    in a checkout, say) could carry a write onto a tracked file, so the
+    file's directory must resolve to the same place under the store's own
+    .derived/, and git must not track the file. Check before any mkdir."""
+    root = Path(root)
+    rel = Path(path).relative_to(root)
+    if rel.parts[0] != ".derived" or Path(path).parent.resolve() != (root.resolve() / rel).parent:
+        return ".derived resolves outside the store's .derived directory"
+    try:
+        tracked = _git(root, "ls-files", "--", rel.as_posix(), check=False).stdout.strip()
+    except StoreError as exc:
+        return str(exc)
+    if tracked:
+        return "%s is tracked by git" % rel.as_posix()
+    return None
+
+
 def _git(root, *args, check=True, store=True, identity=None, extra_env=None):
     env = git_env()
     if identity:
@@ -2423,9 +2442,12 @@ class Store:
 
         The queue is derived data under .derived/, never tracked, so a read
         changes no record and no tracked file. lint lists the same records.
+        When the destination check refuses, the queue is skipped.
         """
         qdir = self.root / ".derived" / "queue"
         path = qdir / "below-profile.json"
+        if derived_write_problem(self.root, path):
+            return
         try:
             qdir.mkdir(parents=True, exist_ok=True)
             try:
