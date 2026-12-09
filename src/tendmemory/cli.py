@@ -12,6 +12,7 @@ from . import __version__
 from . import authority as auth
 from . import config as cfg
 from .person import PersonRequired
+from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
 from .store import SOURCE_CHANGED_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
@@ -21,17 +22,25 @@ EXIT_INELIGIBLE = 3
 EXIT_PERSON = 4
 
 
+class _TextFile:
+    """A --quote-file or --body-file argument, read when the capture runs."""
+
+    def __init__(self, flag: str, path: str):
+        self.flag, self.path = flag, path
+
+
 class _SourceAction(argparse.Action):
-    """--source and --external-source append a source; --quote attaches to the last one."""
+    """--source and --external-source append a source; --quote or
+    --quote-file attaches to the last one."""
 
     def __call__(self, parser, namespace, values, option_string=None):
         sources = getattr(namespace, "sources", None) or []
-        if option_string == "--quote":
+        if option_string in ("--quote", "--quote-file"):
             if not sources:
-                parser.error("--quote must follow a --source or --external-source")
+                parser.error("%s must follow a --source or --external-source" % option_string)
             if sources[-1].quote is not None:
-                parser.error("each source takes one --quote")
-            sources[-1].quote = values
+                parser.error("each source takes one --quote or --quote-file")
+            sources[-1].quote = values if option_string == "--quote" else _TextFile(option_string, values)
         elif option_string == "--select":
             if not sources:
                 parser.error("--select must follow a --source")
@@ -92,6 +101,44 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _read_text_file(arg: _TextFile, stdin_taken: list) -> str:
+    """The text of a --quote-file or --body-file argument, `-` for stdin.
+    The bytes are decoded as the kernel decodes a source file (reader.decode):
+    strict UTF-8, at most 2 MiB, one leading byte-order mark dropped. Nothing
+    else changes, line endings and a final newline included, so the text is
+    exactly what the same flag given inline would carry. The file's content
+    is never echoed in an error."""
+    if arg.path == "-":
+        if stdin_taken:
+            raise ValueError("%s -: stdin is already read for %s; give the other text as a file"
+                             % (arg.flag, stdin_taken[0]))
+        stdin_taken.append(arg.flag)
+        stream = getattr(sys.stdin, "buffer", None)
+        if stream is None:
+            raise ValueError("%s -: stdin cannot be read as bytes" % arg.flag)
+        data = stream.read(MAX_BYTES + 1)
+    else:
+        try:
+            with open(arg.path, "rb") as fh:
+                data = fh.read(MAX_BYTES + 1)
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            raise ValueError("%s: cannot read %s: %s" % (arg.flag, arg.path, reason)) from None
+    read = decode(data)
+    if not read.ok:
+        raise ValueError("%s: %s" % (arg.flag, read.reason))
+    return read.text
+
+
+def _resolve_text_files(args) -> None:
+    stdin_taken = []
+    for s in args.sources or []:
+        if isinstance(s.quote, _TextFile):
+            s.quote = _read_text_file(s.quote, stdin_taken)
+    if args.body_file is not None:
+        args.body = _read_text_file(_TextFile("--body-file", args.body_file), stdin_taken)
+
+
 def _transcript(path):
     """The session transcript an adapter hands over, as JSONL turns."""
     if path is None:
@@ -106,6 +153,7 @@ def _transcript(path):
 
 
 def cmd_capture(args) -> int:
+    _resolve_text_files(args)
     store = _store(args)
     transcript = _transcript(args.transcript)
     inp = CaptureInput(
@@ -578,6 +626,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a source that came through an external channel; stamped untrusted")
     s.add_argument("--quote", action=_SourceAction, dest="sources", metavar="TEXT",
                    help="verbatim quote for the preceding source")
+    s.add_argument("--quote-file", action=_SourceAction, dest="sources", metavar="PATH",
+                   help="--quote read from a UTF-8 file, or stdin for -; the text is kept exactly")
     s.add_argument("--select", action=_SourceAction, dest="sources", metavar="JSON",
                    help="selector for the preceding source; the kernel reads and digests the span")
     s.add_argument("--id", help="record id (default: generated from the subject)")
@@ -598,7 +648,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--consequence", choices=cfg.CONSEQUENCE)
     s.add_argument("--reader", action="append", help="access.readers entry (repeatable)")
     s.add_argument("--entity", action="append")
-    s.add_argument("--body", help="markdown body for people")
+    body = s.add_mutually_exclusive_group()
+    body.add_argument("--body", help="markdown body for people")
+    body.add_argument("--body-file", metavar="PATH", help="--body read from a UTF-8 file, or stdin for -")
     s.add_argument("--run-id")
     s.add_argument("--sensitive", dest="sensitive", action="store_true", default=None,
                    help="keep the text in the encrypted sidecar, out of git, so it can be erased")

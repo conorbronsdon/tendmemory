@@ -183,7 +183,7 @@ def _record_receipts(store, commits, rid) -> set:
     return found
 
 
-def _guard(store, the_plan, tracked) -> None:
+def _guard(store, the_plan, tracked, receipt) -> None:
     """The destructive-path guard (sidecar.guard_paths) over every path
     scrub removes from the working tree and the special heads it deletes."""
     from .store import StoreError
@@ -194,7 +194,7 @@ def _guard(store, the_plan, tracked) -> None:
     paths += [store.root / ".git" / name for name in _SPECIAL_HEADS]
     # The derived files scrub cleans after the rewrite, and the ledger it
     # appends to, are found and checked here, before anything is rewritten.
-    paths += derived_paths(store.root) + [store.root / remotes.LEDGER]
+    paths += derived_paths(store.root) + [store.root / remotes.LEDGER, receipt]
     try:
         sidecar.guard_paths(store.root, paths)
     except sidecar.SidecarError as exc:
@@ -468,7 +468,8 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
                    NO_PUSH, "Remotes:"]
         detail += ["  %s (%s): %s" % (e["name"], e["outcome"], e["needs"]) for e in outcomes] or ["  none"]
         detail += ["Not reached:"] + ["  - " + r for r in RESIDUE]
-        _guard(store, the_plan, tracked)
+        destination = store._receipt_destination("scrub")
+        _guard(store, the_plan, tracked, destination[1])
         snapshot = _snapshot(store, the_plan)
         require_person(confirm_as_person, "rewrite-history", "Scrubbing %d paths" % len(the_plan.paths),
                        "\n".join(detail), consequence="rewrites this store's git history")
@@ -476,7 +477,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         if plan(store, ids) != the_plan or _snapshot(store, the_plan) != snapshot:
             raise StoreError("the store changed while the person was asked (refs, the plan, or a planned "
                              "path in the working tree); nothing was scrubbed. Run scrub again")
-        _guard(store, the_plan, tracked)
+        _guard(store, the_plan, tracked, destination[1])
         remotes.append(store, pending)
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         result = _rewrite(store, the_plan.paths)
@@ -521,7 +522,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
             "pushed": False, "push_note": NO_PUSH,
             "kept_at_other_paths": kept, "residue": list(RESIDUE),
         }
-        receipt = store._write_receipt(payload)
+        receipt = store._write_receipt(payload, destination)
         paths = [receipt]
         if (store.root / remotes.LEDGER).is_file():
             paths.append(store.root / remotes.LEDGER)

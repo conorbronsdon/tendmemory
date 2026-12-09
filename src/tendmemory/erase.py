@@ -130,7 +130,7 @@ def derived_paths(root: Path) -> list:
     return out + [derived / n for n in ("INDEX.md", "index", "reports")]
 
 
-def guard_destruction(store, keys, targets, stubs, records=None) -> None:
+def guard_destruction(store, keys, targets, stubs, records=None, receipt=None) -> None:
     """The one destructive-path check of an erase (sidecar.guard_paths),
     over every target at once: each record's entry and locator, its key
     file in every key directory and, for an erase that commits (records
@@ -143,6 +143,8 @@ def guard_destruction(store, keys, targets, stubs, records=None) -> None:
             paths += [records[tid][1], store.root / "history" / (tid + ".md")]
     if records is not None:
         paths += [store.root / "receipts"] + _purge_paths(store.root)
+    if receipt is not None:
+        paths.append(receipt)
     sidecar.guard_paths(store.root, paths)
 
 
@@ -616,11 +618,12 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
             detail.append("No key for %s is on this machine, so this erase will remove no key for it."
                           % ", ".join(absent))
         _refuse_dirty_inputs(store, targets)
-        guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records)
+        destination = store._receipt_destination("erase")
+        guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         require_person(confirm_as_person, rid, "Erasing %s" % rid, "\n".join(detail),
                        consequence="destroys text that cannot be recovered")
         _refuse_dirty_inputs(store, targets)
-        guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records)
+        guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         recapture_digests = {}
         if recapture:
             store_key = keys.get_or_create(store_key_id(store))
@@ -671,7 +674,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
         }
         if block_recapture:
             payload["recapture_cost"] = RECAPTURE_COST
-        receipt = store._write_receipt(payload)
+        receipt = store._write_receipt(payload, destination)
         expect = {p: (MODE, _blob_of(store, b)) for p, b in stub_bytes.items()}
         expect.update({p: None for p in removed})
         expect.update({p: (None if b is None else (MODE, _blob_of(store, b))) for p, b in purged_bytes.items()})

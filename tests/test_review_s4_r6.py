@@ -93,8 +93,8 @@ def test_erase_commits_only_the_bytes_it_recorded(standard, person, monkeypatch)
     real = st.Store._write_receipt
     stub = standard.root / "history" / (rid + ".md")
 
-    def write_then_tamper(self, payload):
-        path = real(self, payload)
+    def write_then_tamper(self, payload, destination=None):
+        path = real(self, payload, destination)
         if payload.get("kind") == "erase":
             stub.write_bytes(stub.read_bytes() + b"\n# added after the digest was taken\n")
         return path
@@ -327,3 +327,44 @@ def test_a_receipt_is_never_written_through_a_link(standard, monkeypatch):
     links_at(monkeypatch, standard.root / "receipts")
     with pytest.raises(StoreError, match="link"):
         standard._write_receipt({"kind": "config"})
+
+
+# ------------- round 8: receipts count under their own operation only
+
+
+def test_a_config_receipt_in_a_capture_commit_is_not_counted(standard):
+    rid = standard.capture(basic_input()).id
+    witness = {"kind": "witness", "id": rid, "claim_sha256": "0" * 64, "spans": []}
+    config = {"kind": "config", "action": "set", "by": "owner", "config_sha256": "0" * 64,
+              "config": {"profile": "minimal"}}
+    names = ["000090-20261207T120000Z-witness.json", "000091-20261207T120000Z-config.json"]
+    for name, data in zip(names, (witness, config)):
+        (standard.root / "receipts" / name).write_text(json.dumps(data), encoding="utf-8")
+    git(standard.root, "add", "-A")
+    git(standard.root, "commit", "-q", "-m", "tendmem capture: %s" % rid)
+    counted, problems = standard.counted_receipts()
+    named = {p.name for p, _ in counted}
+    assert names[0] in named
+    assert names[1] not in named and names[1] in problems
+
+
+# ------------- round 8: the receipt's own path is checked before destruction
+
+
+def test_erase_checks_its_receipt_path_before_destroying(standard, person, monkeypatch):
+    rid = standard.capture(sensitive_input()).id
+    links_at(monkeypatch, standard._receipt_destination("erase")[1])
+    head = head_of(standard)
+    with pytest.raises(StoreError, match="link"):
+        standard.erase(rid, confirm_as_person=True)
+    assert (standard.root / ".sidecar" / (rid + ".enc")).exists() and key_file_of(standard, rid).exists()
+    assert head_of(standard) == head
+
+
+def test_scrub_checks_its_receipt_path_before_rewriting(standard, person, leaked, monkeypatch):
+    # The destination is fixed before the rewrite (the clock is fixed here).
+    links_at(monkeypatch, standard._receipt_destination("scrub")[1])
+    head = head_of(standard)
+    with pytest.raises(StoreError, match="link"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert head_of(standard) == head

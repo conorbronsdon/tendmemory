@@ -6,7 +6,8 @@ subject, entities and claim. The score of a record depends on that record
 alone, never on other records (no corpus statistics), so adding records,
 untrusted ones included, cannot reorder the others (DESIGN section 7, rule 1;
 conformance test 26). Untrusted records are listed after the others, in their
-own labelled section (rule 4).
+own labelled section (rule 4). Equal scores are ordered by the record's own
+retrieval hints, hot first and then the higher importance, and then by id.
 
 Every record is rendered in a fixed frame the kernel writes. The record's own
 text never controls a label. Text read through a pointer is rendered in a
@@ -54,6 +55,21 @@ def score(record: dict, query: str) -> int:
     if "/" in query and isinstance(subj, str) and subj.startswith(query.strip().lower()):
         total += 10
     return total
+
+
+def hint_key(record: dict) -> tuple:
+    """The record's own retrieval hints as a sort key for score ties: a hot
+    record first, then the higher importance (issue 20; DESIGN calls both
+    ranking hints). A missing or malformed hint counts as none: not hot,
+    and below importance 1. Both come from the record alone, so adding
+    records cannot reorder the others (test 26)."""
+    hints = record.get("retrieval")
+    hints = hints if isinstance(hints, dict) else {}
+    hot = hints.get("hot") is True
+    importance = hints.get("importance")
+    if isinstance(importance, bool) or not isinstance(importance, int):
+        importance = 0
+    return (not hot, -importance)
 
 
 def kind_of(record: dict, authority: str) -> str:
@@ -243,15 +259,15 @@ def recall(store: Store, query: str, resolve_pointers: bool = False,
         if s <= 0:
             continue
         down = bool(((found.record.get("retrieval") or {}).get("down_weight")))
-        candidates.append((found.authority == "untrusted", -s, down, rid, found))
-    candidates.sort(key=lambda c: c[:4])
+        candidates.append((found.authority == "untrusted", -s, down, hint_key(found.record), rid, found))
+    candidates.sort(key=lambda c: c[:5])
     result = RecallResult(query, token_budget=token_budget)
     budget = chk.Budget(max(0, read_budget))
     checks = chk.ChecksFile(store.root)
     root = store.source_root()
     at = _ts(store.clock())
     used = 0
-    for n, (_, _, _, rid, found) in enumerate(candidates):
+    for n, (_, _, _, _, rid, found) in enumerate(candidates):
         state = chk.read_state(found.record, root, budget, checks, at)
         entry = build_entry(store, rid, found, state, resolve_pointers, token_budget - used, at, budget)
         cost = _tokens(render(entry))

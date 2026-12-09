@@ -24,13 +24,14 @@ class _BadDate(ValueError):
     pass
 
 
-def _d(value):
+def _d(value, field):
     if value is None:
         return None
     try:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
-        raise _BadDate(value) from None
+        # The value is data: the error names the field, never the text.
+        raise _BadDate(field) from None
 
 
 def with_recomputed_authority(record: dict, lookup_parent, authority_module: bool, _auth_memo=None) -> tuple:
@@ -126,17 +127,17 @@ def _dated_reasons(record: dict, today: date) -> list:
     reasons = []
     if record.get("status") != "active":
         reasons.append("status is %s" % record.get("status"))
-    start = _d(record.get("valid_from"))
+    start = _d(record.get("valid_from"), "valid_from")
     if start is not None and today < start:
         reasons.append("not valid until %s" % start.isoformat())
-    end = _d(record.get("valid_to"))
+    end = _d(record.get("valid_to"), "valid_to")
     if end is not None and today > end:
         reasons.append("validity ended %s" % end.isoformat())
     deadlines = []
-    for cond in record.get("invalidated_if") or []:
+    for i, cond in enumerate(record.get("invalidated_if") or []):
         if cond.get("kind") == "date_reached":
-            deadlines.append(("date_reached", _d(cond.get("date"))))
-    nr = _d((record.get("review") or {}).get("next_review"))
+            deadlines.append(("date_reached", _d(cond.get("date"), "invalidated_if/%d/date" % i)))
+    nr = _d((record.get("review") or {}).get("next_review"), "review/next_review")
     if nr is not None:
         deadlines.append(("next_review", nr))
     if not deadlines:
