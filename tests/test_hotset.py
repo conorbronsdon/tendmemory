@@ -270,15 +270,27 @@ def _records(store):
     return sorted(p.name for p in (store.root / "records").glob("*.md"))
 
 
+def _tree(root):
+    """Every path under root with its bytes (None for a directory), or
+    None when root does not exist."""
+    if not os.path.lexists(root):
+        return None
+    return sorted((p.relative_to(root).as_posix(), None if p.is_dir() else p.read_bytes())
+                  for p in root.rglob("*"))
+
+
 def test_hot_sensitive_capture_is_refused_with_no_record(standard, capsys):
     from tendmemory.store import HOT_SENSITIVE
 
     before = _records(standard)
+    sidecar_before = _tree(standard.root / ".sidecar")
     assert run("--store", str(standard.root), "capture", "--claim", "The on-call phone is 555-0100.",
                "--subject", "owner/contact/on-call-phone", "--source", "session:2026-12-07-a/turn-3",
                "--invalidated-if", "event:The number changes.", "--hot", "--sensitive") == 1
     assert HOT_SENSITIVE in capsys.readouterr().err
-    assert _records(standard) == before and not list((standard.root / ".sidecar").rglob("*.json"))
+    # Sealed entries are .enc and key locators .where: nothing under
+    # .sidecar may change, whatever its name.
+    assert _records(standard) == before and _tree(standard.root / ".sidecar") == sidecar_before
 
 
 def test_hot_capture_auto_classified_sensitive_is_refused(standard):
