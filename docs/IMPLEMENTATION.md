@@ -10,7 +10,9 @@ read-time source check and its four read states, review-date renewal,
 come from the `import-restore` module. Stage 2 adds the source
 registry, read-time verification of `system_of_record`, `principal_statement`
 through the person gate (`attest`), restatement taint, structured resolved
-text, and gate check 4. The design
+text, and gate check 4. Stage 4 adds the `sensitive-sidecar` module:
+sensitive capture, `erase`, break-glass `scrub` and the `remotes.jsonl`
+ledger. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -46,6 +48,11 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
+| `src/tendmemory/sidecar.py` | The sensitive-sidecar module's keys (OS keyring or key directory), the encrypted entry, the keyed claim digest, and the stub split |
+| `src/tendmemory/sidecar_capture.py` | Where the store meets the sidecar: sensitive capture, reading a stub's text back, the module's `lint` and `doctor` checks |
+| `src/tendmemory/erase.py` | `erase`: destroy entries and keys through lineage, erased stubs, cleaning what names an erased record, the receipt |
+| `src/tendmemory/scrub.py` | Break-glass `scrub`: the path list, the history rewrite, the receipt. Never pushes. |
+| `src/tendmemory/remotes.py` | The append-only `remotes.jsonl` ledger and `tendmem remote` |
 | `src/tendmemory/migrate.py` | `migrate`: the registry of spec versions and steps, the guard over each proposed change, the migration batch, and its apply (ROADMAP stage 8) |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 
@@ -90,8 +97,20 @@ tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
 tendmem restore-recover --confirm-as-person
+tendmem capture ... --sensitive | --not-sensitive
+tendmem erase ID [--block-recapture] --confirm-as-person
+tendmem scrub ID... --rewrite-history --confirm-as-person
+tendmem remote add NAME URL | remove NAME | list
 tendmem migrate [plan --to VERSION | show RUN | apply RUN --confirm DIGEST --confirm-as-person]
 ```
+
+Sidecar keys go to the OS keyring when the optional `keyring` package
+(`pip install tendmemory[keyring]`) has a usable backend, and otherwise to a
+key directory. `TENDMEM_KEYS=keyring|dir` forces one, and `TENDMEM_KEY_DIR`
+names the directory (default: `%LOCALAPPDATA%/tendmemory/keys` on Windows,
+`~/Library/Application Support/tendmemory/keys` on macOS,
+`$XDG_DATA_HOME/tendmemory/keys` elsewhere). The tests and CI use a key
+directory.
 
 The library calls are `Store.export(out=None)`, which returns the bundle's
 bytes, and `Store.restore(bundle, confirm_as_person=True)`, which takes
@@ -200,8 +219,8 @@ a capture to supply.
 17. **Modules on but not provided.** Only the authority module's behaviour
     existed in slice A; stage 2 adds `source-registry` (choice 53). `lint` and `doctor` list every other module that is
     on as "on but not provided by this version", so that "on" is never read
-    as "enforced". `--sensitive` is not offered, as MODULES says it is
-    refused when the sidecar is not available. `import-restore` is still
+    as "enforced". `sensitive-sidecar` is provided since stage 4 (choices
+    N+1 to N+15, lane s4). `import-restore` is still
     listed as not provided: export and restore exist, importers do not.
 18. **`get` is a default read.** It runs the eligibility check: active,
     inside the validity window, no `date_reached` or `next_review` arrived,
@@ -578,8 +597,8 @@ These are the export and restore half of the `import-restore` module
     fsync, and a link or rename, so a bundle is never left half written.
 43. **Sensitive records.** A sensitive stub is rendered again from its
     validated fields, never copied as bytes, so a YAML comment or other text
-    in the file cannot leave the store. It has no evidence entry. The
-    sidecar module is not in this version, so there is no `--with-sensitive`.
+    in the file cannot leave the store. It has no evidence entry. There is
+    no `--with-sensitive` in this version, so no sidecar entry is exported.
     Restore writes a stub with `last_verified: {basis: unchecked}`; a read
     withholds it as before. Restore refuses a record that is not sensitive
     but derives from a sensitive one.
@@ -809,6 +828,297 @@ These are the export and restore half of the `import-restore` module
     `corvane-staging-trial-exception`) and keep them. Inbox drafts and
     `rejections.jsonl` do not travel this way. `eval/tools/fixture_bundle.py`
     writes the same bundles to files for a person to inspect or restore.
+N+1 (lane s4). **Sidecar cryptography.** The `cryptography` package is a
+    dependency. Each sensitive record has its own random 32-byte key. HKDF
+    with SHA-256 derives two subkeys from it: one for AES-256-GCM over the
+    entry (a fresh 12-byte nonce per write, and the record id as associated
+    data, so an entry moved onto another stub does not open), and one for
+    the HMAC-SHA256 claim digest on the stub. An entry file is a fixed
+    header, the nonce and the sealed JSON. No primitive is written here.
+N+2 (lane s4). **Where keys live.** In the OS keyring when the optional
+    `keyring` package (`tendmemory[keyring]`) is installed and has a backend
+    with a positive priority, otherwise in a key directory, one file per key.
+    `TENDMEM_KEYS=keyring|dir` forces the choice and `TENDMEM_KEY_DIR` names
+    the directory. Neither is read from `config.yaml`, which is committed, so
+    no key location enters git, and a key directory inside the store is
+    refused. A key is named `rec-<id>`. Keys are looked for, and destroyed,
+    in every place, so a key made under one setting is still found and
+    still destroyed after the setting changes. A key file is overwritten
+    before it is deleted; the erase receipt says that does not reach copies
+    a journaling or copy-on-write file system or an SSD keeps. CI and the
+    tests use a temporary key directory and never the machine's keyring;
+    the keyring path is tested through a fake `keyring` module. A keyring
+    that fails reads as "no key" only for display, where the record shows
+    as not available. Creating, destroying, and the check after a destroy
+    raise instead, and erase asks every key store before it destroys
+    anything, so a locked keyring stops an erase with the text intact and
+    never reads as a destroyed key.
+    Capture writes a locator beside the entry (`.sidecar/<id>.where`,
+    untracked): which kind of key store made the key, and a short digest
+    that names that store without giving its path. Erase looks in every key
+    store reachable now (the keyring whenever one is usable, whatever
+    `TENDMEM_KEYS` says), refuses with the text intact unless the store the
+    locator names is among them, destroys the key there and any copy in
+    another reachable store, and checks it is gone. Without a locator (lost,
+    or a clone that never had one) erase searches every reachable store: a
+    usable keyring, `TENDMEM_KEY_DIR`, and the default key directory. The
+    receipt's `sidecar` field gives each record's outcome: `key: destroyed`
+    when a key was found here, destroyed, and checked; `key: unverified`
+    when the encrypted entry is here but no key is found anywhere reachable,
+    with or without a locator, which needs `--key-unverified` (otherwise
+    erase refuses and lists the places it checked); and
+    `key: not_present_here` when neither entry nor key is here. The last two
+    carry a warning: another copy of the entry and key stays readable, or
+    every other clone or backup must run erase too. Only a `destroyed`
+    outcome is ever described as destroyed, in the receipt or the CLI, and
+    the CLI prints a plain "erased" only when every key was destroyed here.
+    A record already erased in git (another clone erased it, and this one
+    pulled the stub) whose entry, locator or key is still on this machine
+    gets a local cleanup: the same person check, the same key rules, the
+    local entry, locator and key removed, and no commit or receipt, since
+    git already holds both; the CLI says it was a local cleanup. Before
+    anything is removed, the cleanup reads each target from HEAD, not the
+    working tree: the stub in `history/` at HEAD must say `erased`, the
+    working tree must match HEAD for that record, and an erase receipt at
+    HEAD must name it. A tombstone that exists only in the working tree, or
+    one committed with no erase receipt, is refused and nothing is removed.
+    This answers DESIGN open question 5 for this version: the key directory
+    is the fallback, and a backup that captures it is on the residue list.
+N+3 (lane s4). **The keyed claim digest** is computed over the claim after
+    NFKC normalisation, case folding and collapsing white space, so the
+    recapture check is not beaten by spacing or case. The stub's digest is
+    checked when an entry is opened: an entry that does not match its stub
+    is not shown.
+N+4 (lane s4). **The stub split.** The stub is built from an allowlist
+    of fields the kernel writes (ids, dates, enums, digests, the scope and
+    principal from configuration, the runtime); a field on no list stops
+    the capture. Subject, claim, entities, the body, each source's locator,
+    selector, quote and digest, each invalidation's detail and locator, the
+    pointer's target, selector and note, and the readers go to the entry
+    (the sidecar schema gained an optional `access` for the readers, which
+    are caller-supplied names; the record schema still allows identifier
+    names there, so this is stricter than the schema). The strict profile
+    accepts a sensitive stub without `access` (record-schema.json, with a
+    conformance case), and sealing in strict refuses an entry with no
+    readers. The sidecar schema needs a detail for every invalidation, so
+    a condition with none (a `date_reached`, say) gets `(no detail)` in the
+    entry, which is never shown. A capture's `run_id` is caller input and is
+    not written on a stub; the runtime and principal names must match the
+    identifier pattern or the capture is refused. Schema errors on a
+    sensitive capture name the field, the rule, and for a length rule the
+    limit and the length, never the value.
+N+5 (lane s4). **Deciding sensitivity at capture** (open question 4). The
+    tripwire recognises email addresses and phone numbers in every string
+    the caller supplies: the claim, subject, body, entities, every source's
+    locator, quote and selector, invalidation details and locators, the
+    pointer, the readers and the run id. With the
+    module on, a match makes the capture sensitive and a warning says so;
+    `--not-sensitive` keeps it in git with a warning that only scrub can
+    remove it later. With the module off, a match is a warning and
+    `--sensitive` is refused. A sensitive record always gets an opaque
+    `s-` id of 12 random characters; a chosen `--id` is refused. With
+    several writers the inbox draft holds the stub only.
+N+6 (lane s4). **One subject per scope across sensitive records.** Capture
+    also compares the subject with every active sensitive record whose
+    entry this machine can open. An entry it cannot open cannot be
+    compared.
+N+7 (lane s4). **Reading a sensitive record.** With the module on, every
+    default read (`get`, `recall`, pointer resolution) opens the entry
+    through one hook in `Store._eligible` and returns the record with its
+    text, labelled `sensitive`; the other checks run on the stub. Without
+    the module, the entry or the key, the record is "content not available
+    here". A record derived from a sensitive record is still withheld by
+    default reads in this version: the eligibility predicate treats a
+    sensitive parent as ineligible.
+N+8 (lane s4). **Erase.** One id per call, tier 3: `--confirm-as-person`,
+    an interactive terminal and the record id typed back, after the person
+    is shown the cascade and the residue list (`require_person` gained a
+    `consequence` argument for the prompt). The cascade is every record
+    that derives from it through `derived_from`, in any directory. A
+    descendant that is not sensitive stops the erase before anything is
+    destroyed: it may hold derived text in git, and the message says to
+    scrub it first. Entries and keys are destroyed first, then each stub is
+    rewritten in `history/` with `status: erased`, an `erasure` block (the
+    store's principal, the time) and no `sidecar` block, then the receipt
+    and one commit (`tendmem erase: <id>`). If the commit fails the text is
+    already gone and the erased stubs and receipt sit uncommitted; running
+    erase again finds that erase receipt for the id, untracked or staged, and commits
+    exactly the files it names, without destroying or rewriting anything
+    again. Erase does not require
+    the module to be on: it only removes. The receipt holds ids, file
+    digests, what was destroyed, what was cleaned and the residue list, never
+    text or key material.
+N+9 (lane s4). **Blocking recapture.** `--block-recapture` writes
+    `erasure.recapture_digest` on each erased stub, keyed with a store key
+    named `store-recapture-` plus the first 20 hex digits of the store's
+    first commit (init commits no record, so no scrub rewrites it). Every
+    capture, sensitive or not, is refused when its claim matches. On a
+    machine without the store key the capture goes ahead with a warning that
+    it could not be compared. The cost is on the receipt and shown before
+    the confirmation.
+N+10 (lane s4). **What erase cleans outside the sidecar.** In
+    `proposals/**.json`, `rejections.jsonl` and `.local/reads/*.jsonl`, an
+    object that names an erased id keeps its ids, actions, kinds, times and
+    numbers, and every other value, plain digests included, becomes
+    `[erased]`. An inbox draft that names an erased id anywhere is removed.
+    In `.derived/` the ids' check results and queue entries are dropped and
+    the hot set and index files are deleted, to be rebuilt. This cleans the
+    working tree; git history is not rewritten, so test 6 holds only if the
+    writers of those files never commit a quote or a plain digest for a
+    sensitive record (MODULES section 7, one rule outside the sidecar).
+    Erase commits only the files git already tracks, whole: a tracked
+    proposal file, rejections log or inbox draft that names an erased id
+    and differs from HEAD (in its bytes or its index entry) stops the
+    erase before anything is removed, so no unrelated edit rides along.
+    An untracked one is cleaned in place and left out of the commit. An
+    erase receipt's `purged` list scopes only these places (`erase_owned`
+    in store.py), and only an erase commit's own erase receipt widens what
+    that commit may change (choice 66, `RECEIPT_KINDS`).
+N+11 (lane s4). **Scrub finds paths by id.** The record's file under
+    `records/`, `history/` and `review/` when any commit holds it, every
+    inbox file and every `proposals/<run>/` directory whose content at any
+    commit names the id as a whole word (`git grep` over every commit). It
+    lists, and never adds, current records that mention the id or share a
+    target's subject. It also takes every `receipts/` file that, at any
+    commit, holds a stage 2 witness or attest receipt whose id is a target
+    (read from the receipt), since those carry its claim digest, locators,
+    selectors and span digests. It needs `--rewrite-history` and the phrase
+    `rewrite-history` typed by a person, and refuses with uncommitted
+    changes or linked worktrees.
+N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
+    is rewritten one for one with git plumbing: same message, author and
+    dates, the named paths removed from its tree, and an emptied directory
+    dropped. A commit left empty is kept, so receipts keep the commits that
+    added them. A signature on a rewritten commit or tag is dropped.
+    Branches, tags and other refs move to the rewritten commits;
+    remote-tracking refs are deleted, since the remotes still hold the old
+    history. Then `ORIG_HEAD` and the other special heads are removed,
+    reflogs expired and `git gc --prune=now` run. Scrub checks that no
+    commit holds a named path and that every removed object is gone, unless
+    a path that was not named holds identical content, which the receipt
+    lists. In the working tree scrub removes only the tracked files under
+    the matched paths, and a directory only once it is empty and inside a
+    matched path; it never deletes recursively. An untracked file inside a
+    matched path stops the scrub before anything changes, and the message
+    names it.
+N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
+    lists every remote in `remotes.jsonl`, current or former, with
+    `not_updated` and the force-push that would replace its history, or
+    `removed_before_scrub`, plus `pushed: false` and the residue list.
+N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
+    per line (`added` or `removed`, name, URL, time, and `tendmem`, `doctor`
+    or `scrub` as the source). URLs lose any user name, password, query and
+    fragment, and a URL that still holds a credential shape is recorded as
+    its digest. `tendmem remote add` refuses a URL with a user name or a
+    credential. `doctor` appends what git's remotes show and the ledger
+    lacks, and commits it; scrub does the same before its receipt, but
+    appends only after the person confirms, so a declined scrub leaves the
+    store unchanged. A failure after the rewrite (gc, the check that the
+    old objects are gone) says history is already rewritten and no receipt
+    was written.
+N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
+    written by `Store._write_receipt` and committed by `Store._commit`, the
+    same path as config receipts, with subjects `tendmem erase:` and
+    `tendmem scrub:`; ledger commits are `tendmem remote:` and carry no
+    receipt.
+N+16 (lane s4). **A sensitive record's class is what its stub supports.**
+    Every read, lint, `why` and `history` recompute a record's class from
+    the file in git. A sensitive stub keeps no quote, locator or selector,
+    so a class only those can verify (`system_of_record`,
+    `principal_statement`) could never be read back, and the record would
+    be withheld as stored above its class. Capture therefore stamps the
+    stub, and each of its sources, at the weakest of the class stamped from
+    the full record and the class the stub alone supports, and says so in
+    a capture warning. Recomputing from the decrypted entry instead would
+    make a record's class depend on whether a machine holds its key, and
+    the core schema refuses a merged record (text fields on a sensitive
+    record). A sensitive record that must be read at a top class is
+    captured as not sensitive.
+N+17 (lane s4). **Erase checks git objects, not `git status`.** Local
+    cleanup pins HEAD, then for each target reads the tree at that commit
+    (exact-case paths, `ls-tree -z`), the index (`ls-files -s`) and the
+    working-tree bytes and file type, which `git status` can hide
+    (assume-unchanged, skip-worktree, ignored files). Erase receipts at
+    HEAD are found by their parsed kind, and a malformed one is skipped
+    with a counted warning. After the person confirms, HEAD and every check
+    are read again before anything is removed. A retry after a failed
+    commit checks the receipt (a regular file, the stubs at the digests it
+    recorded, purged paths erase owns) and asks the person again. Nothing
+    is overwritten or removed through a symbolic link or junction: every
+    target's entry, locator and key files are checked first.
+N+18 (lane s4). **Diagnostics on a sensitive capture** carry field names and
+    reasons only: an impossible date names its field, not its value, and
+    the no-reader pointer warning carries no locator digest. The session
+    transcript is not scanned for personal-data shapes: it is never stored,
+    so it does not decide where the record's text goes. `sensitive` is the
+    last `CaptureInput` field, so positional callers keep their bindings.
+N+19 (lane s4). **One destructive-path guard.** Every removal and overwrite
+    in erase, scrub and key destruction goes through
+    `sidecar.guard_paths(root, paths)`: each path must lie under the store
+    root (or the key directory), and no component from that root down to
+    the path may be a symbolic link or a junction. Erase runs it over every
+    target (entries, locators, key files, record files, receipts and every
+    place it purges) before any material is removed and again after the
+    person confirms, and once more at each write. Scrub does the same over
+    the paths it removes and the special heads it deletes.
+N+20 (lane s4). **Erase commits only the bytes it recorded.** Paths given to
+    git are literal (`GIT_LITERAL_PATHSPECS=1`), so a name such as
+    `inbox/new[1].json` never matches a sibling. `Store._commit` takes an
+    `expect` map of path to (mode, blob id) or absence; after staging, the
+    index must hold exactly that or nothing is committed. Erase builds the
+    map from the bytes it wrote; the erase receipt records `purged_sha256`
+    (a digest, or null for a removed file) so the retry checks each purged
+    output too. The checks compare raw bytes, with no line-ending
+    normalization, and compare the index mode as well as the blob id.
+N+21 (lane s4). **One receipt-to-record index.** `store.receipt_record_ids`
+    names the records a receipt carries a digest, locator or selector of:
+    witness, attest and restore-confirm by their id, renew by its ids and
+    file names, restore by the files it wrote, the records it rewrote and
+    the confirmations it held. Scrub plans and verifies from it. Before the
+    prompt scrub snapshots every ref, HEAD and, for each planned path, the
+    index entries, the working-tree bytes and untracked files; after the
+    person answers it recomputes the plan and the snapshot and refuses if
+    either changed.
+N+22 (lane s4). **Build errors on a capture that may be sensitive** (asked
+    for, or left to the kernel with the module on and a personal-data shape
+    in the input) name the field and the kind of problem only: no locator
+    digest, value or selector part. Receipt fields are type-checked before
+    use: a receipt whose kind is missing or not text widens nothing and is
+    not counted (doctor reports it), like a receipt of a kind its commit's
+    operation does not write (N+26); the commit's other receipts still count.
+    A hydrated sensitive record's sources are returned at no more than the
+    class this read recomputed for each.
+N+23 (lane s4). **Checks, not a lock.** The guard (N+19), the byte-bound
+    commit (N+20) and the snapshot (N+21) are checks made before and after
+    the person prompt. Another process changing paths, the index or the
+    working tree between a check and the write that follows is out of
+    scope (SECURITY.md, concurrent local tampering). Paths given to git are
+    literal for every kernel git call: `git_env` sets
+    `GIT_LITERAL_PATHSPECS=1` once. Receipt writes and the remotes ledger
+    append go through the guard, and scrub checks the derived files it
+    cleans and the ledger before it rewrites anything.
+N+24 (lane s4). **The key directory may be a link.** Like the store root,
+    the key directory is where the person chose to keep keys; the guard
+    checks every component below it, not the directory itself or above.
+N+25 (lane s4). **Scrub keeps erase receipts and never rewrites a receipt.**
+    An erase receipt holds record ids and SHA-256 digests of erased stubs,
+    which carry no record text, and it is the store's record that the erase
+    happened; scrub removes it from no commit, and receipt_record_ids does
+    not name its ids. A restore receipt goes whole when it names a scrubbed
+    record, so scrub refuses while that receipt holds a confirmation still
+    waiting for a person on a record it is not scrubbing, and names those
+    records to confirm or scrub first. An attest commit may carry the
+    witness receipt attest writes with it (RECEIPT_KINDS).
+N+26 (lane s4). **A receipt counts only under an operation that writes its
+    kind.** A receipt of another kind in a kernel commit widens nothing and
+    is not counted (doctor reports it), so a config receipt inside a
+    capture commit never becomes configuration; the commit stays valid for
+    its own receipts. Erase and scrub fix their receipt's path before they
+    destroy anything, check it with the other targets, and write the
+    receipt to exactly that path, which must not exist yet (checked with
+    the other targets, before and after the prompt). git_env drops inherited
+    GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, which
+    git refuses alongside literal mode.
 
 ## Stage 2 choices
 
@@ -998,11 +1308,13 @@ Numbered after export and restore's 40 to 52.
 66. **Receipts count only from a kernel commit.** A receipt is read (by
     config loading, attestations and witnesses) only when one commit added
     it and no other commit touched it, that commit's subject is a kernel
-    one (`tendmem init|config|capture|renew|attest`), the commit changed
+    one (`tendmem init|config|capture|renew|attest|erase|scrub`), the commit changed
     nothing outside the receipts it added and the files they name
     (`config.yaml` for a config receipt, the record file in `records/` or
     `review/` for an attest or witness receipt, the listed files for a
-    renew receipt, the layout files, `.gitignore` and `.gitattributes` for
+    renew receipt, the erased record and its cascade in every record
+    directory plus the purged files for an erase receipt, `remotes.jsonl`
+    for a scrub receipt, the layout files, `.gitignore` and `.gitattributes` for
     init; the scope is read from the committed receipts, not the working
     tree), and the bytes a read loads are the blob that commit added. Each
     read loads a receipt once, hashes those bytes and parses the same
@@ -1264,8 +1576,8 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
 
 ## Not in this slice
 
-Curators, review and apply, supersede and retract as operations, the
-sensitive sidecar and erase, importers (export and restore are here), the MCP server and the UI. From
+Curators, review and apply, supersede and retract as operations, importers
+(export and restore are here), `export --with-sensitive`, the MCP server and the UI. From
 slice B's area: the hot set (`recall --hot`), the `imported, not yet reviewed` and open-flag labels (nothing
 writes imports or flags yet), the gate check that rejects `why` and
 `history` output as evidence (DESIGN test 28's second half; the output is
@@ -1274,7 +1586,7 @@ marked for it), curator ordering of the source-changed queue (test 23's
 `review/`. Also deferred: the gate checks other than 4, `init --demo`,
 a person-approved transcript location for principal turns, the per-session
 capture cap, the imperative-language tripwire, relative-date checks,
-near-duplicate subject warnings, `rejections.jsonl` and `remotes.jsonl`, and
+near-duplicate subject warnings, `rejections.jsonl`, and
 a subject check across inbox proposals (two proposals with one subject can
 both land in `inbox/`; apply will have to catch it). From stage 3: readers
 other than GitHub, blob refs whose branch name holds a `/`, proposal

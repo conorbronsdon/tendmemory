@@ -502,11 +502,14 @@
       ]
     },
     "profile_strict": {
-      "$comment": "Strict profile: the standard profile, plus explicit readers, a named principal, and a review date on every record.",
+      "$comment": "Strict profile: the standard profile, plus explicit readers, a named principal, and a review date on every record. A sensitive record keeps its readers in the encrypted sidecar entry (sidecar-schema.json, access), so its stub may omit them; the kernel requires them there.",
       "allOf": [
         { "$ref": "#/$defs/profile_standard" },
         {
-          "required": ["access"],
+          "if": { "properties": { "sensitive": { "const": true } }, "required": ["sensitive"] },
+          "else": { "required": ["access"] }
+        },
+        {
           "properties": {
             "review": { "required": ["next_review"] },
             "created_by": { "required": ["principal"] }

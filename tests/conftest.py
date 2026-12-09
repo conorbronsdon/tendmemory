@@ -29,6 +29,17 @@ def isolated_git(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("TENDMEM_STORE", raising=False)
     monkeypatch.delenv("TENDMEM_RUNTIME", raising=False)
+    # Sidecar keys go to a temporary key directory, never the machine's own
+    # keyring: the tests run as CI does, with no keyring (ROADMAP 0.2).
+    monkeypatch.setenv("TENDMEM_KEYS", "dir")
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path_factory.mktemp("keys")))
+    # Erase looks for a key in every reachable key store; the machine's real
+    # keyring is never one of them in a test.
+    from tendmemory import sidecar
+
+    monkeypatch.setattr(sidecar, "_import_keyring", lambda: None)
+    default_dir = tmp_path_factory.mktemp("default-keys")
+    monkeypatch.setattr(sidecar, "default_key_dir", lambda: default_dir)
 
 
 @pytest.fixture(autouse=True)
