@@ -37,10 +37,10 @@ from .eligibility import core_reasons, eligibility_reasons, with_recomputed_auth
 from . import selectors
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
-    RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file,
-    write_text_lf,
+    RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
+    split_record_file, write_text_lf,
 )
-from .schema import RECORD_SCHEMA, record_errors
+from .schema import RECORD_SCHEMA, key_label, record_errors
 from .spans import file_digest, span_digest
 from .textsafe import invisible_characters
 
@@ -492,7 +492,7 @@ def impossible_dates(record) -> list:
     def walk(value, path):
         if isinstance(value, dict):
             for k, v in value.items():
-                walk(v, path + (str(k),))
+                walk(v, path + (key_label(k),))
         elif isinstance(value, list):
             for i, v in enumerate(value):
                 walk(v, path + (str(i),))
@@ -500,7 +500,8 @@ def impossible_dates(record) -> list:
             try:
                 datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ" if "T" in value else "%Y-%m-%d")
             except ValueError:
-                out.append("%s: %s is not a real date" % ("/".join(path), value))
+                # The value is data: name the field, never the text.
+                out.append("%s: is not a real date" % ("/".join(path) or "top level"))
 
     walk(record, ())
     return out
@@ -969,12 +970,25 @@ class Store:
         )
         return last["config"], warning
 
+    def _parsed_receipt_count(self) -> int:
+        """Receipts that parse as a JSON object. A file a failed write cut
+        short is not a receipt and takes no sequence number."""
+        count = 0
+        for p in self._receipt_paths():
+            try:
+                count += isinstance(json.loads(read_text(p)), dict)
+            except (OSError, ValueError):
+                pass
+        return count
+
     def _write_receipt(self, payload: dict) -> Path:
-        seq = len(self._receipt_paths()) + 1
+        seq = self._parsed_receipt_count() + 1
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
-        write_text_lf(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        # Never written in place: a temporary file, fsync, then a link that
+        # refuses an existing name, so a failure leaves no receipt at all.
+        create_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
@@ -1011,9 +1025,10 @@ class Store:
             raise
         self.config, self.config_warning = self._load_config()
 
-    def _unstage(self, paths) -> None:
+    def _unstage(self, paths) -> bool:
+        """Take paths out of the index. False when git reset failed."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
-        _git(self.root, "reset", "-q", "--", *rel, check=False)
+        return _git(self.root, "reset", "-q", "--", *rel, check=False).returncode == 0
 
     def _require_receipted_config(self):
         if self.config_warning:
@@ -1809,51 +1824,59 @@ class Store:
             else:
                 targets = [(p.stem, p) for _, p in self.iter_record_files(ACTIVE_DIRS)
                            if valid_id(p.stem) and not unsafe_id(p.stem)]
-            renewed, kept, written = [], [], []
+            renewed, kept, written, before = [], [], [], {}
             checks = ChecksFile(self.root)
-            for rid, path in targets:
-                record, body, reason = self._renewable(rid, path)
-                if reason:
-                    kept.append((rid, reason))
-                    continue
-                sources = record.get("sources") or []
-                checkable = checkable_sources(record)
-                if len(checkable) != len(sources):
-                    kept.append((rid, "a source has no local file, selector and stored digest to re-read"))
-                    continue
-                outcomes = [compare(s, root.read(s["ref"])) for _, s in checkable]
-                bad = [o for o in outcomes if o.outcome != VERIFIED]
-                if bad:
-                    kept.append((rid, "%s: %s" % (bad[0].ref, bad[0].reason or bad[0].outcome)))
-                    continue
-                review = dict(record.get("review") or {})
-                vol = review.get("volatility", "slow")
-                con = review.get("consequence", "low")
-                new_date = (today + timedelta(days=self.config["review_days"][vol][con])).isoformat()
-                if review.get("next_review") and review["next_review"] >= new_date:
-                    kept.append((rid, "next_review is already %s" % review["next_review"]))
-                    continue
-                # A renewal moves next_review only. last_verified records a
-                # confirmation, which renewal is not.
-                review["next_review"] = new_date
-                record = dict(record, review=review)
-                checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
-                write_text_lf(path, render_record_file(record, body))
-                renewed.append(rid)
-                written.append(path)
+            # Anything that fails after the first replace (reading or rendering
+            # a later record, a later replace) puts back every record written.
+            try:
+                for rid, path in targets:
+                    record, body, reason = self._renewable(rid, path)
+                    if reason:
+                        kept.append((rid, reason))
+                        continue
+                    sources = record.get("sources") or []
+                    checkable = checkable_sources(record)
+                    if len(checkable) != len(sources):
+                        kept.append((rid, "a source has no local file, selector and stored digest to re-read"))
+                        continue
+                    outcomes = [compare(s, root.read(s["ref"])) for _, s in checkable]
+                    bad = [o for o in outcomes if o.outcome != VERIFIED]
+                    if bad:
+                        kept.append((rid, "%s: %s" % (bad[0].ref, bad[0].reason or bad[0].outcome)))
+                        continue
+                    review = dict(record.get("review") or {})
+                    vol = review.get("volatility", "slow")
+                    con = review.get("consequence", "low")
+                    new_date = (today + timedelta(days=self.config["review_days"][vol][con])).isoformat()
+                    if review.get("next_review") and review["next_review"] >= new_date:
+                        kept.append((rid, "next_review is already %s" % review["next_review"]))
+                        continue
+                    # A renewal moves next_review only. last_verified records a
+                    # confirmation, which renewal is not.
+                    review["next_review"] = new_date
+                    record = dict(record, review=review)
+                    checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
+                    data = render_record_file(record, body).encode("utf-8")
+                    before[path] = path.read_bytes()
+                    # Never written in place: a temporary file, fsync, os.replace.
+                    replace_file(path, data)
+                    renewed.append(rid)
+                    written.append(path)
+            except BaseException as exc:
+                self._undo_renewal(written, before, None, exc, staged=False)
+                raise
             if written:
-                receipt = self._write_receipt({
-                    "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
-                    "files": {p.relative_to(self.root).as_posix(): file_digest(p.read_bytes()) for p in written},
-                })
+                receipt = None
                 try:
+                    receipt = self._write_receipt({
+                        "kind": "renew", "by": "kernel", "tier": 0, "ids": renewed,
+                        "files": {p.relative_to(self.root).as_posix(): file_digest(p.read_bytes())
+                                  for p in written},
+                    })
                     self._commit(written + [receipt], "tendmem renew: %d records\n\nids: %s"
                                  % (len(renewed), ", ".join(renewed)))
-                except StoreError:
-                    self._unstage(written + [receipt])
-                    _git(self.root, "checkout", "--", *[p.relative_to(self.root).as_posix() for p in written],
-                         check=False)
-                    os.remove(receipt)
+                except BaseException as exc:
+                    self._undo_renewal(written, before, receipt, exc)
                     raise
                 checks.save()
             return {"renewed": renewed, "kept": kept}
@@ -1881,12 +1904,74 @@ class Store:
                 raise StoreError("cannot renew %s: %s" % (rid, reason))
             require_person(confirm_as_person, rid, "A new review date for %s" % rid)
             review = dict(record.get("review") or {}, next_review=new.isoformat())
-            write_text_lf(path, render_record_file(dict(record, review=review), body))
-            receipt = self._write_receipt({
-                "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
-                "files": {path.relative_to(self.root).as_posix(): file_digest(path.read_bytes())},
-            })
-            self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
+            before = {path: path.read_bytes()}
+            # Never written in place: a temporary file, fsync, os.replace.
+            replace_file(path, render_record_file(dict(record, review=review), body).encode("utf-8"))
+            receipt = None
+            try:
+                receipt = self._write_receipt({
+                    "kind": "renew", "by": self.config["principal"], "tier": 2, "ids": [rid],
+                    "files": {path.relative_to(self.root).as_posix(): file_digest(path.read_bytes())},
+                })
+                self._commit([path, receipt], "tendmem renew: %s by a person\n\nids: %s" % (rid, rid))
+            except BaseException as exc:
+                self._undo_renewal([path], before, receipt, exc)
+                raise
+
+    def _uncommitted(self) -> list:
+        """A doctor error for each record or receipt file that differs from
+        the last commit: what a failed write that could not be put back
+        leaves (a renewal names them when it fails)."""
+        out = _git(self.root, "status", "--porcelain", "-z", "--untracked-files=all", "--",
+                   *RECORD_DIRS, "receipts", check=False).stdout
+        return ["%s: has changes that are not committed; a failed write that could not be put "
+                "back leaves this (`git diff` shows them, `git checkout -- PATH` restores a "
+                "committed file)" % entry[3:]
+                for entry in out.split("\0") if len(entry) > 3 and entry[2] == " "]
+
+    def _undo_renewal(self, written, before: dict, receipt, exc, staged=True) -> None:
+        """Put a failed renewal back: unstage, return each written record to
+        its bytes from before through the same atomic replace, and remove the
+        receipt. When any of that fails, raise a StoreError, from the first
+        failure, naming every file left uncommitted; doctor lists them too."""
+        staged_left = []
+        if staged:
+            paths = list(written) + ([receipt] if receipt else [])
+            try:
+                unstaged = self._unstage(paths)
+            except Exception:  # noqa: BLE001 (git could not launch): reported, cleanup goes on
+                unstaged = False
+            if not unstaged:
+                staged_left = paths
+        left = []
+        for p in written:
+            try:
+                replace_file(p, before[p])
+            except OSError:
+                left.append(p)
+        if receipt is not None:
+            try:
+                os.remove(receipt)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(receipt)
+
+        def rel(ps):
+            return ", ".join(Path(p).relative_to(self.root).as_posix() for p in ps)
+
+        parts = []
+        if left:
+            parts.append("%s %s uncommitted, holding what the renewal wrote"
+                         % (rel(left), "is" if len(left) == 1 else "are"))
+        if staged_left:
+            parts.append("git reset failed, so %s %s still staged"
+                         % (rel(staged_left), "is" if len(staged_left) == 1 else "are"))
+        if parts:
+            raise StoreError(
+                "renew failed (%s), and putting it back failed too: %s. `git reset` and "
+                "`git checkout -- PATH` restore a record; `tendmem doctor` lists them"
+                % (exc, "; ".join(parts))) from exc
 
     # ------------------------------------------- restore state on read paths
 
@@ -2618,6 +2703,7 @@ class Store:
                     report.errors.append(
                         "the store's git configuration declares hooks (%s); writes are refused "
                         "until they are removed" % ", ".join(hooks))
+            report.errors.extend(self._uncommitted())
         for d in LAYOUT:
             if not (self.root / d).is_dir():
                 report.errors.append("missing directory %s/" % d)
