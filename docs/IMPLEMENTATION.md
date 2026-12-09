@@ -1045,6 +1045,40 @@ N+18 (lane s4). **Diagnostics on a sensitive capture** carry field names and
     transcript is not scanned for personal-data shapes: it is never stored,
     so it does not decide where the record's text goes. `sensitive` is the
     last `CaptureInput` field, so positional callers keep their bindings.
+N+19 (lane s4). **One destructive-path guard.** Every removal and overwrite
+    in erase, scrub and key destruction goes through
+    `sidecar.guard_paths(root, paths)`: each path must lie under the store
+    root (or the key directory), and no component from that root down to
+    the path may be a symbolic link or a junction. Erase runs it over every
+    target (entries, locators, key files, record files, receipts and every
+    place it purges) before any material is removed and again after the
+    person confirms, and once more at each write. Scrub does the same over
+    the paths it removes and the special heads it deletes.
+N+20 (lane s4). **Erase commits only the bytes it recorded.** Paths given to
+    git are literal (`GIT_LITERAL_PATHSPECS=1`), so a name such as
+    `inbox/new[1].json` never matches a sibling. `Store._commit` takes an
+    `expect` map of path to (mode, blob id) or absence; after staging, the
+    index must hold exactly that or nothing is committed. Erase builds the
+    map from the bytes it wrote; the erase receipt records `purged_sha256`
+    (a digest, or null for a removed file) so the retry checks each purged
+    output too. The checks compare raw bytes, with no line-ending
+    normalization, and compare the index mode as well as the blob id.
+N+21 (lane s4). **One receipt-to-record index.** `store.receipt_record_ids`
+    names the records a receipt carries a digest, locator or selector of:
+    witness, attest and restore-confirm by their id, renew by its ids and
+    file names, restore by the files it wrote, the records it rewrote and
+    the confirmations it held. Scrub plans and verifies from it. Before the
+    prompt scrub snapshots every ref, HEAD and, for each planned path, the
+    index entries, the working-tree bytes and untracked files; after the
+    person answers it recomputes the plan and the snapshot and refuses if
+    either changed.
+N+22 (lane s4). **Build errors on a capture that may be sensitive** (asked
+    for, or left to the kernel with the module on and a personal-data shape
+    in the input) name the field and the kind of problem only: no locator
+    digest, value or selector part. Receipt fields are type-checked before
+    use: a receipt whose kind is not text is outside its commit's scope.
+    A hydrated sensitive record's sources are returned at no more than the
+    class this read recomputed for each.
 
 ## Stage 2 choices
 

@@ -34,7 +34,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import remotes
+from . import remotes, sidecar
 from .recordfile import RecordFileError, read_text, split_record_file
 
 RESIDUE = (
@@ -127,21 +127,17 @@ def plan(store, ids) -> ScrubPlan:
                     paths.add(path)
                 elif parts[0] == "proposals" and len(parts) >= 3:
                     paths.add("proposals/" + parts[1])
-            paths |= _stage2_receipts(store, chunk, rid)
+            paths |= _record_receipts(store, chunk, rid)
     if not paths:
         raise StoreError("none of %s occupies a path in any commit; nothing to scrub" % ", ".join(ids))
     return ScrubPlan(ids, sorted(paths), _related(store, ids, paths))
 
 
-# Stage 2 receipts that carry a record's claim digest, locators, selectors
-# and span digests: scrubbing the record takes them out of history too.
-RECORD_RECEIPT_KINDS = ("witness", "attest")
-
-
-def _stage2_receipts(store, commits, rid) -> set:
-    """receipts/ paths that, at any of these commits, hold a witness or
-    attest receipt whose id is rid (read from the receipt, not its name)."""
-    from .store import StoreError, _git
+def _record_receipts(store, commits, rid) -> set:
+    """receipts/ paths that, at any of these commits, hold a receipt that
+    carries rid's claim digest, file digests, locators or selectors, by the
+    one index of such receipts (store.receipt_record_ids)."""
+    from .store import StoreError, _git, receipt_record_ids
 
     proc = _git(store.root, "grep", "-l", "-F", "-e", rid, *commits, "--", "receipts", check=False)
     if proc.returncode not in (0, 1):
@@ -156,9 +152,47 @@ def _stage2_receipts(store, commits, rid) -> set:
             data = json.loads(shown.stdout)
         except ValueError:
             continue
-        if isinstance(data, dict) and data.get("kind") in RECORD_RECEIPT_KINDS and data.get("id") == rid:
+        if rid in receipt_record_ids(data):
             found.add(path)
     return found
+
+
+def _guard(store, the_plan, tracked) -> None:
+    """The destructive-path guard (sidecar.guard_paths) over every path
+    scrub removes from the working tree and the special heads it deletes."""
+    from .store import StoreError
+
+    paths = [store.root / rel for rel in list(the_plan.paths) + list(tracked)]
+    paths += [store.root / ".git" / name for name in _SPECIAL_HEADS]
+    try:
+        sidecar.guard_paths(store.root, paths)
+    except sidecar.SidecarError as exc:
+        raise StoreError("scrub stopped: %s" % exc) from None
+
+
+def _snapshot(store, the_plan) -> tuple:
+    """What a scrub rests on: every ref and HEAD, and for each planned path
+    the index entries, the working-tree bytes (read directly, so
+    assume-unchanged and skip-worktree hide nothing) and untracked files."""
+    from .store import _git, sha256_bytes
+
+    refs = _git(store.root, "for-each-ref", "--format=%(refname) %(objectname)").stdout
+    head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+    symbolic = _git(store.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    lit = {"GIT_LITERAL_PATHSPECS": "1"}
+    index = _git(store.root, "ls-files", "-s", "--", *the_plan.paths, extra_env=lit).stdout
+    others = _git(store.root, "ls-files", "--others", "--", *the_plan.paths, extra_env=lit).stdout
+    files = []
+    for rel in the_plan.paths:
+        base = store.root / rel
+        if base.is_file():
+            found = [base]
+        elif base.is_dir():
+            found = sorted(q for q in base.rglob("*") if q.is_file())
+        else:
+            found = []
+        files += [(q.relative_to(store.root).as_posix(), sha256_bytes(q.read_bytes())) for q in found]
+    return refs, head, symbolic, index, others, tuple(files)
 
 
 def _related(store, ids, paths) -> list:
@@ -404,8 +438,15 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
                    NO_PUSH, "Remotes:"]
         detail += ["  %s (%s): %s" % (e["name"], e["outcome"], e["needs"]) for e in outcomes] or ["  none"]
         detail += ["Not reached:"] + ["  - " + r for r in RESIDUE]
+        _guard(store, the_plan, tracked)
+        snapshot = _snapshot(store, the_plan)
         require_person(confirm_as_person, "rewrite-history", "Scrubbing %d paths" % len(the_plan.paths),
                        "\n".join(detail), consequence="rewrites this store's git history")
+        # Everything the plan rests on is read again after the person answers.
+        if plan(store, ids) != the_plan or _snapshot(store, the_plan) != snapshot:
+            raise StoreError("the store changed while the person was asked (refs, the plan, or a planned "
+                             "path in the working tree); nothing was scrubbed. Run scrub again")
+        _guard(store, the_plan, tracked)
         remotes.append(store, pending)
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         result = _rewrite(store, the_plan.paths)
@@ -413,6 +454,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
             for rel in tracked:
                 target = store.root / rel
                 if target.is_file() or target.is_symlink():
+                    sidecar.guard_paths(store.root, [target])
                     os.remove(target)
                 # Empty directories go only when they are, or sit inside, a matched path.
                 parent = target.parent
@@ -424,6 +466,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
             for name in _SPECIAL_HEADS:
                 special = store.root / ".git" / name
                 if special.is_file():
+                    sidecar.guard_paths(store.root, [special])
                     os.remove(special)
             _git(store.root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
             _git(store.root, "gc", "--prune=now", "--quiet")

@@ -993,7 +993,12 @@ puts text in git that only break-glass removes. Sensitive records cannot be
 read in a plain `git diff`, which is the one place the design gives up
 plain-text inspection. Attestable erasure is a database-backend property: the
 file backend cannot prove that no backup captured the keyring. With the
-module off, nothing is erasable and forgetting means retract.
+module off, nothing is erasable and forgetting means retract. A sensitive
+record's class is what its stub alone supports, since the stub keeps no
+quote, locator or selector, so with the `authority` module on a sensitive
+standing rule cannot meet the procedural record's authority requirement, even
+when the principal's evidence is genuine: a rule that must stand is captured
+as not sensitive.
 
 ### Break-glass: sensitive content that reached git
 

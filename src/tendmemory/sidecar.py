@@ -120,23 +120,33 @@ def _is_link(path: Path) -> bool:
     the store's."""
     try:
         st = os.lstat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
     if os.path.islink(path):
         return True
     return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
-def links(paths) -> list:
-    """The paths (or their directories) that are links."""
-    return [str(p) for p in paths if _is_link(Path(p)) or _is_link(Path(p).parent)]
-
-
-def refuse_links(paths) -> None:
-    found = links(paths)
-    if found:
-        raise SidecarError("%s is a link; erase removes no material through a link, and nothing was "
-                           "removed" % ", ".join(found))
+def guard_paths(root, paths) -> None:
+    """The one guard every removal and overwrite in erase, scrub and key
+    destruction runs, over all its targets before any material is touched
+    and again after the person confirms. Each path must lie under root, and
+    no component from root down to the path itself may be a symbolic link
+    or a junction: whatever sits behind one is not the store's to destroy.
+    root itself is where the caller chose to keep the store or the keys."""
+    root = Path(os.path.abspath(str(root)))
+    for p in paths:
+        p = Path(os.path.abspath(str(p)))
+        try:
+            rel = p.relative_to(root)
+        except ValueError:
+            raise SidecarError("%s is outside %s; nothing was removed" % (p, root)) from None
+        current = root
+        for part in rel.parts:
+            current = current / part
+            if _is_link(current):
+                raise SidecarError("%s is a link (on the way to %s); nothing is removed or overwritten "
+                                   "through a link, and nothing was removed" % (current, p))
 
 
 class DirKeys:
@@ -188,7 +198,7 @@ class DirKeys:
 
     def destroy(self, kid) -> bool:
         path = self._file(kid)
-        refuse_links([path])
+        guard_paths(self.path, [path])
         try:
             size = path.stat().st_size
         except FileNotFoundError:
@@ -298,9 +308,11 @@ class Keys:
             raise SidecarError("a key is still present after it was destroyed")
         return found
 
-    def files(self, kid) -> list:
-        """The key files this key id would have in every key directory."""
-        return [b._file(kid) for b in self.backends if isinstance(b, DirKeys)]
+    def guard(self, kid) -> None:
+        """guard_paths over this key id's file in every key directory."""
+        for b in self.backends:
+            if isinstance(b, DirKeys):
+                guard_paths(b.path, [b._file(kid)])
 
     def find(self, where):
         """The backend a locator names, when it is reachable now, else None."""
@@ -453,7 +465,7 @@ def read_locator(root, rid: str):
 
 
 def delete_entry(root, rid: str) -> bool:
-    refuse_links([locator_path(root, rid), entry_path(root, rid)])
+    guard_paths(root, [locator_path(root, rid), entry_path(root, rid)])
     try:
         os.remove(locator_path(root, rid))
     except FileNotFoundError:

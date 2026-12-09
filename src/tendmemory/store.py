@@ -301,6 +301,10 @@ def _git(root, *args, check=True, store=True, identity=None, extra_env=None):
     return proc
 
 
+# Paths handed to git are names, never patterns.
+LITERAL = {"GIT_LITERAL_PATHSPECS": "1"}
+
+
 def inside_git_work_tree(path: Path) -> bool:
     probe = path
     while not probe.exists():
@@ -473,6 +477,38 @@ def receipt_scope(data) -> set:
     if kind == "scrub":
         return {"remotes.jsonl"}  # the ledger, when it records what each remote needs
     return set()
+
+
+def _stem(rel) -> str | None:
+    if isinstance(rel, str) and rel.endswith(".md") and rel.count("/") == 1:
+        return rel.rsplit("/", 1)[1][:-3]
+    return None
+
+
+def receipt_record_ids(data) -> set:
+    """The record ids a receipt carries a digest, locator or selector of:
+    the one index scrub plans and verifies from (choice N+19). witness,
+    attest and restore-confirm name one id; renew lists ids and file
+    digests; restore lists written files, rewritten records and held
+    confirmations. Every field is type-checked: a malformed receipt names
+    nothing rather than raising."""
+    if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+        return set()
+    kind, out = data["kind"], set()
+    if kind in ("witness", "attest", "restore-confirm") and isinstance(data.get("id"), str):
+        out.add(data["id"])
+    elif kind == "renew":
+        if isinstance(data.get("ids"), list):
+            out |= {i for i in data["ids"] if isinstance(i, str)}
+        if isinstance(data.get("files"), dict):
+            out |= {_stem(k) for k in data["files"]} - {None}
+    elif kind == "restore":
+        if isinstance(data.get("written"), dict):
+            out |= {_stem(k) for k in data["written"]} - {None}
+        for name in ("rewritten", "inert_confirmations"):
+            if isinstance(data.get(name), dict):
+                out |= {k for k in data[name] if isinstance(k, str)}
+    return out
 
 
 _ERASE_OWNED = (re.compile(r"^proposals/(?:[^/]+/)*[^/]+\.json$"), re.compile(r"^rejections\.jsonl$"),
@@ -975,8 +1011,11 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                if isinstance(data, dict) and data.get("kind") in kinds:
-                    allowed |= receipt_scope(data)
+                if not (isinstance(data, dict) and isinstance(data.get("kind"), str) and data["kind"] in kinds):
+                    # A receipt whose kind is not text, or not one this commit's
+                    # operation writes, is outside the commit's scope itself.
+                    return {path}
+                allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
@@ -1059,7 +1098,7 @@ class Store:
 
     def _unstage(self, paths) -> None:
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
-        _git(self.root, "reset", "-q", "--", *rel, check=False)
+        _git(self.root, "reset", "-q", "--", *rel, check=False, extra_env=LITERAL)
 
     def _require_receipted_config(self):
         if self.config_warning:
@@ -1171,15 +1210,41 @@ class Store:
         stamp = "%s +0000" % self.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         return {"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
-    def _commit(self, paths, message: str, dates=None) -> None:
+    def _commit(self, paths, message: str, dates=None, expect=None) -> None:
         """dates, when given, are the exact author and committer dates (a
-        restore records them in its marker before committing)."""
+        restore records them in its marker before committing).
+
+        Pathspecs are literal: a path git has not seen is never read as a
+        glob, so `inbox/new[1].json` cannot take `inbox/new1.json` with it.
+        expect, when given, is {path: (mode, blob id)} or {path: None} for a
+        path that must be absent: after staging, the index must hold exactly
+        that, or nothing is committed (erase binds its commit to the bytes it
+        recorded this way)."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
-        _git(self.root, "add", "-A", "--", *rel)
+        _git(self.root, "add", "-A", "--", *rel, extra_env=LITERAL)
+        if expect is not None:
+            problem = self._staged_mismatch(expect)
+            if problem:
+                _git(self.root, "reset", "-q", "--", *rel, check=False, extra_env=LITERAL)
+                raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
-             extra_env=dates or self._commit_dates())
+             extra_env=dict(LITERAL, **(dates or self._commit_dates())))
+
+    def _staged_mismatch(self, expect):
+        """The first path whose index entry is not what expect says, or None."""
+        for p, want in expect.items():
+            rel = (self.root / p).relative_to(self.root).as_posix()
+            out = _git(self.root, "ls-files", "-s", "--", rel, extra_env=LITERAL).stdout.split("\n")
+            entries = [line for line in out if line.strip()]
+            got = None
+            if entries:
+                meta = entries[0].split("\t", 1)[0].split()
+                got = (meta[0], meta[1]) if len(entries) == 1 and meta[2] == "0" else ("?", "?")
+            if got != want:
+                return rel
+        return None
 
     # --------------------------------------------------------------- records
 
@@ -1536,7 +1601,14 @@ class Store:
         with self._lock():
             self._require_receipted_config()
             self._reject_credentials_in_input(inp)
-            record, body, build_warnings = self._build(inp)
+            try:
+                record, body, build_warnings = self._build(inp)
+            except CaptureRejected as exc:
+                # Sensitivity is decided after the record is built, so a capture
+                # that may be sensitive gets field names and reasons only.
+                if sidecar_capture.may_be_sensitive(self, inp):
+                    raise CaptureRejected(sidecar_capture.redacted_reason(str(exc))) from None
+                raise
             self._reject_credentials(record, body)
             sensitive, notes = sidecar_capture.decide(self, inp, record, body)
             if sensitive:
@@ -1734,7 +1806,7 @@ class Store:
             if mismatch:
                 found = [r + "; " + mismatch if r.startswith(STORED_ABOVE) else r for r in found]
             return Eligibility(record, body, found)
-        _, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
+        stamped, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
         # Never report more than the record claims for itself: a record
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).
@@ -1755,6 +1827,12 @@ class Store:
         if opened is not None:
             labels.append("sensitive")
             record, body = opened
+            # The hydrated sources carry the stub's stamps; each is returned
+            # at no more than the class this read recomputed for it.
+            for source, now in zip(record.get("sources") or [], stamped.get("sources") or []):
+                if (isinstance(source, dict) and isinstance(now, dict) and source.get("authority") in auth.RANK
+                        and now.get("authority") in auth.RANK):
+                    source["authority"] = auth.weakest([source["authority"], now["authority"]])
         return Eligibility(record, body, [], labels, authority)
 
     def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:

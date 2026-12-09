@@ -240,7 +240,7 @@ def test_an_erase_whose_commit_failed_finishes_when_run_again(standard, person, 
     rid = standard.capture(sensitive_input()).id
     real = st.Store._commit
 
-    def boom(self, paths, message, dates=None):
+    def boom(self, paths, message, dates=None, expect=None):
         raise st.StoreError("disk full")
 
     monkeypatch.setattr(st.Store, "_commit", boom)

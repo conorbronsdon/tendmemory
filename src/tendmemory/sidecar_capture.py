@@ -19,6 +19,37 @@ def module_on(store) -> bool:
     return bool(store.config["modules"].get(MODULE))
 
 
+def may_be_sensitive(store, inp) -> bool:
+    """Whether decide() could make this capture sensitive: asked for, or
+    left to the kernel with the module on and a personal-data shape in the
+    input. Known before the record is built."""
+    if inp.sensitive is not None:
+        return bool(inp.sensitive)
+    if not module_on(store):
+        return False
+    return any(sidecar.personal_data_shapes(t) for t in sidecar.capture_text(inp, inp.body or ""))
+
+
+# What a build refusal may say about a capture that may be sensitive: the
+# field it concerns and the kind of problem, never a value, a locator digest
+# or a caller-supplied selector part.
+_BUILD_REASONS = (
+    "contains path traversal", "has no locator", "unknown source channel", "the selector cannot run",
+    "a selector needs a local file", "could not read the selected file", "must match exactly once",
+    "the quote differs from the selected span", "needs a pointer block", "needs at least one source",
+    "needs a locator and a selector", "must be a mapping", "volatility must be one of",
+    "the transcript cannot be read", "restates",
+)
+_FIELD = re.compile(r"^(source \d+|pointer|the pointer|a pointer)")
+
+
+def redacted_reason(message: str) -> str:
+    field = _FIELD.match(message)
+    reason = next((r for r in _BUILD_REASONS if r in message), "rejected")
+    return "%s: %s (details withheld: the capture may be sensitive)" % (
+        field.group(1) if field else "capture", reason)
+
+
 def decide(store, inp, record: dict, body: str) -> tuple:
     """(sensitive, warnings) for a capture. Refuses --sensitive with the
     module off, and a caller-chosen id on a sensitive record."""

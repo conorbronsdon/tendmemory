@@ -124,7 +124,7 @@ def test_an_erase_whose_commit_failed_after_staging_finishes_when_run_again(stan
     rid = standard.capture(sensitive_input()).id
     real = st.Store._commit
 
-    def add_then_fail(self, paths, message, dates=None):
+    def add_then_fail(self, paths, message, dates=None, expect=None):
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         git(self.root, "add", "-A", "--", *rel)
         raise st.StoreError("commit refused")
@@ -278,7 +278,8 @@ def expected_receipt_bytes(store, rid, clock, key, warning):
         "by": str(store.config.get("principal") or "owner"), "cascade": [],
         "files": {"history/%s.md" % rid: hashlib.sha256(history.read_bytes()).hexdigest()},
         "id": rid, "key_warnings": [warning], "kind": "erase", "no_history_rewrite": NO_HISTORY_REWRITE,
-        "purged": [], "residue": list(RESIDUE), "seq": len(list((store.root / "receipts").glob("*.json"))),
+        "purged": [], "purged_sha256": {}, "residue": list(RESIDUE),
+        "seq": len(list((store.root / "receipts").glob("*.json"))),
         "sidecar": {rid: {"entry_deleted": True, "key": key}},
     }
     return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
