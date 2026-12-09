@@ -9,7 +9,8 @@ harness and attack-suite runner (#12); the `npx` launcher package and the
 documentation site build (#14); and one-file export and restore (#16). In
 review: `authority` and `source-registry` on local sources (#18, stage 2);
 the curators, the proposal gate, review, apply, retract, and `open flag`
-(#21); and wiring the eval harness to slice B's recall, pointers, and read
+(#21); stage 3's `remote-readers` (the GitHub reader), `ci` and
+`context-drift` (lane s3); and wiring the eval harness to slice B's recall, pointers, and read
 states (#22). The launcher and site (0.4) and export and restore (0.3) landed
 ahead of their releases; they ship as part of those releases. Adapters and
 everything else are not built yet.

@@ -1,9 +1,10 @@
 # Modules and profiles
 
 Status: design draft. Of the modules, `authority` and `source-registry` have
-code so far, for local sources (slice A and stage 2), and `sensitive-sidecar`
-has code with erase and break-glass scrub (stage 4); every other module here
-is still to be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
+code (slice A and stage 2), stage 3 adds `remote-readers` (the GitHub
+reader), `ci` and `context-drift`, and `sensitive-sidecar` has code with
+erase and break-glass scrub (stage 4); every other module here is still to
+be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -328,6 +329,14 @@ content in its own frame.
 
 More readers, in 0.4, follow the same contract: other issue trackers, CI
 status, package registries.
+
+Built in 0.2: the GitHub reader. The `tendmem` command wires the live reader;
+a token, if any, comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
+`GH_TOKEN` at each request and is sent only for locators an approved registry
+entry names. Tests and the eval read recorded responses and never the
+network. `check` reads remote sources only with `--remote`; `impact` and
+`check --since` never fetch. IMPLEMENTATION.md choices 94 to 102 give the
+details.
 
 ## 7. sensitive-sidecar
 
@@ -744,7 +753,8 @@ can read a pull request are not always the people who can read the store.
 `--with-text` adds the proposal diff for teams where the two audiences match.
 The job reads a project store checked out beside the code. It never applies
 anything. A hosted runner is optional. The hook does the same
-work locally.
+work locally. Built in 0.2: `tendmem ci report`, `ci install-hook` and the
+composite action in `ci/github-action/` ([CI.md](CI.md)).
 
 **dependencies.** `depends_on` names assumptions: another record, a subject,
 or a source locator ([schema](record-schema.json)). When one changes, the
@@ -800,6 +810,11 @@ What the module does, using what that tool has today:
   which sections fall off the end. The module runs it for instruction files.
 - **Lint.** The `lint` curator runs its `check` and reports the result beside
   the store's own findings.
+
+Built in 0.2 as `tendmem drift sources | events | budget` and `lint` with the
+module on (IMPLEMENTATION.md choice 104). The module prints registry
+candidates and never edits `sources.yaml`; the checker's report is read as
+untrusted input.
 
 Proposed, and not built on either side: a shared source-declaration format so
 one file serves both tools, and one limits table that covers the hot set as

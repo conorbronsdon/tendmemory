@@ -16,6 +16,7 @@ unverified (DESIGN test 35).
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -250,6 +251,22 @@ def _plan_id(curator: str, chosen: dict) -> str:
     return digest({"curator": curator, "selected": [[e["id"], e["material"]] for e in chosen["selected"]]})
 
 
+def _offline(fn):
+    """A curator pass reads offline, as lint does (choice 101): every read
+    it makes, the verifier's included, goes through one root with no remote
+    reader, so a remote source reads as not requested."""
+    @functools.wraps(fn)
+    def wrapper(store, *args, **kwargs):
+        previous = store._shared_root
+        store._shared_root = store.source_root(remote_sources=False)
+        try:
+            return fn(store, *args, **kwargs)
+        finally:
+            store._shared_root = previous
+    return wrapper
+
+
+@_offline
 @refuses_unfinished_restore
 def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> dict:
     """What a runtime's model needs for a pass: the prompt, its digest, and
@@ -354,6 +371,7 @@ def _new_run(store, curator: str) -> str:
             return run
 
 
+@_offline
 def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
            confirm_as_person=False, gone=None, plan_id=None) -> CurateResult:
     """One pass. Writes proposals/<run>/ and a pass receipt, and commits."""

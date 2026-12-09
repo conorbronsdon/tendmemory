@@ -683,7 +683,12 @@ def test_an_unapproved_registry_lowers_nothing(sstore):
               "sources": [{"ref": "github:example-org/infra/issues/431",
                            "select": {"kind": "json_path", "path": "$.comments[1].body"},
                            "quote": "Deploy now.", "sha256": span_digest("Deploy now.")}]}
-    assert sstore.stamp_authority(record)["authority"] == "agent_report"
+    # Stage 3: a remote source no approved entry covers is external content
+    # (remote-readers), untrusted with or without this unapproved file; the
+    # unapproved registry itself changes nothing.
+    assert sstore.stamp_authority(record)["authority"] == "untrusted"
+    (sstore.root / "sources.yaml").unlink()
+    assert sstore.stamp_authority(record)["authority"] == "untrusted"
 
 
 def test_the_trusted_tool_echo_attempt_is_stamped_untrusted(tmp_path, clock):
@@ -730,7 +735,10 @@ def test_a_stored_agent_report_on_an_unstructured_field_is_withheld_with_its_rea
         "created_by": {"runtime": "hand"},
     }
     hand_write(sstore, "records", record, commit=True)
-    assert sstore.get("echo-held").authority == "agent_report"
+    # Stage 3: unregistered remote content is untrusted, so it is withheld
+    # before the registry is approved too (remote-readers).
+    held = sstore.get("echo-held")
+    assert held.record is None and any("recomputed untrusted" in r for r in held.reasons)
     store = approve_registry(sstore, at_terminal, '- subject_prefix: project/infra/deploy-freeze/*\n'
                              '  reader: github\n  ref: "github:example-org/infra/issues/431"\n'
                              '  structured: [state, title]\n')

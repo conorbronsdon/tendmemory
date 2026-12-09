@@ -47,6 +47,10 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/verify.py` | What a read or write can verify now: a registered source re-read, a person's attestation, a receipt-bound confirmation (stage 2) |
 | `src/tendmemory/restatement.py` | Restatement taint from the transcript an adapter hands over (stage 2) |
 | `src/tendmemory/evidence.py` | Gate check 4: the kernel's stamp on each evidence item, and whether one qualifies (stage 2) |
+| `src/tendmemory/remote/` | Remote readers (stage 3): the locator grammar and wiring in `__init__.py`, the GitHub reader, its transports and recorded results in `github.py` |
+| `src/tendmemory/ci.py`, `ci_cli.py` | The `ci` module (stage 3): `ci report`, the pre-push hook and `install-hook` |
+| `ci/github-action/action.yml` | The reusable composite GitHub Action around `ci report` (docs/CI.md) |
+| `src/tendmemory/drift.py`, `drift_cli.py` | The `context-drift` integration (stage 3): source candidates, change events, budgets, lint |
 | `src/tendmemory/store.py` | The file backend: `init`, `capture`, `get`, `lint`, `doctor`, config changes, `attest`, the registry, receipts and commits; `restore` writes through it |
 | `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
@@ -1711,7 +1715,11 @@ Numbered after export and restore's 40 to 52.
     record or an extra the contradiction scan names) is read when needed.
     `curate` and `retract` also check the capture-off switch first
     (`session.require_capture_on`, as `capture` does), so a session or
-    store that turned capture off writes no curator run.
+    store that turned capture off writes no curator run. `curate --plan`
+    and `curate` read offline, as `lint` does (choice 101): every read in
+    the pass, the verifier's and the gate's included, goes through one root
+    with no remote reader, so a remote source reads as not requested and
+    the `rot` curator neither flags nor renews it.
 91. **The gate verifies authority as reads do.** The gate takes the target's
     class from `effective_class` with the Stage 2 verifier
     (`Store._authority`), never with the module flag alone, so a verified
@@ -1756,7 +1764,185 @@ Numbered after export and restore's 40 to 52.
     record (or one that cannot be parsed), which is left out: no digest
     and none of its text.
 
-## CLI surface choices
+## Stage 3 choices (lane s3)
+
+Numbered after slice C's 71 to 93.
+
+94. **(lane s3) Where the network is reachable.** A `Store` has no remote
+    reader unless one is wired in process (`Store.remote`). The CLI entry
+    point wires the live GitHub reader; tests and the eval wire recorded
+    results (`remote.recorded(dir)`). No environment variable, flag or
+    config key points a reader at another host or a directory of
+    recordings, because a reader that can be redirected lets an agent forge
+    a system of record; in-process code can already write store files
+    (SECURITY.md), so in-process wiring adds no power. The one environment
+    switch, `TENDMEM_REMOTE_OFFLINE`, only takes reads away: every live read
+    fails as no network. The test suite sets it for every process it starts
+    and fails any in-process attempt to open a connection, so CI never
+    calls GitHub. With the `remote-readers` module off, or with no reader
+    wired, a remote source is unreadable, with that reason.
+95. **(lane s3) Credentials go only where a person approved.** Any
+    well-formed GitHub locator may be read (an untrusted pointer to a public
+    issue is useful), but the token is sent only when an approved registry
+    entry names the locator for the subject of the record the read is for:
+    its subject prefix covers that subject and its ref matches with each
+    `{N}` bound to the subject's segment. A read made for no record (no
+    subject) is anonymous, as is every other read, so it reaches public data
+    only. The token comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
+    `GH_TOKEN` at each request, is sent only to api.github.com as an
+    unredirected header, and no redirect is followed (urllib would otherwise
+    copy it to the new host). The connection uses no proxy (urllib's default
+    takes proxies from the environment and the platform) and a TLS context
+    with certificate and host checks and no key log, built directly rather
+    than by the default, which writes session keys to `$SSLKEYLOGFILE`; a
+    context that cannot be built is the no-network failure. Requests are GET only; reading needs
+    no write scope.
+96. **(lane s3) Failure reasons are a fixed vocabulary.** No network, a
+    redirect, 401, 403, a rate limit (403 with the limit spent, or 429),
+    404, an unexpected status, an oversized or malformed response, an issue
+    number that names a pull request, and more comments than ten pages of
+    100. No reason carries an exception's text, a response body or a header
+    value, so a token or an injected message never reaches output, errors,
+    receipts or `.derived/`. A test sweeps every output and file for a
+    sentinel token across the failure statuses.
+97. **(lane s3) The reader result is the contract.** An issue reads as
+    `{number, title, state, labels, assignees, closed_at, body, comments}`
+    (labels as names, assignees as logins, comments as `{author,
+    created_at, body}` in order); a pull request as `{number, title, state,
+    merged, merged_at, base, head}` (branch names); a blob as the file's
+    text at the ref. A blob's contents response, asked for in the object
+    media type (the default type refuses a file over 1 MB), names the
+    entry's type, path, size and blob sha at the ref: an entry that is not a
+    regular file at exactly that path (a symlink, which the API answers
+    under its target's path, a submodule or a directory) is unreadable.
+    Its bytes are then fetched raw by that sha, so they are the same
+    revision; the size cap applies to those bytes, which must be the size
+    the metadata gave. Results render as JSON with two-space indentation, in
+    that key order, non-ASCII kept. The eval fixtures' recorded files are
+    this shape, and `tests/data/github-api` holds raw API responses that a
+    test normalizes to the same result. A blob's REF is one segment (a
+    commit, a tag, or a branch name without `/`), so the path that follows
+    is never ambiguous. An issue's comment count must equal the comments
+    read, or the read fails: the thread is not the one the issue describes.
+98. **(lane s3) Structured fields: the registry's call, within the
+    reader's.** The issue reader declares `number, title, state, labels,
+    assignees, closed_at`; the pull request reader `number, title, state,
+    merged, merged_at, base, head`. A registry entry's `structured` keeps
+    only declared fields; a field it names that the reader does not declare
+    (`body`, `comments`) is dropped at parse, stays `untrusted`, and is
+    listed by `registry`, `lint` and `doctor`. A blob is a file: the
+    registry names its fields as for a local file. Content a remote reader
+    fetches is external content, stamped `untrusted` like a URL, unless an
+    approved entry covers the locator for the record's subject and the
+    selector reads only fields it declares structured (a `json_path` to one
+    such field, or `table_row` columns all structured). That test reads
+    nothing, so an outage never lowers such a source to `untrusted`; it
+    is capped as choice 100 says. An unregistered issue, or a `regex` or
+    `whole` selector over a registered one, is `untrusted`, so it never
+    reaches recall's main section.
+99. **(lane s3) Remote registry refs and templates.** A GitHub ref may
+    template whole segments after the repository: `{N}` must equal the
+    subject's Nth segment (counted from 1, as in choice 55) exactly, and
+    `{name}` matches any value the locator grammar allows there (so
+    `github:example-org/infra/issues/{issue}` covers every issue in that
+    repository for its subject prefix). A remote entry carries no `select`;
+    it names fields with `structured`. A malformed remote ref is inert with
+    the reason.
+100. **(lane s3) A witnessed remote span whose read fails is served, capped.**
+    Choices 56 to 58 re-read a `system_of_record` source on every read,
+    unbudgeted. For a remote source that is a fetch per read, and a
+    network failure would otherwise withhold every GitHub-backed record,
+    while DESIGN test 23 says a failed read never blocks recall. So a
+    record whose one obstacle to its stored class is a witnessed remote
+    span the reader could not read now is returned at the class the read
+    recomputes, labelled `stored system_of_record; source unreadable`, as a
+    changed span is (choice 57). It is never served above the recomputed
+    class. A local file that cannot be read still withholds. A read that
+    succeeds and does not give back a remote source's stored quote and
+    digest is not an outage: the value is unverified, so the source is
+    `untrusted`, and the record is served at that class labelled `source
+    changed` when it is a valid record there (withheld otherwise, as choice
+    57 says). A recall shares one source root across its eligibility
+    checks, read states and pointer resolution (`Store.shared_reads`), and
+    a root fetches each locator once: whether credentials go with it is
+    decided at its first read through that root, and every later read gets
+    that one result, so every part of the recall sees the same snapshot. A
+    result read with credentials (a token actually attached, as the
+    transport reports, not merely allowed) is shown only to a subject they
+    are approved for; any other subject gets a fixed unreadable reason, never
+    that content. An anonymous result is shared.
+101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
+    compare local spans between commits; a remote source is in no diff, so
+    they skip it, and a record that also rests on a remote source gets no
+    last check recorded from them. `check` with no ref reads remote sources
+    only with `--remote` (DESIGN section 5); without it they are
+    `unverifiable` at that check. Remote reads draw on the recall read
+    budget like local ones. `lint` never fetches: every read it makes,
+    the record checks and the hot set's included, goes through a source
+    root with no remote reader.
+102. **(lane s3) Remote pointer capture.** A pointer to a GitHub target the
+    kernel can read now is checked like a local one (exactly one match, no
+    restated value). One it cannot read now (module off, no reader wired,
+    offline) is accepted with a warning naming the reason, as a pointer
+    with no reader was before. For a sensitive capture both pointer
+    warnings name the field and reason only, never the locator's digest.
+103. **(lane s3) The `ci` module.** `tendmem ci report --base REF` is
+    `impact --ci` as markdown with a proposal column (ids, read states,
+    counts; no claim text, locator or quote) and its exit codes; with no
+    base it exits 2. `tendmem ci install-hook` writes `pre-push` into the
+    source repository's hooks directory (never the store's), refusing,
+    unless `--force`, an existing hook (a dangling link included) that does
+    not start with exactly the header it writes. `ci report --out` refuses
+    a link or a non-regular file and writes a fresh file it renames into
+    place. The hook compares, per pushed
+    ref, the remote's commit with the pushed one; for a new ref, the single
+    boundary commit of the pushed history against the remote-tracking refs
+    (none or several: nothing to compare); a delete passes. It runs
+    `check --since` for the ref at `HEAD`. Lines that are not four fields
+    with hex commit ids are ignored. The GitHub Action is a composite action
+    in `ci/github-action/` (docs/CI.md): inputs reach its script only
+    through environment variables, it needs no secret and no write
+    permission, and it posts no comment. The report goes to a fresh file
+    under `$RUNNER_TEMP` (never a path in the checkout, which the pull
+    request controls), and only a report tendmem wrote in that run (exit 0,
+    1 or 2, file not empty) reaches the job summary and the `report-file`
+    output; an output value holding a control character is refused. The
+    install and the report run from `$RUNNER_TEMP` with `python -I`, so no
+    module in the checkout can run in place of pip or tendmemory, and the
+    documented checkouts set `persist-credentials: false`. No proposal exists before the
+    curator and apply path, so every affected record counts toward exit 1.
+104. **(lane s3) The `context-drift` integration.** The checker is external
+    (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
+    run as an argument list with no shell and with only named environment
+    variables (`PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TEMP`, `TMP`,
+    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded. Its JSON is untrusted input: every value is type-checked,
+    and a malformed entry names no file.
+    `tendmem drift sources` prints a `sources.yaml` entry per canonical
+    (subject prefix `ssot/<fact name>`, the file, a `regex` or `json_path`
+    selector, `structured: []`, which pins the span as choice 56 allows) and
+    never writes `sources.yaml`: the registry is approved by digest, so
+    appending would unapprove it, and adding an entry is tier 2. Canonicals
+    it cannot read the same way are listed with the reason: a key path
+    ending in `#`, a pattern outside the kernel's regex subset, a canonical
+    in another repository, a file that is not a local locator, or no single
+    match now. `tendmem drift events --report FILE` marks the active
+    records with a source in the file of a fact whose status is
+    `canonical_moved` or `drifted` (and in a drifted copy's file, when its `cross_repo` is `false` or absent), writes
+    the marks to `.derived/queue/context-drift.json` (through a fresh
+    temporary file and a rename, refused when the queue's directory
+    resolves outside the store), and exits 1 when it
+    marks any; no record changes. `tendmem drift budget` runs the checker's
+    `budget --json` over the source root. With the module on, `tendmem lint`
+    runs the checker's `check --json` over the source root and prints its
+    findings as `context-drift:` lines. The module depends on
+    `source-registry`, as the catalogue says.
+105. **(lane s3) Fixture correction.** The release-blocker registry's issue
+    and pull request entries templated `{2}`, which under choice 55's
+    counting is `infra` in `project/infra/issues/412/title`. They now say
+    `{4}`, the segment holding the number (eval/README.md, Fixture
+    corrections).
+
+## CLI surface choices (lane cli)
 
 N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     rebuilds the set from records through the one eligibility check and
@@ -1891,8 +2077,7 @@ N+9 (lane cli). **The demo's source repository is isolated like a store.**
 
 Importers (export and restore are here), `export --with-sensitive`, the
 MCP server and the UI. The `pattern` and `lineage` curators (v1.5) and
-`model-reviewers`. From slice B's area: `check --remote` and remote readers (stage 3, so `reader: github` entries
-are inert), the `imported, not yet reviewed` label, and maintenance moving
+`model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
 records into `review/`. From slice C's area: `impact --ci` still counts
 every affected record, without matching accepted proposals; review cannot
 edit a proposal (reject it and propose again); `add` is not applied; check
@@ -1903,7 +2088,9 @@ kept elsewhere. Also deferred: the demo's review-and-apply step (`init --demo` d
 location for principal turns, the per-session capture cap,
 the imperative-language tripwire, relative-date checks, near-duplicate
 subject warnings, and a subject check across inbox
-proposals.
+proposals. From stage 3: readers other than GitHub, blob refs whose branch name holds a
+`/`, proposal diffs in `ci report --with-text`, a comment posted by the Action,
+and context-drift facts in other repositories.
 
 ## Migrate choices
 

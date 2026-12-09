@@ -14,7 +14,9 @@ Matching (choices 54 and 55):
   inside one segment, and the pattern matches the subject's leading
   segments, so a prefix covers the subjects under it.
 - `ref` must equal the source's locator exactly. A ref with a `{...}`
-  template is for remote readers and is inert here.
+  template is for remote readers: a GitHub ref may template whole segments
+  after the repository (`{N}` is the subject's Nth segment, `{name}` any
+  value), and a local ref with one is inert.
 - `select`, when the entry gives one, must equal the source's selector in
   every field but `columns` (which narrows what a pointer returns, never
   which span is read). A field written `"{N}"` binds to the subject's Nth
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 
 import yaml
 
-from . import selectors
+from . import remote, selectors
 from .reader import is_local_ref
 from .spans import lf_bytes
 
@@ -53,6 +55,22 @@ class Entry:
     structured: tuple
     reader: str | None
     inert: str | None = None   # why a local read cannot use this entry, or None
+    # Fields the entry named structured that its reader does not declare
+    # (remote-readers): they stay untrusted, and `structured` leaves them out.
+    dropped: tuple = ()
+
+
+def is_remote_entry(entry) -> bool:
+    return entry.reader == "github" or remote.is_remote_form(entry.ref)
+
+
+def ref_matches(entry, ref, subject) -> bool:
+    """Whether the entry names this locator for this subject: the same
+    local locator, or a GitHub locator its ref (templates included) names
+    (remote.template_matches)."""
+    if is_remote_entry(entry):
+        return remote.template_matches(entry.ref, ref, subject)
+    return entry.ref == ref
 
 
 def slug(text: str) -> str:
@@ -73,6 +91,15 @@ def prefix_matches(prefix, subject) -> bool:
 
 def _inert(entry: dict) -> str | None:
     reader = entry.get("reader")
+    if reader == "github" or (reader is None and remote.is_remote_form(entry["ref"])):
+        if not remote.is_remote_form(entry["ref"]):
+            return "the github reader takes github: locators"
+        problem = remote.template_problem(entry["ref"])
+        if problem:
+            return problem
+        if entry.get("select") is not None:
+            return "a remote entry names fields with structured, not with a selector"
+        return None
     if reader not in (None, "local"):
         return "the %s reader is not provided by this version" % reader
     ref = entry["ref"]
@@ -127,7 +154,14 @@ def parse(text):
             problems.append("%s: reader must be a name" % where)
         if problems:
             continue
-        entries.append(Entry(prefix, ref, select, tuple(structured), reader, _inert(item)))
+        fields, dropped = tuple(structured), ()
+        declared = remote.declared_fields(ref) if remote.is_remote_form(ref) else None
+        if declared is not None:
+            # Which fields count is the registry's call, within what the
+            # reader declares (MODULES section 5).
+            fields = tuple(f for f in structured if f in declared)
+            dropped = tuple(f for f in structured if f not in declared)
+        entries.append(Entry(prefix, ref, select, fields, reader, _inert(item), dropped))
     if problems:
         return [], problems
     return entries, []
@@ -161,7 +195,7 @@ def entry_for(entries, subject, ref, select):
     if not isinstance(subject, str) or not isinstance(ref, str) or not isinstance(select, dict):
         return None
     for e in entries:
-        if e.inert or e.ref != ref or not prefix_matches(e.subject_prefix, subject):
+        if e.inert or not ref_matches(e, ref, subject) or not prefix_matches(e.subject_prefix, subject):
             continue
         if _select_matches(e.select, select, subject):
             return e
@@ -180,7 +214,8 @@ def unstructured_field(entries, subject, ref, select) -> bool:
         return False
     steps = selectors.parse_path(select.get("path"))
     for e in entries:
-        if e.ref != ref or not e.structured or not prefix_matches(e.subject_prefix, subject):
+        if not ref_matches(e, ref, subject) or not (e.structured or e.dropped) \
+                or not prefix_matches(e.subject_prefix, subject):
             continue
         if not _select_matches(e.select, select, subject):
             continue
@@ -307,4 +342,7 @@ class State:
         text = "source registry: approved, %d %s" % (len(self.entries), "entry" if len(self.entries) == 1 else "entries")
         if inert:
             text += "; %d inert in this version (%s)" % (len(inert), "; ".join(sorted({e.inert for e in inert})))
+        dropped = sorted({f for e in self.entries for f in e.dropped})
+        if dropped:
+            text += "; not structured, the reader does not declare them: %s" % ", ".join(dropped)
         return text

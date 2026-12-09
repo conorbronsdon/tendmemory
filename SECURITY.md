@@ -49,6 +49,21 @@ constrained" and avoids "enforced" for that reason.
   that pass through a link or junction are not verified, and an approval
   holds only for the source root it was made against.
 - **Not a secret store.** Credential shapes are rejected at capture.
+- **Not a credential holder for remote reads.** The GitHub reader
+  (`remote-readers`) takes a token only from the environment
+  (`TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`) at each request.
+  Nothing writes it to the store, its config, receipts, `.derived/` or any
+  output, and failure reasons are a fixed vocabulary that carries no
+  response text. Requests are GET only, to api.github.com, over a direct
+  connection (no proxy from the environment or the platform) with a TLS
+  context that keeps no key log, follow no redirect, and carry the token
+  only for a locator an approved registry entry names for the record's
+  subject; use a token with read access only. The context-drift checker
+  runs with an environment of named variables only (paths, home, temp
+  and locale), so no credential reaches it. Everything fetched is
+  untrusted data unless the registry declares the field structured. The
+  network is reached only through the reader the `tendmem` command wires;
+  no setting points it at another host or at recorded files.
 - **Not access control on plain files.** Anyone who can read a store's
   repository can read every record in it. Per-record access needs the
   database backend.

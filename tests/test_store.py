@@ -290,7 +290,7 @@ def test_lint_lists_protections_and_unprovided_modules(minimal, standard):
     info = minimal.lint().info
     assert any(i.startswith("protections off: ") and "authority" in i for i in info)
     info = standard.lint().info
-    assert any("modules on but not provided" in i and "remote-readers" in i for i in info)
+    assert any("modules on but not provided" in i and "import-restore" in i for i in info)
 
 
 def test_lint_finds_credentials_in_hand_written_records(standard):

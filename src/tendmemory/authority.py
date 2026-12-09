@@ -54,6 +54,12 @@ class Verification:
     # values a verbatim claim must lie in; None means the whole quote.
     claim_confirmed: bool = False
     claim_scope: Optional[tuple] = None
+    # Stage 3. remote_registered: an approved registry entry covers this
+    # remote locator for the record's subject and the selector reads only
+    # fields it declares structured. An outage leaves it set, so the class
+    # is capped (choice 100), never untrusted; a live read that does not give
+    # back the stored quote and digest clears it (the value is unverified).
+    remote_registered: bool = False
     # unregistered_field: the locator is a registered source, but the
     # selector reads a field its entry does not declare structured (choice
     # 67). The source is untrusted, whatever else holds.
@@ -98,6 +104,12 @@ def weakest(classes) -> str:
     return min(classes, key=lambda c: RANK[c])
 
 
+def _is_remote(ref) -> bool:
+    from .remote import is_remote_form
+
+    return isinstance(ref, str) and is_remote_form(ref)
+
+
 def is_external_ref(ref: str) -> bool:
     return bool(_URL.match(ref or ""))
 
@@ -128,6 +140,12 @@ def stamp_source(
     if channel not in (CHANNEL_AGENT, CHANNEL_EXTERNAL):
         raise AuthorityError("unknown capture channel: %r" % (channel,))
     if channel == CHANNEL_EXTERNAL or is_external_ref(ref):
+        return "untrusted"
+    # Content a remote reader fetched is external content unless an approved
+    # registry entry covers it as a declared structured field
+    # (remote-readers): an unregistered locator, or text a registered one
+    # yields through any other selector, is untrusted.
+    if _is_remote(ref) and not (verification.registry_match or verification.remote_registered):
         return "untrusted"
     if not authority_module:
         return "agent_report"

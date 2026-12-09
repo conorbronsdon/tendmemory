@@ -34,7 +34,7 @@ from . import authority as auth
 from . import config as cfg
 from . import registry as reg
 from . import selectors
-from .reader import is_local_ref
+from .reader import has_reader, is_remote_ref
 from .spans import span_digest
 
 SESSION_PREFIX = "session:"
@@ -167,8 +167,8 @@ class Verifier:
     def _root(self):
         return self._once("root", self.store.source_root)
 
-    def read(self, ref):
-        return self._once(("read", ref), lambda: self._root().read(ref))
+    def read(self, ref, subject=None):
+        return self._once(("read", ref, subject), lambda: self._root().read(ref, subject=subject))
 
     def linked(self, ref) -> bool:
         """A registered path is never verified through a link (choice 67)."""
@@ -181,18 +181,42 @@ class Verifier:
         if not self.registry_on or not isinstance(source, dict):
             return None
         ref, select = source.get("ref"), source.get("select")
-        if not is_local_ref(ref) or not isinstance(select, dict):
+        if not has_reader(ref) or not isinstance(select, dict):
             return None
         entry = reg.entry_for(self.entries(), subject, ref, select)
         if entry is None or self.linked(ref):
             return None
-        read = self.read(ref)
+        read = self.read(ref, subject)
         if not read.ok:
             return None
         selection = selectors.select(read.text, select, ref)
         if not selection.ok:
             return None
         return entry, selection.span, read.text
+
+    def remote_registered(self, subject, source) -> bool:
+        """An approved entry covers this remote source for the subject, and
+        its selector reads only declared structured fields. No read."""
+        ref, select = source.get("ref"), source.get("select")
+        if not self.registry_on or not is_remote_ref(ref) or not isinstance(select, dict):
+            return False
+        entry = reg.entry_for(self.entries(), subject, ref, select)
+        return entry is not None and reg.rendered_fields_structured(entry, select)
+
+    def _remote_unverified(self, subject, source) -> bool:
+        """The live read of this remote source succeeded and does not give
+        back its stored quote and digest. A failed read is not this: an
+        outage proves nothing, and choice 100 caps it instead."""
+        ref, select = source.get("ref"), source.get("select")
+        read = self.read(ref, subject)
+        if not read.ok:
+            return False
+        selection = selectors.select(read.text, select, ref)
+        quote, sha = source.get("quote"), source.get("sha256")
+        if not selection.ok or not isinstance(quote, str) or not isinstance(sha, str):
+            return True
+        live = span_digest(selection.span)
+        return not (sha == live and span_digest(quote) == live)
 
     def _changed_since_witnessed(self, record, source):
         """The entry, when this source is a registered span the kernel
@@ -202,7 +226,7 @@ class Verifier:
         if not self.registry_on or not isinstance(source, dict):
             return None
         ref, select, quote, sha = source.get("ref"), source.get("select"), source.get("quote"), source.get("sha256")
-        if not is_local_ref(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
+        if not has_reader(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
             return None
         if sha != span_digest(quote):
             return None
@@ -218,8 +242,15 @@ class Verifier:
         approved = self.store.config.get(cfg.REGISTRY_KEY)
         if not any(digest == approved or reg.still_covers(entry, fields) for digest, fields in bindings):
             return None
-        read = self.read(ref)
+        read = self.read(ref, record.get("subject"))
         if not read.ok:
+            # A remote reader that fails (no network, a rate limit) is not
+            # evidence of anything; the witnessed record is served below its
+            # stored class, labelled, rather than withheld, as a changed span
+            # is (remote-readers). A local file that cannot be read withholds.
+            if is_remote_ref(ref):
+                self.cache.setdefault("remote_unreadable", set()).add(record.get("id"))
+                return entry
             return None
         selection = selectors.select(read.text, select, ref)
         if selection.ok and span_digest(selection.span) == sha:
@@ -230,7 +261,7 @@ class Verifier:
         """The class text read through a pointer renders with: the source's
         class only when the approved registry covers the subject, locator and
         selector and every field returned is declared structured."""
-        if not self.registry_on or not is_local_ref(ref) or not isinstance(select, dict):
+        if not self.registry_on or not has_reader(ref) or not isinstance(select, dict):
             return RESOLVED_UNTRUSTED
         entry = reg.entry_for(self.entries(), subject, ref, select)
         if entry is None or self.linked(ref) or not reg.rendered_fields_structured(entry, select):
@@ -261,7 +292,15 @@ class Verifier:
             sha = source.get("sha256")
             if sha is None or sha == quote_digest(source.get("quote")):
                 return auth.Verification(principal_quote=True, claim_confirmed=confirmed)
-        return auth.Verification(claim_confirmed=confirmed)
+        subject = record.get("subject")
+        registered = self.remote_registered(subject, source)
+        # A registered remote value that a live read does not give back is
+        # unverified, so untrusted. The relaxed verifier (choice 57) asks
+        # what the class would be if it still read as captured; the record
+        # is then served at the lower class, labelled source changed.
+        if registered and self.span_changed_for != record.get("id") and self._remote_unverified(subject, source):
+            registered = False
+        return auth.Verification(claim_confirmed=confirmed, remote_registered=registered)
 
 
 def context(store, memo=None) -> auth.Context:

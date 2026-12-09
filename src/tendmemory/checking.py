@@ -125,7 +125,9 @@ def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffRe
         raise ConfigProblem(str(exc)) from None
     report = DiffReport(base_c, head_c)
     for rid, record in active_records(store):
-        cs = chk.checkable_sources(record)
+        # Git paths never read a remote source: it is in no diff.
+        cs = chk.checkable_sources(record, remote=False)
+        remote_too = len(chk.checkable_sources(record)) > len(cs)
         if not any(s["ref"] in changed for _, s in cs):
             continue
         report.candidates += 1
@@ -150,7 +152,9 @@ def diff_spans(store: Store, base: str, head: str = "HEAD", repo=None) -> DiffRe
                 state = chk.UNVERIFIABLE
             else:
                 state = chk.VERIFIED
-            report.affected.append(Affected(rid, state, diffs, "failed" not in states))
+            # A record that also rests on a remote source was not read in
+            # full: its last check is not recorded from here.
+            report.affected.append(Affected(rid, state, diffs, "failed" not in states and not remote_too))
     return report
 
 
@@ -186,14 +190,19 @@ class CheckAll:
 
 
 @refuses_unfinished_restore
-def check_all(store: Store, repo=None) -> CheckAll:
-    """`check` with no ref: every active record against the working tree."""
+def check_all(store: Store, repo=None, remote_sources: bool = False) -> CheckAll:
+    """`check` with no ref: every active record against the working tree.
+    Remote sources are read only with remote_sources (`check --remote`,
+    DESIGN section 5): without it they are unverifiable at this check and
+    no last check is recorded for their records."""
+    from . import remote as rmt
+
     if repo is not None:
-        root = reader.SourceRoot(repo, [store.root])
+        root = reader.SourceRoot(repo, [store.root], **rmt.wiring(store, remote_sources))
     else:
-        root = store.source_root()
+        root = store.source_root(remote_sources=remote_sources)
     problem = root.problem()
-    if problem:
+    if problem and not (remote_sources and not root.configured):
         raise ConfigProblem(problem)
     writes = _is_configured_root(store, repo)
     checks = chk.ChecksFile(store.root)
