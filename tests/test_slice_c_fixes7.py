@@ -342,3 +342,128 @@ def test_r15_apply_sets_a_malformed_gone_report_aside_and_applies_the_rest(mstor
     applied = review.apply(mstore, result.run, file_digest(dpath))
     assert applied.applied == [g["id"]]
     assert [s["id"] for s in applied.stale] == [bad["id"]] and applied.stale[0]["new_read"] == []
+
+
+# ------------- round 16: one shape check for a flag's and a gone report's fields
+
+
+def test_r16_a_flag_with_null_cites_is_malformed(mstore):
+    from tendmemory import proposals as props
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    # Both paths: with `bound`, and a flag written before material binding.
+    legacy = {k: v for k, v in flag.items() if k != "bound"}
+    assert props.flag_state(mstore, run, legacy)[0] == "open"
+    both = (dict(legacy, cites=None), dict(flag, cites=None))
+    assert [props.flag_state(mstore, run, broken)[0] for broken in both] == ["closed", "closed"]
+    assert all(isinstance(props.flag_stale(mstore, broken), props.Malformed) for broken in both)
+
+
+@pytest.mark.parametrize("bound", [5, None, [], [{"id": "squash-always"}], ["squash-always", "squash-never"]])
+def test_r16_a_flag_with_a_malformed_bound_list_is_malformed(mstore, bound):
+    from tendmemory import proposals as props
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    broken = dict(flag, bound=bound)
+    assert props.flag_state(mstore, run, broken)[0] == "closed"
+    assert isinstance(props.flag_stale(mstore, broken), props.Malformed)
+
+
+def test_r16_an_ordinary_flag_with_non_list_records_is_malformed(mstore):
+    from tendmemory import proposals as props
+
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    broken = dict(flag, records=5)
+    assert props.flag_state(mstore, run, broken)[0] == "closed"
+    assert isinstance(props.flag_stale(mstore, broken), props.Malformed)
+
+
+def test_r16_a_bound_gone_report_with_a_non_str_target_is_malformed(mstore, at_terminal):
+    from test_slice_c_fixes3 import gone_run
+    from tendmemory import proposals as props
+
+    run, flag, ref, result, g = gone_run(mstore)
+    assert props.flag_stale(mstore, g) is None
+    assert props.flag_stale(mstore, dict(g, target=5)) is not None
+    assert isinstance(props.flag_stale(mstore, dict(g, target=5)), props.Malformed)
+
+
+def test_r16_review_run_shows_a_flag_with_scalar_cites_as_malformed(mstore):
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+
+    def bad(data):
+        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
+        item["cites"] = 5
+    _rewrite_run(mstore, run, bad)
+    for fmt in ("text", "diff"):
+        out = review.show(mstore, run, fmt)
+        assert "[item %s | malformed: the flag is malformed | open]" % flag["id"] in out
+
+
+@pytest.mark.parametrize("digest_matches,scalar", [(True, True), (False, True), (True, False)])
+def test_r16_a_gone_report_without_bound_and_scalar_records_is_set_aside(mstore, at_terminal, digest_matches, scalar):
+    from test_slice_c_fixes3 import gone_run
+    from tendmemory.proposals import digest, file_digest
+
+    run, flag, ref, result, g = gone_run(mstore)
+    base = record_digest(mstore, g["target"]) if digest_matches else "0" * 64
+    bad = {k: v for k, v in g.items() if k != "bound"}
+    bad.update(id="contradiction-099", records=5 if scalar else g["records"], base_sha256=base)
+    _rewrite_run(mstore, result.run, lambda data: data["items"].append(bad))
+    review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                  confirm_as_person=True)
+    dpath = sorted((mstore.root / "proposals" / result.run / "decisions").glob("*.json"))[-1]
+    decision = json.loads(dpath.read_text(encoding="utf-8"))
+    decision["accepted"].append(dict(decision["accepted"][0], id=bad["id"], item=bad, digest=digest(bad)))
+    dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
+    applied = review.apply(mstore, result.run, file_digest(dpath))
+    assert applied.applied == [g["id"]]
+    assert [s["id"] for s in applied.stale] == [bad["id"]] and applied.stale[0]["new_read"] == []
+
+
+def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read(mstore, at_terminal):
+    from conftest import basic_input
+    from test_slice_c_fixes3 import change_validity, plan_id
+    from tendmemory.proposals import GONE
+
+    mstore.config_change("curators.contradiction", "on")
+    a = mstore.capture(basic_input(id="malformed-input-rule", subject="git/merge/squash",
+                                   claim="Always squash commits before merging.")).id
+    b = mstore.capture(basic_input(id="squash-never", subject="git/history/keep",
+                                   claim="Never squash commits before merging.")).id
+    run, flag = contradiction(mstore, a, b)
+    change_validity(mstore, a)
+    ref = "%s#%s" % (run, flag["id"])
+    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(mstore))
+    [g] = [i for i in result.items if i["action"] == GONE]
+    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                        confirm_as_person=True)
+    # A record changes in substance after the review: the report is stale, not malformed.
+    from tendmemory.recordfile import read_text, split_record_file
+    from conftest import hand_write
+    _, path = mstore._record_path(a)
+    record, body = split_record_file(read_text(path))
+    hand_write(mstore, "records", dict(record, valid_to="2028-01-01"), body, commit=True)
+    applied = review.apply(mstore, result.run, out["review_sha256"])
+    [stale] = applied.stale
+    assert "malformed-input-rule" in stale["reasons"][0] and stale["new_read"], stale
+
+
+def test_r16_apply_refuses_a_resolution_of_a_flag_whose_cites_became_scalar(mstore, at_terminal):
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    mstore.renew_by_person(a, "2027-06-01", confirm_as_person=True)
+    out = review.decide(mstore, run, resolve={flag["id"]: "retract:never_true@" + b},
+                        statements={flag["id"]: "Never squash is wrong."}, confirm_as_person=True)
+
+    def bad(data):
+        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
+        item["cites"] = 5
+    _rewrite_run(mstore, run, bad)
+    result = review.apply(mstore, run, out["review_sha256"])
+    assert result.applied == [] and result.refused == [
+        {"id": flag["id"], "reasons": ["the flag it resolves is malformed"]}]

@@ -298,40 +298,63 @@ def bind_flag(store, flag: dict) -> list:
     return [{"id": rid, "material": material_digest(store, rid)} for rid in flag_record_ids(flag)]
 
 
-def flag_stale(store, flag, snapshot=None) -> str | None:
-    """Why a flag no longer describes the store, or None: a record it bound
-    (its target, and every record it cites) changed in substance (claim,
-    status, validity window or supersession) since the flag was written. A
-    flag written before material binding falls back to the file digests."""
-    if not isinstance(flag, dict):
+class Malformed(str):
+    """A reason that says the item itself is malformed, not that a record
+    changed. Callers test the type, never the text."""
+
+
+def malformed(item) -> str | None:
+    """Why a stored flag or gone report has the wrong shape, or None: the
+    one check every reader of its `target`, `cites`, `records` and `bound`
+    runs first, reading no field of an item it rejects. `target` is a
+    record id; `cites`, when present, a list of records with ids;
+    `records`, required on a gone report and checked wherever present, a
+    list of record ids; `bound` a non-empty list of record ids with
+    material digests, exactly the records the item is about (a flag's
+    target then cites, a gone report's records). A gone report always
+    carries `bound`; a flag without one (written before material binding)
+    carries the file digests of its target and cites instead."""
+    if not isinstance(item, dict) or not isinstance(item.get("target"), str):
         return "the flag is malformed"
-    # Checked before `cites` is walked: an item whose cites are not a list
-    # is malformed and closed. (A non-list `records` or `bound`, or an item
-    # of the wrong type, already fails the comparisons below.)
-    if flag.get("cites") is not None and not isinstance(flag.get("cites"), list):
+    cites = item.get("cites", [])
+    if not isinstance(cites, list) or not all(isinstance(c, dict) and isinstance(c.get("id"), str) for c in cites):
         return "the flag is malformed"
-    if "bound" in flag:
-        bound = flag["bound"]
+    gone = item.get("action") == GONE
+    if gone or "records" in item:
+        records = item.get("records")
+        if not isinstance(records, list) or not records or not all(isinstance(r, str) for r in records):
+            return "the flag is malformed"
+    if "bound" in item:
+        bound = item["bound"]
         if not isinstance(bound, list) or not bound or not all(
                 isinstance(b, dict) and isinstance(b.get("id"), str) and isinstance(b.get("material"), str)
                 for b in bound):
             return "the flag binds a malformed record"
-        # It binds exactly the records the item is about, as a recheck
-        # selects them (a flag's target, then cites; a gone report's
-        # records); any other list is malformed.
-        about = flag.get("records") if flag.get("action") == GONE else flag_record_ids(flag)
+        about = item["records"] if gone else flag_record_ids(item)
         if [b["id"] for b in bound] != about:
             return "the flag binds a malformed record"
-        for b in bound:
+    elif gone or not isinstance(item.get("base_sha256"), str) or not all(
+            isinstance(c.get("sha256"), str) for c in cites):
+        return "the flag binds a malformed record"
+    return None
+
+
+def flag_stale(store, flag, snapshot=None) -> str | None:
+    """Why a flag (or gone report) no longer describes the store, or None:
+    it is malformed (a `Malformed` reason), or a record it bound (its
+    target, and every record it cites) changed in substance (claim, status,
+    validity window or supersession) since it was written. A flag written
+    before material binding falls back to the file digests."""
+    bad = malformed(flag)
+    if bad:
+        return Malformed(bad)
+    if "bound" in flag:
+        for b in flag["bound"]:
             if material_digest(store, b["id"], snapshot) != b["material"]:
                 return "record %s changed in substance since the flag was written" % b["id"]
         return None
-    bound = [(flag.get("target"), flag.get("base_sha256"))]
-    for c in flag.get("cites") or []:
-        bound.append((c.get("id"), c.get("sha256")) if isinstance(c, dict) else (None, None))
+    bound = [(flag["target"], flag["base_sha256"])] + [(c["id"], c["sha256"]) for c in flag.get("cites", [])]
     for rid, sha in bound:
-        if not isinstance(rid, str) or not isinstance(sha, str):
-            return "the flag binds a malformed record"
         now = snapshot[rid][2] if snapshot is not None and rid in snapshot else record_digest(store, rid)
         if now != sha:
             return "record %s changed since the flag was written" % rid
@@ -398,11 +421,13 @@ def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None)
     if why is None:
         return "open", None
     closed = closed_rechecks(store, snapshot) if closed is None else closed
+    if isinstance(why, Malformed):
+        return "closed", why
     if flag_ref(run, flag) in closed:
         return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
-    ids = flag_record_ids(flag) if "malformed" not in why else []
+    ids = flag_record_ids(flag)
     states = [_record(store, rid, snapshot) for rid in ids]
-    if ids and "malformed" not in why and all(
+    if ids and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
         attempts = recheck_attempts(store) if attempts is None else attempts
         if attempts.get(flag_ref(run, flag), 0) >= MAX_FORCED_ATTEMPTS:
@@ -419,7 +444,8 @@ def _undecided_flags(store):
         except ProposalError:
             continue
         for item in data["items"]:
-            if (isinstance(item, dict) and item.get("action") == "flag" and isinstance(item.get("target"), str)
+            # A malformed flag is yielded too: flag_state closes it.
+            if (isinstance(item, dict) and item.get("action") == "flag"
                     and isinstance(item.get("id"), str) and item["id"] not in done):
                 yield run, data.get("curator"), item
 

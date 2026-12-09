@@ -33,8 +33,8 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    GONE, append_rejection, decided, decision_files, digest, file_digest, flag_stale, flag_state, load_decisions, load_run,
-    record_digest, run_dir, write_json,
+    GONE, Malformed, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids, flag_stale,
+    flag_state, load_decisions, load_run, malformed, record_digest, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
@@ -65,12 +65,9 @@ def _ts(store) -> str:
 
 
 def flag_records(flag: dict) -> list:
-    """The records a flag is about: its target, then the records it cites."""
-    out = [flag.get("target")]
-    for c in flag.get("cites") or []:
-        if isinstance(c, dict) and c.get("id") not in out:
-            out.append(c.get("id"))
-    return [i for i in out if isinstance(i, str)]
+    """The records a flag is about: its target, then the records it cites.
+    Only for a flag `malformed` passed."""
+    return flag_record_ids(flag)
 
 
 def parse_resolution(how) -> tuple:
@@ -516,6 +513,8 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         return None if mine == base else "the payload differs from the proposal in the run"
     if item["resolved_from"] != iid or base.get("action") != "flag":
         return "the resolution does not name its flag"
+    if malformed(base):
+        return "the flag it resolves is malformed"
     drop = ("review_source", "resolved_from", "held_for_person", "id", "review_tier")
     mine = {k: v for k, v in item.items() if k not in drop}
     if isinstance(base.get("original"), dict):
@@ -587,8 +586,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     if why:
                         # A malformed report's fields are not read.
                         result.stale.append({"id": iid, "reasons": ["%s is stale: %s" % (iid, why)],
-                                             "new_read": [] if "malformed" in why
-                                             else _new_read(store, item.get("records") or [])})
+                                             "new_read": [] if isinstance(why, Malformed)
+                                             else _new_read(store, item["records"])})
                     else:
                         result.applied.append(iid)
                     continue
@@ -603,7 +602,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     # A record the flag bound changed, moved or went since
                     # review: the flag goes back for a new pass.
                     result.stale.append({"id": iid, "reasons": ["flag %s is stale: %s" % (iid, stale)],
-                                         "new_read": _new_read(store, flag_records(flag))})
+                                         "new_read": [] if isinstance(stale, Malformed)
+                                         else _new_read(store, flag_records(flag))})
                     continue
                 gated = gt.check(store, _strip(item), ctx)
                 if gated.outcome == gt.STALE:
@@ -684,7 +684,8 @@ def show(store, run: str, fmt: str = "text"):
     out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
     for item in data["items"]:
-        out += _render_item(store, item, done.get(item.get("id")), fmt == "diff", run)
+        out += _render_item(store, item, done.get(item.get("id")) if isinstance(item, dict) else None,
+                            fmt == "diff", run)
     for r in data.get("rejected") or []:
         out.append("[gate rejected | %s %s | %s | target %s]" % (r.get("origin"), r.get("index"), r.get("action"),
                                                                r.get("target")))
@@ -693,6 +694,15 @@ def show(store, run: str, fmt: str = "text"):
 
 
 def _render_item(store, item, decision, as_diff, run) -> list:
+    # Every item that carries a flag's fields is shape-checked first.
+    flagish = not isinstance(item, dict) or item.get("action") in ("flag", GONE) or any(
+        k in item for k in ("cites", "records", "bound"))
+    bad = malformed(item) if flagish else None
+    if bad:
+        # Shown as malformed; none of its fields is read.
+        iid = item.get("id") if isinstance(item, dict) else None
+        return ["", "[item %s | malformed: %s | %s]" % (str(iid).replace("|", "/"), bad,
+                                                        "decided: %s" % decision if decision else "open")]
     head = ["item %s" % item.get("id"), item.get("action"), "target %s" % item.get("target"),
             "tier %s" % item.get("review_tier")]
     if item.get("downgraded_from"):
