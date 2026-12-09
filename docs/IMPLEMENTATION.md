@@ -1707,8 +1707,11 @@ Numbered after export and restore's 40 to 52.
     subject names, when the subject's run is the receipt's run, and
     `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
     file in the commit makes the receipt count for nothing. The two
-    flag-only receipts are also bound to the operation that writes them
-    (`receipt_subject_fits`): a `flag-only-on` receipt counts only in a
+    Slice C kinds are listed in `RECEIPT_KINDS` beside the operation that
+    writes each (`curate`: pass, `retract`: proposal, `review`:
+    flag-only-on, `apply`: apply and witness, `budget`: flag-only-reset).
+    The two flag-only receipts are bound further (`receipt_subject_fits`):
+    a `flag-only-on` receipt counts only in a
     `tendmem review` commit for its own run, and a reset only in the
     reset's own `tendmem budget` commit, even when the commit adds nothing
     but the receipt. A receipt goes
