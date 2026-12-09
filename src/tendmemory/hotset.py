@@ -120,6 +120,10 @@ def lines(store, extra=None) -> tuple:
         # a file says: the schema rejects it at write, this holds it at read.
         if authority == "untrusted" or authority is None:
             continue
+        # A sensitive record's text stays in the sidecar: it is never
+        # rendered here or counted against the budget.
+        if record.get("sensitive"):
+            continue
         line = record_line(rid, record, authority, labels)
         (rules if record.get("type") == "procedural" else facts).append(line)
     return rules, facts

@@ -264,3 +264,57 @@ def test_a_dangling_record_directory_link_refuses_the_load(standard, tmp_path):
     gone.rmdir()  # the link now dangles
     load = hotset.load(standard)
     assert not load.ok and "history" in load.reason
+
+
+def _records(store):
+    return sorted(p.name for p in (store.root / "records").glob("*.md"))
+
+
+def test_hot_sensitive_capture_is_refused_with_no_record(standard, capsys):
+    from tendmemory.store import HOT_SENSITIVE
+
+    before = _records(standard)
+    assert run("--store", str(standard.root), "capture", "--claim", "The on-call phone is 555-0100.",
+               "--subject", "owner/contact/on-call-phone", "--source", "session:2026-12-07-a/turn-3",
+               "--invalidated-if", "event:The number changes.", "--hot", "--sensitive") == 1
+    assert HOT_SENSITIVE in capsys.readouterr().err
+    assert _records(standard) == before and not list((standard.root / ".sidecar").rglob("*.json"))
+
+
+def test_hot_capture_auto_classified_sensitive_is_refused(standard):
+    from tendmemory.store import HOT_SENSITIVE
+
+    before = _records(standard)
+    with pytest.raises(CaptureRejected) as exc:
+        standard.capture(basic_input(claim="Reach Dana at dana@example.com for access.",
+                                     subject="team/contacts/dana", hot=True))
+    assert str(exc.value) == HOT_SENSITIVE
+    assert _records(standard) == before
+
+
+def _hot_stub(store):
+    rid = store.capture(basic_input(claim="Reach Dana at dana@example.com for access.",
+                                    subject="team/contacts/dana", sensitive=True)).id
+    edit(store, rid, lambda r: r.setdefault("retrieval", {}).update(hot=True))
+    return rid
+
+
+def test_a_sensitive_stub_marked_hot_on_disk_is_never_rendered(standard):
+    fact = hot(standard, 1)
+    rid = _hot_stub(standard)
+    load = hotset.load(standard)
+    assert load.ok, load.reason
+    index = (standard.root / ".derived" / "INDEX.md").read_text(encoding="utf-8")
+    assert fact in index and rid not in index and "dana@example.com" not in index
+    assert "sensitive" not in index
+
+
+def test_a_sensitive_stub_marked_hot_is_not_counted_at_the_budget(standard, monkeypatch):
+    hot(standard, 1)
+    size = len(hotset.load(standard).text.encode("utf-8"))
+    monkeypatch.setattr(hotset, "MAX_LINES", 1)
+    monkeypatch.setattr(hotset, "MAX_BYTES", size)
+    _hot_stub(standard)
+    load = hotset.load(standard)
+    assert load.ok, load.reason
+    assert len(load.text.encode("utf-8")) == size

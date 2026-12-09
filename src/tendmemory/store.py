@@ -128,6 +128,12 @@ def refuses_unfinished_restore(fn):
     return guarded
 
 
+# The hot set loads at every session start and lives in .derived/, outside
+# the sidecar: a sensitive record never gets a line there (hotset.lines).
+HOT_SENSITIVE = ("a sensitive record never enters the hot set; capture it without --hot "
+                 "and recall it by query")
+
+
 class CaptureRejected(StoreError):
     pass
 
@@ -1716,6 +1722,8 @@ class Store:
                 raise
             self._reject_credentials(record, body)
             sensitive, notes = sidecar_capture.decide(self, inp, record, body)
+            if sensitive and (record.get("retrieval") or {}).get("hot") is True:
+                raise CaptureRejected(HOT_SENSITIVE)
             if sensitive:
                 # Field names and reasons only: no locator digest either.
                 head = POINTER_NO_READER.split("%s")[0]

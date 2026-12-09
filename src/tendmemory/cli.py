@@ -795,7 +795,8 @@ def build_parser() -> argparse.ArgumentParser:
     body.add_argument("--body-file", metavar="PATH", help="--body read from a UTF-8 file, or stdin for -")
     s.add_argument("--run-id")
     s.add_argument("--hot", action="store_true",
-                   help="give the record a line in the hot set; refused over the hot set budget")
+                   help="give the record a line in the hot set; refused over the hot set budget "
+                        "and for a sensitive record")
     s.add_argument("--sensitive", dest="sensitive", action="store_true", default=None,
                    help="keep the text in the encrypted sidecar, out of git, so it can be erased")
     s.add_argument("--not-sensitive", dest="sensitive", action="store_false",

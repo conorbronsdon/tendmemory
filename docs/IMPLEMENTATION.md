@@ -1433,11 +1433,17 @@ N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     the SHA-256 of the text between `- ` and ` | sha256:`. Rules (procedural
     records) and facts are separate sections. A line whose effective class
     is `untrusted` is dropped at read; the schema already rejects such a
-    record, so this cannot happen through the kernel. `lint` reports a set
-    over budget.
+    record, so this cannot happen through the kernel. A sensitive record is
+    skipped the same way, whatever its `retrieval.hot` says: its text stays
+    in the sidecar (SPEC section 2, rule 6), so it is never rendered into
+    `.derived/INDEX.md` and never counted against the budget. `lint` reports
+    a set over budget.
 N+2 (lane cli). **`capture --hot` and its budget.** Capture can set
     `retrieval.hot: true`, and is refused when the record would put the hot
     set over budget. The schema keeps untrusted records out (test 11).
+    `--hot` is refused, with a fixed message and before anything is
+    written, when the record is sensitive, whether by `--sensitive` or by
+    the kernel's personal-data default.
 N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
     anything but on, 1, true, yes or empty turns capture off for that call.
     `tendmem session capture-off` writes one store-level marker,
