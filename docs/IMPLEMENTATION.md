@@ -1213,7 +1213,12 @@ choice N+10 (lane mig). **What is checked is what is committed.** The
     blobs at one pinned commit, not from the working tree. A bound entry in
     HEAD that is not a regular file (a symlink or a submodule) refuses the
     plan, and so does a file under a bound directory that HEAD lacks,
-    ignored files included. An uncommitted edit can therefore never make a
+    ignored files included, and so does any entry under a bound directory
+    that is not a `.gitkeep`, a record named exactly `*.md` directly in a
+    record directory, or a draft named exactly `*.json` directly in
+    `inbox/` (another case, such as `X.MD`, is refused, never skipped). The
+    source version and the configuration apply writes come from the same
+    HEAD `config.yaml` bytes the batch digests. An uncommitted edit can therefore never make a
     downgrade pass while the committed record still carries the field. The
     hand-edit check in N+5 scans HEAD's records and drafts the same way,
     since the accept commit holds only `config.yaml` and its receipt.

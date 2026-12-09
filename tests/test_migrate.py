@@ -674,20 +674,87 @@ def test_without_a_counted_receipt_the_older_version_is_checked_against_committe
     assert FIELD in str(exc.value)
 
 
-def test_renewal_and_restore_confirm_check_the_declared_version(tmp_path, clock, spec11, monkeypatch):
-    # The shipped schema here is 1.0, which already lacks the field; stand
-    # in for a tool that ships 1.1 by letting the shipped-schema check pass,
-    # so only the declared-version check can refuse.
-    import tendmemory.store as st
-
-    monkeypatch.setattr(st, "core_reasons", lambda *a, **k: [])
-    record, _ = split_record_file(read_text(NEWER_FIXTURE))
-    store = make_store(tmp_path, clock)
-    assert any(FIELD in e for e in store._declared_core_errors(record))
-    path = store.root / "records" / NEWER_FIXTURE.name
+def test_renewal_checks_the_declared_version(tmp_path, clock, spec11, at_terminal):
+    # The shipped schema is 1.0. A record using the 1.1 field is renewable in
+    # a store declared 1.1, and in a store declared 1.0 the refusal names
+    # the field and the version that added it.
+    rid = NEWER_FIXTURE.stem
+    older = make_store(tmp_path / "a", clock)
+    path = older.root / "records" / NEWER_FIXTURE.name
     shutil.copyfile(NEWER_FIXTURE, path)
-    got = store._renewable(record["id"], path)
-    assert got[0] is None and got[2] == "the record fails the core schema"
+    got = older._renewable(rid, path)
+    assert got[0] is None and got[2].startswith("the record fails the core schema ("), got
+    assert FIELD in got[2] and "spec 1.1" in got[2], got[2]
+    newer = make_store(tmp_path / "b", clock)
+    _migrate(newer, "1.1")
+    newer = Store(newer.root, clock=clock)
+    path = newer.root / "records" / NEWER_FIXTURE.name
+    shutil.copyfile(NEWER_FIXTURE, path)
+    got = newer._renewable(rid, path)
+    assert got[2] is None and got[0]["id"] == rid, got
+
+
+def _held(record):
+    from tendmemory.export import claim_digest
+
+    return {record["id"]: {"claim_sha256": claim_digest(record.get("claim")),
+                           "confirmation": {"by": "owner", "at": "2026-12-07T12:00:00Z"}}}
+
+
+def test_restore_confirm_checks_the_declared_version(tmp_path, clock, spec11, monkeypatch):
+    record, _ = split_record_file(read_text(NEWER_FIXTURE))
+    older = make_store(tmp_path / "a", clock)
+    _seed(older, [(NEWER_FIXTURE, "records")])
+    older = Store(older.root, clock=clock)
+    monkeypatch.setattr(Store, "_held_confirmations", lambda self: _held(record))
+    with pytest.raises(StoreError) as exc:
+        older.confirm_restored(record["id"], confirm_as_person=True)
+    assert "fails the core schema" in str(exc.value) and FIELD in str(exc.value) and "1.1" in str(exc.value)
+    monkeypatch.undo()
+    _register(monkeypatch)
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", _type)
+    newer = make_store(tmp_path / "b", clock)
+    _migrate(newer, "1.1")
+    _seed(newer, [(NEWER_FIXTURE, "records")])
+    newer = Store(newer.root, clock=clock)
+    monkeypatch.setattr(Store, "_held_confirmations", lambda self: _held(record))
+    # Past the schema check, the person check is next.
+    with pytest.raises(PersonRequired):
+        newer.confirm_restored(record["id"], confirm_as_person=False)
+
+
+def test_entries_under_a_bound_directory_that_are_not_records_or_drafts_refuse(tmp_path, clock, spec11):
+    for n, rel in enumerate(("records/UPPER.MD", "inbox/draft.txt", "records/sub/x.md")):
+        store = make_store(tmp_path / str(n), clock)
+        dest = store.root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(EXAMPLE, dest)
+        _git(store.root, "add", "-A")
+        _git(store.root, "commit", "-qm", "odd entry")
+        with pytest.raises(mg.MigrateError, match="not record files") as exc:
+            mg.plan(store, "1.1")
+        assert rel in str(exc.value)
+
+
+def test_apply_takes_the_version_and_config_from_the_committed_config(tmp_path, clock, spec11, at_terminal,
+                                                                    monkeypatch):
+    # A separate read of the configuration that disagrees with HEAD's bytes
+    # must decide neither the source version nor the config written.
+    store = make_store(tmp_path, clock)
+    plan = mg.plan(store, "1.1")
+    real = Store._load_config
+
+    def other_read(self):
+        config, warning = real(self)
+        return dict(config, spec_version="1.1", principal="not-the-committed-one"), warning
+
+    with monkeypatch.context() as m:
+        m.setattr(Store, "_load_config", other_read)
+        result = mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert result["from"] == "1.0" and result["to"] == "1.1"
+    saved = Store(store.root).config
+    assert saved["spec_version"] == "1.1" and saved["principal"] != "not-the-committed-one"
 
 
 def test_without_a_counted_receipt_an_older_version_is_checked_against_the_records(tmp_path, clock, spec11,

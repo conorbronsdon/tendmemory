@@ -42,6 +42,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Callable
 
+import yaml
+
 from . import SPEC_VERSION
 from .recordfile import RecordFileError, quote_sources, split_record_file, write_text_lf
 from .schema import RECORD_SCHEMA, _messages, build_validator, record_errors
@@ -366,25 +368,58 @@ def _head_files(store, paths) -> dict:
     return out
 
 
-def _bound_files(files: dict):
-    """(kind, path, bytes) for each record file (``*.md`` directly in a
-    record directory) and each inbox draft, in HEAD's bytes."""
-    for d in RECORD_DIRS:
-        for rel in sorted(r for r in files if r.startswith(d + "/") and r.count("/") == 1 and r.endswith(".md")):
-            yield RECORD_ACTION, rel, files[rel]
-    for rel in sorted(r for r in files if r.startswith("inbox/") and r.count("/") == 1 and r != "inbox/.gitkeep"):
-        yield INBOX_ACTION, rel, files[rel]
+def _bound_files(files: dict) -> list:
+    """[(kind, path, bytes)] for each record file and each inbox draft, in
+    HEAD's bytes. Every entry under a bound directory is a `.gitkeep`, a
+    record file named exactly `*.md` directly in a record directory, or a
+    draft named exactly `*.json` directly in `inbox/`; anything else (another
+    case such as `X.MD`, another suffix, a subdirectory) refuses, rather
+    than being left out of the batch."""
+    out, odd = [], []
+    for rel in sorted(files):
+        top, _, name = rel.partition("/")
+        if not name:
+            continue
+        if "/" in name or name == ".gitkeep":
+            if "/" in name:
+                odd.append(rel)
+            continue
+        if top in RECORD_DIRS and name.endswith(".md"):
+            out.append((RECORD_ACTION, rel, files[rel]))
+        elif top == "inbox" and name.endswith(".json"):
+            out.append((INBOX_ACTION, rel, files[rel]))
+        else:
+            odd.append(rel)
+    if odd:
+        raise MigrateError("these are not record files (*.md) or inbox drafts (*.json): %s. Rename or remove "
+                           "them, then plan again; nothing was changed" % ", ".join(odd[:10]))
+    order = {RECORD_ACTION: 0, INBOX_ACTION: 1}
+    return sorted(out, key=lambda e: (order[e[0]], e[1].split("/", 1)[0] != "records",
+                                      e[1].split("/", 1)[0] != "review", e[1]))
 
 
-def _items(store, source: str, target: str) -> list:
+def _head_state(store) -> tuple:
+    """(files, config) from HEAD at one pinned commit: the bound files'
+    bytes, and the configuration parsed from the same `config.yaml` bytes
+    the batch digests. Refuses while the bound paths differ from HEAD."""
+    _require_clean(store)
+    files = _head_files(store, BOUND_PATHS)
+    raw = files.get("config.yaml")
+    try:
+        config = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+    except (UnicodeDecodeError, yaml.YAMLError):
+        config = None
+    if not isinstance(config, dict):
+        raise MigrateError("the store's last commit holds no readable config.yaml; nothing was changed")
+    return files, config
+
+
+def _items(store, source: str, target: str, files: dict) -> list:
     """The batch, read from HEAD. Each file's digest and parse come from the
     same bytes. Raises MigrateError, naming every file, when a step would
     change a record or when a downgrade would leave a record or inbox draft
     with a field the target lacks."""
     down = parse_version(target) < parse_version(source)
-    files = _head_files(store, BOUND_PATHS)
-    if "config.yaml" not in files:
-        raise MigrateError("the store's last commit holds no config.yaml; nothing was planned")
     items, problems = [], []
     for kind, rel, raw in _bound_files(files):
         name = rel.split("/", 1)[1]
@@ -431,11 +466,12 @@ def _items(store, source: str, target: str) -> list:
     return items
 
 
-def _endpoints(store, target) -> tuple:
+def _endpoints(store, target, config: dict) -> tuple:
+    """(source, target), the source read from ``config``: HEAD's config.yaml."""
     store._require_receipted_config()
-    if "spec_version" not in store.config:
+    if "spec_version" not in config:
         raise MigrateError("config.yaml records no spec_version; nothing was planned")
-    source = store.config["spec_version"]
+    source = config["spec_version"]
     parse_version(source)
     to = parse_version(target)
     if to[0] != parse_version(source)[0]:
@@ -486,9 +522,9 @@ def plan(store, target: str) -> dict:
     """Write a migration batch and commit it. Changes no record and no
     configuration. Returns {"run", "from", "to", "items", "batch_sha256"}."""
     with store._lock():
-        source, target = _endpoints(store, target)
-        _require_clean(store)
-        items = _items(store, source, target)
+        files, config = _head_state(store)
+        source, target = _endpoints(store, target, config)
+        items = _items(store, source, target, files)
         run, path = _write_run(store, items, source, target)
         try:
             store._commit([path.parent], "tendmem migrate: plan %s (spec %s to %s)\n\nfiles: %d"
@@ -519,20 +555,21 @@ def _used(store, run: str) -> str | None:
 
 def _check_batch(store, run: str, data: dict) -> tuple:
     """Plan again from the store as it is now and compare with the reviewed
-    batch. Returns (source, target, files)."""
-    source, target = _endpoints(store, data.get("to"))
+    batch. Returns (source, target, files, config), the config parsed from
+    the HEAD bytes the batch digests."""
+    files, config = _head_state(store)
+    source, target = _endpoints(store, data.get("to"), config)
     if data.get("from") != source:
         raise MigrateError("run %s is stale: it moves from spec %s and the store is at spec %s; plan again"
                            % (run, data.get("from"), source))
-    _require_clean(store)
-    now = _items(store, source, target)
+    now = _items(store, source, target, files)
     if now != data["items"]:
         reviewed = {i.get("path", i.get("target")): i for i in data["items"] if isinstance(i, dict)}
         current = {i.get("path", i["target"]): i for i in now}
         changed = sorted(str(t) for t in set(reviewed) | set(current) if reviewed.get(t) != current.get(t))
         raise MigrateError("run %s is stale: %s changed since the plan; nothing was applied, plan again"
                            % (run, ", ".join(changed)))
-    return source, target, len(now) - 1
+    return source, target, len(now) - 1, config
 
 
 def apply(store, run: str, confirm: str, confirm_as_person: bool = False) -> dict:
@@ -549,11 +586,11 @@ def apply(store, run: str, confirm: str, confirm_as_person: bool = False) -> dic
         used = _used(store, run)
         if used:
             raise MigrateError("run %s was already applied (%s)" % (run, used))
-        source, target, files = _check_batch(store, run, data)
+        source, target, files, config = _check_batch(store, run, data)
         require_person(confirm_as_person, run, "Migrating the store from spec %s to spec %s (run %s)"
                        % (source, target, run))
         change = {"key": "spec_version", "value": target, "from": source, "run": run, "batch_sha256": confirm}
-        new = dict(copy.deepcopy(store.config), spec_version=target)
+        new = dict(copy.deepcopy(config), spec_version=target)
         store._save_config(new, "migrate", store.config["principal"], change=change,
                            message="tendmem config: migrate spec %s to %s\n\nrun: %s\nfiles: %d\n"
                                    "batch-sha256: %s\n" % (source, target, run, files, confirm))
@@ -587,10 +624,11 @@ def hand_edit_problem(store, on_disk: dict) -> str | None:
         # it leaves are HEAD's: scan those.
         try:
             files = _head_files(store, BOUND_PATHS[:4])
+            bound = _bound_files(files)
         except MigrateError as exc:
             return str(exc)
         found = []
-        for kind, rel, raw in _bound_files(files):
+        for kind, rel, raw in bound:
             try:
                 if kind == INBOX_ACTION:
                     data = json.loads(raw.decode("utf-8"))

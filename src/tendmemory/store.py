@@ -1776,8 +1776,12 @@ class Store:
         if record.get("sensitive"):
             return None, None, "a sensitive stub has no source the kernel can read here"
         authority_on = self._authority()
-        if core_reasons(record, self._parent, authority_on) or self._declared_core_errors(record):
-            return None, None, "the record fails the core schema"
+        # The core schema at the version the store declares, naming a field
+        # a later version added.
+        reasons = core_reasons(record, self._parent, authority_on, schema_errors=self._declared_core_errors)
+        if reasons:
+            detail = reasons[0] if reasons[0].startswith("fails the core schema (") else "fails the core schema"
+            return None, None, "the record %s" % detail
         return record, body, None
 
     def _declared_core_errors(self, record: dict) -> list:
