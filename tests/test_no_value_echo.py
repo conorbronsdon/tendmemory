@@ -171,3 +171,26 @@ def test_a_non_string_source_key_is_fingerprinted():
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert not found.ok and SECRET not in found.reason
     assert fingerprint("[%s, b]" % SECRET) in found.reason
+
+
+def test_get_names_an_impossible_date_by_field_only(tmp_path, capsys):
+    from pathlib import Path
+
+    from conftest import git
+
+    store = _init(tmp_path)
+    capsys.readouterr()
+    assert main(["--store", store, "capture", "--claim", "Run make test-fast for quick tests.",
+                 "--subject", "project/tests/fast", "--source", "session:a/turn-1",
+                 "--quote", "make test-fast"]) == 0
+    path = next((Path(store) / "records").glob("*.md"))
+    text = path.read_text(encoding="utf-8")
+    start = text.index("valid_from: '") + len("valid_from: '")
+    path.write_text(text[:start] + "2026-02-30" + text[start + 10:], encoding="utf-8", newline="\n")
+    git(store, "commit", "-q", "-am", "an impossible valid_from")
+    capsys.readouterr()
+    main(["--store", store, "get", path.stem])
+    out = capsys.readouterr()
+    both = out.out + out.err
+    assert "2026-02-30" not in both, both
+    assert "valid_from" in both, both

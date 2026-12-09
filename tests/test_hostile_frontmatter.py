@@ -2,9 +2,9 @@
 
 A record file is data: its keys and values can hold private text. Generated
 record files, with bad tags, bad scalars, huge keys, and keys and values
-carrying a marker, go through get, lint, renew and doctor on the command
-line, and the marker never appears in stdout or stderr. Every generated
-file is invalid, so no command has a reason to show its content."""
+carrying a marker, go through get, lint and renew on the command line,
+and the marker never appears in stdout or stderr. Every generated file is
+invalid, so no command has a reason to show its content."""
 import random
 import secrets
 import string
@@ -151,7 +151,9 @@ def test_get_never_shows_hostile_text(hostile_store, capsys, rid):
     assert MARK not in text and MARK.lower() not in text, text[:500]
 
 
-@pytest.mark.parametrize("command", ["lint", "renew", "doctor"])
+# doctor is left out: it opens no record frontmatter unless a held restore
+# receipt names one, so it would pass here without reading these files.
+@pytest.mark.parametrize("command", ["lint", "renew"])
 def test_store_wide_commands_never_show_hostile_text(hostile_store, capsys, command):
     text = _run(capsys, "--store", hostile_store, command)
     assert text, "the command printed nothing, so it checked nothing"
