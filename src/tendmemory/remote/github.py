@@ -18,7 +18,8 @@ Reads three locator forms through the REST API with GET requests only:
 
   `base` and `head` are the branch names.
 - `github:OWNER/REPO/blob/REF/PATH`: `GET /repos/OWNER/REPO/contents/PATH?ref=REF`
-  with the raw media type. The result is the file's text, strict UTF-8.
+  as JSON. The entry must be a regular file at that path (not a symlink,
+  a submodule or a directory); the result is its text, strict UTF-8.
   REF is one segment: a commit id, a tag or a branch name without `/`.
 
 Results are rendered as JSON with two-space indentation, keys in the order
@@ -40,8 +41,11 @@ read-only access to the repositories the registry names.
 from __future__ import annotations
 
 import http.client
+import base64
+import binascii
 import json
 import os
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,7 +60,6 @@ API_HOST = "api.github.com"
 API = "https://" + API_HOST
 TOKEN_VARS = ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 JSON_TYPE = "application/vnd.github+json"
-RAW_TYPE = "application/vnd.github.raw"
 PER_PAGE = 100
 MAX_PAGES = 10
 FAIL = "GitHub read failed: "
@@ -74,6 +77,7 @@ IS_PULL = FAIL + "the issue number names a pull request; use the pull form"
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 BAD_LOCATOR = FAIL + "not a GitHub locator this reader accepts"
 NOT_TEXT = FAIL + "the file is not UTF-8 text"
+NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
 def _now() -> str:
@@ -88,6 +92,15 @@ class Response:
 
     def __repr__(self) -> str:  # never print a body
         return "Response(status=%d)" % self.status
+
+
+def _tls_context() -> ssl.SSLContext:
+    """Certificate and host checks on, and no TLS key log: the default
+    context writes session keys to $SSLKEYLOGFILE when it is set, which
+    would let whoever reads that file decrypt the token."""
+    ctx = ssl.create_default_context()
+    ctx.keylog_filename = None
+    return ctx
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -124,7 +137,11 @@ class LiveTransport:
         token = self._token() if authorized else None
         if token:
             req.add_unredirected_header("Authorization", "Bearer " + token)
-        opener = urllib.request.build_opener(_NoRedirect)
+        # No proxy: urllib's default handler takes proxies from the
+        # environment and the platform, which would route the token through
+        # whatever they name. A direct connection, certificate-checked.
+        opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}),
+                                             urllib.request.HTTPSHandler(context=_tls_context()))
         try:
             with opener.open(req, timeout=self.timeout) as resp:
                 if urllib.parse.urlsplit(resp.geturl()).hostname != API_HOST:
@@ -212,6 +229,8 @@ def normalize_issue(data, comments) -> dict | None:
     number, title, state = data.get("number"), data.get("title"), data.get("state")
     if not isinstance(number, int) or not isinstance(title, str) or not isinstance(state, str):
         return None
+    if not isinstance(data.get("labels", []), list) or not isinstance(data.get("assignees", []), list):
+        return None
     labels = []
     for item in data.get("labels") or []:
         name = item.get("name") if isinstance(item, dict) else item
@@ -276,11 +295,31 @@ class GitHubReader:
         base = "/repos/%s/%s" % (_q(loc.owner), _q(loc.repo))
         if loc.kind == "blob":
             path = "/".join(_q(seg) for seg in loc.path.split("/"))
-            resp = get("%s/contents/%s?ref=%s" % (base, path, _q(loc.ref)), RAW_TYPE)
+            # The JSON form, not the raw one: one response names the entry's
+            # type, path and content at the same revision, so a symlink (which
+            # the API answers with its target's content, under the target's
+            # path), a submodule or a directory is refused, never read.
+            resp = get("%s/contents/%s?ref=%s" % (base, path, _q(loc.ref)), JSON_TYPE)
             problem = _failure(resp)
             if problem:
                 return Read(None, problem)
-            read = decode(resp.body)
+            if resp.body is not None and len(resp.body) > 2 * MAX_BYTES:
+                return Read(None, TOO_LARGE)
+            data, problem = _json(resp)
+            if problem:
+                return Read(None, problem)
+            if not isinstance(data, dict) or data.get("type") != "file" or data.get("path") != loc.path:
+                return Read(None, NOT_A_FILE)
+            size = data.get("size")
+            if not isinstance(size, int) or isinstance(size, bool) or size > MAX_BYTES or data.get("encoding") != "base64"                     or not isinstance(data.get("content"), str):
+                return Read(None, TOO_LARGE if isinstance(size, int) and size > MAX_BYTES else MALFORMED)
+            try:
+                raw = base64.b64decode("".join(data["content"].split()), validate=True)
+            except (binascii.Error, ValueError):
+                return Read(None, MALFORMED)
+            if len(raw) != size:
+                return Read(None, MALFORMED)
+            read = decode(raw)
             if not read.ok:
                 return Read(None, NOT_TEXT if "UTF-8" in (read.reason or "") else TOO_LARGE)
             return Read(read.text, None, fetched_at=_now())
@@ -304,7 +343,7 @@ class GitHubReader:
         if "pull_request" in data:
             return Read(None, IS_PULL)
         count = data.get("comments", 0)
-        if not isinstance(count, int) or count < 0:
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return Read(None, MALFORMED)
         if count > PER_PAGE * MAX_PAGES:
             return Read(None, TOO_MANY_COMMENTS)

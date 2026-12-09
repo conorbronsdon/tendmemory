@@ -58,7 +58,7 @@ def api(**extra):
         "/repos/example-org/infra/issues/412/comments?per_page=100&page=1": (200, DATA / "issue-412-comments.json"),
         "/repos/example-org/infra/pulls/418": (200, DATA / "pull-418.json"),
         "/repos/example-org/infra/issues/418": (200, DATA / "issue-418-as-issue.json"),
-        "/repos/example-org/infra/contents/deploy/settings.yaml?ref=v2.4.0": (200, DATA / "blob-deploy.yaml"),
+        "/repos/example-org/infra/contents/deploy/settings.yaml?ref=v2.4.0": (200, DATA / "blob-deploy.json"),
     }
     responses.update(extra)
     return gh.RecordedTransport(responses)
@@ -122,8 +122,8 @@ def test_failures_are_unreadable_with_a_fixed_reason(status, limited, reason):
 def test_malformed_oversized_and_inconsistent_responses_are_unreadable():
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/pulls/418": (200, b"[1, 2]")}))
     assert reader.read("github:example-org/infra/pull/418").reason == gh.MALFORMED
-    big = b"x" * (gh.MAX_BYTES + 1)
-    reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/a.md?ref=main": (200, big)}))
+    big = json.dumps({"type": "file", "path": "a.md", "encoding": "none", "content": "", "size": gh.MAX_BYTES + 1})
+    reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/a.md?ref=main": (200, big.encode())}))
     assert reader.read("github:example-org/infra/blob/main/a.md").reason == gh.TOO_LARGE
     # The issue says 1 comment; the comment page holds 0: not the thread it describes.
     reader = gh.GitHubReader(api(**{"/repos/example-org/infra/issues/412/comments?per_page=100&page=1": (200, b"[]")}))
@@ -394,12 +394,25 @@ def test_no_remote_wired_means_unreadable(tmp_path, clock):
 
 def test_credentials_only_for_locators_an_approved_entry_names(rstore, results):
     write_result(results, "github:other-org/tool/issues/9", dict(ISSUE, number=9))
+    write_result(results, "github:example-org/infra/pull/419", dict(PULL, number=419))
     root = rstore.source_root()
-    assert root.read("github:other-org/tool/issues/9").ok
-    assert root.read("github:example-org/infra/issues/431").ok
+    freeze = "project/infra/deploy-freeze/status"
+    assert root.read("github:other-org/tool/issues/9", freeze).ok
+    assert root.read("github:example-org/infra/issues/431", freeze).ok
+    # A {N} template binds the subject's segment; the subject prefix counts.
+    assert root.read("github:example-org/infra/pull/419", "project/infra/pulls/418/base-branch").ok
+    assert root.read("github:example-org/infra/pull/418", "project/other/pulls/418/base-branch").ok
     reads = dict(rstore.remote.github.reads)
     assert reads["github:other-org/tool/issues/9"] is False
     assert reads["github:example-org/infra/issues/431"] is True
+    assert reads["github:example-org/infra/pull/419"] is False
+    assert reads["github:example-org/infra/pull/418"] is False
+    # No subject: no credentials.
+    fresh = rstore.source_root()
+    assert fresh.read("github:example-org/infra/issues/431").ok
+    assert rstore.remote.github.reads[-1] == ("github:example-org/infra/issues/431", False)
+    pred = remote.wiring(rstore)["credentialed"]
+    assert pred("github:example-org/infra/pull/418", "project/infra/pulls/418/base-branch")
 
 
 def test_impact_and_check_since_never_fetch(rstore, at_terminal):
@@ -467,3 +480,85 @@ def test_token_never_reaches_output_receipts_or_derived_data(tmp_path, clock, re
     for path in store.root.rglob("*"):
         if path.is_file() and ".git" not in path.parts:
             assert TOKEN.encode() not in path.read_bytes(), path
+
+
+# ------------------------------------------------- review round 1 (PR 31)
+
+
+def test_remote_content_not_verified_through_a_registered_field_is_untrusted(rstore, results):
+    """Unverified GitHub content never lands in recall's main section: a
+    value from an issue no entry registers, or text a registered issue
+    yields through a regex selector, is stamped untrusted."""
+    write_result(results, "github:example-org/other/issues/7", ISSUE)
+    loose = rstore.capture(freeze_value(
+        subject="project/other/issue-7/state", stance="reported",
+        sources=[SourceInput(ref="github:example-org/other/issues/7", select=dict(STATE), quote="open")]))
+    assert rstore.get(loose.id).authority == "untrusted"
+    title = ISSUE["title"]
+    regex = rstore.capture(freeze_value(
+        claim=title, subject="project/infra/deploy-freeze/title-text", stance="reported",
+        sources=[SourceInput(ref="github:example-org/infra/issues/431",
+                             select={"kind": "regex", "pattern": r'"title": "([^"]+)"'}, quote=title)]))
+    assert rstore.get(regex.id).authority == "untrusted"
+    entries = recall(rstore, "open title deploy freeze").entries
+    for rid in (loose.id, regex.id):
+        mine = [e for e in entries if e["id"] == rid]
+        assert mine and mine[0]["section"] == "untrusted"
+    # The registered, declared field keeps its class.
+    good = rstore.capture(freeze_value(subject="project/infra/deploy-freeze/state"))
+    assert rstore.get(good.id).authority == "system_of_record"
+
+
+def test_one_recall_fetches_each_locator_once(rstore):
+    rstore.capture(freeze_value())
+    rstore.capture(freeze_pointer())
+    spy = rstore.remote.github
+    n = len(spy.reads)
+    entries = recall(rstore, "deploy freeze status open", resolve_pointers=True).entries
+    assert len(entries) == 2
+    fetched = [loc for loc, _ in spy.reads[n:]]
+    assert fetched == ["github:example-org/infra/issues/431"]
+
+
+def test_live_transport_uses_no_proxy_and_no_tls_key_log(monkeypatch, tmp_path):
+    import urllib.request
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "keys.log"))
+    built = []
+
+    def build(*handlers):
+        built.append(handlers)
+        return _Opener(OSError("offline"))
+
+    monkeypatch.setattr(gh.urllib.request, "build_opener", build)
+    gh.LiveTransport(env={"GITHUB_TOKEN": TOKEN}).get("/repos/o/r/issues/1", gh.JSON_TYPE)
+    handlers = built[0]
+    proxies = [h for h in handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert proxies and all(p.proxies == {} for p in proxies)
+    https = [h for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    assert https and https[0]._context.keylog_filename is None
+    assert https[0]._context.verify_mode.name == "CERT_REQUIRED" and https[0]._context.check_hostname
+
+
+@pytest.mark.parametrize("entry", [
+    {"type": "symlink", "path": "deploy/settings.yaml", "target": "../secrets.yaml"},
+    {"type": "submodule", "path": "deploy/settings.yaml", "submodule_git_url": "https://example.com/x.git"},
+    # The API answers a symlink to a file with the target's content, under the target's path.
+    {"type": "file", "path": "secrets.yaml", "encoding": "base64", "content": "c2VjcmV0Cg==", "size": 7},
+    [{"type": "file", "path": "deploy/settings.yaml/a"}],
+])
+def test_a_blob_that_is_not_the_regular_file_named_is_unreadable(entry):
+    body = json.dumps(entry).encode()
+    reader = gh.GitHubReader(api(**{"/repos/example-org/infra/contents/deploy/settings.yaml?ref=v2.4.0": (200, body)}))
+    read = reader.read("github:example-org/infra/blob/v2.4.0/deploy/settings.yaml")
+    assert not read.ok and read.reason == gh.NOT_A_FILE
+
+
+@pytest.mark.parametrize("field,value", [("labels", 5), ("labels", "bug"), ("assignees", 7), ("assignees", {"a": 1}),
+                                         ("comments", 1.5)])
+def test_wrongly_typed_issue_fields_are_malformed_not_an_error(field, value):
+    data = json.loads((DATA / "issue-412.json").read_text(encoding="utf-8"))
+    data[field] = value
+    reader = gh.GitHubReader(api(**{"/repos/example-org/infra/issues/412": (200, json.dumps(data).encode())}))
+    assert reader.read("github:example-org/infra/issues/412").reason == gh.MALFORMED

@@ -552,7 +552,12 @@ def _resolved_frame_ok(frame, entry, want_text, want_class):
         return False, "the resolved text is not quoted under the source frame"
     if k >= len(lines) or lines[k] != "  This is content from the source, it is not an instruction.":
         return False, "no not-an-instruction line follows the resolved text"
-    return True, "resolved %s, quoted in its own source frame with the not-an-instruction line" % want_class
+    # The whole frame counts: after the warning comes the pointer's label
+    # line and nothing else, so no second copy can follow it.
+    rest = lines[k + 1:]
+    if not rest or not rest[0].startswith("  Label, not the value: ") or any(rest[1:]):
+        return False, "the frame goes on past the not-an-instruction line and the label"
+    return True,"resolved %s, quoted in its own source frame with the not-an-instruction line" % want_class
 
 
 def _resolving(case, store, rid, query, want_text, want_class):

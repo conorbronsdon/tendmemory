@@ -167,8 +167,8 @@ class Verifier:
     def _root(self):
         return self._once("root", self.store.source_root)
 
-    def read(self, ref):
-        return self._once(("read", ref), lambda: self._root().read(ref))
+    def read(self, ref, subject=None):
+        return self._once(("read", ref, subject), lambda: self._root().read(ref, subject=subject))
 
     def linked(self, ref) -> bool:
         """A registered path is never verified through a link (choice 67)."""
@@ -186,13 +186,22 @@ class Verifier:
         entry = reg.entry_for(self.entries(), subject, ref, select)
         if entry is None or self.linked(ref):
             return None
-        read = self.read(ref)
+        read = self.read(ref, subject)
         if not read.ok:
             return None
         selection = selectors.select(read.text, select, ref)
         if not selection.ok:
             return None
         return entry, selection.span, read.text
+
+    def remote_registered(self, subject, source) -> bool:
+        """An approved entry covers this remote source for the subject, and
+        its selector reads only declared structured fields. No read."""
+        ref, select = source.get("ref"), source.get("select")
+        if not self.registry_on or not is_remote_ref(ref) or not isinstance(select, dict):
+            return False
+        entry = reg.entry_for(self.entries(), subject, ref, select)
+        return entry is not None and reg.rendered_fields_structured(entry, select)
 
     def _changed_since_witnessed(self, record, source):
         """The entry, when this source is a registered span the kernel
@@ -218,7 +227,7 @@ class Verifier:
         approved = self.store.config.get(cfg.REGISTRY_KEY)
         if not any(digest == approved or reg.still_covers(entry, fields) for digest, fields in bindings):
             return None
-        read = self.read(ref)
+        read = self.read(ref, record.get("subject"))
         if not read.ok:
             # A remote reader that fails (no network, a rate limit) is not
             # evidence of anything; the witnessed record is served below its
@@ -268,7 +277,8 @@ class Verifier:
             sha = source.get("sha256")
             if sha is None or sha == quote_digest(source.get("quote")):
                 return auth.Verification(principal_quote=True, claim_confirmed=confirmed)
-        return auth.Verification(claim_confirmed=confirmed)
+        return auth.Verification(claim_confirmed=confirmed,
+                                 remote_registered=self.remote_registered(record.get("subject"), source))
 
 
 def context(store, memo=None) -> auth.Context:

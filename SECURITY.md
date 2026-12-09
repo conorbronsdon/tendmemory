@@ -54,9 +54,12 @@ constrained" and avoids "enforced" for that reason.
   (`TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`) at each request.
   Nothing writes it to the store, its config, receipts, `.derived/` or any
   output, and failure reasons are a fixed vocabulary that carries no
-  response text. Requests are GET only, to api.github.com, follow no
-  redirect, and carry the token only for locators an approved registry
-  entry names; use a token with read access only. Everything fetched is
+  response text. Requests are GET only, to api.github.com, over a direct
+  connection (no proxy from the environment or the platform) with a TLS
+  context that keeps no key log, follow no redirect, and carry the token
+  only for a locator an approved registry entry names for the record's
+  subject; use a token with read access only. The context-drift checker
+  runs with every credential-looking environment variable removed. Everything fetched is
   untrusted data unless the registry declares the field structured. The
   network is reached only through the reader the `tendmem` command wires;
   no setting points it at another host or at recorded files.

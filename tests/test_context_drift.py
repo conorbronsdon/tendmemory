@@ -173,3 +173,34 @@ def test_json_path_translation():
     assert drift.json_path("stats.platforms.0.views") == "$.stats.platforms[0].views"
     assert drift.json_path("a.#") is None and drift.json_path("") is None
     assert drift.json_path("a.b c") == '$.a["b c"]'
+
+
+# ------------------------------------------------- review round 1 (PR 31)
+
+
+def test_the_checker_gets_no_credentials(tmp_path, monkeypatch):
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "TENDMEM_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN",
+                 "SOME_API_KEY", "DB_PASSWORD"):
+        monkeypatch.setenv(name, "sentinel-value")
+    path = tmp_path / "envdump.py"
+    path.write_text("import json, os, sys\nsys.stdout.write(json.dumps({'facts': [], 'env': sorted(os.environ)}))\n",
+                    encoding="utf-8")
+    code, data, problem = drift.run_checker(str(path), [])
+    assert problem is None
+    leaked = [n for n in data["env"] if any(k in n.upper() for k in ("TOKEN", "SECRET", "API_KEY", "PASSWORD"))]
+    assert leaked == []
+    assert any(n.upper() == "PATH" for n in data["env"])
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "a", "status": "drifted", "canonical": {"file": "ops/approvals.md"}, "copies": 5},
+    {"name": "a", "status": "drifted", "canonical": {"file": "ops/approvals.md"}, "copies": [1, "x", None]},
+    {"name": "a", "status": "drifted", "canonical": ["ops/approvals.md"], "copies": []},
+    {"name": "a", "status": "drifted", "canonical": {"file": 7}, "copies": [{"file": ["x"], "status": "drifted"}]},
+    {"name": ["a"], "status": "drifted", "canonical": {"file": "ops/approvals.md"}},
+])
+def test_malformed_report_entries_are_skipped_not_errors(tree, bad):
+    _, store = tree
+    store.capture(selected_input())
+    found = drift.events(store, drift.parse_report({"facts": [bad]}), "2026-12-07T12:00:00Z")
+    assert isinstance(found.marked, dict)

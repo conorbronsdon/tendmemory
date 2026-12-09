@@ -44,7 +44,7 @@ import yaml
 
 from . import selectors
 from .reader import is_local_ref
-from .recordfile import read_text, write_text_lf
+from .recordfile import read_text
 
 CHECKER_ENV = "TENDMEM_CONTEXT_DRIFT"
 SUBJECT_PREFIX = "ssot/"
@@ -188,16 +188,23 @@ class Events:
         return 1 if self.marked else 0
 
 
+def _local_file(value) -> bool:
+    return isinstance(value, str) and is_local_ref(value)
+
+
 def _files(fact: dict) -> list:
+    """The local files a fact names, every value type-checked: the report
+    is untrusted input, and anything malformed names no file."""
     status = fact.get("status")
     files = []
     canon = fact.get("canonical") if isinstance(fact.get("canonical"), dict) else {}
-    if is_local_ref(canon.get("file")):
+    if _local_file(canon.get("file")):
         files.append(canon["file"])
-    if status == "drifted":
-        for c in fact.get("copies") or []:
-            if isinstance(c, dict) and c.get("status") == "drifted" and not c.get("cross_repo") \
-                    and is_local_ref(c.get("file")):
+    copies = fact.get("copies")
+    if status == "drifted" and isinstance(copies, list):
+        for c in copies:
+            if isinstance(c, dict) and c.get("status") == "drifted" and c.get("cross_repo") in (None, False) \
+                    and _local_file(c.get("file")):
                 files.append(c["file"])
     return files
 
@@ -208,8 +215,10 @@ def events(store, report: dict, at: str) -> Events:
 
     out = Events()
     by_file = {}
-    for fact in report.get("facts") or []:
-        if not isinstance(fact, dict) or fact.get("status") not in MARKING or not isinstance(fact.get("name"), str):
+    facts = report.get("facts") if isinstance(report.get("facts"), list) else []
+    for fact in facts:
+        if not isinstance(fact, dict) or not isinstance(fact.get("status"), str) \
+                or fact.get("status") not in MARKING or not isinstance(fact.get("name"), str):
             continue
         out.facts.append({"fact": fact["name"], "status": fact["status"]})
         for f in _files(fact):
@@ -217,6 +226,8 @@ def events(store, report: dict, at: str) -> Events:
     for rid, record in active_records(store):
         for s in record.get("sources") or []:
             ref = s.get("ref") if isinstance(s, dict) else None
+            if not isinstance(ref, str):
+                continue
             for name, status in by_file.get(ref, []):
                 mark = {"fact": name, "status": status, "file": ref}
                 if mark not in out.marked.setdefault(rid, []):
@@ -238,7 +249,8 @@ def _queue(store_root, marked: dict, at: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
-        write_text_lf(tmp, json.dumps(current, indent=2, sort_keys=True) + "\n")
+        with open(tmp, "w", encoding="utf-8", newline=chr(10)) as fh:
+            fh.write(json.dumps(current, indent=2, sort_keys=True) + chr(10))
         os.replace(tmp, path)
     except OSError:
         pass   # derived data, like the source-changed queue
@@ -254,20 +266,34 @@ def find_checker(given=None) -> str | None:
     return None
 
 
+_CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH|COOKIE|"
+                         r"SESSION|(^|_)KEY($|_)", re.IGNORECASE)
+
+
+def checker_env() -> dict:
+    """The environment the checker runs with: this process's, minus every
+    variable whose name looks like a credential. It reads files; it needs
+    no token."""
+    return {k: v for k, v in os.environ.items() if not _CREDENTIAL.search(k)}
+
+
 def run_checker(checker: str, args: list, timeout: int = 120) -> tuple:
     """(exit code, parsed JSON or None, problem or None). Argument list, no
-    shell; the checker's output is untrusted input."""
+    shell, no credentials in its environment, standard error discarded;
+    the output is untrusted."""
     try:
-        proc = subprocess.run([sys.executable, checker, *args], capture_output=True, timeout=timeout)
+        proc = subprocess.run([sys.executable, checker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=checker_env(), timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 2, None, "the checker did not run (%s)" % type(exc).__name__
+    out, code = proc.stdout, proc.returncode
     try:
-        data = json.loads(proc.stdout.decode("utf-8"))
+        data = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return proc.returncode, None, "the checker did not print JSON (exit %d)" % proc.returncode
+        return code, None, "the checker did not print JSON (exit %d)" % code
     if not isinstance(data, dict):
-        return proc.returncode, None, "the checker's JSON is not an object"
-    return proc.returncode, data, None
+        return code, None, "the checker's JSON is not an object"
+    return code, data, None
 
 
 def budget_lines(data: dict) -> list:
@@ -281,7 +307,7 @@ def budget_lines(data: dict) -> list:
 
 def check_lines(data: dict) -> list:
     out = []
-    for fact in data.get("facts") or []:
+    for fact in data.get("facts") if isinstance(data.get("facts"), list) else []:
         if isinstance(fact, dict) and fact.get("status") not in (None, "in_sync"):
             out.append("%s: %s" % (fact.get("name"), fact.get("status")))
     out += budget_lines(data)

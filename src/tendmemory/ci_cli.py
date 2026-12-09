@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 
 from . import ci
-from .recordfile import write_text_lf
 from .store import StoreError
 
 
@@ -17,7 +16,11 @@ def cmd_ci_report(args, open_store) -> int:
         report = ci.report(store, args.base, "HEAD", args.repo)
     text = report.markdown(with_text=args.with_text)
     if args.out:
-        write_text_lf(Path(args.out), text)
+        try:
+            ci.replace_file(Path(args.out), text, "the report path")
+        except (StoreError, OSError) as exc:
+            print("refused: %s" % (exc if isinstance(exc, StoreError) else type(exc).__name__), file=sys.stderr)
+            return ci.EXIT_CONFIG
     else:
         sys.stdout.write(text)
     if report.error:

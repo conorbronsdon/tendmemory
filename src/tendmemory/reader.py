@@ -113,18 +113,23 @@ class SourceRoot:
     def has_reader(self, ref) -> bool:
         return has_reader(ref)
 
-    def read_remote(self, ref) -> Read:
-        if ref in self._remote_reads:
-            return self._remote_reads[ref]
+    def read_remote(self, ref, subject=None) -> Read:
+        """One fetch per locator for this root's life: every reader of the
+        root sees the same snapshot (choice 77). Credentials are sent only
+        when an approved registry entry names this locator for `subject`;
+        a read that failed without them is tried once more with them."""
+        allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
+        cached = self._remote_reads.get(ref)
+        if cached is not None and (cached[0].ok or cached[1] or not allowed):
+            return cached[0]
         reader = self.remote.reader_for(ref) if self.remote is not None else None
         if reader is None:
             found = Read(None, self.remote_off)
         else:
-            allowed = bool(self.credentialed(ref)) if self.credentialed is not None else False
             found = reader.read(ref, authorized=allowed)
             if not isinstance(found, Read):
                 found = Read(None, "the remote reader returned no result")
-        self._remote_reads[ref] = found
+        self._remote_reads[ref] = (found, allowed)
         return found
 
     @property
@@ -225,9 +230,11 @@ class SourceRoot:
                 return "the source root passes through a link or junction"
         return None
 
-    def read(self, ref) -> Read:
+    def read(self, ref, subject=None) -> Read:
+        """`subject`: the record the read is for, which decides whether a
+        remote reader may send credentials; local reads ignore it."""
         if is_remote_ref(ref):
-            return self.read_remote(ref)
+            return self.read_remote(ref, subject)
         path, reason = self.path_for(ref)
         if path is None:
             return Read(None, reason)

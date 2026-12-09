@@ -1,0 +1,9 @@
+{
+  "type": "file",
+  "encoding": "base64",
+  "size": 103,
+  "name": "settings.yaml",
+  "path": "deploy/settings.yaml",
+  "sha": "3d21ec53a331a6f037a91c368710b99387d012c1",
+  "content": "IyBEZXBsb3kgc2V0dGluZ3MsIHJlYWQgYXQgYSBwaW5uZWQgcmVmLgplbnZp\ncm9ubWVudHM6CiAgcHJvZHVjdGlvbjoKICAgIGZyZWV6ZTogdHJ1ZQogICAg\nYXBwcm92ZXJzOiAyCg==\n"
+}

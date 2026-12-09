@@ -1107,13 +1107,19 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     wired, a remote source is unreadable, with that reason.
 72. **(lane s3) Credentials go only where a person approved.** Any
     well-formed GitHub locator may be read (an untrusted pointer to a public
-    issue is useful), but the token is sent only for a locator an approved
-    registry entry names (its ref, templates matched against any subject).
-    Every other read is anonymous, so it reaches public data only. The
-    token comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` at
-    each request, is sent only to api.github.com as an unredirected header,
-    and no redirect is followed (urllib would otherwise copy it to the new
-    host). Requests are GET only; reading needs no write scope.
+    issue is useful), but the token is sent only when an approved registry
+    entry names the locator for the subject of the record the read is for:
+    its subject prefix covers that subject and its ref matches with each
+    `{N}` bound to the subject's segment. A read made for no record (no
+    subject) is anonymous, as is every other read, so it reaches public data
+    only. The token comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
+    `GH_TOKEN` at each request, is sent only to api.github.com as an
+    unredirected header, and no redirect is followed (urllib would otherwise
+    copy it to the new host). The connection uses no proxy (urllib's default
+    takes proxies from the environment and the platform) and a TLS context
+    with certificate and host checks and no key log (the default writes
+    session keys to `$SSLKEYLOGFILE`). Requests are GET only; reading needs
+    no write scope.
 73. **(lane s3) Failure reasons are a fixed vocabulary.** No network, a
     redirect, 401, 403, a rate limit (403 with the limit spent, or 429),
     404, an unexpected status, an oversized or malformed response, an issue
@@ -1127,7 +1133,11 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     (labels as names, assignees as logins, comments as `{author,
     created_at, body}` in order); a pull request as `{number, title, state,
     merged, merged_at, base, head}` (branch names); a blob as the file's
-    text at the ref. Results render as JSON with two-space indentation, in
+    text at the ref. A blob is read through the JSON contents response, which
+    names the entry's type and path with its content at one revision: an
+    entry that is not a regular file at exactly that path (a symlink, which
+    the API answers with its target's content under the target's path, a
+    submodule or a directory) is unreadable. Results render as JSON with two-space indentation, in
     that key order, non-ASCII kept. The eval fixtures' recorded files are
     this shape, and `tests/data/github-api` holds raw API responses that a
     test normalizes to the same result. A blob's REF is one segment (a
@@ -1141,7 +1151,15 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     only declared fields; a field it names that the reader does not declare
     (`body`, `comments`) is dropped at parse, stays `untrusted`, and is
     listed by `registry`, `lint` and `doctor`. A blob is a file: the
-    registry names its fields as for a local file.
+    registry names its fields as for a local file. Content a remote reader
+    fetches is external content, stamped `untrusted` like a URL, unless an
+    approved entry covers the locator for the record's subject and the
+    selector reads only fields it declares structured (a `json_path` to one
+    such field, or `table_row` columns all structured). That test reads
+    nothing, so an outage never lowers such a source to `untrusted`; it
+    is capped as choice 77 says. An unregistered issue, or a `regex` or
+    `whole` selector over a registered one, is `untrusted`, so it never
+    reaches recall's main section.
 76. **(lane s3) Remote registry refs and templates.** A GitHub ref may
     template whole segments after the repository: `{N}` must equal the
     subject's Nth segment (counted from 1, as in choice 55) exactly, and
@@ -1159,8 +1177,10 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     span the reader could not read now is returned at the class the read
     recomputes, labelled `stored system_of_record; source unreadable`, as a
     changed span is (choice 57). It is never served above the recomputed
-    class. A local file that cannot be read still withholds. Within one
-    read call each locator is fetched once.
+    class. A local file that cannot be read still withholds. A recall
+    shares one source root across its eligibility checks, read states and
+    pointer resolution (`Store.shared_reads`), so each locator is fetched
+    once and every part of the recall sees the same snapshot.
 78. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
@@ -1177,8 +1197,11 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     `impact --ci` as markdown with a proposal column (ids, read states,
     counts; no claim text, locator or quote) and its exit codes; with no
     base it exits 2. `tendmem ci install-hook` writes `pre-push` into the
-    source repository's hooks directory (never the store's), refusing a
-    hook it did not write unless `--force`. The hook compares, per pushed
+    source repository's hooks directory (never the store's), refusing,
+    unless `--force`, an existing hook (a dangling link included) that does
+    not start with exactly the header it writes. `ci report --out` refuses
+    a link or a non-regular file and writes a fresh file it renames into
+    place. The hook compares, per pushed
     ref, the remote's commit with the pushed one; for a new ref, the single
     boundary commit of the pushed history against the remote-tracking refs
     (none or several: nothing to compare); a delete passes. It runs
@@ -1186,11 +1209,18 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     with hex commit ids are ignored. The GitHub Action is a composite action
     in `ci/github-action/` (docs/CI.md): inputs reach its script only
     through environment variables, it needs no secret and no write
-    permission, and it posts no comment. No proposal exists before the
+    permission, and it posts no comment. The report goes to a fresh file
+    under `$RUNNER_TEMP` (never a path in the checkout, which the pull
+    request controls), and only a report tendmem wrote in that run (exit 0,
+    1 or 2, file not empty) reaches the job summary and the `report-file`
+    output; an output value holding a control character is refused. No proposal exists before the
     curator and apply path, so every affected record counts toward exit 1.
 81. **(lane s3) The `context-drift` integration.** The checker is external
     (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
-    run as an argument list with no shell, and its JSON is untrusted input.
+    run as an argument list with no shell and with every environment
+    variable whose name looks like a credential removed, its standard error
+    discarded. Its JSON is untrusted input: every value is type-checked,
+    and a malformed entry names no file.
     `tendmem drift sources` prints a `sources.yaml` entry per canonical
     (subject prefix `ssot/<fact name>`, the file, a `regex` or `json_path`
     selector, `structured: []`, which pins the span as choice 56 allows) and

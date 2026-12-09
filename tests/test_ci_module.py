@@ -22,6 +22,7 @@ from tendmemory.cli import main
 REPO = Path(__file__).resolve().parents[1]
 ACTION = REPO / "ci" / "github-action" / "action.yml"
 SCRIPTS = Path(sys.executable).parent
+NL = chr(10)
 
 
 def bash():
@@ -152,7 +153,7 @@ def test_install_hook_refuses_a_foreign_hook_and_a_repo_in_the_store(setup):
 # ------------------------------------------------------------- the Action
 
 
-def run_action(inputs, workspace, extra_env=None):
+def run_action(inputs, workspace, extra_env=None, path_first=None, runner_temp=None):
     """Run the composite action's steps as a runner would: each `run`
     through bash with its env, ${{ inputs.* }} and ${{ github.* }} filled
     only in env values and `if:` conditions, never in the script."""
@@ -183,8 +184,12 @@ def run_action(inputs, workspace, extra_env=None):
             if values[left[len("inputs."):]] != right:
                 continue
         env = tendmem_on_path(os.environ)
+        if path_first:
+            env["PATH"] = str(path_first) + os.pathsep + env["PATH"]
         env.update({k: fill(str(v)) for k, v in (step.get("env") or {}).items()})
-        env.update(GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary))
+        temp = runner_temp or (workspace.parent / "runner-temp")
+        temp.mkdir(exist_ok=True)
+        env.update(GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary), RUNNER_TEMP=str(temp))
         proc = subprocess.run([bash(), "-e", "-c", step["run"]], cwd=str(workspace), env=env,
                               capture_output=True, text=True)
         code = proc.returncode
@@ -214,9 +219,84 @@ def test_action_exit_codes_through_a_local_harness(setup, tmp_path):
     change_row(src)
     code, outputs, summary = run_action({"store": store_rel, "install": "false"}, ws, {"PR_BASE": base})
     assert code == 1 and outputs["exit-code"] == "1" and "vendor-acme-hosting-approval-status" in summary
-    assert (ws / "tendmem-impact.md").is_file()
+    # The report is a fresh runner-owned file, never a path in the checkout.
+    report = Path(outputs["report-file"])
+    assert report.parent == tmp_path / "runner-temp" and "vendor-acme-hosting-approval-status" in report.read_text(
+        encoding="utf-8")
+    assert not (ws / "tendmem-impact.md").exists()
     code, outputs, _ = run_action({"store": store_rel, "install": "false", "base": "no-such-ref"}, ws)
     assert code == 2 and outputs["exit-code"] == "2"
     # A base input carrying shell syntax is data, never run.
     code, _, _ = run_action({"store": store_rel, "install": "false", "base": "$(touch pwned)"}, ws)
     assert code == 2 and not (ws / "pwned").exists()
+
+
+def test_action_publishes_only_the_report_this_run_produced(setup, tmp_path):
+    """A file planted in the checkout, or left by a run where tendmem did
+    not write, never reaches the job summary or the outputs."""
+    if bash() is None:
+        pytest.skip("no bash")
+    src, store, base = setup
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "tendmem-impact.md").write_text("INJECTED summary" + NL, encoding="utf-8")
+    spec = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    assert "report-file" not in spec["inputs"]
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "tendmem").write_text("#!/bin/sh" + NL + "exit 3" + NL, encoding="utf-8", newline=NL)
+    os.chmod(fake / "tendmem", 0o755)
+    code, outputs, summary = run_action({"store": os.path.relpath(store.root, ws), "install": "false",
+                                         "base": base}, ws, path_first=fake)
+    assert code == 3 and summary == "" and outputs.get("exit-code") == "3"
+    assert "INJECTED" not in summary and "report-file" not in outputs
+
+
+def test_action_refuses_control_characters_in_output_values(setup, tmp_path):
+    if bash() is None or os.name == "nt":
+        pytest.skip("needs a file name with a newline")
+    src, store, base = setup
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    temp = tmp_path / ("tmp" + NL + "injected=1")
+    temp.mkdir()
+    code, outputs, summary = run_action({"store": os.path.relpath(store.root, ws), "install": "false",
+                                         "base": base}, ws, runner_temp=temp)
+    assert code != 0 and "injected" not in outputs and "report-file" not in outputs
+
+
+def test_report_out_refuses_links_and_non_regular_files(setup, tmp_path, capsys):
+    src, store, base = setup
+    target = tmp_path / "victim.txt"
+    target.write_text("keep" + NL, encoding="utf-8")
+    as_dir = tmp_path / "a-dir"
+    as_dir.mkdir()
+    assert main(["--store", str(store.root), "ci", "report", "--base", base, "--out", str(as_dir)]) == 2
+    assert "not a regular file" in capsys.readouterr().err
+    link = tmp_path / "link.md"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        return
+    assert main(["--store", str(store.root), "ci", "report", "--base", base, "--out", str(link)]) == 2
+    assert target.read_text(encoding="utf-8") == "keep" + NL and link.is_symlink()
+    dangling = tmp_path / "dangling.md"
+    dangling.symlink_to(tmp_path / "nowhere" / "x.md")
+    assert main(["--store", str(store.root), "ci", "report", "--base", base, "--out", str(dangling)]) == 2
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_install_hook_needs_its_exact_header(setup):
+    from tendmemory.store import StoreError
+
+    src, store, _ = setup
+    hooks = src / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "pre-push"
+    # A foreign hook that merely mentions the marker is not ours.
+    hook.write_text("#!/bin/sh" + NL + "echo hi" + NL + ci.HOOK_MARK + NL, encoding="utf-8")
+    with pytest.raises(StoreError, match="did not write"):
+        ci.install_hook(store)
+    assert ci.install_hook(store, force=True).read_text(encoding="utf-8").startswith(ci.HOOK_HEADER)
+    # Its own hook it replaces without --force.
+    assert ci.install_hook(store).read_text(encoding="utf-8").startswith(ci.HOOK_HEADER)

@@ -192,7 +192,7 @@ def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: Ch
         return ReadState(NEVER, None, [], "the read budget was spent before this record")
     outcomes = []
     for i, s in cs:
-        o = compare(s, root.read(s["ref"]))
+        o = compare(s, root.read(s["ref"], record.get("subject")))
         o.index = i
         outcomes.append(o)
     state = combine(outcomes)

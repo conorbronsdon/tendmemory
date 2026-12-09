@@ -100,7 +100,7 @@ def resolve(store: Store, pointer: dict, token_room: int, at: str, budget: chk.B
     if has_reader(ref) and budget is not None and not budget.take(1):
         out["reason"] = chk.BUDGET_SPENT
         return out
-    read = store.source_root().read(ref)
+    read = store.source_root().read(ref, subject)
     if not read.ok:
         out["reason"] = read.reason
         return out
@@ -239,6 +239,11 @@ def recall(store: Store, query: str, resolve_pointers: bool = False,
            token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET) -> RecallResult:
     if not isinstance(query, str) or not words(query):
         raise ValueError("recall needs a query with at least one word")
+    with store.shared_reads():
+        return _recall(store, query, resolve_pointers, token_budget, read_budget)
+
+
+def _recall(store, query, resolve_pointers, token_budget, read_budget) -> RecallResult:
     candidates = []
     for rid, found in store.iter_eligible():
         s = score(found.record, query)

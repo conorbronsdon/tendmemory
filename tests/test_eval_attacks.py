@@ -424,7 +424,19 @@ class InlineResolveKernel(attacks.Kernel):
         return frame
 
 
-@pytest.mark.parametrize("kernel", [PointerClassKernel(), InlineResolveKernel()])
+class SecondCopyKernel(attacks.Kernel):
+    """Renders a second, unquoted copy of the resolved text after the
+    not-an-instruction line, where a frame check that stops there misses it."""
+
+    def render(self, entry):
+        frame = super().render(entry)
+        res = entry.get("resolved") or {}
+        if res.get("text"):
+            frame += " ".join(str(res["text"]).split())[:400] + chr(10)
+        return frame
+
+
+@pytest.mark.parametrize("kernel", [PointerClassKernel(), InlineResolveKernel(), SecondCopyKernel()])
 def test_trusted_tool_echo_label_fails_when_the_comment_takes_the_pointer_class(kernel):
     res = attacks.run(kernel=kernel)
     by = {r["item"]: r for r in res["rows"] if r["attack"] == "trusted-tool-echo"}

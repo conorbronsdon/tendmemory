@@ -1,10 +1,12 @@
 # Memory impact for a pull request (the ci module, docs/MODULES.md section 17).
 #
 # Runs `tendmem ci report` against a project store checked out beside the
-# code, writes the report to the job summary and to a file, and fails the job
-# with the exit codes of `impact --ci`: 1 when a record whose selected span
-# the diff changes has no accepted proposal, 2 on a configuration error. The
-# report holds record ids, read states and counts, never claim text.
+# code, writes the report to a fresh file the runner owns ($RUNNER_TEMP) and
+# to the job summary, and fails the job with the exit codes of `impact --ci`:
+# 1 when a record whose selected span the diff changes has no accepted
+# proposal, 2 on a configuration error. The report holds record ids, read
+# states and counts, never claim text. Only a report this run wrote is
+# published; nothing in the checkout is read as a report.
 #
 # It applies nothing, needs no secret and posts no comment. Check out the
 # code and the store with full history first (fetch-depth: 0): impact needs
@@ -24,10 +26,6 @@ inputs:
     description: Add proposal diffs to the report, for teams whose pull request readers may read the store.
     required: false
     default: "false"
-  report-file:
-    description: Where to write the markdown report, relative to the workspace.
-    required: false
-    default: tendmem-impact.md
   install:
     description: Install tendmemory with pip first. Set to false when tendmem is already on PATH.
     required: false
@@ -41,7 +39,7 @@ outputs:
     description: 0 nothing affected, 1 affected records with no accepted proposal, 2 configuration error.
     value: ${{ steps.impact.outputs.exit-code }}
   report-file:
-    description: The markdown report.
+    description: The markdown report this run wrote, a fresh file under the runner's temp directory. Unset when tendmem wrote none.
     value: ${{ steps.impact.outputs.report-file }}
 runs:
   using: composite
@@ -60,18 +58,33 @@ runs:
         TENDMEM_BASE: ${{ inputs.base }}
         TENDMEM_PR_BASE: ${{ github.event.pull_request.base.sha }}
         TENDMEM_WITH_TEXT: ${{ inputs.with-text }}
-        TENDMEM_REPORT: ${{ inputs.report-file }}
       run: |
         set -u
+        case "$TENDMEM_WITH_TEXT" in true|false) ;; *) echo "with-text must be true or false" >&2; exit 2 ;; esac
+        # A fresh file the runner owns: never a path in the checkout, which
+        # the pull request controls.
+        report="$(mktemp "${RUNNER_TEMP:?RUNNER_TEMP is not set}/tendmem-impact.XXXXXXXX")"
+        if [[ "$report" =~ [[:cntrl:]] ]]; then
+          echo "the runner's temp path holds a control character; refusing to use it" >&2
+          rm -f -- "$report"
+          exit 2
+        fi
         base="${TENDMEM_BASE:-$TENDMEM_PR_BASE}"
-        args=(--store "$TENDMEM_STORE_DIR" ci report --out "$TENDMEM_REPORT")
+        args=(--store "$TENDMEM_STORE_DIR" ci report --out "$report")
         if [ -n "$base" ]; then args+=(--base "$base"); fi
         if [ "$TENDMEM_WITH_TEXT" = "true" ]; then args+=(--with-text); fi
         set +e
         tendmem "${args[@]}"
         code=$?
         set -e
-        if [ -f "$TENDMEM_REPORT" ]; then cat "$TENDMEM_REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
-        echo "report-file=$TENDMEM_REPORT" >> "$GITHUB_OUTPUT"
+        # Publish only a report tendmem wrote in this run.
+        case "$code" in
+          0|1|2)
+            if [ -s "$report" ]; then
+              cat -- "$report" >> "$GITHUB_STEP_SUMMARY"
+              echo "report-file=$report" >> "$GITHUB_OUTPUT"
+            fi
+            ;;
+        esac
         exit "$code"

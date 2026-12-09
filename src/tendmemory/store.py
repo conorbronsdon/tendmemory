@@ -1356,7 +1356,7 @@ class Store:
             if s.select is not None:
                 # The kernel reads the span itself and digests it. A selector
                 # it cannot run against a local file now cannot be digested.
-                span = self._capture_span("source %d" % n, s.ref, s.select, root)
+                span = self._capture_span("source %d" % n, s.ref, s.select, root, inp.subject)
                 src["select"] = s.select
                 if s.quote is not None and s.quote != span:
                     raise CaptureRejected("source %d: the quote differs from the selected span" % n)
@@ -1390,7 +1390,7 @@ class Store:
                                 "this session read (restatement taint)")
         pointer = None
         if inp.pointer is not None:
-            pointer, note = self._capture_pointer(inp.pointer, root, inp.claim)
+            pointer, note = self._capture_pointer(inp.pointer, root, inp.claim, inp.subject)
             if note:
                 warnings.append(note)
         untrusted = any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources)
@@ -1443,11 +1443,30 @@ class Store:
             record["created_by"]["principal"] = cfg_["principal"]
         return record, inp.body or "", warnings
 
+    _shared_root = None   # set by shared_reads() for one read call
+
+    @contextlib.contextmanager
+    def shared_reads(self):
+        """One source root, so one fetch per remote locator, for every read
+        inside the block: a recall sees one snapshot of each source
+        (remote-readers, choice 77)."""
+        if self._shared_root is not None:
+            yield self._shared_root
+            return
+        self._shared_root = self.source_root()
+        try:
+            yield self._shared_root
+        finally:
+            self._shared_root = None
+
     def source_root(self, remote_sources: bool = True) -> SourceRoot:
         """The working tree this store's relative locators resolve against
         (`source_root` in config.yaml, relative to the store directory),
         with the remote readers remote locators are read through."""
         from . import remote as rmt
+
+        if remote_sources and self._shared_root is not None:
+            return self._shared_root
 
         given = self.config.get("source_root")
         path = None
@@ -1457,14 +1476,14 @@ class Store:
                 path = self.root / path
         return SourceRoot(path, [self.root], **rmt.wiring(self, remote_sources))
 
-    def _capture_span(self, what: str, ref: str, selector, root: SourceRoot) -> str:
+    def _capture_span(self, what: str, ref: str, selector, root: SourceRoot, subject=None) -> str:
         problem = selectors.validate(selector)
         if problem:
             raise CaptureRejected("%s: the selector cannot run: %s" % (what, problem))
         if not root.has_reader(ref):
             raise CaptureRejected("%s: a selector needs a source the kernel can read; this "
                                   "version has no reader for that locator" % what)
-        read = root.read(ref)
+        read = root.read(ref, subject)
         if not read.ok:
             raise CaptureRejected("%s: the kernel could not read the selected file: %s" % (what, read.reason))
         selection = selectors.select(read.text, selector, ref)
@@ -1472,7 +1491,7 @@ class Store:
             raise CaptureRejected("%s: the selector must match exactly once: %s" % (what, selection.reason))
         return selection.span
 
-    def _capture_pointer(self, given, root: SourceRoot, claim=None):
+    def _capture_pointer(self, given, root: SourceRoot, claim=None, subject=None):
         if not isinstance(given, dict):
             raise CaptureRejected("the pointer block must be a mapping")
         pointer = {k: given[k] for k in ("ref", "select", "read", "read_before", "if_unreadable") if k in given}
@@ -1483,7 +1502,7 @@ class Store:
             raise CaptureRejected("a pointer needs a locator and a selector")
         if _has_traversal(ref):
             raise CaptureRejected("the pointer locator contains path traversal")
-        if not root.has_reader(ref) or (not is_local_ref(ref) and not root.read(ref).ok):
+        if not root.has_reader(ref) or (not is_local_ref(ref) and not root.read(ref, subject).ok):
             problem = selectors.validate(selector)
             if problem:
                 raise CaptureRejected("pointer: the selector cannot run: %s" % problem)
@@ -1491,11 +1510,11 @@ class Store:
                 # A remote target that cannot be read now (remote-readers):
                 # recall reads it at read time, and says unreadable until then.
                 return pointer, ("pointer target %s cannot be read now (%s); recall returns the "
-                                 "instruction and no value until it can" % (redact_locator(ref), root.read(ref).reason))
+                                 "instruction and no value until it can" % (redact_locator(ref), root.read(ref, subject).reason))
             return pointer, ("pointer target %s has no reader in this version; recall returns the "
                              "instruction and no value" % redact_locator(ref))
-        self._capture_span("pointer", ref, selector, root)
-        read = root.read(ref)
+        self._capture_span("pointer", ref, selector, root, subject)
+        read = root.read(ref, subject)
         if read.ok and selectors.restated_value(claim, selectors.value_tokens(read.text, selector, ref)):
             raise CaptureRejected(selectors.RESTATES)
         return pointer, None
@@ -1794,7 +1813,7 @@ class Store:
                 if len(checkable) != len(sources):
                     kept.append((rid, "a source has no local file, selector and stored digest to re-read"))
                     continue
-                outcomes = [compare(s, root.read(s["ref"])) for _, s in checkable]
+                outcomes = [compare(s, root.read(s["ref"], record.get("subject"))) for _, s in checkable]
                 bad = [o for o in outcomes if o.outcome != VERIFIED]
                 if bad:
                     kept.append((rid, "%s: %s" % (bad[0].ref, bad[0].reason or bad[0].outcome)))

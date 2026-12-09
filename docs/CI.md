@@ -103,12 +103,15 @@ Inputs:
 | `store` | required | The store directory, relative to the workspace |
 | `base` | the pull request's base commit | The commit or ref to compare with |
 | `with-text` | `false` | Add proposal diffs to the report |
-| `report-file` | `tendmem-impact.md` | Where the markdown report is written |
 | `install` | `true` | Install tendmemory with pip first |
 | `package` | `tendmemory` | The pip requirement to install |
 
-Outputs: `exit-code` and `report-file`. The report is appended to the job
-summary. The action needs no secret and no write permission, and it posts no
+Outputs: `exit-code` and `report-file`. The report is written to a fresh
+file under the runner's temp directory, never to a path in the checkout,
+which the pull request controls; `report-file` names it. Only a report
+tendmem wrote in that run reaches the job summary and `report-file`: when
+tendmem did not run or wrote nothing, both stay empty and the job fails
+with its exit code. The action needs no secret and no write permission, and it posts no
 comment; a workflow that wants a comment can post the report file with its
 own step and token.
 

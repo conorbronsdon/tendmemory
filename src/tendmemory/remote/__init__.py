@@ -250,10 +250,18 @@ def wiring(store, remote_sources: bool = True) -> dict:
         return {"remote": None, "remote_off": NOT_WIRED}
     cache = []
 
-    def credentialed(locator) -> bool:
+    def credentialed(locator, subject=None) -> bool:
+        # The full approved entry must name this locator for this record's
+        # subject: its subject prefix and its ref, with `{N}` bound to the
+        # subject's segment. With no subject, no credentials.
+        if not isinstance(subject, str):
+            return False
         if not cache:
             entries = store.registry().usable_entries() if store.config["modules"].get("source-registry") else ()
-            cache.append(tuple(e.ref for e in entries if not e.inert and is_remote_form(e.ref)))
-        return any(template_covers(ref, locator) for ref in cache[0])
+            cache.append(tuple(e for e in entries if not e.inert and is_remote_form(e.ref)))
+        from .. import registry as reg
+
+        return any(reg.prefix_matches(e.subject_prefix, subject) and template_matches(e.ref, locator, subject)
+                   for e in cache[0])
 
     return {"remote": store.remote, "remote_off": None, "credentialed": credentialed}
