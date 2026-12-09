@@ -244,4 +244,4 @@ This builds on two earlier projects, alongside context-drift above:
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer, and no agent signs off on anyone's behalf.
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are accepted under the same license. Outside contributors, please sign off your commits with a Developer Certificate of Origin (`git commit -s`). Maintainer commits made with an agent's help carry a `Co-Authored-By` trailer.
