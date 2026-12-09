@@ -621,11 +621,13 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
             detail.append("No key for %s is on this machine, so this erase will remove no key for it."
                           % ", ".join(absent))
         _refuse_dirty_inputs(store, targets)
+        _refuse_unreadable_inputs(store, targets)
         destination = store._receipt_destination("erase")
         guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         require_person(confirm_as_person, rid, "Erasing %s" % rid, "\n".join(detail),
                        consequence="destroys text that cannot be recovered")
         _refuse_dirty_inputs(store, targets)
+        _refuse_unreadable_inputs(store, targets)
         guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         recapture_digests = {}
         if recapture:
@@ -780,7 +782,7 @@ def clean(obj, ids):
     return obj
 
 
-def _rewrite_json(path: Path, ids) -> bool:
+def _rewrite_json(path: Path, ids, write: bool = True) -> bool:
     try:
         data = json.loads(read_text(path))
     except (OSError, ValueError):
@@ -788,11 +790,13 @@ def _rewrite_json(path: Path, ids) -> bool:
     new = clean(data, ids)
     if new == data:
         return False
-    replace_file(path, (json.dumps(new, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+    out = (json.dumps(new, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    if write:
+        replace_file(path, out)
     return True
 
 
-def _rewrite_jsonl(path: Path, ids) -> bool:
+def _rewrite_jsonl(path: Path, ids, write: bool = True) -> bool:
     try:
         lines = read_text(path).splitlines()
     except OSError:
@@ -811,7 +815,7 @@ def _rewrite_jsonl(path: Path, ids) -> bool:
         changed = changed or new != entry
         out.append(json.dumps(new, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                    if new != entry else line)
-    if changed:
+    if changed and write:
         replace_file(path, ("".join(x + "\n" for x in out)).encode("utf-8"))
     return changed
 
@@ -836,6 +840,26 @@ def _input_candidates(store, ids) -> list:
         if _names(text, ids):
             out.append(p)
     return out
+
+
+# JSON nested deeper than the parser or the cleaning walk can follow. Fixed
+# text: nothing from the file is quoted.
+NESTED = ("a file erase must clean (under proposals/, inbox/, .local/reads/ or .derived/, or "
+          "rejections.jsonl) holds JSON nested too deeply to read; nothing was erased. Remove or fix "
+          "that file, then run erase again")
+
+
+def _refuse_unreadable_inputs(store, ids) -> None:
+    """Run the cleaning erase does after destroying the keys, writing
+    nothing, so a file it cannot parse or walk stops the erase before
+    anything is destroyed. Only a RecursionError stops it; a file that is
+    not JSON at all is skipped here as it is in the cleaning."""
+    from .store import StoreError
+
+    try:
+        purge_references(store, set(ids), write=False)
+    except RecursionError:
+        raise StoreError(NESTED) from None
 
 
 def _refuse_dirty_inputs(store, ids) -> None:
@@ -867,7 +891,7 @@ def dirty_inputs(store, ids) -> list:
     return out
 
 
-def purge_references(store, ids) -> dict:
+def purge_references(store, ids, write: bool = True) -> dict:
     """Clean every place outside the sidecar that can name the erased
     records. Returns {"tracked": [paths changed or removed in git],
     "local": [untracked paths changed]}. A file git does not track is
@@ -879,7 +903,9 @@ def purge_references(store, ids) -> dict:
     inbox/*.json: a draft that names an erased id anywhere is removed; it
     derives from a record that no longer has text. .derived/: the erased
     ids' check results and queue entries are dropped, and the hot set and
-    index files are deleted so they are rebuilt from eligible records."""
+    index files are deleted so they are rebuilt from eligible records.
+    With write False everything is read and cleaned in memory and nothing
+    is changed: erase's preflight (_refuse_unreadable_inputs)."""
     root = store.root
     tracked, local = [], []
     in_git = _tracked_inputs(store)
@@ -888,10 +914,10 @@ def purge_references(store, ids) -> dict:
         (tracked if path.relative_to(root).as_posix() in in_git else local).append(path)
 
     for path in sorted((root / "proposals").rglob("*.json")):
-        if path.is_file() and _rewrite_json(_guarded(store, path), ids):
+        if path.is_file() and _rewrite_json(_guarded(store, path), ids, write):
             note(path)
     rej = root / "rejections.jsonl"
-    if rej.is_file() and _rewrite_jsonl(_guarded(store, rej), ids):
+    if rej.is_file() and _rewrite_jsonl(_guarded(store, rej), ids, write):
         note(rej)
     for path in sorted((root / "inbox").glob("*.json")):
         try:
@@ -899,16 +925,17 @@ def purge_references(store, ids) -> dict:
         except (OSError, ValueError):
             data = None
         if (data is not None and refers(data, ids, deep=True)) or (data is None and _names(read_text(path), ids)):
-            os.remove(_guarded(store, path))
+            if write:
+                os.remove(_guarded(store, path))
             note(path)
     for path in sorted((root / ".local" / "reads").glob("*.jsonl")) if (root / ".local" / "reads").is_dir() else []:
-        if _rewrite_jsonl(_guarded(store, path), ids):
+        if _rewrite_jsonl(_guarded(store, path), ids, write):
             local.append(path)
-    local += purge_derived(store, ids)
+    local += purge_derived(store, ids, write)
     return {"tracked": tracked, "local": local}
 
 
-def purge_derived(store, ids) -> list:
+def purge_derived(store, ids, write: bool = True) -> list:
     """Drop the ids' check results and queue entries from .derived/, and
     delete the hot set and index files so they are rebuilt from eligible
     records. Returns the paths changed."""
@@ -926,10 +953,14 @@ def purge_derived(store, ids) -> list:
         for k in gone:
             del holder[k]
         if gone:
-            replace_file(_guarded(store, path), (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            out = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            if write:
+                replace_file(_guarded(store, path), out)
             local.append(path)
     for name in ("INDEX.md", "index", "reports"):
         target = derived / name
+        if not write:
+            continue
         if target.is_dir():
             shutil.rmtree(_guarded(store, target), ignore_errors=True)
             local.append(target)
