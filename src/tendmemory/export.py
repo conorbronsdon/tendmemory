@@ -27,8 +27,8 @@ the host, or an absolute path, so the same store state gives the same bytes.
 Export refuses, naming the record: a sensitive record that is not a valid
 stub, a record that is not sensitive but derives from a sensitive one, a
 record with a local absolute or home-relative locator, and any credential
-shape anywhere in the bundle. There is no ``--with-sensitive``: the
-sensitive-sidecar module is not in this version.
+shape anywhere in the bundle. There is no ``--with-sensitive`` in this
+version, so no sidecar entry is ever exported.
 """
 from __future__ import annotations
 

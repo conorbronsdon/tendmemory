@@ -35,6 +35,7 @@ from . import config as cfg
 from .credentials import credential_findings
 from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
 from . import selectors
+from . import sidecar_capture
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
     RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
@@ -191,6 +192,11 @@ def git_env() -> dict:
     env = _without_redirects()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
+    # Paths handed to git are names, never patterns: `inbox/new[1].json`
+    # cannot match `inbox/new1.json` in any kernel git call.
+    for k in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(k, None)
+    env["GIT_LITERAL_PATHSPECS"] = "1"
     return env
 
 
@@ -343,6 +349,11 @@ class CaptureInput:
     # turns. Read only for restatement taint (restatement.py); never stored,
     # and it can only lower a class.
     transcript: list | None = None
+    # True: sensitive (the sensitive-sidecar module must be on). None: the
+    # kernel decides, defaulting a personal-data shape to sensitive. False:
+    # the caller keeps it in git. Last, so a positional caller written
+    # before this field still binds every earlier one where it did.
+    sensitive: bool | None = None
 
 
 @dataclass
@@ -387,7 +398,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
                           "approvals need re-confirming")
 
 # The subjects of the commits the kernel makes (choice 66).
-KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest)\b")
+KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest|erase|scrub)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -455,7 +466,84 @@ def receipt_scope(data) -> set:
         return {"%s/%s.md" % (d, data["id"]) for d in RECORD_DIRS}
     if kind == "renew" and isinstance(data.get("files"), dict):
         return {k for k in data["files"] if isinstance(k, str)}
+    if kind == "erase" and isinstance(data.get("id"), str):
+        # The erased record and its cascade, moved to history/, and the
+        # tracked files whose references to them were purged, which are
+        # only ever in the places erase cleans (erase_owned).
+        cascade = data.get("cascade") if isinstance(data.get("cascade"), list) else []
+        purged = data.get("purged") if isinstance(data.get("purged"), list) else []
+        ids = [data["id"]] + [c for c in cascade if isinstance(c, str)]
+        scope = {"%s/%s.md" % (d, i) for i in ids if valid_id(i) for d in RECORD_DIRS}
+        return scope | {p for p in purged if isinstance(p, str) and erase_owned(p)}
+    if kind == "scrub":
+        return {"remotes.jsonl"}  # the ledger, when it records what each remote needs
     return set()
+
+
+def _stem(rel) -> str | None:
+    if isinstance(rel, str) and rel.endswith(".md") and rel.count("/") == 1:
+        return rel.rsplit("/", 1)[1][:-3]
+    return None
+
+
+def receipt_record_ids(data) -> set:
+    """The record ids a receipt carries a digest, locator or selector of:
+    the one index scrub plans and verifies from (choice N+19). witness,
+    attest and restore-confirm name one id; renew lists ids and file
+    digests; restore lists written files, rewritten records and held
+    confirmations. Every field is type-checked: a malformed receipt names
+    nothing rather than raising."""
+    if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+        return set()
+    kind, out = data["kind"], set()
+    if kind in ("witness", "attest", "restore-confirm") and isinstance(data.get("id"), str):
+        out.add(data["id"])
+    elif kind == "renew":
+        if isinstance(data.get("ids"), list):
+            out |= {i for i in data["ids"] if isinstance(i, str)}
+        if isinstance(data.get("files"), dict):
+            out |= {_stem(k) for k in data["files"]} - {None}
+    elif kind == "restore":
+        if isinstance(data.get("written"), dict):
+            out |= {_stem(k) for k in data["written"]} - {None}
+        for name in ("rewritten", "inert_confirmations"):
+            if isinstance(data.get(name), dict):
+                out |= {k for k in data[name] if isinstance(k, str)}
+    return out
+
+
+_ERASE_OWNED = (re.compile(r"^proposals/(?:[^/]+/)*[^/]+\.json$"), re.compile(r"^rejections\.jsonl$"),
+                re.compile(r"^inbox/[^/]+\.json$"))
+
+
+def erase_owned(rel: str) -> bool:
+    """A path erase may rewrite or remove when it purges references: a
+    proposal file, the rejections log, or an inbox draft (erase.py,
+    purge_references). Nothing else, and no `.` or `..` segment."""
+    parts = rel.split("/")
+    return (not any(p in ("", ".", "..") for p in parts) and "\\" not in rel
+            and any(pattern.match(rel) for pattern in _ERASE_OWNED))
+
+
+# What each kernel commit subject may add (choice 66): a receipt of another
+# kind in that commit widens its scope by nothing.
+RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
+                 "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"}}
+
+
+def _receipt_kind(data: bytes):
+    """The kind a committed receipt blob declares, or None."""
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    kind = parsed.get("kind") if isinstance(parsed, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
+def subject_operation(subject: str):
+    match = KERNEL_COMMIT.match(subject)
+    return match.group(1) if match else None
 
 
 @dataclass
@@ -484,7 +572,8 @@ _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
 
 def impossible_dates(record) -> list:
     """Date and timestamp strings that match the schema's pattern but name no
-    real day, such as 2026-02-31. The pattern alone cannot catch them."""
+    real day, such as 2026-02-31. The pattern alone cannot catch them.
+    Names the field only, never the value."""
     out = []
 
     def walk(value, path):
@@ -560,6 +649,8 @@ def locator_digest(ref: str) -> str:
 
 # The earlier name, kept for callers; it no longer shows any of the locator.
 redact_locator = locator_digest
+
+POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
 
 
 def _has_traversal(ref: str) -> bool:
@@ -786,7 +877,7 @@ class Store:
         """([(path, data)] for receipts that count, {name: why not}).
 
         A receipt counts only when a commit the kernel made added it (its
-        subject starts `tendmem init|config|capture|renew|attest`), no other
+        subject starts `tendmem init|config|capture|renew|attest|erase|scrub`), no other
         commit touched it, the commit changed nothing outside the receipts
         it added and the files they name, and the bytes read here, once,
         are the blob that commit added; the data returned is parsed from
@@ -891,6 +982,14 @@ class Store:
                 audit[rel] = (blob, "is in a commit that also touched files outside its scope: %s" % (
                     ", ".join(sorted(outside)[:5])))
                 continue
+            kind = _receipt_kind(blobs.get(blob, b""))
+            operation = subject_operation(subject)
+            if kind not in RECEIPT_KINDS.get(operation, set()):
+                # The commit stays valid for its own receipts; this one is
+                # not counted, so it never acts as another operation's.
+                audit[rel] = (blob, "is a %s receipt in a %s commit, which does not write that kind" % (
+                    kind if isinstance(kind, str) else "malformed", operation))
+                continue
             audit[rel] = (blob, None)
         return audit
 
@@ -918,7 +1017,9 @@ class Store:
 
     def _outside_scope(self, subject, changes, blobs) -> set:
         """Paths the commit changed beyond its receipts and what they name,
-        as the receipts read in the commit itself."""
+        as the receipts read in the commit itself. Only a receipt of a kind
+        the commit's operation writes (RECEIPT_KINDS) widens it."""
+        kinds = RECEIPT_KINDS.get(subject_operation(subject), set())
         allowed = set()
         for st, path, blob in changes:
             if path.startswith("receipts/") and path.endswith(".json"):
@@ -929,7 +1030,12 @@ class Store:
                     data = json.loads(blobs.get(blob, b"").decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                allowed |= receipt_scope(data)
+                if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+                    # Malformed: it widens nothing, and the audit reports it
+                    # and does not count it; the commit's other receipts do.
+                    continue
+                if data["kind"] in kinds:
+                    allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
@@ -984,11 +1090,24 @@ class Store:
                 pass
         return count
 
-    def _write_receipt(self, payload: dict) -> Path:
+    def _receipt_destination(self, kind: str):
+        """(seq, path) the next receipt of this kind is written to. Erase and
+        scrub check the path before they destroy anything."""
         seq = self._parsed_receipt_count() + 1
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
-        path = self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, payload["kind"]))
+        return seq, self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, kind))
+
+    def _write_receipt(self, payload: dict, destination=None) -> Path:
+        """destination, when given, is the (seq, path) a caller took from
+        _receipt_destination and checked before it destroyed anything."""
+        seq, path = destination or self._receipt_destination(payload["kind"])
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
+        from .sidecar import SidecarError, guard_paths
+
+        try:
+            guard_paths(self.root, [path])
+        except SidecarError as exc:
+            raise StoreError(str(exc)) from None
         # Never written in place: a temporary file, fsync, then a link that
         # refuses an existing name, so a failure leaves no receipt at all.
         create_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
@@ -1164,15 +1283,41 @@ class Store:
         stamp = "%s +0000" % self.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         return {"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
 
-    def _commit(self, paths, message: str, dates=None) -> None:
+    def _commit(self, paths, message: str, dates=None, expect=None) -> None:
         """dates, when given, are the exact author and committer dates (a
-        restore records them in its marker before committing)."""
+        restore records them in its marker before committing).
+
+        Pathspecs are literal: a path git has not seen is never read as a
+        glob, so `inbox/new[1].json` cannot take `inbox/new1.json` with it.
+        expect, when given, is {path: (mode, blob id)} or {path: None} for a
+        path that must be absent: after staging, the index must hold exactly
+        that, or nothing is committed (erase binds its commit to the bytes it
+        recorded this way)."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
+        if expect is not None:
+            problem = self._staged_mismatch(expect)
+            if problem:
+                _git(self.root, "reset", "-q", "--", *rel, check=False)
+                raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
              extra_env=dates or self._commit_dates())
+
+    def _staged_mismatch(self, expect):
+        """The first path whose index entry is not what expect says, or None."""
+        for p, want in expect.items():
+            rel = (self.root / p).relative_to(self.root).as_posix()
+            out = _git(self.root, "ls-files", "-s", "--", rel).stdout.split("\n")
+            entries = [line for line in out if line.strip()]
+            got = None
+            if entries:
+                meta = entries[0].split("\t", 1)[0].split()
+                got = (meta[0], meta[1]) if len(entries) == 1 and meta[2] == "0" else ("?", "?")
+            if got != want:
+                return rel
+        return None
 
     # --------------------------------------------------------------- records
 
@@ -1522,8 +1667,7 @@ class Store:
             problem = selectors.validate(selector)
             if problem:
                 raise CaptureRejected("pointer: the selector cannot run: %s" % problem)
-            return pointer, ("pointer target %s has no reader in this version; recall returns the "
-                             "instruction and no value" % redact_locator(ref))
+            return pointer, POINTER_NO_READER % redact_locator(ref)
         self._capture_span("pointer", ref, selector, root)
         read = root.read(ref)
         if read.ok and selectors.restated_value(claim, selectors.value_tokens(read.text, selector, ref)):
@@ -1535,10 +1679,25 @@ class Store:
         with self._lock():
             self._require_receipted_config()
             self._reject_credentials_in_input(inp)
-            record, body, build_warnings = self._build(inp)
+            try:
+                record, body, build_warnings = self._build(inp)
+            except CaptureRejected as exc:
+                # Sensitivity is decided after the record is built, so a capture
+                # that may be sensitive gets field names and reasons only.
+                if sidecar_capture.may_be_sensitive(self, inp):
+                    raise CaptureRejected(sidecar_capture.redacted_reason(str(exc))) from None
+                raise
             self._reject_credentials(record, body)
+            sensitive, notes = sidecar_capture.decide(self, inp, record, body)
+            if sensitive:
+                # Field names and reasons only: no locator digest either.
+                head = POINTER_NO_READER.split("%s")[0]
+                build_warnings = [POINTER_NO_READER % "(withheld: sensitive record)" if w.startswith(head)
+                                  else w for w in build_warnings]
+            build_warnings = build_warnings + notes
             if record["id"] is None:
-                record["id"] = self._generate_id(inp.subject)
+                record["id"] = (sidecar_capture.new_id(self._taken_ids()) if sensitive
+                                else self._generate_id(inp.subject))
             if not valid_id(record["id"]):
                 raise CaptureRejected("the id is not a valid record id")
             problem = unsafe_id(record["id"])
@@ -1547,42 +1706,58 @@ class Store:
             if record["id"] in self._taken_ids():
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
             record = self.stamp_authority(record)
-            errors = self._validate_for_profile(record) + impossible_dates(record)
+            errors = ((sidecar_capture.profile_errors(self, record) if sensitive
+                       else self._validate_for_profile(record)) + impossible_dates(record))
             p_errors, warnings = policy_findings(record, self.config["profile"])
             warnings = build_warnings + warnings
             if errors or p_errors:
                 raise CaptureRejected("record fails the %s profile: %s"
                                       % (self.config["profile"], "; ".join(errors + p_errors)))
-            holder = self.active_holder(record["subject"], self.scope_key(record))
+            holder = (self.active_holder(record["subject"], self.scope_key(record))
+                      or sidecar_capture.sensitive_holder(self, record["subject"], self.scope_key(record)))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
-            text = render_record_file(record, body)
-            if self.config["writers"] == "several":
-                stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
-                runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
-                path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
-                payload = json.dumps({"kind": "capture", "record": record, "body": body},
-                                     indent=2, ensure_ascii=False) + "\n"
-                self._create(path, payload)
-                msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
-                    path.stem, sha256_bytes(path.read_bytes()))
-            else:
-                path = self.root / "records" / (record["id"] + ".md")
-                self._create(path, text)
-                msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
-                    record["id"], sha256_bytes(path.read_bytes()))
-            paths = [path]
+            sealed = None
+            if sensitive:
+                # The stub goes to git and the text to the encrypted sidecar.
+                record, body, sealed = sidecar_capture.seal(self, record, body)
             try:
-                witness = None if self.config["writers"] == "several" else self._witness_payload(record)
-                if witness:
-                    paths.append(self._write_receipt(witness))
-                self._commit(paths, msg)
+                text = render_record_file(record, body)
+                if self.config["writers"] == "several":
+                    stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
+                    runtime = re.sub(r"[^a-z0-9-]+", "-", self.runtime.lower()).strip("-") or "cli"
+                    path = self.root / "inbox" / ("%s-%s-%s.json" % (stamp, _rand(6), runtime))
+                    payload = json.dumps({"kind": "capture", "record": record, "body": body},
+                                         indent=2, ensure_ascii=False) + "\n"
+                    self._create(path, payload)
+                    msg = "tendmem capture: inbox proposal %s\n\nproposals: 1\nfile-sha256: %s" % (
+                        path.stem, sha256_bytes(path.read_bytes()))
+                else:
+                    path = self.root / "records" / (record["id"] + ".md")
+                    self._create(path, text)
+                    msg = "tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s" % (
+                        record["id"], sha256_bytes(path.read_bytes()))
+                paths = [path]
+                try:
+                    # No witness for a sensitive stub: its claim and sources are
+                    # in the sidecar, and their digests stay out of git.
+                    witness = (None if self.config["writers"] == "several" or sensitive
+                               else self._witness_payload(record))
+                    if witness:
+                        paths.append(self._write_receipt(witness))
+                    self._commit(paths, msg)
+                except BaseException:
+                    self._unstage(paths)
+                    for p in paths:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(p)
+                    raise
             except BaseException:
-                self._unstage(paths)
-                for p in paths:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(p)
+                if sealed is not None:
+                    sealed.discard()  # no stub was committed: drop its entry and key
                 raise
+            if sealed is not None:
+                warnings = warnings + sealed.notes
             return CaptureResult(record["id"], path, self.config["writers"] == "several", warnings)
 
     @staticmethod
@@ -1692,6 +1867,12 @@ class Store:
         lookup = self._lookup(memo)
         found = eligibility_reasons(record, today, lookup, authority_on,
                                     _memo=memo["reasons"], _auth_memo=memo["authority"])
+        # Check 7: a sensitive stub is returned only with its sidecar entry.
+        # Its class is recomputed from the stub, which capture stamped at the
+        # class the stub alone supports (choice N+16).
+        opened = sidecar_capture.hydrate(self, record) if record.get("sensitive") else None
+        if opened is not None:
+            found = [r for r in found if r != sidecar_capture.sidecar.UNAVAILABLE]
         if file_errors(text):
             found.append("fails the file rules")
         if record.get("id") != rid:
@@ -1703,7 +1884,7 @@ class Store:
             if mismatch:
                 found = [r + "; " + mismatch if r.startswith(STORED_ABOVE) else r for r in found]
             return Eligibility(record, body, found)
-        _, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
+        stamped, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
         # Never report more than the record claims for itself: a record
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).
@@ -1721,6 +1902,15 @@ class Store:
         basis = ((record.get("review") or {}).get("last_verified") or {}).get("basis")
         if basis == "export":
             labels.append("checked at export")
+        if opened is not None:
+            labels.append("sensitive")
+            record, body = opened
+            # The hydrated sources carry the stub's stamps; each is returned
+            # at no more than the class this read recomputed for it.
+            for source, now in zip(record.get("sources") or [], stamped.get("sources") or []):
+                if (isinstance(source, dict) and isinstance(now, dict) and source.get("authority") in auth.RANK
+                        and now.get("authority") in auth.RANK):
+                    source["authority"] = auth.weakest([source["authority"], now["authority"]])
         return Eligibility(record, body, [], labels, authority)
 
     def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:
@@ -2163,6 +2353,22 @@ class Store:
             replace_file(Path(out), data)
         return data
 
+    def erase(self, rid: str, confirm_as_person: bool = False, block_recapture: bool = False,
+              key_unverified: bool = False):
+        """Erase a sensitive record and its descendants (tendmemory.erase).
+        Tier 3: a person, one record, typed confirmation. Returns an EraseResult."""
+        from .erase import erase
+
+        return erase(self, rid, confirm_as_person=confirm_as_person, block_recapture=block_recapture,
+                     key_unverified=key_unverified)
+
+    def scrub(self, ids, confirm_as_person: bool = False, rewrite_history: bool = False):
+        """Break-glass history rewrite of the named records' paths
+        (tendmemory.scrub). Never pushes. Returns a ScrubResult."""
+        from .scrub import scrub
+
+        return scrub(self, ids, confirm_as_person=confirm_as_person, rewrite_history=rewrite_history)
+
     def restore(self, bundle, confirm_as_person: bool = False):
         """Restore a bundle (bytes, a file path, or a parsed dict) into this
         store, which must be empty. Tier 3: a person confirms at an
@@ -2570,6 +2776,7 @@ class Store:
             rel = p.relative_to(self.root).as_posix()
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+        sidecar_capture.lint(self, report)
         self._registry_lines(report, doctor=False)
         self._receipt_lines(report, doctor=False)
         self._module_lists(report)
@@ -2723,6 +2930,10 @@ class Store:
         if problem:
             report.warnings.append("%s: local sources read as unverifiable and pointers to local "
                                    "files cannot resolve" % problem)
+        sidecar_capture.doctor(self, report)
+        from .remotes import doctor as remotes_doctor
+
+        remotes_doctor(self, report)
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)
