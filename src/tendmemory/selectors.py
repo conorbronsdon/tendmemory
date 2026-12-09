@@ -40,6 +40,8 @@ from dataclasses import dataclass
 
 import yaml
 
+from .schema import fingerprint
+
 KINDS = ("regex", "heading", "table_row", "json_path", "lines", "whole")
 
 OK = "ok"
@@ -344,8 +346,9 @@ def _check_keys(root) -> None:
         if isinstance(node, yaml.MappingNode):
             for key, value in node.value:
                 if key.tag not in (_STR_TAG, _MERGE_TAG):
+                    # The key's spelling is source text: fingerprinted, never printed.
                     raise YamlKeyRefused("the YAML document has a non-string key (%s); only string keys are read"
-                                         % _node_text(key))
+                                         % fingerprint(_node_text(key)))
                 stack += [key, value]
         elif isinstance(node, yaml.SequenceNode):
             stack += node.value

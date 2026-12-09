@@ -56,8 +56,7 @@ and why it was skipped.
   either one are trusted. If you run `npx tendmemory` from `~` or `/`, the
   "inside the current directory" rule does not filter them.
 - **Newlines on Windows.** Through npx on Windows, an argument containing a
-  newline is cut at the newline (see below and
-  [issue #15](https://github.com/conorbronsdon/tendmemory/issues/15)).
+  newline is cut at the newline (see below).
 
 There is no `pipx` fallback. `pipx run` runs a `tendmem` it finds in a
 `__pypackages__` directory under the current directory before it looks at the
@@ -76,10 +75,11 @@ against a packed copy of this package and record what arrives:
   arrived unchanged in those tests. Your own shell (PowerShell or `cmd.exe`)
   applies its own quoting rules first.
 
-For multiline text on Windows, run the Python package directly instead:
-`uvx --from tendmemory tendmem ...`. `tendmem capture` does not yet read text
-from a file or stdin; that is
-[issue #15](https://github.com/conorbronsdon/tendmemory/issues/15).
+For multiline text on Windows, give `tendmem capture` the text from a file
+or from stdin: `--body-file PATH` and `--quote-file PATH`, with `-` for
+stdin. The launcher passes stdin through to the Python process. A Python
+release older than these flags does not have them; with one, run the Python
+package directly instead: `uvx --from tendmemory tendmem ...`.
 
 On macOS and Linux the same tests show every argument arriving unchanged.
 

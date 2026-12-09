@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from .schema import key_label
+
 SHAPES = (
     ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("cloud access key id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
@@ -38,7 +40,8 @@ def find_credentials(text: str) -> list:
 def _leaves(value, path):
     if isinstance(value, dict):
         for k, v in value.items():
-            yield from _leaves(v, path + (str(k),))
+            # A key is data: printed by its label, never as its text.
+            yield from _leaves(v, path + (key_label(k),))
     elif isinstance(value, list):
         for i, v in enumerate(value):
             yield from _leaves(v, path + (str(i),))
