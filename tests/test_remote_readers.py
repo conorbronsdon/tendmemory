@@ -232,7 +232,8 @@ def at_terminal(monkeypatch):
 
 
 class Spy:
-    """Recorded reader results, counting reads."""
+    """Recorded reader results, counting reads. As if a token were set: a
+    read allowed credentials reports that it sent them."""
 
     def __init__(self, directory):
         self.inner = gh.RecordedResults(directory)
@@ -240,7 +241,7 @@ class Spy:
 
     def read(self, locator, authorized=True):
         self.reads.append((locator, authorized))
-        return self.inner.read(locator)
+        return dataclasses.replace(self.inner.read(locator), credentialed=authorized)
 
 
 def write_result(root, locator, data):
@@ -734,3 +735,60 @@ def test_a_credentialed_result_is_shown_only_to_an_approved_subject(rstore):
     # Read anonymously first: the result is shared with every subject.
     fresh = rstore.source_root()
     assert fresh.read(ref, "project/other/x/y").ok and fresh.read(ref, "project/infra/deploy-freeze/status").ok
+
+
+# ------------------------------------------------- review round 5 (PR 31)
+
+
+class _Served:
+    """A urllib response for one recorded body."""
+
+    def __init__(self, url, body):
+        self.url, self.body, self.status = url, body, 200
+
+    def geturl(self):
+        return self.url
+
+    def read(self, n=-1):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _ServesFiles:
+    def __init__(self, files):
+        self.files, self.headers = files, []
+
+    def open(self, req, timeout=None):
+        self.headers.append(req.get_header("Authorization") or req.unredirected_hdrs.get("Authorization"))
+        path = req.full_url[len(gh.API):]
+        return _Served(req.full_url, self.files[path].read_bytes())
+
+
+def test_with_no_token_an_approved_read_is_public_and_shared(rstore, monkeypatch):
+    """The production reader with no token in the environment: the approved
+    subject's read sends no credential, so the result is public and the next
+    subject, not approved, gets the same result."""
+    served = _ServesFiles({
+        "/repos/example-org/infra/issues/412": DATA / "issue-412.json",
+        "/repos/example-org/infra/issues/412/comments?per_page=100&page=1": DATA / "issue-412-comments.json"})
+    monkeypatch.setattr(gh.urllib.request, "build_opener", lambda *h: served)
+    rstore.remote = remote.Remote(github=gh.GitHubReader(gh.LiveTransport(env={})))
+    root = rstore.source_root()
+    ref = "github:example-org/infra/issues/412"
+    first = root.read(ref, "project/infra/release-2.4/blocker-status")
+    assert first.ok and first.credentialed is False
+    second = root.read(ref, "project/other/x/y")
+    assert second is first and served.headers == [None, None]
+    # With a token, the same approved read is credentialed and is not shared.
+    served.headers.clear()
+    rstore.remote = remote.Remote(github=gh.GitHubReader(gh.LiveTransport(env={"GITHUB_TOKEN": TOKEN})))
+    root = rstore.source_root()
+    assert root.read(ref, "project/infra/release-2.4/blocker-status").credentialed is True
+    assert served.headers[0] == "Bearer " + TOKEN
+    from tendmemory.reader import CREDENTIALED_FOR_ANOTHER
+    assert root.read(ref, "project/other/x/y").reason == CREDENTIALED_FOR_ANOTHER

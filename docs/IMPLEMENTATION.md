@@ -1518,8 +1518,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     a root fetches each locator once: whether credentials go with it is
     decided at its first read through that root, and every later read gets
     that one result, so every part of the recall sees the same snapshot. A
-    result read with credentials is shown only to a subject they are
-    approved for; any other subject gets a fixed unreadable reason, never
+    result read with credentials (a token actually attached, as the
+    transport reports, not merely allowed) is shown only to a subject they
+    are approved for; any other subject gets a fixed unreadable reason, never
     that content. An anonymous result is shared.
 78. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so

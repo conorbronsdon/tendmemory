@@ -97,6 +97,7 @@ class Response:
     status: int                 # 0 when no response arrived
     body: bytes | None = None
     rate_limited: bool = False  # a 403 or 429 that says the rate limit is spent
+    credentialed: bool = False  # the request carried a token
 
     def __repr__(self) -> str:  # never print a body
         return "Response(status=%d)" % self.status
@@ -144,6 +145,7 @@ class LiveTransport:
         req = urllib.request.Request(API + path, method="GET", headers={
             "Accept": accept, "User-Agent": "tendmemory-remote-reader", "X-GitHub-Api-Version": "2022-11-28"})
         token = self._token() if authorized else None
+        sent = bool(token)
         if token:
             req.add_unredirected_header("Authorization", "Bearer " + token)
         # No proxy: urllib's default handler takes proxies from the
@@ -156,16 +158,16 @@ class LiveTransport:
                                                  urllib.request.HTTPSHandler(context=_tls_context()))
             with opener.open(req, timeout=self.timeout) as resp:
                 if urllib.parse.urlsplit(resp.geturl()).hostname != API_HOST:
-                    return Response(301)
+                    return Response(301, credentialed=sent)
                 body = resp.read(MAX_BYTES + 1)
-                return Response(resp.status, body)
+                return Response(resp.status, body, credentialed=sent)
         except urllib.error.HTTPError as exc:
             spent = exc.headers.get("x-ratelimit-remaining") == "0" if exc.headers is not None else False
             code = exc.code
             exc.close()
-            return Response(code, None, rate_limited=spent or code == 429)
+            return Response(code, None, rate_limited=spent or code == 429, credentialed=sent)
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
-            return Response(0)
+            return Response(0, credentialed=sent)
 
 
 class OfflineTransport:
@@ -299,8 +301,20 @@ class GitHubReader:
     def read(self, locator, authorized: bool = True) -> Read:
         """authorized: whether the transport may send credentials; only for
         a locator an approved registry entry names."""
+        sent = []
+
+        def get(path, accept):
+            resp = self.transport.get(path, accept, authorized)
+            sent.append(getattr(resp, "credentialed", False) is True)
+            return resp
+
+        result = self._read(locator, get)
+        # Whether a token went with any request this read made, from the
+        # transport: never merely whether one was allowed.
+        return Read(result.text, result.reason, result.fetched_at, any(sent))
+
+    def _read(self, locator, get) -> Read:
         loc = parse(locator)
-        get = lambda path, accept: self.transport.get(path, accept, authorized)  # noqa: E731
         if loc is None:
             return Read(None, BAD_LOCATOR)
         base = "/repos/%s/%s" % (_q(loc.owner), _q(loc.repo))

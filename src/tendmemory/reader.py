@@ -62,6 +62,9 @@ class Read:
     text: str | None
     reason: str | None = None   # why the read failed; None when text is set
     fetched_at: str | None = None   # when a remote reader fetched it (remote-readers)
+    # A remote read sent a credential with a request (a token was attached),
+    # so the result may hold what only that credential can see.
+    credentialed: bool = False
 
     @property
     def ok(self) -> bool:
@@ -130,10 +133,9 @@ class SourceRoot:
         allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
         cached = self._remote_reads.get(ref)
         if cached is not None:
-            found, credentialed = cached
-            if credentialed and not allowed:
+            if cached.credentialed and not allowed:
                 return Read(None, CREDENTIALED_FOR_ANOTHER)
-            return found
+            return cached
         reader = self.remote.reader_for(ref) if self.remote is not None else None
         if reader is None:
             found = Read(None, self.remote_off)
@@ -141,7 +143,10 @@ class SourceRoot:
             found = reader.read(ref, authorized=allowed)
             if not isinstance(found, Read):
                 found = Read(None, "the remote reader returned no result")
-        self._remote_reads[ref] = (found, allowed)
+        # Cached as read: `credentialed` says whether a token was actually
+        # sent, not whether one was allowed, so a public result read with
+        # no token configured is shared with every subject.
+        self._remote_reads[ref] = found
         return found
 
     @property
