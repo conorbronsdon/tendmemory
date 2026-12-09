@@ -101,7 +101,7 @@ def _transcript(path, fmt=None):
     and TENDMEM_TRANSCRIPT_FORMAT, which an adapter's session hook sets.
     Codex's format with no path finds the session's rollout file. A
     transcript that was named and cannot be read refuses the capture."""
-    from . import transcripts
+    from . import runtime_transcripts as transcripts
 
     if path is None:
         path = os.environ.get("TENDMEM_TRANSCRIPT") or None

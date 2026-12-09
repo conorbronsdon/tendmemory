@@ -46,7 +46,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/session.py` | Capture's per-session off switch |
 | `src/tendmemory/sample.py` | `sample`: a weighted random draw of eligible records for a person |
 | `src/tendmemory/demo.py`, `src/tendmemory/demo_data/` | `init --demo`, from packaged copies of the vendor-approval fixture |
-| `src/tendmemory/transcripts.py` | Claude Code and Codex session transcripts turned into the kernel's turns |
+| `src/tendmemory/runtime_transcripts.py` | Claude Code and Codex session transcripts turned into the kernel's turns |
 | `src/tendmemory/adapters.py`, `adapters/` | The Claude Code session hook entry point; the Claude Code and Codex adapter files |
 | `src/tendmemory/cli.py` | The `tendmem` command |
 

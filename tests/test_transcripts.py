@@ -7,7 +7,7 @@ import json
 import pytest
 
 from conftest import basic_input
-from tendmemory import transcripts as tr
+from tendmemory import runtime_transcripts as tr
 from tendmemory.cli import main
 from tendmemory.restatement import external_texts
 from tendmemory.store import Store
