@@ -1990,3 +1990,28 @@ N+5 (lane iss). **`restore_fixture` keeps a fixture's declared classes
     pinned paths, so nothing is approved or attested. The public `restore`
     is unchanged: it writes no attest receipt and, on its own, serves no
     record at a top class.
+
+N+6 (lane iss). **Every receipt read goes through one helper (issue 48).**
+    A receipt in the working tree is read only through
+    `Store._read_receipt`: the leaf and each parent directory under the
+    store are checked with `lstat`, and a symlink, a junction, a FIFO or
+    anything else that is not a regular file is not opened. Its bytes, and
+    a committed receipt blob, parse through `store.parse_receipt`, which
+    treats every failure as "does not parse": bytes that are not UTF-8,
+    text that is not JSON, and a payload nested too deep for the parser
+    (a RecursionError). Such a receipt counts for nothing and is reported
+    (choice 66), so a nested receipt under a kernel subject no longer
+    stops the store from opening, and a nested restore receipt no longer
+    crashes `doctor`, `restore-confirm` or `scrub`. `export` still refuses
+    a receipt that does not parse, now with its usual error naming the
+    receipt rather than a crash. A committed receipt is read as raw blob
+    bytes, so one that is not UTF-8 does not parse rather than failing
+    the read. The readers
+    are the history audit, the counted receipts, the sequence number
+    (restore's included, which now counts as every other writer does),
+    the held confirmations, restore's destination check, export, migrate,
+    erase and scrub. The history audit does not count a receipt committed
+    with a git mode other than a regular file's (a link, 120000), and such
+    a receipt widens its commit's scope by nothing; erase skips one too.
+    `restore-confirm` and `attest` refuse a record file that is a link or
+    not a regular file, as renewal does, before they read or replace it.
