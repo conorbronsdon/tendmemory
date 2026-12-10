@@ -405,11 +405,22 @@ def _below_profile_behind_a_derived_link(tmp_path, clock, name):
     return store, rid, tracked
 
 
+def _nothing_written_through_the_link(store, tracked):
+    """The tracked file is unchanged, nothing new sits under the link's
+    target, and git sees no change but the test's own link: on POSIX a
+    symlink at `.derived` is untracked (the ignore rule `.derived/` matches
+    a directory, not a link), while a Windows junction is ignored."""
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    notes = store.root / "notes"
+    assert sorted(p.relative_to(notes).as_posix() for p in notes.rglob("*")) == ["queue", "queue/" + tracked.name]
+    status = git(store.root, "status", "--porcelain", "--untracked-files=all").splitlines()
+    assert [line for line in status if line != "?? .derived"] == []
+
+
 def test_recall_hot_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock, capsys):
     store, _, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "below-profile.json")
     assert run("--store", str(store.root), "recall", "--hot") != 0
-    assert tracked.read_text(encoding="utf-8") == TRACKED
-    assert git(store.root, "status", "--porcelain") == ""
+    _nothing_written_through_the_link(store, tracked)
 
 
 def test_get_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock):
@@ -417,8 +428,7 @@ def test_get_never_writes_the_below_profile_queue_through_a_derived_link(tmp_pat
     got = store.get(rid)
     # The read still succeeds with its label; only the queue write is skipped.
     assert got.record is not None and "below profile" in got.labels
-    assert tracked.read_text(encoding="utf-8") == TRACKED
-    assert git(store.root, "status", "--porcelain") == ""
+    _nothing_written_through_the_link(store, tracked)
 
 
 def test_the_checks_file_is_never_saved_through_a_derived_link(tmp_path, clock):
