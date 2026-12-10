@@ -1889,7 +1889,10 @@ N+1 (lane iss). **Capture text from a file or stdin (issue 15).**
 
 N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     `renew` and `renew_by_person` write a record with
-    `recordfile.replace_file`. If any write, the receipt or the commit
+    `recordfile.replace_file`. A record whose path is a link, or is not a
+    regular file, is not read and not replaced. The same holds when a
+    parent directory on the way from the store, such as `records/`, is a
+    symlink or a junction. If any write, the receipt or the commit
     fails, every record this renewal already wrote is put back to its
     bytes from before, through the same replace, and nothing is committed.
     A receipt is written through `recordfile.create_file`: a temporary
@@ -1897,7 +1900,10 @@ N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     disk leaves no receipt at all, and a receipt is never overwritten. A
     receipt's sequence number counts only the files in `receipts/` that
     parse as a JSON object, so a file an older version cut short takes no
-    number. When putting a record back fails too, or the receipt cannot be
+    number, and so does any payload that does not parse, one nested too
+    deep to parse included. A receipt path that is not a regular file is
+    not opened and takes no number, and neither is one reached through a
+    linked parent directory. When putting a record back fails too, or the receipt cannot be
     removed, or `git reset` fails to unstage what the renewal staged, the
     renewal raises an error, chained from the first failure, that names
     every file left uncommitted or still staged; a `git reset` that cannot
