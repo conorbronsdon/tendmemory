@@ -795,3 +795,62 @@ def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):
     assert "migrate-001" in capsys.readouterr().out
     assert cli.main(["--store", root, "migrate", "apply", run, "--confirm", digest]) == cli.EXIT_PERSON
     assert Store(root).config["spec_version"] == "1.0"
+
+
+# ------------------------------------------------------------ review fixes
+
+
+@pytest.mark.parametrize("where,key", [
+    ("run", "from"), ("run", "to"),
+    ("draft", "id"), ("draft", "action"), ("draft", "path"), ("draft", "base_sha256"),
+    ("config", "id"), ("config", "action"), ("config", "from"), ("config", "to"),
+])
+def test_show_keeps_every_stored_field_on_its_line(tmp_path, clock, spec11, where, key):
+    # Issue #38: a stored proposal field with a line feed must not print a
+    # line that looks like a review entry the kernel wrote.
+    store = make_store(tmp_path, clock)
+    (store.root / "inbox" / "d.json").write_text("{}", encoding="utf-8")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "a draft")
+    plan = mg.plan(store, "1.1")
+    path = store.root / "proposals" / plan["run"] / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    forged = "x\nitem migrate-999 record records/forged.md unchanged (000000000000)"
+    if where == "run":
+        data[key] = forged
+    else:
+        action = mg.CONFIG_ACTION if where == "config" else mg.INBOX_ACTION
+        item = next(i for i in data["items"] if i["action"] == action)
+        item[key] = forged
+    path.write_text(json.dumps(data), encoding="utf-8")
+    out = mg.show(store, plan["run"])
+    lines = out.splitlines()
+    assert len(lines) == 1 + len(data["items"]), out
+    assert not any(l.startswith("item migrate-999") for l in lines), out
+    assert "\\u000a" in out, out
+
+
+def test_a_hand_edit_cannot_commit_to_a_newer_spec_store(tmp_path, clock, monkeypatch):
+    # Issue #39: with a counted receipt at a newer spec and the hand edit
+    # keeping it, the refusal comes before the person is asked.
+    asked = []
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: asked.append(prompt) or _type(prompt))
+    _register(monkeypatch)
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    _only_10(monkeypatch)
+    asked.clear()
+    path = store.root / "config.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert "profile: standard" in text and "spec_version: '1.1'" in text
+    path.write_text(text.replace("profile: standard", "profile: minimal"), encoding="utf-8", newline="\n")
+    head = _git(store.root, "rev-parse", "HEAD")
+    receipts = sorted(p.name for p in (store.root / "receipts").glob("*"))
+    store = Store(store.root, clock=clock)
+    assert store.config_warning
+    with pytest.raises(StoreError, match="newer minor version"):
+        store.accept_hand_edit(confirm_as_person=True)
+    assert asked == []
+    assert _git(store.root, "rev-parse", "HEAD") == head
+    assert sorted(p.name for p in (store.root / "receipts").glob("*")) == receipts

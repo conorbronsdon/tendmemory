@@ -1361,6 +1361,14 @@ class Store:
             last = self._last_config_receipt()
             if last is not None and on_disk.get("spec_version") != last["config"].get("spec_version"):
                 raise StoreError("spec_version changes only through `tendmem migrate`, which checks every record")
+            if last is not None:
+                # A store written to a newer minor version is never written
+                # to, an accepted hand edit included (SPEC section 4).
+                from .migrate import newer_problem
+
+                newer = newer_problem(on_disk)
+                if newer:
+                    raise StoreError("cannot accept this config.yaml: %s" % newer)
             if last is None:
                 from .migrate import hand_edit_problem
 
