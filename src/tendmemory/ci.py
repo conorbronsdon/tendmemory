@@ -243,6 +243,8 @@ def install_hook(store: Store, repo=None, force: bool = False, command: str = "t
             raise StoreError("a pre-push hook that tendmem did not write exists at %s; pass --force to replace it"
                              % path)
     hooks.mkdir(parents=True, exist_ok=True)
-    path.write_text(hook_text(store.root, command), encoding="utf-8", newline=chr(10))
+    # Never through a link, even with --force, and never in place: a fresh
+    # file renamed over the old hook.
+    replace_file(path, hook_text(store.root, command), "the pre-push hook")
     os.chmod(path, 0o755)
     return path

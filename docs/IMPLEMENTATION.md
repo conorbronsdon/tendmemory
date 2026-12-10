@@ -245,7 +245,9 @@ a capture to supply.
     `[labels: below profile]` line before the file in text output, a
     `labels` list in `--json`) and queued in
     `.derived/queue/below-profile.json`, which is untracked, so a read never
-    changes a tracked file (DESIGN test 31).
+    changes a tracked file (DESIGN test 31). When `.derived` (or its
+    `queue` directory) resolves anywhere but the store's own, or git tracks
+    the queue file, the queue write is skipped and the read still succeeds.
 19. **Source classes at read time.** Reads and `lint` classify every stored
     source with the same function capture uses (`authority.read_class`),
     and parents recursively the same way, instead of reading stored stamps.
@@ -428,7 +430,9 @@ a capture to supply.
     writes or overwrites it. Recall, `why`, `check` and renewal write it. A record found
     `source changed` is queued in `.derived/queue/source-changed.json`, the
     input the next curator pass starts from, and leaves the queue at its
-    next `verified` check. Both files are untracked and disposable: a
+    next `verified` check. Either file is skipped, never written, when its
+    directory resolves anywhere but under the store's own `.derived` or git
+    tracks it. Both files are untracked and disposable: a
     missing, corrupt or older-version file counts as empty, so records read
     as `never checked` until the next completed check.
 31. **Renewal is its own verb.** DESIGN says the read path never acts and
@@ -1553,7 +1557,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     base it exits 2. `tendmem ci install-hook` writes `pre-push` into the
     source repository's hooks directory (never the store's), refusing,
     unless `--force`, an existing hook (a dangling link included) that does
-    not start with exactly the header it writes. `ci report --out` refuses
+    not start with exactly the header it writes. It refuses a link or a
+    non-regular file there even with `--force`, and writes a fresh file it
+    renames over the old hook. `ci report --out` refuses
     a link or a non-regular file and writes a fresh file it renames into
     place. The hook compares, per pushed
     ref, the remote's commit with the pushed one; for a new ref, the single
@@ -1576,7 +1582,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
     run as an argument list with no shell and with only named environment
     variables (`PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TEMP`, `TMP`,
-    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded. Its JSON is untrusted input: every value is type-checked,
+    `TMPDIR`, `LANG`, `LC_*`), its standard error discarded and at most 8 MiB
+    of its standard output read (more is refused unparsed, the same cap as a
+    report file). Its JSON is untrusted input: every value is type-checked,
     and a malformed entry names no file.
     `tendmem drift sources` prints a `sources.yaml` entry per canonical
     (subject prefix `ssot/<fact name>`, the file, a `regex` or `json_path`
@@ -1608,7 +1616,9 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
 N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
     rebuilds the set from records through the one eligibility check and
     rewrites `.derived/INDEX.md` only when it differs; it never serves the
-    file. The header DESIGN describes (profile, protections off, head
+    file. The load refuses, and writes nothing, when `.derived` resolves
+    anywhere but the store's own `.derived` (a committed link, say) or git
+    tracks `.derived/INDEX.md`, so a read never changes tracked content. The header DESIGN describes (profile, protections off, head
     commit, generation date, a digest per line) is written, and the head
     line says it is informational: a header match is not trusted, because a
     registered source's class is re-read at every read (stage 2) and an

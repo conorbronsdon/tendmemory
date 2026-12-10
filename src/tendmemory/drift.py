@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -302,11 +303,32 @@ def run_checker(checker: str, args: list, timeout: int = 120) -> tuple:
     shell, no credentials in its environment, standard error discarded;
     the output is untrusted."""
     try:
-        proc = subprocess.run([sys.executable, checker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=checker_env(), timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        proc = subprocess.Popen([sys.executable, checker, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=checker_env())
+    except OSError as exc:
         return 2, None, "the checker did not run (%s)" % type(exc).__name__
-    out, code = proc.stdout, proc.returncode
+    # At most MAX_REPORT bytes are read, the same cap as a report file.
+    fired = threading.Event()
+
+    def _kill():
+        fired.set()
+        proc.kill()
+
+    timer = threading.Timer(timeout, _kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        out = proc.stdout.read(MAX_REPORT + 1)
+        if len(out) > MAX_REPORT:
+            proc.kill()
+            proc.wait()
+            return 2, None, "the checker's output is too large"
+        code = proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+    if fired.is_set():
+        return 2, None, "the checker did not run (TimeoutExpired)"
     try:
         data = json.loads(out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
