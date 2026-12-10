@@ -164,7 +164,11 @@ class ChecksFile:
             self.queue.pop(rid, None)
 
     def save(self) -> None:
+        from .store import derived_write_problem
+
         for path, data in ((self.path, self.data), (self.queue_path, self.queue)):
+            if derived_write_problem(self.path.parent.parent, path):
+                continue  # derived data: skipped, never written through a link or onto a tracked file
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.with_name(path.name + ".tmp")

@@ -323,3 +323,43 @@ def test_action_runs_no_module_from_the_checkout(setup, tmp_path):
                                          "base": base}, ws, {"PIP_NO_INDEX": "1"})
     assert not marker.exists()
     assert code == 0 and outputs["exit-code"] == "0" and "0 records with a changed span" in summary
+
+
+# ----------------------------------------------- hook install (#44)
+
+
+def _hooks(src):
+    hooks = src / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    return hooks
+
+
+def test_install_hook_refuses_a_link_even_with_force(setup, tmp_path):
+    from tendmemory.store import StoreError
+
+    src, store, _ = setup
+    target = tmp_path / "victim.sh"
+    target.write_text(ci.HOOK_HEADER + "keep" + NL, encoding="utf-8", newline=NL)
+    link = _hooks(src) / "pre-push"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("cannot make a file link here")
+    for force in (False, True):
+        with pytest.raises(StoreError, match="link"):
+            ci.install_hook(store, force=force)
+        assert target.read_text(encoding="utf-8") == ci.HOOK_HEADER + "keep" + NL and link.is_symlink()
+
+
+def test_install_hook_replaces_the_hook_rather_than_writing_in_place(setup, tmp_path):
+    """A file sharing the hook's inode (a hard link) keeps its content: the
+    new hook is a fresh file renamed into place."""
+    src, store, _ = setup
+    hook = _hooks(src) / "pre-push"
+    hook.write_text(ci.HOOK_HEADER + "old" + NL, encoding="utf-8", newline=NL)
+    other = tmp_path / "other.sh"
+    os.link(hook, other)
+    path = ci.install_hook(store)
+    assert path.read_text(encoding="utf-8") == ci.hook_text(store.root)
+    assert other.read_text(encoding="utf-8") == ci.HOOK_HEADER + "old" + NL
+    assert sorted(p.name for p in hook.parent.iterdir() if p.name.startswith(".pre-push")) == []
