@@ -118,8 +118,14 @@ def parse(text):
     the kernel cannot read in full confers nothing (fail closed)."""
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError:
-        return [], ["sources.yaml is not valid YAML"]
+    except Exception as exc:  # noqa: BLE001
+        # Any failure (a YAMLError, a ValueError, KeyError or AttributeError
+        # from a malformed scalar tag, or a RecursionError) can quote the
+        # source: give the class of the error and where, never str(exc).
+        mark = getattr(exc, "problem_mark", None)
+        where = (" at line %d, column %d" % (mark.line + 1, mark.column + 1)
+                 if mark is not None else " (line and column unknown)")
+        return [], ["sources.yaml is not valid YAML: %s%s" % (type(exc).__name__, where)]
     if data is None:
         data = []
     if not isinstance(data, list):

@@ -250,12 +250,12 @@ def frame_problem(frame, rid, stored):
     The frame is parsed line by line, never searched for substrings. The
     header is `[memory ID | KIND | ...]` with the class third unless the kind
     is an untrusted report. Below it, for a value record, the claim's lines
-    exactly as escaped; for an untrusted report with quoted sources, then,
-    for each quoted source on disk in order, `Source REF said:` and every
-    quote line prefixed `> `, each equal to the stored quote after the
-    documented escaping, and last the report warning, with nothing after it.
-    Any other frame ends with its claim. No line under the header may
-    open a frame. Pointer frames are held to the header alone here."""
+    exactly as escaped; for an untrusted report, then, for each quoted source
+    on disk in order, `Source REF said:` and every quote line prefixed `> `,
+    each equal to the stored quote after the documented escaping, and last the
+    report warning, with nothing after it. Any other frame ends with its claim.
+    No line under the header may open a frame. Pointer frames are held to the
+    header alone here."""
     if not isinstance(frame, str) or not frame.endswith("\n"):
         return "the frame is not newline-terminated text"
     # The kernel prints every such character escaped, so a raw one (a CR, any
@@ -295,10 +295,6 @@ def frame_problem(frame, rid, stored):
     if kind != UNTRUSTED_REPORT:
         return None if not rest else "the frame of %s has lines after its claim" % rid
     quoted = [s for s in stored.get("sources") or [] if isinstance(s, dict) and s.get("quote")]
-    if not quoted:
-        # A report with no quoted source is framed by its header alone; the
-        # kernel prints no warning under it (issue 28).
-        return None if not rest else "the frame of %s has lines after its claim" % rid
     for s in quoted:
         said = _visible(_content_line("Source %s said:" % _FRAME_VALUE.sub("?", str(s.get("ref")))))
         quote = [_visible("> " + line) for line in _lf(s["quote"]).split("\n")]
