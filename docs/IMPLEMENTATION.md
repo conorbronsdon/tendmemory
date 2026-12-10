@@ -1953,7 +1953,11 @@ N+5 (lane iss). **Every receipt read goes through one helper (issue 48).**
     (a RecursionError). Such a receipt counts for nothing and is reported
     (choice 66), so a nested receipt under a kernel subject no longer
     stops the store from opening, and a nested restore receipt no longer
-    stops `doctor`, `export`, `restore-confirm` or `scrub`. The readers
+    crashes `doctor`, `restore-confirm` or `scrub`. `export` still refuses
+    a receipt that does not parse, now with its usual error naming the
+    receipt rather than a crash. A committed receipt is read as raw blob
+    bytes, so one that is not UTF-8 does not parse rather than failing
+    the read. The readers
     are the history audit, the counted receipts, the sequence number
     (restore's included, which now counts as every other writer does),
     the held confirmations, restore's destination check, export, migrate,

@@ -159,7 +159,7 @@ def _record_receipts(store, commits, rid) -> set:
     """receipts/ paths that, at any of these commits, hold a receipt that
     carries rid's claim digest, file digests, locators or selectors, by the
     one index of such receipts (store.receipt_record_ids)."""
-    from .store import UNPARSED, StoreError, _git, parse_receipt, receipt_record_ids
+    from .store import UNPARSED, StoreError, _git, _store_git_args, git_env, parse_receipt, receipt_record_ids
 
     proc = _git(store.root, "grep", "-l", "-F", "-e", rid, *commits, "--", "receipts", check=False)
     if proc.returncode not in (0, 1):
@@ -169,7 +169,13 @@ def _record_receipts(store, commits, rid) -> set:
         commit, _, path = line.partition(":")
         if path in found or not path.startswith("receipts/"):
             continue
-        shown = _git(store.root, "show", "%s:%s" % (commit, path), check=False)
+        # The blob's raw bytes: parse_receipt decodes them, so bytes that
+        # are not UTF-8 count as "does not parse" instead of failing here.
+        shown = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), "cat-file", "blob",
+                                "%s:%s" % (commit, path)], cwd=str(store.root), capture_output=True,
+                               env=git_env())
+        if shown.returncode != 0:
+            continue
         data = parse_receipt(shown.stdout)
         if data is UNPARSED:
             continue

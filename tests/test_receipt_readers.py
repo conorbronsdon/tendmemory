@@ -124,6 +124,22 @@ def test_scrub_skips_a_nested_committed_receipt_naming_the_record(sstore):
     assert scrub_mod._record_receipts(sstore, [_head(sstore)], rid) == set()
 
 
+def test_scrub_skips_a_committed_receipt_that_is_not_utf8_naming_the_record(sstore, monkeypatch):
+    """git grep finds the id in the raw bytes; the read must not decode
+    them as text before parse_receipt sees them. On Windows a text-mode
+    read fails in subprocess's reader thread, so that is watched too."""
+    import threading
+
+    raised = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args.exc_type))
+    rid = sstore.capture(selected_input()).id
+    path = sstore.root / "receipts" / "000090-20261001T000000Z-attest.json"
+    path.write_bytes(b'{"kind": "attest", "id": "' + rid.encode("ascii") + b'", "x": "\xff\xfe"}\n')
+    _commit(sstore, "receipts/" + path.name, "hand edit: a receipt that is not UTF-8")
+    assert scrub_mod._record_receipts(sstore, [_head(sstore)], rid) == set()
+    assert raised == []
+
+
 # ------------------------------------------------------- linked paths
 
 
@@ -179,11 +195,16 @@ def test_scrub_does_not_read_a_restore_receipt_lstat_says_is_a_link(sstore, monk
     rid = sstore.capture(selected_input()).id
     path = _plant(sstore, "000090-20261001T000000Z-restore.json",
                   '{"kind": "restore", "inert_confirmations": {"%s": {}}}\n' % rid)
+    # A second, plain restore receipt keeps the confirmation pending while
+    # the first is masked, so only the scrub read of the masked one is tested.
+    _plant(sstore, "000091-20261001T000000Z-restore.json",
+           '{"kind": "restore", "inert_confirmations": {"%s": {}}}\n' % rid)
     # The record is here without a confirmation, so the receipt holds a pending one.
     assert rid in sstore.pending_restore_confirmations()
     with pytest.raises(StoreError, match="pending confirmation"):
         scrub_mod._refuse_stranded_confirmations(sstore, set(), ["receipts/" + path.name])
     _as_link(monkeypatch, path)
+    assert rid in sstore.pending_restore_confirmations()
     scrub_mod._refuse_stranded_confirmations(sstore, set(), ["receipts/" + path.name])
 
 
