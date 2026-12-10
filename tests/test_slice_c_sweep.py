@@ -72,10 +72,25 @@ def built(tmp_path_factory):
     def clock():
         return state["now"]
     clock.state = state
-    src = make_repo(base / "src", {"ops/approvals.md": REGISTER})
     with pytest.MonkeyPatch.context() as mp:
+        # What conftest's function-scoped isolated_git and no_network give
+        # every test, for a fixture that runs before them.
+        empty = base / "gitconfig"
+        empty.write_text("", encoding="utf-8")
+        mp.setenv("GIT_CONFIG_GLOBAL", str(empty))
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for k in ("GIT_AUTHOR", "GIT_COMMITTER"):
+            mp.setenv(k + "_NAME", "Test Author")
+            mp.setenv(k + "_EMAIL", "author@example.invalid")
+        for name in ("TENDMEM_STORE", "TENDMEM_RUNTIME", "TENDMEM_CAPTURE", "TENDMEM_SESSION",
+                     "TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+            mp.delenv(name, raising=False)
+        mp.setenv("TENDMEM_REMOTE_OFFLINE", "1")
+        mp.setenv("TENDMEM_KEYS", "dir")
+        mp.setenv("TENDMEM_KEY_DIR", str(base / "keys"))
         mp.setattr(person, "is_interactive", lambda: True)
         mp.setattr(person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0])
+        src = make_repo(base / "src", {"ops/approvals.md": REGISTER})
         store = store_on(base, clock, src, "minimal")
         runs = build(store)
     return store.root, clock, runs
