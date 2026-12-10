@@ -43,6 +43,13 @@ first. No read consults receipts: a record on disk carries no confirmation a
 person has not given in this store, and a lost receipt loses the
 confirmation. Only evalsupport.restore_fixture, whose content is pinned to the
 repository's committed tree, writes confirmations directly.
+
+Fixtures. evalsupport.restore_fixture also restores ``verbatim``: after the
+same checks, each record file is written as the bundled text, which is the
+committed fixture blob, and nothing is rewritten (no ``review.last_verified``,
+no ``scope``; a record with no scope of its own is refused). So the files
+equal the committed blobs the eval-only attestation compares them with
+(choice 65).
 """
 from __future__ import annotations
 
@@ -114,6 +121,12 @@ class RestoreResult:
     inert_confirmations: list = field(default_factory=list)
     read: dict = field(default_factory=dict)
     commit: str | None = None
+    # Set by evalsupport.restore_fixture only: the eval-only pinned registry
+    # approval and attestations it ran after the restore, and why any refused.
+    registry_approved: bool | None = None
+    registry_refused: str | None = None
+    attested: list = field(default_factory=list)
+    attest_refused: dict = field(default_factory=dict)
 
     def withheld(self) -> dict:
         return {i: r["reasons"] for i, r in self.read.items() if not r["served"]}
@@ -331,8 +344,10 @@ def _digest_checked(record: dict) -> bool:
 
 
 
-def plan(bundle: dict, config: dict, at: str) -> list:
-    """Check every record and return what restore would write. Writes nothing."""
+def plan(bundle: dict, config: dict, at: str, verbatim: bool = False) -> list:
+    """Check every record and return what restore would write. Writes nothing.
+    ``verbatim`` (evalsupport.restore_fixture only) plans every record as it
+    is, with nothing rewritten, and refuses a record with no scope."""
     store = _store_mod()
     authority_on = bool(config["modules"].get("authority"))
     exported_scope = dict(bundle["manifest"]["scope"])
@@ -433,7 +448,12 @@ def plan(bundle: dict, config: dict, at: str) -> list:
         reasons = authority_guard(record, lookup, authority_on, config.get("spec_version"))
         if reasons:
             _refuse("%s: %s; nothing was written" % (rid, "; ".join(reasons)))
-        out.append(_rewrite(d, rid, record, body, at, exported_scope))
+        if verbatim:
+            if "scope" not in record:
+                _refuse("%s: a fixture record must carry its own scope; nothing was written" % rid)
+            out.append(Planned(d, rid, record, body, [], _digest_checked(record)))
+        else:
+            out.append(_rewrite(d, rid, record, body, at, exported_scope))
     return out
 
 
@@ -546,11 +566,13 @@ def restore(store, data, confirm_as_person: bool = False) -> RestoreResult:
     return _restore(store, bundle, approve, accept_confirmations=False, fixture=None)
 
 
-def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> RestoreResult:
+def _restore(store, bundle, approve, accept_confirmations: bool, fixture, verbatim: bool = False) -> RestoreResult:
     """The restore itself. ``approve`` is the person check; only
     evalsupport.restore_fixture passes None, for content pinned to the
-    repository. In-process code can always write files directly, so this is
-    a gate on the library and command line surface, not a sandbox."""
+    repository, and only it passes ``verbatim``, which writes each record
+    file as the bundled text. In-process code can always write files
+    directly, so this is a gate on the library and command line surface, not
+    a sandbox."""
     sm = _store_mod()
     bundle = read_bundle(bundle)
     with store._lock():
@@ -563,7 +585,7 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
         if problems:
             _refuse("restore writes only into an empty store: %s" % "; ".join(problems))
         at = sm._ts(store.clock())
-        planned = plan(bundle, config, at)
+        planned = plan(bundle, config, at, verbatim)
         inert = {}
         if not accept_confirmations:
             for p in planned:
@@ -573,7 +595,8 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
                     p.rewritten.append("confirmation")
         if approve is not None:
             approve(audience_detail(bundle, config, planned, inert), len(planned))
-        texts = [(p, render_record_file(p.record, p.body)) for p in planned]
+        texts = [(p, bundle["files"]["%s/%s.md" % (p.dir, p.id)] if verbatim
+                  else render_record_file(p.record, p.body)) for p in planned]
         _write_all(store, bundle, texts, inert, fixture)
     result = RestoreResult(
         bundle_sha256=bundle["payload_sha256"],
@@ -585,12 +608,17 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
         below_profile=[p.id for p in planned if store._validate_for_profile(p.record)],
         inert_confirmations=sorted(inert),
     )
-    for p in planned:
-        got = store.get(p.id)
-        result.read[p.id] = {"served": got.id == p.id, "authority": got.authority,
-                             "labels": got.labels, "reasons": got.reasons}
-    result.commit = sm._git(store.root, "rev-parse", "HEAD").stdout.strip()
+    read_back(store, result)
     return result
+
+
+def read_back(store, result: RestoreResult) -> None:
+    """What a default read does with each restored record now, and HEAD."""
+    for rid in result.restored:
+        got = store.get(rid)
+        result.read[rid] = {"served": got.id == rid, "authority": got.authority,
+                            "labels": got.labels, "reasons": got.reasons}
+    result.commit = _store_mod()._git(store.root, "rev-parse", "HEAD").stdout.strip()
 
 
 def publish_temp(dst: Path, nonce: str) -> Path:
