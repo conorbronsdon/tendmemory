@@ -30,6 +30,12 @@ ITEM_RE = re.compile(r"^[a-z]+-\d{3}$")
 REVIEW_REF_RE = re.compile(r"^review:(?P<run>[^/#]+)/(?P<seq>\d+)#(?P<item>[a-z]+-\d{3})$")
 # The proposal actions (DESIGN section 5, Propose).
 ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "add", "flag")
+# The curators whose runs live here: the passes (curate.CURATORS) and a
+# person's or agent's direct request (`tendmem retract`). `migrate` keeps
+# its own batches in proposals/ and reads them itself.
+RUN_CURATORS = ("lint", "rot", "contradiction", "retract")
+# How a person may resolve a flag (review.decide --resolve).
+RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
 
 class ProposalError(ValueError):
@@ -70,59 +76,67 @@ def read_json(path: Path):
 def run_dir(store, run: str) -> Path:
     if not isinstance(run, str) or not RUN_RE.match(run):
         raise ProposalError("not a run id")
+    if run.split("-")[1] not in RUN_CURATORS:
+        raise ProposalError("%s is not a curation run" % run)
     path = store.root / "proposals" / run
     if not (path / "proposals.json").is_file():
         raise ProposalError("no proposal run %s" % run)
     return path
 
 
+class RunRefused(ProposalError):
+    """A run with anything malformed in its stored files: its proposals,
+    a decision record, or an apply receipt that names it. It is refused
+    whole and nothing of it is read (choice 72)."""
+
+
 def load_run(store, run: str) -> dict:
-    """A run's proposals.json, every item checked once here (`item_problem`).
-    An item that fails is moved out of `items` into `malformed` as an opaque
-    entry (its id when that is an item id, its position, the reason), so no
-    reader ever reads a field of it."""
+    """A run's proposals.json, with `decisions` ([(seq, path, record)] in
+    order) and `reopened` (seq -> ids an apply returned stale or refused).
+    Every stored document of the run is checked here, against the one
+    shape table below, before any of it is used. Anything malformed, or any failure while
+    checking, refuses the run whole (RunRefused)."""
     path = run_dir(store, run)
+    where = "its proposals.json"
     try:
         data = read_json(path / "proposals.json")
-    except (OSError, ValueError):
-        raise ProposalError("run %s has an unreadable proposals.json" % run) from None
-    if not (isinstance(data, dict) and data.get("run") == run and isinstance(data.get("items"), list)):
-        raise ProposalError("run %s has a malformed proposals.json" % run)
-    items, bad = [], []
-    for n, item in enumerate(data["items"]):
-        why = item_problem(item)
-        if why:
-            bad.append({"id": _usable_id(item), "position": n, "reason": why})
-        else:
-            items.append(item)
-    data["items"], data["malformed"] = items, bad
-    # The gate's rejections are shown as text: an entry that is not one is dropped.
-    rejected = data.get("rejected")
-    data["rejected"] = [r for r in rejected if isinstance(r, dict) and isinstance(r.get("reasons", []), list)
-                        and all(isinstance(x, str) for x in r.get("reasons", []))] if isinstance(rejected, list) else []
+        _proposals_shape(run, data)
+        decisions = []
+        for seq, p in decision_files(store, run):
+            where = "decision record %d" % seq
+            record = read_json(p)
+            _decision_shape(run, seq, record)
+            decisions.append((seq, p, record))
+        where = "an apply receipt that names it"
+        reopened = _reopened(store, run)
+    except Exception:
+        # Fail closed: a parse that recursed too deep, a key missing, a
+        # type nobody expected. The reason is fixed text, never a stored value.
+        raise RunRefused("run %s is refused: %s is malformed, so nothing of the run is read" % (run, where)) from None
+    data["decisions"], data["reopened"] = decisions, reopened
     return data
 
 
-def _usable_id(item):
-    iid = item.get("id") if isinstance(item, dict) else None
-    return iid if isinstance(iid, str) and ITEM_RE.match(iid) else None
-
-
-def malformed_label(entry: dict) -> str:
-    """How an opaque malformed entry is named: its id, else its position."""
-    return entry["id"] if entry.get("id") else "%s %d" % (entry.get("where", "item at position"), entry["position"])
+def run_problem(store, run: str):
+    """Why a run is refused, or None."""
+    try:
+        load_run(store, run)
+    except RunRefused as exc:
+        return str(exc)
+    return None
 
 
 def iter_runs(store):
     base = store.root / "proposals"
     for path in sorted(base.iterdir()) if base.is_dir() else []:
-        if path.is_dir() and RUN_RE.match(path.name) and (path / "proposals.json").is_file():
+        if (path.is_dir() and RUN_RE.match(path.name) and path.name.split("-")[1] in RUN_CURATORS
+                and (path / "proposals.json").is_file()):
             yield path.name
 
 
 def decision_files(store, run: str) -> list:
     """[(seq, path)] in order."""
-    ddir = run_dir(store, run) / "decisions"
+    ddir = store.root / "proposals" / run / "decisions"
     out = []
     for p in ddir.glob("*.json") if ddir.is_dir() else []:
         if p.stem.isdigit():
@@ -130,87 +144,274 @@ def decision_files(store, run: str) -> list:
     return sorted(out)
 
 
-def load_decisions(store, run: str) -> list:
-    """[(seq, path, data)] for every readable decision record of a run, each
-    accepted entry checked once here: an entry that is not {id, digest,
-    item, resolution?} with an item that passes `item_problem` and has the
-    entry's id is moved into `malformed` (opaque, as in load_run). The id
-    lists keep only item ids, and a statement that is not text by and at
-    someone is dropped."""
-    out = []
-    for seq, path in decision_files(store, run):
-        try:
-            data = read_json(path)
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("run") == run and data.get("seq") == seq:
-            out.append((seq, path, _checked_decision(data)))
-    return out
-
-
-def _checked_decision(data: dict) -> dict:
-    accepted, bad = [], []
-    raw = data.get("accepted")
-    for n, e in enumerate(raw if isinstance(raw, list) else []):
-        why = None
-        if not isinstance(e, dict) or _usable_id(e) is None:
-            why = "the entry has no item id"
-        elif not isinstance(e.get("digest"), str) or not isinstance(e.get("resolution", ""), str):
-            why = "the entry's digest or resolution is not text"
-        else:
-            why = item_problem(e.get("item"))
-            if why is None and e["item"]["id"] != e["id"]:
-                why = "the entry's item has another id"
-        if why:
-            bad.append({"id": _usable_id(e), "position": n, "where": "accepted entry", "reason": why})
-        else:
-            accepted.append(e)
-    data["accepted"], data["malformed"] = accepted, bad
-    for key in ("rejected", "acknowledged"):
-        ids = data.get(key)
-        data[key] = [i for i in ids if isinstance(i, str) and ITEM_RE.match(i)] if isinstance(ids, list) else []
-    said = data.get("statements")
-    data["statements"] = {k: v for k, v in said.items() if isinstance(k, str) and isinstance(v, dict) and all(
-        isinstance(v.get(f), str) for f in ("by", "at", "text"))} if isinstance(said, dict) else {}
-    return data
+def load_decisions(store, run: str, data=None) -> list:
+    """[(seq, path, record)] for every decision record of a run, checked
+    with the run (load_run)."""
+    return (data if data is not None else load_run(store, run))["decisions"]
 
 
 def _reopened(store, run: str) -> dict:
     """seq -> ids an apply of that decision record returned stale or refused.
-    Those items go back to review: nothing was written for them."""
+    Those items go back to review: nothing was written for them. A receipt
+    that does not parse names no run and is skipped; one that names this
+    run is checked for the fields read here, and a malformed one refuses
+    the run (load_run)."""
     out = {}
     for p in store._receipt_paths():
         if not p.name.endswith("-apply.json"):
             continue
         try:
             data = json.loads(p.read_bytes().decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except Exception:
             continue
-        if not isinstance(data, dict) or data.get("run") != run or not isinstance(data.get("review_seq"), int):
+        if not isinstance(data, dict) or data.get("run") != run:
             continue
+        _need(_int(data.get("review_seq")))
         ids = out.setdefault(data["review_seq"], set())
         for key in ("stale", "refused"):
-            for e in data.get(key) or []:
-                if isinstance(e, dict) and isinstance(e.get("id"), str):
-                    ids.add(e["id"])
+            entries = data.get(key)
+            _need(isinstance(entries, list))
+            for e in entries:
+                _need(isinstance(e, dict) and _item_id(e.get("id")))
+                ids.add(e["id"])
     return out
 
 
-def decided(store, run: str) -> dict:
+def decided(store, run: str, data=None) -> dict:
     """item id -> how a review decided it (accepted, rejected, acknowledged).
-    An accepted item that its apply returned stale or refused is open again."""
+    An accepted item that its apply returned stale or refused is open again.
+    `data` is the run as load_run returned it, when the caller has it."""
+    data = data if data is not None else load_run(store, run)
     out = {}
-    reopened = _reopened(store, run)
-    for seq, _, data in load_decisions(store, run):
-        for entry in data["accepted"]:
-            if entry["id"] in reopened.get(seq, ()):
+    for seq, _, record in data["decisions"]:
+        for entry in record["accepted"]:
+            if entry["id"] in data["reopened"].get(seq, ()):
                 out.pop(entry["id"], None)
             else:
                 out.setdefault(entry["id"], "accepted")
         for key in ("rejected", "acknowledged"):
-            for iid in data[key]:
+            for iid in record[key]:
                 out.setdefault(iid, key)
     return out
+
+
+# ------------------------------------------------------------ stored shape
+#
+# The one shape authority for what a run stores (choice 72). Every field of
+# every document is in a closed table: a key the table does not list, a
+# required key that is missing, or a value of the wrong type or form makes
+# the document malformed. Pure functions over parsed JSON; nothing here
+# reads the store.
+
+
+class _Bad(Exception):
+    pass
+
+
+def _need(ok) -> None:
+    if not ok:
+        raise _Bad()
+
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+FLAG_REF_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}#[a-z]+-\d{3}$")
+# Changes the kernel applies; `add` passes no gate in this version, so no
+# stored item carries it.
+CHANGES = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight")
+
+
+def _text(v) -> bool:
+    return isinstance(v, str)
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _hex(v) -> bool:
+    return isinstance(v, str) and bool(_HEX64.match(v))
+
+
+def _item_id(v) -> bool:
+    return isinstance(v, str) and bool(ITEM_RE.match(v))
+
+
+def _rid(v) -> bool:
+    return isinstance(v, str) and record_id_ok(v)
+
+
+def _one_of(*values):
+    return lambda v: isinstance(v, str) and v in values
+
+
+def _list(check, nonempty=False):
+    return lambda v: isinstance(v, list) and (bool(v) or not nonempty) and all(check(x) for x in v)
+
+
+def _object(required: dict, optional: dict = None):
+    """A JSON object with exactly the required keys and any of the optional
+    ones, each passing its check."""
+    optional = optional or {}
+
+    def check(v):
+        if not isinstance(v, dict) or not set(required) <= set(v) or set(v) - set(required) - set(optional):
+            return False
+        return all((required.get(k) or optional[k])(x) for k, x in v.items())
+    return check
+
+
+# A selector and a pointer are any JSON object here: before the gate reads
+# them at apply (selectors.validate, the pointer capture), they are only
+# compared and copied.
+_EVIDENCE = _object({"ref": lambda v: isinstance(v, str) and bool(v)},
+                    {"select": lambda v: isinstance(v, dict), "quote": _text, "sha256": _text, "authority": _text,
+                     "observed_at": _text, "unverified": _text})
+_REVIEW_SOURCE = _object({"ref": _text, "observed_at": _text, "quote": _text, "authority": _text})
+
+# Every field a stored item may carry, and its check.
+FIELDS = {
+    "id": _item_id, "action": _text, "target": _rid, "base_sha256": _hex, "reasoning": _text,
+    "evidence": _list(_EVIDENCE), "confidence": _one_of("high", "medium", "low"),
+    "review_tier": lambda v: _int(v) and 0 <= v <= 3, "origin": _one_of("kernel", "runtime", "request"),
+    "gate": _list(_text), "held_for_person": lambda v: isinstance(v, bool),
+    "valid_to": _text, "valid_from": _text,
+    "successor": _object({"claim": _text, "mode": _one_of("value", "pointer")},
+                         {"id": _rid, "pointer": lambda v: isinstance(v, dict), "body": _text}),
+    "kind": _one_of("never_true", "withdrawn"), "reason": _text,
+    "survivor": _rid, "survivor_sha256": _hex,
+    "factor": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1,
+    "cites": _list(_object({"id": _rid, "sha256": _hex}), nonempty=True),
+    "bound": _list(_object({"id": _rid, "material": _hex}), nonempty=True),
+    "records": _list(_rid, nonempty=True), "recheck_of": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.match(v)),
+    "downgraded_from": _one_of(*CHANGES), "original": lambda v: isinstance(v, dict),
+    "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
+}
+# Per action: (required, optional) beyond what every item of its kind has.
+ACTION_KEYS = {
+    "confirm": ((), ()),
+    "amend": ((), ()),
+    "supersede": (("successor",), ("valid_to", "valid_from")),
+    "repoint": (("successor",), ("valid_to", "valid_from")),
+    "retract": (("kind", "reason"), ()),
+    "merge": (("survivor", "survivor_sha256"), ()),
+    "down_weight": (("factor", "reason"), ()),
+    "flag": (("reasoning",), ("cites", "bound", "downgraded_from", "original")),
+}
+# What every item of a kind has (required) and may have (optional).
+ITEM_KEYS = {
+    # an item in a run's proposals.json
+    "run": (("id", "action", "target", "base_sha256", "evidence", "review_tier", "origin"),
+            ("reasoning", "confidence", "gate", "held_for_person")),
+    # a flag's original proposal, as the gate wrote it before turning it into a flag
+    "original": (("action", "target", "base_sha256", "evidence", "review_tier"),
+                 ("id", "reasoning", "confidence", "held_for_person")),
+    # an accepted item in a decision record, as shown, with the person's statement
+    "accepted": (("id", "action", "target", "base_sha256", "evidence", "review_tier", "origin"),
+                 ("reasoning", "confidence", "gate", "held_for_person", "review_source")),
+    # a person's resolution of a flag (review._resolution)
+    "resolution": (("id", "action", "target", "base_sha256", "evidence", "resolved_from", "held_for_person",
+                    "review_source"), ("reasoning", "confidence")),
+}
+GONE_KEYS = ("id", "action", "target", "recheck_of", "records", "origin", "held_for_person", "bound",
+             "review_tier", "reasoning")
+
+
+def _closed(item: dict, required, optional) -> None:
+    _need(set(required) <= set(item) and not set(item) - set(required) - set(optional))
+    for k, v in item.items():
+        _need(FIELDS[k](v))
+
+
+def _item_shape(item, kind: str) -> None:
+    """The closed table for one stored item of a kind (ITEM_KEYS), and the
+    rules between its fields."""
+    _need(isinstance(item, dict))
+    action = item.get("action")
+    if action == GONE:
+        _need(kind in ("run", "accepted"))
+        _closed(item, GONE_KEYS + (("review_source",) if kind == "accepted" else ()), ())
+        _need(item["held_for_person"] is True and item["target"] == item["records"][0])
+        _need([b["id"] for b in item["bound"]] == item["records"])
+        return
+    _need(action in ACTION_KEYS and (action != "flag" or kind == "run"))
+    required, optional = ITEM_KEYS[kind]
+    more, maybe = ACTION_KEYS[action]
+    _closed(item, required + more, optional + maybe)
+    succ = item.get("successor")
+    if succ is not None:
+        _need(succ["mode"] == ("pointer" if action == "repoint" else "value") and ("pointer" in succ) == (
+            action == "repoint"))
+    if kind in ("accepted", "resolution"):
+        # A person's statement goes with exactly the items held for one.
+        _need(("review_source" in item) == (item.get("held_for_person") is True))
+    if kind == "resolution":
+        _need(item["resolved_from"] == item["id"] and item["held_for_person"] is True)
+    if action == "flag":
+        _need(("downgraded_from" in item) == ("original" in item))
+        if "original" in item:
+            _item_shape(item["original"], "original")
+            _need(item["original"]["action"] == item["downgraded_from"] and item["original"].get(
+                "id", item["id"]) == item["id"])
+        if "bound" in item:
+            _need([b["id"] for b in item["bound"]] == flag_record_ids(item))
+
+
+_REJECTED = _object({"origin": _one_of("kernel", "runtime"), "index": _int,
+                     "action": lambda v: v is None or _text(v), "target": lambda v: v is None or _text(v),
+                     "reasons": _list(_text)})
+_RECHECK = _object({"flag": FIELDS["recheck_of"], "outcome": _one_of("re-raised", "proposed", "gone-for-review",
+                                                                     "pending"),
+                    "items": _list(_item_id)})
+
+
+def _proposals_shape(run: str, data) -> None:
+    _need(isinstance(data, dict) and {"run", "curator", "items", "rejected"} <= set(data)
+          and not set(data) - {"run", "curator", "items", "rejected", "rechecks"})
+    _need(data["run"] == run and data["curator"] == run.split("-")[1])
+    _need(isinstance(data["items"], list) and _list(_REJECTED)(data["rejected"]))
+    _need("rechecks" not in data or _list(_RECHECK)(data["rechecks"]))
+    for item in data["items"]:
+        _item_shape(item, "run")
+    ids = [i["id"] for i in data["items"]]
+    _need(len(set(ids)) == len(ids))
+
+
+_STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True})
+
+
+def _decision_shape(run: str, seq: int, data) -> None:
+    _need(_object({"run": lambda v: v == run, "seq": lambda v: _int(v) and v == seq, "by": _text, "at": _text,
+                   "accepted": lambda v: isinstance(v, list), "rejected": _list(_item_id),
+                   "acknowledged": _list(_item_id), "statements": lambda v: isinstance(v, dict)})(data))
+    _need(all(_item_id(k) and _STATEMENT(v) for k, v in data["statements"].items()))
+    for entry in data["accepted"]:
+        _need(_object({"id": _item_id, "digest": _hex, "item": lambda v: isinstance(v, dict)},
+                      {"resolution": _text})(entry))
+        _need(entry["item"].get("id") == entry["id"])
+        if "resolution" in entry:
+            head, at, target = entry["resolution"].partition("@")
+            action, _, how = head.partition(":")
+            _need(head in RESOLUTIONS and not (head == "original" and at) and (not at or record_id_ok(target)))
+            if head == "original":
+                # The flag's original proposal, as the person resolved it.
+                _item_shape(entry["item"], "resolution")
+            else:
+                _need(entry["item"].get("action") == action)
+                own = {"retract": ("kind", "reason"), "supersede": ("successor",), "confirm": ()}[action]
+                _closed(entry["item"], ITEM_KEYS["resolution"][0] + own, ())
+                _item_shape(entry["item"], "resolution")
+                _need(action != "retract" or entry["item"]["kind"] == how)
+                _need(not at or entry["item"]["target"] == target)
+        else:
+            _item_shape(entry["item"], "accepted")
+    # Each statement is for an item this record accepts or resolves, and an
+    # item carrying a person's statement as its source has it here, word
+    # for word.
+    accepted = {e["id"]: e["item"] for e in data["accepted"]}
+    _need(set(data["statements"]) <= set(accepted))
+    for iid, item in accepted.items():
+        if "review_source" in item:
+            _need(iid in data["statements"] and data["statements"][iid]["text"] == item["review_source"]["quote"])
 
 
 # ------------------------------------------------------------ rejections
@@ -244,6 +445,10 @@ def append_rejection(store, run: str, item: dict) -> Path:
     return path
 
 
+_REJECTION = _object({"run": _text, "item": lambda v: v is None or _text(v), "action": _text, "target": _text, "evidence": _list(_text),
+                      "at": _text})
+
+
 def rejections(store) -> list:
     path = store.root / "rejections.jsonl"
     out = []
@@ -252,12 +457,14 @@ def rejections(store) -> list:
     except OSError:
         return out
     for line in text.splitlines():
+        # A line that is not a rejection entry (closed shape) is not one:
+        # skipped, never read further.
         try:
             entry = json.loads(line)
-        except ValueError:
+            if _REJECTION(entry):
+                out.append(entry)
+        except Exception:
             continue
-        if isinstance(entry, dict):
-            out.append(entry)
     return out
 
 
@@ -302,8 +509,8 @@ def recheck_attempts(store) -> dict:
             data = load_run(store, run)
         except ProposalError:
             continue
-        for r in data.get("rechecks") or []:
-            if isinstance(r, dict) and r.get("outcome") == "pending" and isinstance(r.get("flag"), str):
+        for r in data.get("rechecks", []):
+            if r["outcome"] == "pending":
                 out[r["flag"]] = out.get(r["flag"], 0) + 1
     return out
 
@@ -356,23 +563,6 @@ def bind_flag(store, flag: dict) -> list:
     return [{"id": rid, "material": material_digest(store, rid)} for rid in flag_record_ids(flag)]
 
 
-# The type of every field a stored item may carry (a proposal's fields, as
-# the gate checks them, and the kernel's own). A field is checked wherever
-# it is present; bool is never taken for a number.
-STORED_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
-                "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
-                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
-                "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
-                "original": dict, "held_for_person": bool, "origin": str, "gate": list, "bound": list,
-                "records": list, "recheck_of": str}
-_NESTED_TYPES = {
-    "evidence": {"ref": str, "select": dict, "quote": str, "sha256": str, "authority": str, "observed_at": str,
-                 "unverified": str},
-    "successor": {"id": str, "claim": str, "mode": str, "pointer": dict, "body": str},
-    "review_source": {"ref": str, "observed_at": str, "quote": str, "authority": str},
-}
-
-
 def record_id_ok(rid) -> bool:
     """The kernel's record-id check (store.valid_id and unsafe_id): an id
     that passes names a file inside the store and nowhere else."""
@@ -381,96 +571,12 @@ def record_id_ok(rid) -> bool:
     return valid_id(rid) and not unsafe_id(rid)
 
 
-def item_problem(item, top: bool = True) -> str | None:
-    """Why a stored item (a run's, or a decision entry's) cannot be read, or
-    None. Checked once, where proposal and decision files are loaded: an id
-    that is an item id and an action the kernel knows, every field of its
-    type, every record it names (target, survivor, successor, cites,
-    records, bound) a usable record id, and, for a flag or gone report,
-    the shape rules of `malformed`. `original` is checked the same way."""
-    if not isinstance(item, dict):
-        return "the item is not an object"
-    if top and _usable_id(item) is None:
-        return "its id is not an item id"
-    if item.get("action") not in ACTIONS + (GONE,):
-        return "its action is not one the kernel knows"
-    for key, kind in STORED_TYPES.items():
-        if key in item and (not isinstance(item[key], kind) or isinstance(item[key], bool) and kind is not bool):
-            return "its %s is not of its type" % key
-    for key, fields in _NESTED_TYPES.items():
-        values = item.get(key, [])
-        for v in values if isinstance(values, list) else [values]:
-            if not isinstance(v, dict) or any(f in v and not isinstance(v[f], t) for f, t in fields.items()):
-                return "its %s is not of its type" % key
-    if not all(isinstance(g, str) for g in item.get("gate", [])):
-        return "its gate reasons are not text"
-    named = [item["target"]] + [item[k] for k in ("survivor",) if k in item]
-    named += [item["successor"]["id"]] if "id" in item.get("successor", {}) else []
-    named += [c.get("id") for c in item.get("cites", []) if isinstance(c, dict)]
-    named += list(item.get("records", [])) + [b.get("id") for b in item.get("bound", []) if isinstance(b, dict)]
-    if not all(record_id_ok(rid) for rid in named):
-        return "it names something that is not a record id"
-    if not all(isinstance(c, dict) and isinstance(c.get("sha256"), str) for c in item.get("cites", [])):
-        return "its cites are not records with digests"
-    if "original" in item:
-        why = item_problem(item["original"], top=False)
-        if why:
-            return "its original proposal: " + why
-    if item["action"] in ("flag", GONE):
-        return malformed(item)
-    return None
-
-
-class Malformed(str):
-    """A reason that says the item itself is malformed, not that a record
-    changed. Callers test the type, never the text."""
-
-
-def malformed(item) -> str | None:
-    """Why a stored flag or gone report has the wrong shape, or None: the
-    one check every reader of its `target`, `cites`, `records` and `bound`
-    runs first, reading no field of an item it rejects. `target` is a
-    record id; `cites`, when present, a list of records with ids;
-    `records`, required on a gone report and checked wherever present, a
-    list of record ids; `bound` a non-empty list of record ids with
-    material digests, exactly the records the item is about (a flag's
-    target then cites, a gone report's records). A gone report always
-    carries `bound`; a flag without one (written before material binding)
-    carries the file digests of its target and cites instead."""
-    if not isinstance(item, dict) or not isinstance(item.get("target"), str):
-        return "the flag is malformed"
-    cites = item.get("cites", [])
-    if not isinstance(cites, list) or not all(isinstance(c, dict) and isinstance(c.get("id"), str) for c in cites):
-        return "the flag is malformed"
-    gone = item.get("action") == GONE
-    if gone or "records" in item:
-        records = item.get("records")
-        if not isinstance(records, list) or not records or not all(isinstance(r, str) for r in records):
-            return "the flag is malformed"
-    if "bound" in item:
-        bound = item["bound"]
-        if not isinstance(bound, list) or not bound or not all(
-                isinstance(b, dict) and isinstance(b.get("id"), str) and isinstance(b.get("material"), str)
-                for b in bound):
-            return "the flag binds a malformed record"
-        about = item["records"] if gone else flag_record_ids(item)
-        if [b["id"] for b in bound] != about:
-            return "the flag binds a malformed record"
-    elif gone or not isinstance(item.get("base_sha256"), str) or not all(
-            isinstance(c.get("sha256"), str) for c in cites):
-        return "the flag binds a malformed record"
-    return None
-
-
 def flag_stale(store, flag, snapshot=None) -> str | None:
     """Why a flag (or gone report) no longer describes the store, or None:
-    it is malformed (a `Malformed` reason), or a record it bound (its
-    target, and every record it cites) changed in substance (claim, status,
-    validity window or supersession) since it was written. A flag written
-    before material binding falls back to the file digests."""
-    bad = malformed(flag)
-    if bad:
-        return Malformed(bad)
+    a record it bound (its target, and every record it cites) changed in
+    substance (claim, status, validity window or supersession) since it was
+    written. A flag written before material binding falls back to the file
+    digests. Only for an item load_run accepted."""
     if "bound" in flag:
         for b in flag["bound"]:
             if material_digest(store, b["id"], snapshot) != b["material"]:
@@ -498,16 +604,16 @@ def closed_rechecks(store, snapshot=None) -> dict:
             data = load_run(store, run)
         except ProposalError:
             continue
-        for r in data.get("rechecks") or []:
-            if isinstance(r, dict) and r.get("outcome") in CLOSING_RECHECKS and isinstance(r.get("flag"), str):
+        for r in data.get("rechecks", []):
+            if r["outcome"] in CLOSING_RECHECKS:
                 out.setdefault(r["flag"], run)
-        gone = [i for i in data["items"] if isinstance(i, dict) and i.get("action") == GONE]
+        gone = [i for i in data["items"] if i["action"] == GONE]
         if gone:
-            done = decided(store, run)
+            done = decided(store, run, data)
             for i in gone:
                 # Accepted by a person, and the records still as the pass
                 # read them (its material digests).
-                settled = done.get(i.get("id")) == "accepted" and isinstance(i.get("recheck_of"), str)
+                settled = done.get(i["id"]) == "accepted"
                 if settled and flag_stale(store, i, snapshot) is None:
                     out.setdefault(i["recheck_of"], run)
     return out
@@ -521,11 +627,10 @@ def gone_in_review(store, snapshot=None) -> set:
             data = load_run(store, run)
         except ProposalError:
             continue
-        gone = [i for i in data["items"] if isinstance(i, dict) and i.get("action") == GONE]
+        gone = [i for i in data["items"] if i["action"] == GONE]
         if gone:
-            done = decided(store, run)
-            out |= {i["recheck_of"] for i in gone if i.get("id") not in done and isinstance(i.get("recheck_of"), str)
-                    and flag_stale(store, i, snapshot) is None}
+            done = decided(store, run, data)
+            out |= {i["recheck_of"] for i in gone if i["id"] not in done and flag_stale(store, i, snapshot) is None}
     return out
 
 
@@ -544,8 +649,6 @@ def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None)
     if why is None:
         return "open", None
     closed = closed_rechecks(store, snapshot) if closed is None else closed
-    if isinstance(why, Malformed):
-        return "closed", why
     if flag_ref(run, flag) in closed:
         return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
     ids = flag_record_ids(flag)
@@ -563,14 +666,12 @@ def _undecided_flags(store):
     for run in iter_runs(store):
         try:
             data = load_run(store, run)
-            done = decided(store, run)
         except ProposalError:
             continue
+        done = decided(store, run, data)
         for item in data["items"]:
-            # A malformed flag is yielded too: flag_state closes it.
-            if (isinstance(item, dict) and item.get("action") == "flag"
-                    and isinstance(item.get("id"), str) and item["id"] not in done):
-                yield run, data.get("curator"), item
+            if item["action"] == "flag" and item["id"] not in done:
+                yield run, data["curator"], item
 
 
 def _guarded(fn):
@@ -591,6 +692,12 @@ def open_flags(store) -> dict:
         if flag_state(store, run, item, closed, attempts)[0] in ("open", "needs_recheck", "recheck_escalated"):
             out.setdefault(item["target"], []).append((run, item))
     return out
+
+
+@_guarded
+def refused_runs(store) -> list:
+    """[(run, why)] for every run refused whole (doctor lists them)."""
+    return [(run, why) for run, why in ((r, run_problem(store, r)) for r in iter_runs(store)) if why]
 
 
 @_guarded

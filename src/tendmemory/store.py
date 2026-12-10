@@ -3158,12 +3158,15 @@ class Store:
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)
-        from .proposals import escalated_rechecks
+        from .proposals import escalated_rechecks, refused_runs
 
         try:
             escalated = escalated_rechecks(self)
+            refused = refused_runs(self)
         except StoreError:
-            escalated = []          # mid-restore: reported above, nothing read
+            escalated, refused = [], []          # mid-restore: reported above, nothing read
+        for _, why in refused:
+            report.warnings.append("proposal %s; review, apply and curation treat the run as absent" % why)
         for ref in escalated:
             report.warnings.append("flag %s: recheck_escalated; its records changed and the curator left it "
                                    "pending twice, so a person decides it in review" % ref)

@@ -487,7 +487,7 @@ def test_2_a_commit_that_fails_takes_the_receipt_back(mstore, src, at_terminal, 
 
 
 def test_3_a_tampered_resolution_target_is_refused_at_apply(sstore, at_terminal):
-    from tendmemory.proposals import digest, file_digest
+    from tendmemory.proposals import RunRefused, digest, file_digest
 
     a, b = two_rules(sstore)
     other = sstore.capture(basic_input(id="unrelated-rule", subject="x/other", claim="Tabs, not spaces.")).id
@@ -499,8 +499,10 @@ def test_3_a_tampered_resolution_target_is_refused_at_apply(sstore, at_terminal)
     item.update(target=other, base_sha256=record_digest(sstore, other))
     data["accepted"][0]["digest"] = digest(item)
     out["path"].write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    result = review.apply(sstore, run, file_digest(out["path"]))
-    assert result.applied == [] and "differs from the flag" in result.refused[0]["reasons"][0]
+    # Round 18: the entry's item no longer names the record its resolution
+    # names, so the decision record is malformed and the run is refused whole.
+    with pytest.raises(RunRefused, match="decision record 1 is malformed"):
+        review.apply(sstore, run, file_digest(out["path"]))
     assert sstore.load(other)[1]["status"] == "active"
 
 

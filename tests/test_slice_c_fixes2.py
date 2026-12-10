@@ -362,17 +362,6 @@ def test_3_at_apply_a_malformed_item_is_refused_and_the_rest_applies(mstore, at_
     assert "down_weight" in mstore.load(b)[1]["retrieval"]
 
 
-def test_2_a_flag_binding_a_malformed_record_is_stale(mstore):
-    from tendmemory.proposals import flag_stale
-
-    a = mstore.capture(selected_input()).id
-    good = {"action": "flag", "target": a, "base_sha256": record_digest(mstore, a)}
-    assert flag_stale(mstore, good) is None
-    assert flag_stale(mstore, "not a flag") == "the flag is malformed"
-    assert "malformed" in flag_stale(mstore, dict(good, cites=[7]))
-    assert "malformed" in flag_stale(mstore, dict(good, base_sha256=None))
-
-
 def test_3_a_pointer_successor_passes_the_capture_pointer_check_at_the_gate(mstore):
     a = mstore.capture(selected_input()).id
     b = mstore.capture(basic_input(id="dup-of-a", subject="x/dup")).id

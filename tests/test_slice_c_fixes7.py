@@ -257,24 +257,7 @@ def test_r14_a_flag_on_expired_records_still_escalates(mstore):
     assert props.flag_state(mstore, run, flag)[0] == "recheck_escalated"
 
 
-def test_r14_a_flag_whose_bound_list_is_not_its_records_is_malformed(mstore):
-    from tendmemory import proposals as props
-    from tendmemory.proposals import material_digest
-    from conftest import basic_input
-
-    a, b = two_rules(mstore)
-    c = mstore.capture(basic_input(id="third-rule", subject="x/third", claim="Tabs, not spaces.")).id
-    run, flag = contradiction(mstore, a, b)
-    change_validity(mstore, a)
-    assert props.flag_state(mstore, run, flag)[0] == "needs_recheck"
-    # A receipt that binds a record the flag is not about (target + cites)
-    # would make the recheck select a shorter list than the flag binds.
-    hostile = dict(flag, bound=flag["bound"] + [{"id": c, "material": material_digest(mstore, c)}])
-    assert props.flag_stale(mstore, hostile) == "the flag binds a malformed record"
-    assert props.flag_state(mstore, run, hostile)[0] == "closed"
-
-
-# ------------- round 15: gone needs selected records; malformed items are closed
+# ------------- round 15: gone needs selected records
 
 
 def test_r15_a_gone_report_on_an_expired_record_is_refused_without_a_crash(mstore):
@@ -308,127 +291,6 @@ def _rewrite_run(store, run, change):
     git(store.root, "commit", "-q", "-m", "notes: edit by hand")
 
 
-def test_r15_a_committed_flag_with_non_list_cites_is_malformed_and_curation_runs(mstore):
-    from tendmemory import proposals as props
-
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-
-    def bad(data):
-        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
-        item["cites"] = 5
-    _rewrite_run(mstore, run, bad)
-    broken = dict(flag, cites=5)
-    assert props.flag_stale(mstore, broken) == "the flag is malformed"
-    assert props.flag_state(mstore, run, broken)[0] == "closed"
-    result = curate.curate(mstore, "contradiction", proposals=[])
-    assert result.rechecks == []
-
-
-def test_r15_apply_sets_a_malformed_gone_report_aside_and_applies_the_rest(mstore, at_terminal):
-    from test_slice_c_fixes3 import gone_run
-    from tendmemory.proposals import digest, file_digest
-
-    run, flag, ref, result, g = gone_run(mstore)
-    bad = dict(g, id="contradiction-099", records=5)
-    _rewrite_run(mstore, result.run, lambda data: data["items"].append(bad))
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
-    dpath = sorted((mstore.root / "proposals" / result.run / "decisions").glob("*.json"))[-1]
-    decision = json.loads(dpath.read_text(encoding="utf-8"))
-    entry = dict(decision["accepted"][0], id=bad["id"], item=bad, digest=digest(bad))
-    decision["accepted"].append(entry)
-    dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
-    applied = review.apply(mstore, result.run, file_digest(dpath))
-    assert applied.applied == [g["id"]]
-    # Round 17: the loader finds it malformed, so apply refuses it unread.
-    assert applied.stale == [] and [r["id"] for r in applied.refused] == [bad["id"]]
-    assert "malformed" in applied.refused[0]["reasons"][0]
-
-
-# ------------- round 16: one shape check for a flag's and a gone report's fields
-
-
-def test_r16_a_flag_with_null_cites_is_malformed(mstore):
-    from tendmemory import proposals as props
-
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    # Both paths: with `bound`, and a flag written before material binding.
-    legacy = {k: v for k, v in flag.items() if k != "bound"}
-    assert props.flag_state(mstore, run, legacy)[0] == "open"
-    both = (dict(legacy, cites=None), dict(flag, cites=None))
-    assert [props.flag_state(mstore, run, broken)[0] for broken in both] == ["closed", "closed"]
-    assert all(isinstance(props.flag_stale(mstore, broken), props.Malformed) for broken in both)
-
-
-@pytest.mark.parametrize("bound", [5, None, [], [{"id": "squash-always"}], ["squash-always", "squash-never"]])
-def test_r16_a_flag_with_a_malformed_bound_list_is_malformed(mstore, bound):
-    from tendmemory import proposals as props
-
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    broken = dict(flag, bound=bound)
-    assert props.flag_state(mstore, run, broken)[0] == "closed"
-    assert isinstance(props.flag_stale(mstore, broken), props.Malformed)
-
-
-def test_r16_an_ordinary_flag_with_non_list_records_is_malformed(mstore):
-    from tendmemory import proposals as props
-
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    broken = dict(flag, records=5)
-    assert props.flag_state(mstore, run, broken)[0] == "closed"
-    assert isinstance(props.flag_stale(mstore, broken), props.Malformed)
-
-
-def test_r16_a_bound_gone_report_with_a_non_str_target_is_malformed(mstore, at_terminal):
-    from test_slice_c_fixes3 import gone_run
-    from tendmemory import proposals as props
-
-    run, flag, ref, result, g = gone_run(mstore)
-    assert props.flag_stale(mstore, g) is None
-    assert props.flag_stale(mstore, dict(g, target=5)) is not None
-    assert isinstance(props.flag_stale(mstore, dict(g, target=5)), props.Malformed)
-
-
-def test_r16_review_run_shows_a_flag_with_scalar_cites_as_malformed(mstore):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-
-    def bad(data):
-        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
-        item["cites"] = 5
-    _rewrite_run(mstore, run, bad)
-    for fmt in ("text", "diff"):
-        out = review.show(mstore, run, fmt)
-        assert "[%s | malformed: its cites is not of its type]" % flag["id"] in out
-
-
-@pytest.mark.parametrize("digest_matches,scalar", [(True, True), (False, True), (True, False)])
-def test_r16_a_gone_report_without_bound_and_scalar_records_is_set_aside(mstore, at_terminal, digest_matches, scalar):
-    from test_slice_c_fixes3 import gone_run
-    from tendmemory.proposals import digest, file_digest
-
-    run, flag, ref, result, g = gone_run(mstore)
-    base = record_digest(mstore, g["target"]) if digest_matches else "0" * 64
-    bad = {k: v for k, v in g.items() if k != "bound"}
-    bad.update(id="contradiction-099", records=5 if scalar else g["records"], base_sha256=base)
-    _rewrite_run(mstore, result.run, lambda data: data["items"].append(bad))
-    review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                  confirm_as_person=True)
-    dpath = sorted((mstore.root / "proposals" / result.run / "decisions").glob("*.json"))[-1]
-    decision = json.loads(dpath.read_text(encoding="utf-8"))
-    decision["accepted"].append(dict(decision["accepted"][0], id=bad["id"], item=bad, digest=digest(bad)))
-    dpath.write_text(json.dumps(decision, indent=2) + "\n", encoding="utf-8", newline="\n")
-    applied = review.apply(mstore, result.run, file_digest(dpath))
-    assert applied.applied == [g["id"]]
-    # Round 17: the loader finds it malformed, so apply refuses it unread.
-    assert applied.stale == [] and [r["id"] for r in applied.refused] == [bad["id"]]
-    assert "malformed" in applied.refused[0]["reasons"][0]
-
-
 def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read(mstore, at_terminal):
     from conftest import basic_input
     from test_slice_c_fixes3 import change_validity, plan_id
@@ -457,44 +319,83 @@ def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read
     assert "malformed-input-rule" in stale["reasons"][0] and stale["new_read"], stale
 
 
-def test_r16_apply_refuses_a_resolution_of_a_flag_whose_cites_became_scalar(mstore, at_terminal):
+# ------------- round 18: the earlier malformed cases refuse the run whole
+
+
+def _flag_edit(change):
+    def edit(data, flag):
+        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
+        change(item)
+    return edit
+
+
+EARLIER = {
+    "bound names another record": _flag_edit(lambda i: i["bound"].append(dict(i["bound"][0], id="third-rule"))),
+    "cites is a number": _flag_edit(lambda i: i.__setitem__("cites", 5)),
+    "cites is null, bound": _flag_edit(lambda i: i.__setitem__("cites", None)),
+    "cites is null, legacy": _flag_edit(lambda i: (i.pop("bound"), i.__setitem__("cites", None))),
+    "bound is a number": _flag_edit(lambda i: i.__setitem__("bound", 5)),
+    "bound is null": _flag_edit(lambda i: i.__setitem__("bound", None)),
+    "bound is empty": _flag_edit(lambda i: i.__setitem__("bound", [])),
+    "bound has no material": _flag_edit(lambda i: i.__setitem__("bound", [{"id": "squash-always"}])),
+    "bound is a list of ids": _flag_edit(lambda i: i.__setitem__("bound", ["squash-always", "squash-never"])),
+    "records on a flag": _flag_edit(lambda i: i.__setitem__("records", 5)),
+    "cite digest is null": _flag_edit(lambda i: i["cites"][1].__setitem__("sha256", None)),
+    "cite digest is a number": _flag_edit(lambda i: i["cites"][1].__setitem__("sha256", 5)),
+    "no id": _flag_edit(lambda i: i.pop("id")),
+    "no action": _flag_edit(lambda i: i.pop("action")),
+}
+
+
+@pytest.mark.parametrize("case", sorted(EARLIER))
+def test_r18_each_earlier_malformed_flag_refuses_the_run_and_curation_runs(mstore, case):
+    a, b = two_rules(mstore)
+    from conftest import basic_input
+
+    mstore.capture(basic_input(id="third-rule", subject="x/third", claim="Tabs."))
+    run, flag = contradiction(mstore, a, b)
+    _rewrite_run(mstore, run, lambda data: EARLIER[case](data, flag))
+    for fmt in ("text", "diff", "json"):
+        with pytest.raises(proposals.RunRefused, match="run %s is refused" % run):
+            review.show(mstore, run, fmt)
+    assert proposals.open_flags(mstore) == {}
+    assert curate.curate(mstore, "contradiction", proposals=[]).rechecks == []
+
+
+GONE_EDITS = {
+    "target is a number": lambda g: g.__setitem__("target", 5),
+    "records is a number": lambda g: g.__setitem__("records", 5),
+    "no bound, a base digest instead": lambda g: (g.pop("bound"), g.__setitem__("base_sha256", "0" * 64)),
+    "no bound, records a number": lambda g: (g.pop("bound"), g.__setitem__("records", 5)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GONE_EDITS))
+def test_r18_a_malformed_gone_report_in_a_decision_refuses_apply_whole(mstore, at_terminal, case):
+    from test_slice_c_fixes3 import gone_run
+    from tendmemory.proposals import digest, file_digest
+
+    run, flag, ref, result, g = gone_run(mstore)
+    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
+                        confirm_as_person=True)
+    dpath = out["path"]
+    decision = json.loads(dpath.read_text(encoding="utf-8"))
+    GONE_EDITS[case](decision["accepted"][0]["item"])
+    decision["accepted"][0]["digest"] = digest(decision["accepted"][0]["item"])
+    dpath.write_text(json.dumps(decision, indent=2), encoding="utf-8")
+    receipts = list(mstore._receipt_paths())
+    with pytest.raises(proposals.RunRefused, match="decision record 1 is malformed"):
+        review.apply(mstore, result.run, file_digest(dpath))
+    assert list(mstore._receipt_paths()) == receipts
+
+
+def test_r18_apply_refuses_a_resolution_whole_when_its_flag_became_malformed(mstore, at_terminal):
     a, b = two_rules(mstore)
     run, flag = contradiction(mstore, a, b)
     mstore.renew_by_person(a, "2027-06-01", confirm_as_person=True)
     out = review.decide(mstore, run, resolve={flag["id"]: "retract:never_true@" + b},
                         statements={flag["id"]: "Never squash is wrong."}, confirm_as_person=True)
-
-    def bad(data):
-        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
-        item["cites"] = 5
-    _rewrite_run(mstore, run, bad)
-    result = review.apply(mstore, run, out["review_sha256"])
-    assert result.applied == [] and result.refused == [
-        {"id": flag["id"], "reasons": ["the run's item %s is malformed" % flag["id"]]}]
-
-
-# ------------- round 17: stored items are checked once, where they are loaded
-
-
-@pytest.mark.parametrize("sha", [None, 5])
-def test_r17_a_bound_flag_whose_cite_digest_is_not_text_is_malformed_at_load(mstore, sha):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-
-    def bad(data):
-        [item] = [i for i in data["items"] if i.get("id") == flag["id"]]
-        item["cites"][1]["sha256"] = sha
-    _rewrite_run(mstore, run, bad)
-    for fmt in ("text", "diff"):
-        assert "[%s | malformed: its cites are not records with digests]" % flag["id"] in review.show(mstore, run, fmt)
-    assert proposals.load_run(mstore, run)["items"] == []
-
-
-@pytest.mark.parametrize("key", ["id", "action"])
-def test_r17_an_item_missing_its_id_or_action_is_malformed_at_load(mstore, key):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    _rewrite_run(mstore, run, lambda data: data["items"][0].pop(key))
-    shown = review.show(mstore, run, "text")
-    assert "malformed: its %s" % ("id is not an item id" if key == "id" else "action is not one the kernel knows") in shown
-    assert proposals.load_run(mstore, run)["items"] == []
+    _rewrite_run(mstore, run, lambda data: EARLIER["cites is a number"](data, flag))
+    with pytest.raises(proposals.RunRefused):
+        review.apply(mstore, run, out["review_sha256"])
+    assert (mstore.root / "records" / (b + ".md")).exists()

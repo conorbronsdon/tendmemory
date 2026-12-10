@@ -1462,24 +1462,42 @@ Numbered after export and restore's 40 to 52.
     (the refusal names no record); a person resolves it. Any other record
     a recheck binds is shown and forced as before, but a pass reports a
     conflict gone only when it selected every record the flag binds, not
-    only forced it. Stored items are checked once, where proposal and
-    decision files are loaded (`load_run`, `load_decisions`): each item has
-    an item id and a known action, every field its type (a number is never
-    a bool), every record it names (target, survivor, successor, cites,
-    records, bound) passes the kernel's record-id check (`valid_id` and
-    `unsafe_id`), each cite carries a digest, `original` passes the same
-    check, and a flag or gone report meets the shape rules: `bound` is
-    exactly the records it is about (a flag's target then cites, a gone
-    report's records), a gone report always carries `bound` and
-    `records`, and a flag without `bound` carries the file digests of its
-    target and cites. A decision entry is {id, digest, item, resolution?}
-    with an item that passes and has the entry's id. An item or entry that
-    fails becomes an opaque malformed entry, named by its id or its
-    position: `review RUN` shows it as malformed, `decide` refuses it,
-    apply refuses it, and the flag readers, the stale check and curation
-    never see it. The stale check still returns a `Malformed` reason for
-    an item handed to it directly, and callers test the type, never the
-    text.
+    only forced it.
+    Every stored document of a run is checked once, where the run is
+    loaded (`load_run`), against one closed table in `proposals.py`:
+    `proposals.json` (its items, the gate's rejected list and the
+    `rechecks`), every decision record (each accepted entry, its item and
+    resolution, the rejected and acknowledged ids, the statements), and
+    the fields the kernel reads from an apply receipt that names the run
+    (`review_seq`, `stale`, `refused`). Per kind of item (an item in a run,
+    a flag's `original`, an accepted item, a person's resolution) and per
+    action, the table lists the keys an item must have and may have, and
+    each key's type and form: a number is never a bool, a record id passes
+    `valid_id` and `unsafe_id`, a digest is 64 hex characters, evidence has
+    a ref. It also holds the rules between fields: `bound` is exactly the
+    records an item is about (a flag's target then cites, a gone report's
+    records), a flag carries `original` exactly when it carries
+    `downgraded_from` and both name the same action, a gone report's
+    target is its first record, an entry's item has the entry's id, a
+    resolution names its flag, and an item that carries a person's
+    statement has that statement, word for word, in the record. A key the
+    table does not list, a required key missing, or a wrong value makes
+    the document malformed, and so does any failure while checking, a
+    parse that recurses too deep included. The gate's shape check (choice
+    88) is not reused here: it checks a proposal as a curator sends it, so
+    it requires no key, refuses the `unverified` mark the kernel adds to
+    evidence, and knows nothing of the fields the kernel adds. A selector
+    and a pointer are any JSON object here; the gate checks both at apply
+    before anything reads them. A run with anything malformed is refused
+    whole and nothing of it is read: `review RUN` prints one line, a
+    decision is refused before anything is written, apply is refused with
+    no receipt, and curation treats the run as absent (no open flags, no
+    rechecks, no pass statistics from it) while `doctor` names it. Other
+    runs are unaffected. A receipt that does not parse names no run and is
+    skipped, as the receipt audit skips it, and a rejection-log line that
+    is not a rejection entry is skipped. `migrate` keeps its own batches
+    in `proposals/` and reads them itself: these readers take only runs of
+    the curators and of `retract`.
 73. **What the kernel's curators do.** `rot` compares each selected record's
     checkable spans: a changed span becomes a flag carrying the fresh read,
     a selector that no longer matches becomes a flag citing the record, and
@@ -1714,7 +1732,8 @@ Numbered after export and restore's 40 to 52.
     `apply` and `retract` start the guard under the store lock, read
     everything inside it (retract reads its target there), and check the
     epoch again before their first write. `doctor` still runs mid-restore:
-    it reports the unfinished restore and skips the escalated-recheck list.
+    it reports the unfinished restore and skips the escalated-recheck and
+    refused-run lists.
     The per-record helpers (`record_digest`, `material_digest`,
     `flag_stale`, `flag_state` and the recheck bookkeeping) carry no guard
     of their own; every caller in the package runs them inside one.

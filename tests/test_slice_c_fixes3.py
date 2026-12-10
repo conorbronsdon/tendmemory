@@ -247,14 +247,6 @@ def test_3_curate_exits_3_when_some_are_refused_and_1_when_all_are(mstore, capsy
     assert run_cli("--store", str(mstore.root), "curate", "rot", "--proposals", str(f)) == 1
 
 
-def test_2_a_flag_with_a_malformed_binding_is_closed(mstore):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    assert props.flag_state(mstore, run, flag)[0] == "open"
-    for bad in ([], [{"id": a}], [{"id": 7, "material": "x"}], "x"):
-        assert props.flag_state(mstore, run, dict(flag, bound=bad))[0] == "closed", bad
-
-
 def test_2_a_superseded_record_closes_the_flag_rather_than_rechecking(mstore):
     a, b = two_rules(mstore)
     run, flag = contradiction(mstore, a, b)

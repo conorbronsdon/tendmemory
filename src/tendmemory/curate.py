@@ -609,9 +609,9 @@ def pass_stats(store) -> list:
             continue
         try:
             data = load_run(store, r["run"])
-            done = decided(store, r["run"])
         except ValueError:
             continue
+        done = decided(store, r["run"], data)
         items = [i for i in data["items"] if isinstance(i, dict) and i.get("action") not in ("flag", GONE)]
         if not items or not any(i.get("id") in done for i in items):
             continue
