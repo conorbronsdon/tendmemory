@@ -1,12 +1,14 @@
-"""The stored-document sweep (round 18): every key of every document a run
-stores, deleted and set in turn to a wrong value, refuses the run whole.
+"""The stored-document sweep (rounds 18 and 19): every key of every
+document a run stores, deleted and set in turn to a wrong value, refuses
+the run whole.
 
 The matrix runs against the loader directly. The corpus is what the kernel
-writes: a pass with changes and a downgraded flag (with its original), a
-contradiction pass with a bound flag, a gone report and its rechecks, the
-same flag as an older version wrote it (no `bound`), decision records with
-an accepted change, an accepted gone report, a person's own resolution and
-an `original` resolution, and an apply receipt. After every edit to a
+writes: a pass with changes and a downgraded flag, a contradiction pass
+with a bound flag, a gone report and its rechecks, the same flag as an
+older version wrote it (no `bound`), decision records with an accepted
+change, an accepted gone report and a person's own resolutions (a confirm
+and a retract), and the review digest of an apply receipt, the one receipt
+field the loader reads. After every edit to a
 decision entry its digest is recomputed, so the edit is caught by the shape
 check and not by the digest. A short list, written out below, names the
 edits that leave a document valid; every other edit must refuse the run,
@@ -49,8 +51,8 @@ def build(store):
                                                      unread, wrong]).run
     data = load_run(store, changes)
     assert [i["action"] for i in data["items"]] == ["down_weight", "down_weight", "flag"], data["items"]
-    assert data["items"][2].get("original"), data["items"][2]
-    review.decide(store, changes, accept=["rot-001"], resolve={"rot-003": "original"},
+    assert data["items"][2]["downgraded_from"] == "down_weight", data["items"][2]
+    review.decide(store, changes, accept=["rot-001"], resolve={"rot-003": "confirm"},
                   statements={"rot-003": "Rarely used now."}, confirm_as_person=True)
     review.decide(store, flags, accept=["contradiction-002"], resolve={"contradiction-001": "retract:never_true@" + b},
                   statements={"contradiction-002": SAID, "contradiction-001": "Tabs is wrong."},
@@ -126,11 +128,11 @@ def get(doc, path):
 def edits(doc, name):
     """(path, op, value): every key deleted, every value replaced, and a key
     no table lists added to every object. In an apply receipt (the kernel
-    audit's format), only the fields read here."""
+    audit's format), only the field read here."""
     if name != "receipt":
         yield (), "add", None
     for path in paths(doc):
-        if name == "receipt" and path[0] not in ("review_seq", "stale", "refused"):
+        if name == "receipt" and path[0] != "review_sha256":
             continue
         if name != "receipt" and isinstance(get(doc, path), dict) and path[-1] not in ("select", "pointer"):
             yield path, "add", None
@@ -183,14 +185,11 @@ STILL_VALID = {
     ("items/[]/confidence", "delete", "null"), ("items/[]/gate", "delete", "null"), ("items/[]/gate", "set", "[]"),
     ("items/[]/cites", "delete", "null"),                # a flag about evidence, not records (legacy flag)
     ("items/[]/bound", "delete", "null"),                # a flag written before material binding
+    ("items/[]/downgraded_from", "delete", "null"),      # a label only, read on no resolve path
     ("items/[]/evidence", "set", "[]"),
     ("items/[]/evidence/[]/select", "delete", "null"), ("items/[]/evidence/[]/select", "set", "{}"),
     ("items/[]/evidence/[]/sha256", "delete", "null"), ("items/[]/evidence/[]/authority", "delete", "null"),
     ("items/[]/evidence/[]/observed_at", "delete", "null"), ("items/[]/evidence/[]/unverified", "delete", "null"),
-    ("items/[]/original/id", "delete", "null"), ("items/[]/original/evidence", "set", "[]"),
-    ("items/[]/original/evidence/[]/select", "delete", "null"),
-    ("items/[]/original/evidence/[]/select", "set", "{}"),
-    ("items/[]/original/evidence/[]/unverified", "delete", "null"),
     # decision records
     ("accepted", "set", "[]"),
     ("accepted/[]/item/confidence", "delete", "null"), ("accepted/[]/item/evidence", "set", "[]"),
@@ -199,9 +198,6 @@ STILL_VALID = {
     ("accepted/[]/item/evidence/[]/sha256", "delete", "null"),
     ("accepted/[]/item/evidence/[]/authority", "delete", "null"),
     ("accepted/[]/item/evidence/[]/observed_at", "delete", "null"),
-    ("accepted/[]/item/evidence/[]/unverified", "delete", "null"),
-    # an apply receipt
-    ("review_seq", "set", "5"),
 }
 
 
@@ -242,12 +238,12 @@ def test_the_corpus_is_valid_and_covers_every_kind_of_item(corpus):
     path.write_bytes(original)
     for name, _, doc in documents(store, runs):
         for item in doc.get("items", []) + [e["item"] for e in doc.get("accepted", [])]:
-            seen.add((name, item["action"], "bound" in item, "original" in item, "resolved_from" in item))
+            seen.add((name, item["action"], "bound" in item, "downgraded_from" in item, "resolved_from" in item))
     assert ("proposals", "flag", True, False, False) in seen and ("proposals", "flag", True, True, False) in seen
     assert ("legacy", "flag", False, False, False) in seen
     assert ("proposals", "conflict_gone", True, False, False) in seen
-    assert ("decision", "down_weight", False, False, True) in seen        # an original resolution
-    assert ("decision", "retract", False, False, True) in seen           # a person's own resolution
+    assert ("decision", "confirm", False, False, True) in seen           # a person's own resolutions
+    assert ("decision", "retract", False, False, True) in seen
     assert ("decision", "conflict_gone", True, False, False) in seen
     assert any(name == "receipt" for name, _, _ in documents(store, runs))
 
@@ -404,7 +400,7 @@ def test_cli_a_malformed_apply_receipt_for_the_run_refuses_it(corpus, inside, ca
     store, runs = corpus
     [receipt] = [p for p in store._receipt_paths() if p.name.endswith("-apply.json")]
     data = json.loads(receipt.read_text(encoding="utf-8"))
-    data["refused"] = [{"id": 5, "count": 1}]
+    data["review_sha256"] = 5
     receipt.write_text(json.dumps(data), encoding="utf-8")
     capsys.readouterr()
     assert cli(store, "review", runs["changes"]) != 0

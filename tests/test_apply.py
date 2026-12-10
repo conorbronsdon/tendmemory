@@ -250,7 +250,7 @@ def test_with_authority_on_a_supersede_reaches_apply_only_through_a_person(sstor
     downgraded = [i for i in data["items"] if i.get("downgraded_from") == "supersede"]
     assert len(downgraded) == 1 and not item_ids(sstore, run, "supersede")
     fid = downgraded[0]["id"]
-    out = review.decide(sstore, run, resolve={fid: "original"},
+    out = review.decide(sstore, run, resolve={fid: "supersede"}, successors={fid: NEW_CLAIM},
                         statements={fid: "The register is right: " + NEW_CLAIM},
                         confirm_as_person=True)
     result = review.apply(sstore, run, out["review_sha256"])
@@ -269,7 +269,7 @@ def test_a_resolution_never_inherits_cited_records_as_evidence(sstore, src, at_t
     write_files(src, {"ops/approvals.md": REGISTER.replace("Acme Hosting", "Acme Cloud")})
     run = curate.curate(sstore, "rot").run
     [fid] = item_ids(sstore, run, "flag")
-    with pytest.raises(StoreError, match="original"):
+    with pytest.raises(StoreError, match="resolution is one of"):
         review.decide(sstore, run, resolve={fid: "original"}, confirm_as_person=True)
     out = review.decide(sstore, run, resolve={fid: "retract:never_true"},
                         statements={fid: "That row was never about this."}, confirm_as_person=True)
@@ -371,31 +371,31 @@ def test_04_a_changed_statement_source_is_refused_by_the_item_digest(sstore, at_
     assert sstore.get(rid).id == rid
 
 
-def test_04_a_stale_item_goes_back_to_review_and_can_be_applied_then(mstore, src, at_terminal):
+def test_04_a_stale_item_stays_decided_and_writes_nothing(mstore, src, at_terminal):
     rid, run, sid, out = accepted_supersede(mstore, src)
     write_files(src, {"ops/approvals.md": APPROVED.replace("2026-11-30", "2026-12-01")})
     assert review.apply(mstore, run, out["review_sha256"]).stale[0]["id"] == sid
-    assert sid not in review.show(mstore, run, fmt="json")["decided"]
-    # The reviewer sees the new read and accepts again; the evidence the item
-    # carries still quotes the old span, so this apply is stale again rather
-    # than writing what nobody reviewed.
-    again = review.decide(mstore, run, accept=[sid], confirm_as_person=True)
-    assert again["seq"] == 2
-    assert review.apply(mstore, run, again["review_sha256"]).stale[0]["id"] == sid
+    # Nothing an apply writes reopens an item (the scope cut after choice
+    # 93): the way forward is a new proposal quoting the new span.
+    assert review.show(mstore, run, fmt="json")["decided"][sid] == "accepted"
+    with pytest.raises(StoreError, match="already decided"):
+        review.decide(mstore, run, accept=[sid], confirm_as_person=True)
     assert mstore.get(rid).id == rid
 
 
-def test_a_review_date_change_after_review_refuses_the_resolution_and_reopens_the_flag(sstore, src, at_terminal):
+def test_a_review_date_change_after_review_refuses_the_resolution_and_it_stays_decided(sstore, src, at_terminal):
     from tendmemory.proposals import open_flags
 
     rid = sstore.capture(selected_input()).id
     write_files(src, {"ops/approvals.md": APPROVED})
     run = curate.curate(sstore, "rot", proposals=[sup(sstore, rid)]).run
     fid = [i["id"] for i in load_run(sstore, run)["items"] if i.get("downgraded_from")][0]
-    out = review.decide(sstore, run, resolve={fid: "original"}, statements={fid: NEW_CLAIM}, confirm_as_person=True)
+    out = review.decide(sstore, run, resolve={fid: "supersede"}, successors={fid: NEW_CLAIM},
+                        statements={fid: NEW_CLAIM}, confirm_as_person=True)
     sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
     result = review.apply(sstore, run, out["review_sha256"])
     # next_review is not material (choice 87): the flag is not stale, the
-    # gate refuses the item on its base digest, and the flag is open again.
+    # gate refuses the item on its base digest. Nothing an apply writes
+    # reopens it: the flag stays decided (the scope cut after choice 93).
     assert result.refused and result.refused[0]["id"] == fid and not result.applied
-    assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]
+    assert fid not in [item["id"] for _, item in open_flags(sstore).get(rid, [])]

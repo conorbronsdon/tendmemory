@@ -11,7 +11,6 @@ import pytest
 
 from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, down, gone_run, mstore, two_rules  # noqa: F401
 from test_slice_c_fixes7 import _rewrite_run
-from test_stage2_review import forge
 from tendmemory import curate, gate, proposals, review
 from tendmemory.proposals import ProposalError
 
@@ -39,19 +38,6 @@ def test_r18_an_item_missing_its_target_refuses_the_run(mstore):
     _rewrite_run(mstore, run, lambda data: _item(data, flag["id"]).pop("target"))
     refused(mstore, run)
     curate.plan(mstore, "contradiction")
-
-
-def test_r18_an_original_missing_its_target_refuses_the_run(mstore):
-    from conftest import selected_input
-
-    rid = mstore.capture(selected_input()).id
-    p = dict(down(mstore, rid), evidence=[{"ref": "ops/nothing-here.md", "select": {"kind": "whole"}}])
-    result = curate.curate(mstore, "rot", proposals=[p])
-    assert len(result.items) == 1, [r["reasons"] for r in result.rejected]
-    [item] = result.items
-    assert item["action"] == "flag" and isinstance(item.get("original"), dict), item
-    _rewrite_run(mstore, result.run, lambda data: _item(data, item["id"])["original"].pop("target"))
-    refused(mstore, result.run)
 
 
 # --------------------------------- R2: shape rules for every known action
@@ -97,23 +83,6 @@ def test_r18_malformed_rechecks_refuse_the_run_and_curation_runs(mstore, value):
     refused(mstore, later)
     curate.plan(mstore, "contradiction")
     curate.curate(mstore, "contradiction", proposals=[])
-
-
-@pytest.mark.parametrize("key,value", [("stale", 5), ("refused", 5), ("stale", [{"id": ["x"]}]),
-                                       ("refused", [{"id": "not an item id"}]), ("review_seq", True)], ids=repr)
-def test_r18_a_malformed_apply_receipt_for_the_run_refuses_it(mstore, at_terminal, key, value):
-    from conftest import basic_input
-
-    a = mstore.capture(basic_input(id="ordinary-rule")).id
-    b = mstore.capture(basic_input(id="other-rule", subject="x/other")).id
-    c = mstore.capture(basic_input(id="third-rule", subject="x/third")).id
-    result = curate.curate(mstore, "rot", proposals=[down(mstore, x, n) for n, x in enumerate((a, b, c))])
-    run = result.run
-    payload = {"run": run, "review_seq": 1, "review_sha256": "0" * 64, "applied": [], "stale": [], "refused": []}
-    payload[key] = value
-    forge(mstore, "apply", payload, commit_message="notes: by hand")
-    refused(mstore, run)
-    curate.plan(mstore, "rot")
 
 
 # ------------------------------------------ B1: record reads never follow a link

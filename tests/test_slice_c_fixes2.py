@@ -124,7 +124,7 @@ def test_1_codex_case_no_stamp_above_what_the_kernel_recomputes(sstore, at_termi
 
 
 def test_1_property_no_applied_record_stamps_above_its_recomputed_class(sstore, src, at_terminal):
-    # A held retract, a confirm, a downgraded supersede resolved to its original.
+    # A held retract, a confirm, a downgraded supersede resolved as a person's supersede.
     r1 = sstore.capture(basic_input()).id
     run = curate.retract(sstore, r1, "never_true").run
     out = review.decide(sstore, run, accept=["retract-001"], statements={"retract-001": "I never said that."},
@@ -142,7 +142,8 @@ def test_1_property_no_applied_record_stamps_above_its_recomputed_class(sstore, 
          "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}], "successor": {"claim": NEW_CLAIM}}
     run = curate.curate(sstore, "rot", proposals=[p]).run
     fid = [i["id"] for i in load_run(sstore, run)["items"] if i.get("downgraded_from")][0]
-    out = review.decide(sstore, run, resolve={fid: "original"}, statements={fid: NEW_CLAIM},
+    out = review.decide(sstore, run, resolve={fid: "supersede"}, successors={fid: NEW_CLAIM},
+                        statements={fid: NEW_CLAIM},
                         confirm_as_person=True)
     assert review.apply(sstore, run, out["review_sha256"]).applied == [fid]
     assert stamps_above_recomputed(sstore) == []

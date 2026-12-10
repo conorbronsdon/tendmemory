@@ -445,8 +445,6 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), **item}
                 if result.outcome == gt.FLAG:
                     item["gate"] = result.reasons
-                    if isinstance(item.get("original"), dict):
-                        item["original"]["id"] = item["id"]
                 item["origin"] = origin
                 if item["action"] == "flag":
                     item["bound"] = bind_flag(store, item)
@@ -454,8 +452,9 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 items.append(item)
         rechecks = []
         for ref, ids in due.items():
-            # The pass must re-raise the flag, propose a change to one of
-            # its records, or record that the conflict is gone.
+            # What the pass did about the flag, recorded: re-raised it,
+            # proposed a change to one of its records, reported the conflict
+            # gone, or none of these. Only a person settles it.
             raised = [i["id"] for i in items if i["action"] == "flag" and set(flag_record_ids(i)) >= set(ids)]
             proposed = [i["id"] for i in items if i["action"] not in ("flag", GONE) and i["target"] in ids]
             if raised:
@@ -562,8 +561,6 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
                 "origin": "request"}
         if result.outcome == gt.FLAG:
             item["gate"] = result.reasons
-            if isinstance(item.get("original"), dict):
-                item["original"]["id"] = item["id"]
         store._read_end(epoch)
         run = _new_run(store, curator)
         rdir = store.root / "proposals" / run

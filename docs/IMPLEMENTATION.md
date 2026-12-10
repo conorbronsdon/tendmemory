@@ -1473,16 +1473,16 @@ Numbered after export and restore's 40 to 52.
     `proposals.json` (its items, the gate's rejected list and the
     `rechecks`), every decision record (each accepted entry, its item and
     resolution, the rejected and acknowledged ids, the statements), and
-    the fields the kernel reads from an apply receipt that names the run
-    (`review_seq`, `stale`, `refused`). Per kind of item (an item in a run,
-    a flag's `original`, an accepted item, a person's resolution) and per
+    the one field the kernel reads from an apply receipt that names the run
+    (`review_sha256`: that decision record was applied, which apply takes
+    from the loader and never reads itself). Per kind of item (an item in
+    a run, an accepted item, a person's resolution) and per
     action, the table lists the keys an item must have and may have, and
     each key's type and form: a number is never a bool, a record id passes
     `valid_id` and `unsafe_id`, a digest is 64 hex characters, evidence has
     a ref. It also holds the rules between fields: `bound` is exactly the
     records an item is about (a flag's target then cites, a gone report's
-    records), a flag carries `original` exactly when it carries
-    `downgraded_from` and both name the same action, a gone report's
+    records), a gone report's
     target is its first record, an entry's item has the entry's id, a
     resolution names its flag, and an item that carries a person's
     statement has that statement, word for word, in the record. A key the
@@ -1533,16 +1533,16 @@ Numbered after export and restore's 40 to 52.
     At apply every evidence item must carry the digest that was reviewed;
     one with none is refused, and one whose source is gone, unreadable, no
     longer selects, or selects a different span returns the item as stale
-    with the new read, and the item goes back to review (check 3). A
+    with the new read (check 3); the item stays decided (choice 78). A
     successor or an amended record takes only sources whose reviewed
     digest matched. The kernel stamps class, digest and time; the
     curator's are ignored.
 76. **Checks 4 and 5 apply to every belief change.** With `authority` on, a
     supersede, repoint or retract resting on evidence that does not outrank
     the target (or come from its authority holder) is turned into a flag
-    carrying the original proposal, at curate. At apply the same result
-    refuses the item. A person can still resolve the flag to its original,
-    which adds their statement as the qualifying source. Safer reading:
+    naming the action it was (`downgraded_from`), at curate. At apply the
+    same result refuses the item. A person can still resolve the flag with
+    a change of their own resting on their statement (choice 79). Safer reading:
     DESIGN names check 5 for supersede; applying it to every belief change
     keeps an agent's report from retracting a record of equal standing.
     Both the target's class and the evidence's come from the Stage 2
@@ -1568,8 +1568,10 @@ Numbered after export and restore's 40 to 52.
     and signature as the export-restore lane's helper); a receipt's path is
     on the rollback list before any bytes reach the disk, so a failed write
     leaves neither a partial receipt nor a stray file. An item it returns stale or
-    refuses goes back to review (a flag it resolved is open again); a stale
-    item still quotes the old span, so the way forward is a new proposal.
+    refuses stays decided: only a person's decision changes review state,
+    and nothing an apply writes reopens an item (the scope cut after choice
+    93). The way forward is a new proposal, or a new pass that raises the
+    flag again.
     Apply trusts any decision record whose digest the caller names: the
     person check is at `review`, and a hand-written decision record with a
     matching digest is not detected (a known limit until signed decisions).
@@ -1580,7 +1582,7 @@ Numbered after export and restore's 40 to 52.
     required and is the person's own words (`--statement ITEM=TEXT`); none
     is ever generated (choice 86). A flag's resolution never inherits the records it cites as
     evidence. A person resolving a flag is not limited to what the curator
-    proposed: `--resolve ITEM=original`, or `retract:never_true`,
+    proposed: `--resolve ITEM=retract:never_true`,
     `retract:withdrawn`, `confirm` or `supersede` (with `--successor
     ITEM=CLAIM`), each optionally `@ID` of the flag's target or a record it
     cites. A resolution rests on the person's statement, binds the named
@@ -1677,11 +1679,12 @@ Numbered after export and restore's 40 to 52.
     selects its records ahead of the budget, using at most half the record
     cap (at least one record); the rest of the cap goes to ordinary
     selection, so rechecks cannot crowd it out; a record of a recheck that
-    does not fit is held out of that pass. That pass must re-raise the
+    does not fit is held out of that pass. That pass may re-raise the
     flag (a new flag naming all of them) or propose a change to one of
-    them; either settles the recheck automatically and closes the old
-    flag. A pass that does neither records it as pending in
-    `proposals.json` and the receipt. A
+    them, and records which in `proposals.json` and the receipt
+    (`re-raised`, `proposed`, or `pending` when it did neither). None of
+    these settles anything: the old flag stays for a person (the scope cut
+    after choice 93). A
     curator may also report that the conflict is gone (`curate
     --conflict-gone RUN#ITEM`), but only from a pass that selected every
     record the flag binds, and its word settles nothing: the pass adds a
@@ -1701,8 +1704,8 @@ Numbered after export and restore's 40 to 52.
     digests still hold: review refuses a stale report, apply returns it as
     stale, and in either case the label stays and the recheck goes back to
     forced selection (or escalation). Rejecting it puts the recheck back (coordinator ruling: an agent must not drop a
-    contradiction label on its own say-so). After two forced passes left a
-    recheck pending, it is `recheck_escalated`: no pass is forced to select
+    contradiction label on its own say-so). After two forced passes that
+    did not report the conflict gone, it is `recheck_escalated`: no pass is forced to select
     it again and it uses no curation budget, the label stays, doctor lists
     it, and a person resolves or acknowledges it in review against the
     records as they are now. Flags written before material binding fall
@@ -1805,6 +1808,27 @@ Numbered after export and restore's 40 to 52.
     each record it bound is listed with its digest now, except a sensitive
     record (or one that cannot be parsed), which is left out: no digest
     and none of its text.
+
+N+1 (slice C). **Scope cut: review state changes only when a person
+    acts.** Three features let stored bookkeeping change review state, and
+    each kept growing its own parsing and its own edge cases across review
+    rounds, so they were removed rather than fixed in place (owner's
+    decision). Gone: resolving a flag the gate downgraded to the proposal
+    it was (`--resolve ITEM=original`, the flag's stored `original`, and
+    the comparison apply made against it); a forced pass that re-raises a
+    flag or proposes a change closing the old flag on its own; and an apply
+    receipt's `stale` and `refused` lists reopening an accepted item. What
+    is left: a person accepts, rejects, acknowledges, or resolves a flag
+    with a retract, supersede or confirm of their own, resting on their
+    statement; a downgraded flag keeps `downgraded_from`, which review
+    shows and the rejection log keys on (check 7). Rechecks are still
+    recorded, and every forced pass that did not report the conflict gone
+    counts toward escalation, so a curator that keeps proposing cannot keep
+    a flag forced for ever. An item an apply returned stale or refused
+    stays decided, so a resolved flag in that state loses its label with
+    nothing written; the way back is a new pass that raises it again. A
+    stored `original` or an `original` resolution makes a run malformed
+    (choice 72).
 
 ## Stage 3 choices (lane s3)
 

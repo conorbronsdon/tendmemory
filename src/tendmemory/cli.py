@@ -714,7 +714,7 @@ def _resolutions(values) -> dict:
     for v in values or []:
         iid, sep, how = v.partition("=")
         if not sep:
-            raise ValueError("--resolve is ITEM=HOW, HOW one of original, retract:never_true, retract:withdrawn, "
+            raise ValueError("--resolve is ITEM=HOW, HOW one of retract:never_true, retract:withdrawn, "
                              "confirm or supersede, optionally @ID")
         out[iid.strip()] = how.strip()
     return out
@@ -759,7 +759,7 @@ def cmd_apply(args) -> int:
     for iid in result.applied:
         print("applied %s" % iid)
     for s in result.stale:
-        print("stale %s: a span changed since review; re-review it" % s["id"])
+        print("stale %s: a record or span changed since review; it stays decided, so propose it again" % s["id"])
     for r in result.refused:
         print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
     print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
@@ -1113,7 +1113,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reject", action="append", default=[], metavar="ITEM")
     s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
     s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
-                   help="resolve a flag: original, retract:never_true, retract:withdrawn, confirm or supersede, "
+                   help="resolve a flag: retract:never_true, retract:withdrawn, confirm or supersede, "
                    "optionally @ID of the flag's target or a record it cites")
     s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
                    help="the successor's claim for a supersede resolution")

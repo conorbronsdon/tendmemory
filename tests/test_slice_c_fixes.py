@@ -66,8 +66,8 @@ def test_1_reviewed_evidence_that_vanishes_before_apply_makes_the_item_stale(mst
     result = review.apply(mstore, run, out["review_sha256"])
     assert result.applied == [] and result.stale and result.stale[0]["id"] == sid
     assert mstore.get(rid).id == rid
-    # Back in review, with the item open again.
-    assert sid not in review.show(mstore, run, fmt="json")["decided"]
+    # It stays decided: nothing an apply writes reopens it.
+    assert review.show(mstore, run, fmt="json")["decided"][sid] == "accepted"
 
 
 def test_1_evidence_unreadable_at_curate_turns_the_item_into_a_flag(mstore, src):
@@ -276,7 +276,7 @@ def test_4_flag_only_clears_only_through_a_person_reset(mstore, src, at_terminal
              "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
         run = curate.curate(mstore, "rot", proposals=[p]).run
         [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "original"}, statements={fid: "Rarely used."},
+        review.decide(mstore, run, resolve={fid: "confirm"}, statements={fid: "Rarely used."},
                       confirm_as_person=True)
     assert curate.measure(mstore)["flag_only"] is True
     curate.reset_flag_only(mstore, confirm_as_person=True)
@@ -514,7 +514,7 @@ def test_4_resolving_flags_does_not_raise_the_rate(mstore, src, at_terminal):
              "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
         run = curate.curate(mstore, "rot", proposals=[p]).run
         [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "original"}, statements={fid: "Rarely used."},
+        review.decide(mstore, run, resolve={fid: "confirm"}, statements={fid: "Rarely used."},
                       confirm_as_person=True)
     assert curate.measure(mstore)["rate"] == 0
 

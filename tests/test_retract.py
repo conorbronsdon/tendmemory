@@ -25,7 +25,7 @@ def retract_and_apply(store, rid, kind, **kw):
     result = curate.retract(store, rid, kind, **kw)
     [item] = load_run(store, result.run)["items"]
     if item["action"] == "flag":
-        out = review.decide(store, result.run, resolve={item["id"]: "original"},
+        out = review.decide(store, result.run, resolve={item["id"]: "retract:" + kind},
                             statements={item["id"]: "Forget this record."}, confirm_as_person=True)
     else:
         out = review.decide(store, result.run, accept=[item["id"]], statements={item["id"]: "Forget this record."},
@@ -97,11 +97,27 @@ def test_02_a_retracted_claim_is_not_brought_back_as_a_successor(tmp_path, clock
     assert result.applied == [] and "retracted" in result.refused[0]["reasons"][0]
 
 
-def test_never_true_with_evidence_carries_the_kernels_read(sstore, src, at_terminal):
+def test_never_true_with_evidence_carries_the_kernels_read(tmp_path, clock, src, at_terminal):
+    # Minimal profile: the request is not turned into a flag, so the item
+    # applied is the request itself.
+    mstore = store_on(tmp_path, clock, src, "minimal")
+    rid = mstore.capture(selected_input()).id
+    run = retract_and_apply(mstore, rid, "never_true",
+                            evidence=[{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}],
+                            reason="Captured from a misread register.")
+    assert load_run(mstore, run)["items"][0]["action"] == "retract"
+    ev = mstore.load(rid)[1]["retraction"]["evidence"]
+    assert ev[0]["ref"] == "ops/approvals.md" and len(ev[0]["sha256"]) == 64
+    assert mstore.load(rid)[1]["retraction"]["reason"] == "Captured from a misread register."
+
+
+def test_a_request_the_gate_turned_into_a_flag_rests_on_the_persons_statement(sstore, src, at_terminal):
+    # With no `original` resolution, a person resolves the flag with a
+    # retract of their own, resting on their statement only.
     rid = sstore.capture(selected_input()).id
     run = retract_and_apply(sstore, rid, "never_true",
                             evidence=[{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}],
                             reason="Captured from a misread register.")
+    assert load_run(sstore, run)["items"][0]["action"] == "flag"
     ev = sstore.load(rid)[1]["retraction"]["evidence"]
-    assert ev[0]["ref"] == "ops/approvals.md" and len(ev[0]["sha256"]) == 64
-    assert sstore.load(rid)[1]["retraction"]["reason"] == "Captured from a misread register."
+    assert [e["ref"].startswith("review:") for e in ev] == [True]

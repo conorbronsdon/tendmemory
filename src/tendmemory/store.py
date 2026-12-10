@@ -1521,6 +1521,12 @@ class Store:
             return None
         want = fold(claim)
         for _, p in self.iter_record_files(("history",)):
+            # Read through no link (proposals.record_file), and only the
+            # file the id names in history/.
+            from .proposals import record_file
+
+            if record_file(self, p.stem) != ("history", p):
+                continue
             try:
                 record, _ = split_record_file(read_text(p))
             except (OSError, UnicodeDecodeError, RecordFileError):

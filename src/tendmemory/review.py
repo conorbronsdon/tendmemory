@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import copy
 import difflib
-import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -40,8 +39,8 @@ from .recordfile import RecordFileError, read_text, render_record_file, replace_
 from .store import refuses_unfinished_restore
 from .textsafe import visible
 
-RESOLUTION_HELP = ("original, retract:never_true, retract:withdrawn, confirm or supersede, each but original "
-                   "optionally @ID of the flag's target or a record it cites")
+RESOLUTION_HELP = ("retract:never_true, retract:withdrawn, confirm or supersede, each optionally @ID of the "
+                   "flag's target or a record it cites")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 # Fields the kernel adds to an item that are not part of a proposal's own
 # shape; stripped before an item goes back through the gate.
@@ -74,7 +73,7 @@ def parse_resolution(how) -> tuple:
     if not isinstance(how, str):
         raise _err("a resolution is one of " + RESOLUTION_HELP)
     head, at, target = how.partition("@")
-    if head not in RESOLUTIONS or (head == "original" and at) or (at and not target):
+    if head not in RESOLUTIONS or (at and not target):
         raise _err("a resolution is one of " + RESOLUTION_HELP)
     action, _, kind = head.partition(":")
     return action, kind or None, target or None
@@ -88,27 +87,19 @@ def _resolution(store, flag: dict, how: str, text, successor=None) -> dict:
     inherits a flag's citations of records: those are memory content and
     are never evidence for a change (invariant 6)."""
     action, kind, target = parse_resolution(how)
-    if action == "original":
-        original = flag.get("original")
-        if not isinstance(original, dict):
-            raise _err("flag %s has no original proposal to resolve to; resolve it with retract, supersede "
-                       "or confirm, or acknowledge it" % flag["id"])
-        item = {k: v for k, v in copy.deepcopy(original).items() if k not in _KERNEL_ONLY}
-        item["id"] = flag["id"]
-    else:
-        target = target or flag["target"]
-        if target not in flag_records(flag):
-            raise _err("a resolution names the flag's target or a record it cites, not %s" % target)
-        base = record_digest(store, target)
-        if base is None:
-            raise _err("no record %s" % target)
-        item = {"id": flag["id"], "action": action, "target": target, "base_sha256": base, "evidence": []}
-        if action == "retract":
-            item.update(kind=kind, reason=(text or "A person resolved flag %s." % flag["id"])[:300])
-        elif action == "supersede":
-            if not isinstance(successor, str) or not successor.strip() or len(successor) > 1000:
-                raise _err("a supersede resolution needs the successor's claim (--successor %s=CLAIM)" % flag["id"])
-            item["successor"] = {"claim": successor, "mode": "value"}
+    target = target or flag["target"]
+    if target not in flag_records(flag):
+        raise _err("a resolution names the flag's target or a record it cites, not %s" % target)
+    base = record_digest(store, target)
+    if base is None:
+        raise _err("no record %s" % target)
+    item = {"id": flag["id"], "action": action, "target": target, "base_sha256": base, "evidence": []}
+    if action == "retract":
+        item.update(kind=kind, reason=(text or "A person resolved flag %s." % flag["id"])[:300])
+    elif action == "supersede":
+        if not isinstance(successor, str) or not successor.strip() or len(successor) > 1000:
+            raise _err("a supersede resolution needs the successor's claim (--successor %s=CLAIM)" % flag["id"])
+        item["successor"] = {"claim": successor, "mode": "value"}
     if successor is not None and item.get("action") != "supersede":
         raise _err("a successor claim goes with a supersede resolution")
     item["resolved_from"] = flag["id"]
@@ -161,8 +152,9 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         for iid, how in resolve.items():
             state, why = flag_state(store, run, items[iid])
             if state == "needs_recheck":
-                raise _err("flag %s needs a recheck: %s. The curator's next pass selects its records and re-raises "
-                           "it, proposes a change, or reports the conflict gone for a person to accept" % (iid, why))
+                raise _err("flag %s needs a recheck: %s. The curator's next passes select its records; acknowledge "
+                           "it, accept a conflict_gone report on it, or resolve it once its recheck escalates to a "
+                           "person" % (iid, why))
             if state == "closed":
                 raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, why))
         for iid, text in statements.items():
@@ -513,12 +505,6 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         return None if mine == base else "the payload differs from the proposal in the run"
     if item["resolved_from"] != iid or base.get("action") != "flag":
         return "the resolution does not name its flag"
-    drop = ("review_source", "resolved_from", "held_for_person", "id", "review_tier")
-    mine = {k: v for k, v in item.items() if k not in drop}
-    if isinstance(base.get("original"), dict):
-        theirs = {k: v for k, v in base["original"].items() if k not in drop}
-        if mine == theirs:
-            return None
     # A person's own change: retract, supersede or confirm on a record the
     # flag is about, resting on their statement and nothing else.
     keys = {"id", "action", "target", "base_sha256", "evidence", "resolved_from", "held_for_person",
@@ -535,19 +521,6 @@ def _derivation_problem(data: dict, item: dict, iid: str):
     return None
 
 
-def _applied_already(store, run, sha) -> bool:
-    for p in store._receipt_paths():
-        if not p.name.endswith("-apply.json"):
-            continue
-        try:
-            data = json.loads(read_text(p))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and data.get("run") == run and data.get("review_sha256") == sha:
-            return True
-    return False
-
-
 def apply(store, run: str, confirm: str) -> ApplyResult:
     if not isinstance(confirm, str) or not _HEX.match(confirm):
         raise _err("--confirm takes the review digest that `tendmem review` printed")
@@ -559,7 +532,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
         if not match:
             raise _err("no review of run %s has that digest; nothing was applied" % run)
         seq, dpath, decision = match[0]
-        if _applied_already(store, run, confirm):
+        # Taken from the checked loader: apply never reads a receipt itself.
+        if confirm in data["applied"]:
             raise _err("review %d of run %s was already applied" % (seq, run))
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
@@ -712,14 +686,11 @@ def _render_item(store, item, decision, as_diff, run) -> list:
             lines += ["    > " + line for line in span.split("\n")]
     for c in item.get("cites") or []:
         lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
-    succ = item.get("successor") or (item.get("original") or {}).get("successor")
+    succ = item.get("successor")
     if succ and not as_diff:
         lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
     if as_diff and item.get("action") not in ("flag",):
         lines += _diff(store, item, run)
-    elif as_diff and isinstance(item.get("original"), dict):
-        lines.append("  if resolved as original:")
-        lines += _diff(store, dict(item["original"], target=item["target"]), run)
     return lines
 
 

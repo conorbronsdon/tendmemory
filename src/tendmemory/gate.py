@@ -8,8 +8,8 @@ three outcomes:
   read of every evidence span, its own class stamps and its own review tier;
   nothing the curator wrote about authority, digests or tiers is kept).
 - flag: the proposal cannot change what the store believes and becomes a
-  flag for a person, carrying the original proposal so a person can resolve
-  it. This happens when evidence is at a location the kernel cannot read
+  flag for a person, naming the action it was (`downgraded_from`); a person
+  resolves it with a change of their own (review.py). This happens when evidence is at a location the kernel cannot read
   (check 3), when the evidence does not outrank the record or does not come
   from its authority holder (checks 4 and 5, `authority` module), and in
   flag-only mode.
@@ -63,7 +63,7 @@ FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "rea
                "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
                "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
-               "original": dict, "held_for_person": bool}
+               "held_for_person": bool}
 MAX_FIELD_TEXT = 2000
 MAX_BODY = 65536
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -407,7 +407,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("a proposal is a JSON object")
     # Shape first, before selection, hashing or any lookup (choice 88).
     _shape(proposal)
-    extra = set(proposal) - KEYS - ({"review_source", "held_for_person", "downgraded_from", "original",
+    extra = set(proposal) - KEYS - ({"review_source", "held_for_person", "downgraded_from",
                                      "resolved_from", "review_tier"} if ctx.phase == "apply" else set())
     if extra:
         raise _Reject("unknown fields: %s" % ", ".join(sorted(extra)))
@@ -547,11 +547,9 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     if downgrade is not None:
         if ctx.phase == "apply":
             raise _Reject("would be a flag now: %s" % downgrade)
-        original = dict(item)
-        original["review_tier"] = review_tier(store, action, target, classes, confidence)
         flag = {"action": "flag", "target": rid, "base_sha256": base, "evidence": evidence,
                 "reasoning": reasoning or "The gate turned a %s into a flag." % action,
-                "downgraded_from": action, "original": original,
+                "downgraded_from": action,
                 "review_tier": review_tier(store, "flag", target, classes, confidence)}
         if "id" in item:
             flag["id"] = item["id"]
@@ -701,8 +699,8 @@ def _history_class(text: str) -> bool:
 
 def _unread(norm, n, reason, ctx):
     """Evidence the kernel cannot read and select now. At curate it is kept,
-    marked, and does not count; at apply the reviewed span is gone, so the
-    item goes back to review."""
+    marked, and does not count; at apply the reviewed span is gone, so apply
+    returns the item stale."""
     if ctx.phase == "apply":
         raise _Stale("evidence %d: the reviewed span cannot be read now: %s" % (n, reason),
                      [{"ref": norm["ref"], "sha256": None, "reason": reason}])

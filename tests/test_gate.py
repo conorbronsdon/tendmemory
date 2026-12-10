@@ -61,7 +61,7 @@ def test_kernel_stamps_class_and_digest_and_ignores_the_curators(setup):
     p = supersede(store, rid, review_tier=0)
     p["evidence"][0]["authority"] = "system_of_record"
     res = run(store, p)
-    ev = res.item.get("original", res.item)["evidence"][0]
+    ev = res.item["evidence"][0]
     assert ev["authority"] == "agent_report"
     assert ev["sha256"] == span_digest(APPROVED_ROW)
     assert res.item["review_tier"] == 2  # a belief change on a standard store goes to a person
@@ -187,7 +187,7 @@ def test_check4_equal_rank_evidence_becomes_a_flag_with_authority_on(setup):
     store, _, rid = setup
     res = run(store, supersede(store, rid))
     assert res.outcome == FLAG
-    assert res.item["original"]["action"] == "supersede"
+    assert res.item["downgraded_from"] == "supersede" and "original" not in res.item
     assert res.item["target"] == rid
 
 

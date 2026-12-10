@@ -142,9 +142,10 @@ def test_2_a_material_change_with_both_active_needs_a_recheck_that_selects_the_p
     inputs = json.loads(read_text(mstore.root / "proposals" / result.run / "inputs.json"))
     assert {e["id"] for e in inputs["selected"]} >= {a, b}
     assert [r["outcome"] for r in result.rechecks] == ["pending"] and labelled(mstore, flag["id"])
-    # Re-raising it closes the old flag; the new one carries the label.
+    # Re-raising it is recorded and settles nothing: the old flag stays
+    # for a person (the scope cut after choice 93).
     run2, new = contradiction(mstore, a, b)
-    assert props.flag_state(mstore, run, flag)[0] == "closed" and labelled(mstore, new["id"])
+    assert props.flag_state(mstore, run, flag)[0] != "closed" and labelled(mstore, new["id"])
     assert [r["outcome"] for r in load_run(mstore, run2)["rechecks"]] == ["re-raised"]
 
 
@@ -188,7 +189,7 @@ def test_2_a_rejected_gone_puts_the_recheck_back(mstore, at_terminal):
     assert [r["flag"] for r in curate.plan(mstore, "contradiction", budget_tokens=1)["rechecks"]] == [ref]
 
 
-def test_2_a_proposed_change_satisfies_the_recheck(mstore):
+def test_2_a_proposed_change_is_recorded_and_settles_nothing(mstore):
     a = mstore.capture(selected_input()).id
     flag = {"action": "flag", "target": a, "base_sha256": record_digest(mstore, a), "reasoning": "Looks rare.",
             "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]}
@@ -198,7 +199,7 @@ def test_2_a_proposed_change_satisfies_the_recheck(mstore):
     assert props.flag_state(mstore, first.run, item)[0] == "needs_recheck"
     result = curate.curate(mstore, "rot", proposals=[down(mstore, a)])
     assert [r["outcome"] for r in result.rechecks] == ["proposed"]
-    assert props.flag_state(mstore, first.run, item)[0] == "closed"
+    assert props.flag_state(mstore, first.run, item)[0] == "needs_recheck"
 
 
 def test_2_a_needs_recheck_flag_cannot_be_resolved_at_review(mstore, at_terminal):

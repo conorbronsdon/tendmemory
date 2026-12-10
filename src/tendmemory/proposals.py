@@ -28,8 +28,11 @@ from pathlib import Path
 from .recordfile import read_text, write_text_lf
 
 RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}$")
-ITEM_RE = re.compile(r"^[a-z]+-\d{3}$")
-REVIEW_REF_RE = re.compile(r"^review:(?P<run>[^/#]+)/(?P<seq>\d+)#(?P<item>[a-z]+-\d{3})$")
+# An item id's number is written with at least three digits ("%03d"), and
+# with as many more as the pass cap needs: no cap is too large for it.
+ITEM_NUMBER = r"(?:\d{3}|[1-9]\d{3,})"
+ITEM_RE = re.compile(r"^[a-z]+-%s$" % ITEM_NUMBER)
+REVIEW_REF_RE = re.compile(r"^review:(?P<run>[^/#]+)/(?P<seq>\d+)#(?P<item>[a-z]+-%s)$" % ITEM_NUMBER)
 # The proposal actions (DESIGN section 5, Propose).
 ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "add", "flag")
 # The curators whose runs live here: the passes (curate.CURATORS) and a
@@ -37,7 +40,7 @@ ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 # its own batches in proposals/ and reads them itself.
 RUN_CURATORS = ("lint", "rot", "contradiction", "retract")
 # How a person may resolve a flag (review.decide --resolve).
-RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
+RESOLUTIONS = ("retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
 
 class ProposalError(ValueError):
@@ -110,13 +113,15 @@ def run_dir(store, run: str) -> Path:
 
 class RunRefused(ProposalError):
     """A run with anything malformed in its stored files: its proposals,
-    a decision record, or an apply receipt that names it. It is refused
+    a decision record, or the digest an apply receipt that names it holds. It is refused
     whole and nothing of it is read (choice 72)."""
 
 
 def load_run(store, run: str) -> dict:
     """A run's proposals.json, with `decisions` ([(seq, path, record)] in
-    order) and `reopened` (seq -> ids an apply returned stale or refused).
+    order) and `applied` (the review digests an apply receipt names: those
+    decision records were applied). Apply takes that fact from here and
+    never reads a receipt itself.
     Every stored document of the run is checked here, against the one
     shape table below, before any of it is used. Anything malformed, or any failure while
     checking, refuses the run whole (RunRefused)."""
@@ -132,12 +137,12 @@ def load_run(store, run: str) -> dict:
             _decision_shape(run, seq, record)
             decisions.append((seq, p, record))
         where = "an apply receipt that names it"
-        reopened = _reopened(store, run)
+        applied = _applied(store, run)
     except Exception:
         # Fail closed: a parse that recursed too deep, a key missing, a
         # type nobody expected. The reason is fixed text, never a stored value.
         raise RunRefused("run %s is refused: %s is malformed, so nothing of the run is read" % (run, where)) from None
-    data["decisions"], data["reopened"] = decisions, reopened
+    data["decisions"], data["applied"] = decisions, applied
     return data
 
 
@@ -174,45 +179,37 @@ def load_decisions(store, run: str, data=None) -> list:
     return (data if data is not None else load_run(store, run))["decisions"]
 
 
-def _reopened(store, run: str) -> dict:
-    """seq -> ids an apply of that decision record returned stale or refused.
-    Those items go back to review: nothing was written for them. A receipt
-    that does not parse names no run and is skipped; one that names this
-    run is checked for the fields read here, and a malformed one refuses
-    the run (load_run)."""
-    out = {}
+def _applied(store, run: str) -> set:
+    """The review digests of this run that an apply receipt names. A
+    receipt reached through a link, or one that does not parse (one nested
+    too deep included), names no run and is skipped; one that names this
+    run must hold a review digest, and a malformed one refuses the run
+    (load_run). Nothing else of a receipt is read: what an apply returned
+    stale or refused stays decided (choice 78)."""
+    out = set()
     for p in store._receipt_paths():
-        if not p.name.endswith("-apply.json"):
+        if not p.name.endswith("-apply.json") or not plain_file(store, p):
             continue
         try:
-            data = json.loads(p.read_bytes().decode("utf-8"))
+            data = json.loads(read_text(p))
         except Exception:
             continue
         if not isinstance(data, dict) or data.get("run") != run:
             continue
-        _need(_int(data.get("review_seq")))
-        ids = out.setdefault(data["review_seq"], set())
-        for key in ("stale", "refused"):
-            entries = data.get(key)
-            _need(isinstance(entries, list))
-            for e in entries:
-                _need(isinstance(e, dict) and _item_id(e.get("id")))
-                ids.add(e["id"])
+        _need(_hex(data.get("review_sha256")))
+        out.add(data["review_sha256"])
     return out
 
 
 def decided(store, run: str, data=None) -> dict:
     """item id -> how a review decided it (accepted, rejected, acknowledged).
-    An accepted item that its apply returned stale or refused is open again.
-    `data` is the run as load_run returned it, when the caller has it."""
+    Only a person's decision records count: nothing an apply wrote changes
+    it. `data` is the run as load_run returned it, when the caller has it."""
     data = data if data is not None else load_run(store, run)
     out = {}
-    for seq, _, record in data["decisions"]:
+    for _, _, record in data["decisions"]:
         for entry in record["accepted"]:
-            if entry["id"] in data["reopened"].get(seq, ()):
-                out.pop(entry["id"], None)
-            else:
-                out.setdefault(entry["id"], "accepted")
+            out.setdefault(entry["id"], "accepted")
         for key in ("rejected", "acknowledged"):
             for iid in record[key]:
                 out.setdefault(iid, key)
@@ -238,7 +235,7 @@ def _need(ok) -> None:
 
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-FLAG_REF_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}#[a-z]+-\d{3}$")
+FLAG_REF_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}#[a-z]+-%s$" % ITEM_NUMBER)
 # Changes the kernel applies; `add` passes no gate in this version, so no
 # stored item carries it.
 CHANGES = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight")
@@ -307,7 +304,7 @@ FIELDS = {
     "cites": _list(_object({"id": _rid, "sha256": _hex}), nonempty=True),
     "bound": _list(_object({"id": _rid, "material": _hex}), nonempty=True),
     "records": _list(_rid, nonempty=True), "recheck_of": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.match(v)),
-    "downgraded_from": _one_of(*CHANGES), "original": lambda v: isinstance(v, dict),
+    "downgraded_from": _one_of(*CHANGES),
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
 }
 # Per action: (required, optional) beyond what every item of its kind has.
@@ -319,16 +316,13 @@ ACTION_KEYS = {
     "retract": (("kind", "reason"), ()),
     "merge": (("survivor", "survivor_sha256"), ()),
     "down_weight": (("factor", "reason"), ()),
-    "flag": (("reasoning",), ("cites", "bound", "downgraded_from", "original")),
+    "flag": (("reasoning",), ("cites", "bound", "downgraded_from")),
 }
 # What every item of a kind has (required) and may have (optional).
 ITEM_KEYS = {
     # an item in a run's proposals.json
     "run": (("id", "action", "target", "base_sha256", "evidence", "review_tier", "origin"),
             ("reasoning", "confidence", "gate", "held_for_person")),
-    # a flag's original proposal, as the gate wrote it before turning it into a flag
-    "original": (("action", "target", "base_sha256", "evidence", "review_tier"),
-                 ("id", "reasoning", "confidence", "held_for_person")),
     # an accepted item in a decision record, as shown, with the person's statement
     "accepted": (("id", "action", "target", "base_sha256", "evidence", "review_tier", "origin"),
                  ("reasoning", "confidence", "gate", "held_for_person", "review_source")),
@@ -371,11 +365,6 @@ def _item_shape(item, kind: str) -> None:
     if kind == "resolution":
         _need(item["resolved_from"] == item["id"] and item["held_for_person"] is True)
     if action == "flag":
-        _need(("downgraded_from" in item) == ("original" in item))
-        if "original" in item:
-            _item_shape(item["original"], "original")
-            _need(item["original"]["action"] == item["downgraded_from"] and item["original"].get(
-                "id", item["id"]) == item["id"])
         if "bound" in item:
             _need([b["id"] for b in item["bound"]] == flag_record_ids(item))
 
@@ -415,17 +404,13 @@ def _decision_shape(run: str, seq: int, data) -> None:
         if "resolution" in entry:
             head, at, target = entry["resolution"].partition("@")
             action, _, how = head.partition(":")
-            _need(head in RESOLUTIONS and not (head == "original" and at) and (not at or record_id_ok(target)))
-            if head == "original":
-                # The flag's original proposal, as the person resolved it.
-                _item_shape(entry["item"], "resolution")
-            else:
-                _need(entry["item"].get("action") == action)
-                own = {"retract": ("kind", "reason"), "supersede": ("successor",), "confirm": ()}[action]
-                _closed(entry["item"], ITEM_KEYS["resolution"][0] + own, ())
-                _item_shape(entry["item"], "resolution")
-                _need(action != "retract" or entry["item"]["kind"] == how)
-                _need(not at or entry["item"]["target"] == target)
+            _need(head in RESOLUTIONS and (not at or record_id_ok(target)))
+            _need(entry["item"].get("action") == action)
+            own = {"retract": ("kind", "reason"), "supersede": ("successor",), "confirm": ()}[action]
+            _closed(entry["item"], ITEM_KEYS["resolution"][0] + own, ())
+            _item_shape(entry["item"], "resolution")
+            _need(action != "retract" or entry["item"]["kind"] == how)
+            _need(not at or entry["item"]["target"] == target)
         else:
             _item_shape(entry["item"], "accepted")
     # Each statement is for an item this record accepts or resolves, and an
@@ -516,17 +501,19 @@ def _now(store) -> str:
 # What a flag is about, for staleness: a record's claim, status, validity
 # window and supersession. Metadata such as review dates is not material.
 MATERIAL_KEYS = ("claim", "status", "valid_from", "valid_to", "superseded_by", "supersedes")
-CLOSING_RECHECKS = ("re-raised", "proposed")
 # A curator's report that a conflict is gone. It settles nothing on its
 # own: it is a review item, and only a person accepting it closes the flag.
 GONE = "conflict_gone"
-# Passes that may be forced to recheck one flag. After that many pending
-# attempts it escalates to a person and stops using curation budget.
+# Passes that may be forced to recheck one flag. After that many it
+# escalates to a person and stops using curation budget.
 MAX_FORCED_ATTEMPTS = 2
 
 
 def recheck_attempts(store) -> dict:
-    """flag ref -> passes that were forced to recheck it and left it pending."""
+    """flag ref -> passes that were forced to recheck it and did not report
+    the conflict gone. A pass that re-raised the flag or proposed a change
+    settles nothing: the old flag stays for a person, and the pass counts
+    toward escalation like a pass that did neither."""
     out = {}
     for run in iter_runs(store):
         try:
@@ -534,7 +521,7 @@ def recheck_attempts(store) -> dict:
         except ProposalError:
             continue
         for r in data.get("rechecks", []):
-            if r["outcome"] == "pending":
+            if r["outcome"] != "gone-for-review":
                 out[r["flag"]] = out.get(r["flag"], 0) + 1
     return out
 
@@ -616,18 +603,15 @@ def flag_ref(run: str, flag: dict) -> str:
 
 
 def closed_rechecks(store, snapshot=None) -> dict:
-    """flag ref -> the later run that settled its recheck: one that re-raised
-    the flag or proposed a change, or a curator's `conflict_gone` item that
-    a person accepted in review."""
+    """flag ref -> the later run whose `conflict_gone` item a person accepted
+    in review: the one way a recheck is settled. A pass that re-raised the
+    flag or proposed a change settles nothing."""
     out = {}
     for run in iter_runs(store):
         try:
             data = load_run(store, run)
         except ProposalError:
             continue
-        for r in data.get("rechecks", []):
-            if r["outcome"] in CLOSING_RECHECKS:
-                out.setdefault(r["flag"], run)
         gone = [i for i in data["items"] if i["action"] == GONE]
         if gone:
             done = decided(store, run, data)
@@ -658,11 +642,11 @@ def gone_in_review(store, snapshot=None) -> set:
 def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None) -> tuple:
     """(state, reason). `open`: it still describes the store. `needs_recheck`:
     a record it binds changed in substance, every one is still active, and
-    nothing has settled it (a pass re-raising it or proposing a change, or a
-    person accepting a curator's `conflict_gone`); the label stays and the
+    no person has accepted a curator's `conflict_gone` for it; the label
+    stays and the
     curator's next pass is forced to select its records.
     `recheck_escalated`: the same, after MAX_FORCED_ATTEMPTS forced passes
-    left it pending; the label stays, a person decides it, and no pass is
+    (recheck_attempts); the label stays, a person decides it, and no pass is
     forced to select it any more. `closed`: otherwise."""
     from .store import ACTIVE_DIRS
 
