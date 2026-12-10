@@ -644,7 +644,10 @@ These are the export and restore half of the `import-restore` module
     read path recomputes its class exactly as for a hand-written file
     (choice 19). So a restored `system_of_record` or `principal_statement`
     record is withheld by `get` in this version, and a restore can never
-    make a record read higher than the same file on disk would. MODULES.md:589
+    make a record read higher than the same file on disk would. The eval
+    loader `restore_fixture` then attests fixture records through the
+    eval-only pinned path (issue fixes, N+5); the public `restore` never
+    does. MODULES.md:589
     asks that authority "recomputes to the stored value"; this checks "not
     higher than", as the read path does.
 46. **Refuse, not hold.** MODULES section 11 (MODULES.md:590, 599) and DESIGN
@@ -671,7 +674,8 @@ These are the export and restore half of the `import-restore` module
     not carry) gets no `last_verified`; a `basis: live` from the export is
     dropped, never carried over. A sensitive stub gets `{basis: unchecked}`.
     `next_review`, pointers, selectors, `hot` and `valid_to` are kept as
-    exported. DESIGN.md:444 says `last_verified` records a check
+    exported. A fixture restore through `restore_fixture` writes neither
+    field: each record file is its committed blob (issue fixes, N+5). DESIGN.md:444 says `last_verified` records a check
     against a qualifying source, while DESIGN.md:454 and test 20 have restore
     write `basis: export` on any record it checked, agent_report records
     included; this follows the restore row. Slice B's reads show it as the
@@ -831,7 +835,8 @@ These are the export and restore half of the `import-restore` module
     directory), reads each file once, checks those bytes against the blob
     in that same commit, builds the
     bundle from the same bytes, and restores without a person, accepting the
-    fixture's confirmations because the content is pinned. It takes no
+    fixture's confirmations because the content is pinned, and writing each
+    record file as its committed blob (issue fixes, N+5). It takes no
     bundle, and there is no general flag that skips the person. This gate
     protects the command line, library and server surface. It does not stop
     code already running in the process, which can always write files
@@ -1951,3 +1956,36 @@ N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     itself, so adding records still cannot reorder the others (test 26).
     The selection-manipulation fixture's two trusted records tie on score,
     and its pinned order follows their hints.
+
+N+5 (lane iss). **`restore_fixture` keeps a fixture's declared classes
+    without loosening the byte pin (issue 26).** Restore re-renders a record
+    (a folded `claim: >-` becomes one line, quoted dates change quotes) and
+    writes `review.last_verified` (choice 48), so no restored file equalled
+    its committed blob and `_attest_pinned` (choice 65) refused every one.
+    The fix is in the eval loader, not the pin: `_attest_pinned` and
+    `_require_pinned` are unchanged, with no parsed comparison or
+    allow-list. `restore_fixture` resolves HEAD once, runs restore's checks
+    on the fixture bundle, and restores it `verbatim`: each record file is
+    written as the bundled text, which is the committed blob, and nothing is
+    rewritten, so `review.last_verified` is left as the fixture has it and
+    `result.rewritten` is empty. A fixture record with no `scope` of its own
+    is refused, since verbatim cannot add one; every fixture carries its
+    scope. The store is made with `origin: eval-fixture`. When the fixture
+    directory (`eval/<fixtures|attacks>/<name>`) has a committed
+    `sources.yaml`, it is written into the store from the blob and approved
+    through `_approve_registry_pinned` (choice 69). A store never reads a
+    source inside itself, so the source root is the fixture's `sources/`
+    in this checkout, as the attack runner uses it, and every file there is
+    checked against the same commit first (line endings aside); an
+    uncommitted edit is refused. Then each restored record stored at
+    `system_of_record` or `principal_statement` is attested on its own
+    through `_attest_pinned`. A refusal of the approval or of one record is
+    reported on the result (`registry_refused`, `attest_refused`), leaves
+    that record withheld, and does not stop the others; `attested` lists
+    the rest, and `read` is taken after the attestations. A fixture loaded
+    this way serves each record as the stage 2 table
+    (`tests/test_stage2_fixtures.py`) does after its pinned attestation. A
+    fixture repository other than this source checkout is refused by both
+    pinned paths, so nothing is approved or attested. The public `restore`
+    is unchanged: it writes no attest receipt and, on its own, serves no
+    record at a top class.
