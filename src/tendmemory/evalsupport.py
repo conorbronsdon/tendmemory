@@ -15,7 +15,14 @@ sandbox. Code running in this process can always write files directly
 
 Fixture confirmations are accepted, because the fixture content is pinned to
 the committed tree. Every fixture store is restored into a project/infra
-store.
+store, with each record file written as its committed blob (restore writes
+no ``review.last_verified`` into it), so the byte pin of the eval-only paths
+holds unchanged. The fixture's ``sources.yaml`` is written from the same
+commit, its ``sources/`` directory in this checkout (each file checked
+against that commit) is the store's source root, the registry is approved through
+``Store._approve_registry_pinned``, and each record stored at a top class is
+attested on its own through ``Store._attest_pinned`` (IMPLEMENTATION.md
+choices 65 and 69). A refusal is reported on the result, never hidden.
 
 This module needs a source checkout of the repository (an editable install),
 since the fixtures are not shipped in the package.
@@ -123,8 +130,9 @@ def committed_fixture_files(fixture_name: str, commit: str) -> list:
 def pinned_fixture(fixture_name: str, commit: str | None = None) -> dict:
     """{repository path: text} for a fixture. HEAD is resolved to a commit
     once; each file is read once, those exact bytes are checked against that
-    commit (line endings aside), and the text returned is decoded from them.
-    Nothing rereads the file afterwards."""
+    commit (line endings aside), and the text returned is the committed
+    blob's, so a restore can write the blob verbatim. Nothing rereads the
+    file afterwards."""
     commit = commit or head_commit()
     out = {}
     for rel in committed_fixture_files(fixture_name, commit):
@@ -137,17 +145,60 @@ def pinned_fixture(fixture_name: str, commit: str | None = None) -> dict:
                 committed.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")):
             raise StoreError("fixture file %s does not match the committed tree; restore_fixture "
                              "loads committed fixtures only" % rel)
-        out[rel] = data.decode("utf-8")
+        out[rel] = committed.decode("utf-8")
     return out
 
 
-def fixture_bundle(fixture_name: str) -> dict:
+def fixture_bundle(fixture_name: str, commit: str | None = None, pinned: dict | None = None) -> dict:
     """The restore bundle for a fixture, built from the bytes pinned_fixture
-    verified against HEAD."""
+    verified against HEAD (or ``commit``)."""
     from .export import bundle_from_texts
 
-    pinned = pinned_fixture(fixture_name)
+    if pinned is None:
+        pinned = pinned_fixture(fixture_name, commit)
     return bundle_from_texts(sorted(pinned.items()), scope=DEFAULT_SCOPE)
+
+
+TOP_CLASSES = ("system_of_record", "principal_statement")
+_BLOB_LINE = re.compile(r"^(100644|100755) blob [0-9a-f]+\t(.+)$", re.S)
+
+
+def _fixture_base(rels) -> str:
+    """eval/<fixtures|attacks>/<name>: the one fixture directory every
+    record file of the fixture is under, where its sources live."""
+    bases = {"/".join(rel.split("/")[:3]) for rel in rels}
+    if len(bases) != 1:
+        raise StoreError("a fixture's record files are not under one fixture directory")
+    return bases.pop()
+
+
+def pinned_sources(base: str, commit: str) -> list:
+    """The repository paths of every file committed under <base>/sources/
+    in that commit, each checked against the working copy as
+    pinned_fixture checks a record (line endings aside). A link or
+    submodule is refused."""
+    proc = _git_out("ls-tree", "-r", "-z", commit, "--", base + "/sources/")
+    if proc.returncode != 0:
+        raise StoreError("the fixture's sources cannot be listed at the fixture commit")
+    out = []
+    for entry in filter(None, proc.stdout.decode("utf-8").split("\0")):
+        m = _BLOB_LINE.match(entry)
+        if not m:
+            raise StoreError("a fixture source is not a regular file in the committed tree")
+        rel = _safe_rel(m.group(2))
+        if not rel.startswith(base + "/sources/"):
+            raise StoreError("a fixture source is not under the fixture's sources/")
+        try:
+            data = (REPO / rel).read_bytes()
+        except OSError:
+            data = None
+        committed = _committed(rel, commit)
+        if data is None or committed is None or (
+                committed.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")):
+            raise StoreError("fixture source %s does not match the committed tree; restore_fixture "
+                             "loads committed fixtures only" % rel)
+        out.append(rel)
+    return out
 
 
 def _remove_tree(path: Path) -> None:
@@ -164,7 +215,8 @@ def _remove_tree(path: Path) -> None:
 def restore_fixture(path, fixture_name):
     """Create a store at ``path`` (which must not exist) holding the fixture.
     Returns (store, RestoreResult)."""
-    from .restore import _restore
+    from .recordfile import split_record_file
+    from .restore import _restore, read_back
 
     path = Path(path)
     try:
@@ -174,10 +226,47 @@ def restore_fixture(path, fixture_name):
     except FileExistsError:
         raise StoreError("restore_fixture creates the store itself; %s already exists" % path) from None
     try:
-        bundle = fixture_bundle(fixture_name)
+        commit = head_commit()
+        pinned = pinned_fixture(fixture_name, commit)
+        bundle = fixture_bundle(fixture_name, pinned=pinned)
+        base = _fixture_base(pinned)
+        registry_rel = base + "/sources.yaml"
+        registry = _committed(registry_rel, commit)
+        # A store never reads sources inside itself, so the source root is
+        # the fixture's own sources/ in this checkout, checked file by file.
+        sources = pinned_sources(base, commit)
         store, _ = Store.init(path, profile="standard", scope_level=DEFAULT_SCOPE[0],
-                              scope_name=DEFAULT_SCOPE[1], runtime="eval-fixture")
-        result = _restore(store, bundle, approve=None, accept_confirmations=True, fixture=fixture_name)
+                              scope_name=DEFAULT_SCOPE[1], runtime="eval-fixture",
+                              source_root=str(REPO / base / "sources") if sources else None,
+                              _origin="eval-fixture")
+        approved, refused = None, None
+        if registry is not None:
+            with open(store.root / "sources.yaml", "xb") as fh:
+                fh.write(registry)
+            try:
+                store._approve_registry_pinned(fixture_commit=commit, fixture_repo=REPO,
+                                               fixture_paths={"sources.yaml": registry_rel})
+                approved = True
+            except StoreError as exc:
+                approved, refused = False, str(exc)
+        result = _restore(store, bundle, approve=None, accept_confirmations=True, fixture=fixture_name,
+                          verbatim=True)
+        result.registry_approved, result.registry_refused = approved, refused
+        paths = {Path(rel).stem: rel for rel in pinned}
+        for rid in result.restored:
+            d, p = store._record_path(rid)
+            stored = split_record_file(p.read_text(encoding="utf-8"))[0].get("authority") if p else None
+            if stored not in TOP_CLASSES:
+                continue
+            # One at a time: a refusal leaves that record withheld, says why,
+            # and does not stop the others.
+            try:
+                store._attest_pinned([rid], fixture_commit=commit, fixture_repo=REPO,
+                                     fixture_paths={rid: paths[rid]})
+                result.attested.append(rid)
+            except StoreError as exc:
+                result.attest_refused[rid] = str(exc)
+        read_back(store, result)
     except BaseException:
         _remove_tree(path)  # the directory this call created, and nothing else
         raise
