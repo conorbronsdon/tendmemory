@@ -987,6 +987,11 @@ N+10 (lane s4). **What erase cleans outside the sidecar.** In
     proposal file, rejections log or inbox draft that names an erased id
     and differs from HEAD (in its bytes or its index entry) stops the
     erase before anything is removed, so no unrelated edit rides along.
+    Erase also runs that cleaning in memory, writing nothing, before the
+    person is asked and again after: a file nested too deeply to parse or
+    walk stops the erase with a fixed message before anything is
+    destroyed. A file that is not JSON at all is skipped, as the cleaning
+    skips it.
     An untracked one is cleaned in place and left out of the commit. An
     erase receipt's `purged` list scopes only these places (`erase_owned`
     in store.py), and only an erase commit's own erase receipt widens what
@@ -1807,6 +1812,8 @@ choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     on such a store. Accepting a hand-edited `config.yaml` is refused when
     the edit changes `spec_version` from the last receipted configuration:
     the version moves only through `migrate`, which checks every record.
+    When the edit keeps it and it is newer than this tool, the accept is
+    refused before the person is asked, as any other write is.
     With no counted config receipt there is nothing to compare with, so
     the file's version is checked on its own: it must be present, a
     well-formed `major.minor`, known to this tool and not newer than it,
@@ -1844,7 +1851,9 @@ choice N+8 (lane mig). **The registry ships spec 1.0 alone.** A new minor
     out at `SPEC_VERSION`.
 choice N+9 (lane mig). **Seam with the curator review path.** This version
     has no `tendmem review` or `apply` (slice C), so a migration batch is
-    reviewed with `migrate show` and applied with `migrate apply`. The run
+    reviewed with `migrate show` and applied with `migrate apply`. `migrate
+    show` prints each stored field of the batch on one line (textsafe), so
+    a line feed in a field cannot start a line of its own. The run
     layout is written in one function, `migrate._write_run`. When slice C
     lands, its `review`/`apply` can route a run whose curator is `migrate`
     to `migrate.apply` (the gate's action list does not carry migration
