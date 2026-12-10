@@ -63,6 +63,8 @@ def external_texts(turns) -> list:
             continue
         if not isinstance(text, str):
             raise TranscriptError("transcript turn %d has text that is not a string" % n)
+        if turn.get("role") == "user":
+            continue
         external = turn.get("external") is True or is_external_ref(turn.get("ref") or "") or (
             turn.get("role") == "tool" and turn.get("channel") not in LOCAL_CHANNELS)
         if external:
