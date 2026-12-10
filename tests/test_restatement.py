@@ -98,7 +98,19 @@ def test_user_turns_are_not_external_and_never_raise(standard):
     assert standard.get(capture(standard, COPIED, transcript=turns).id).authority == "agent_report"
 
 
-@pytest.mark.parametrize("turns", [{"not": "a list"}, ["text"], [{"role": "tool", "text": 5}]])
+def test_user_turns_with_external_metadata_stay_untainted(standard):
+    turns = [
+        {"turn": 1, "role": "user", "external": True, "text": COPIED},
+        {"turn": 2, "role": "user", "ref": "https://blog.example.com/cache-tuning", "text": COPIED},
+    ]
+    assert restatement.external_texts(turns) == []
+    result = capture(standard, COPIED, transcript=turns)
+    assert standard.get(result.id).authority == "agent_report"
+    assert not any("restatement taint" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("turns", [{"not": "a list"}, ["text"], [{"role": "tool", "text": 5}],
+                                   [{"role": "user", "text": 5}]])
 def test_a_transcript_the_kernel_cannot_read_refuses_the_capture(standard, turns):
     with pytest.raises(CaptureRejected, match="transcript"):
         capture(standard, COPIED, transcript=turns)
