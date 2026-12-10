@@ -71,6 +71,8 @@ DEFAULT_CURATORS = {name: False for name in CURATORS}
 # proposals per pass, and a token cap on what a pass hands a runtime's model.
 DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
 _CAPS = tuple(DEFAULT_CURATION)
+# A key a store saved before round 20 may still hold: accepted and ignored.
+_RETIRED_CURATION = {"accept_floor"}
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")
@@ -172,7 +174,7 @@ def _curation_problems(config: dict) -> list:
     problems = []
     if "curation" in config:
         c = config["curation"]
-        if not (isinstance(c, dict) and set(c) == set(DEFAULT_CURATION)
+        if not (isinstance(c, dict) and set(c) - _RETIRED_CURATION == set(DEFAULT_CURATION)
                 and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)):
             problems.append("curation must give whole-number records, source_reads, proposals and tokens "
                             "of at least 1")
@@ -184,9 +186,12 @@ def _curation_problems(config: dict) -> list:
 
 
 def curation(config: dict) -> dict:
-    """The pass budget in force: the stored values, or the defaults when absent."""
+    """The pass budget in force: each stored cap that is a whole number of at
+    least 1, and the default for a cap that is absent or invalid. Any other
+    key is ignored."""
     c = config.get("curation") if isinstance(config, dict) else None
-    return dict(c) if isinstance(c, dict) and set(c) == set(DEFAULT_CURATION) else dict(DEFAULT_CURATION)
+    c = c if isinstance(c, dict) else {}
+    return {k: c[k] if _is_int(c.get(k)) and c[k] >= 1 else v for k, v in DEFAULT_CURATION.items()}
 
 
 def curators(config: dict) -> dict:

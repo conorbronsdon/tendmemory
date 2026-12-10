@@ -1578,6 +1578,13 @@ Numbered after export and restore's 40 to 52.
     Apply trusts any decision record whose digest the caller names: the
     person check is at `review`, and a hand-written decision record with a
     matching digest is not detected (a known limit until signed decisions).
+    Two more limits follow from decision records and receipts being
+    unsigned files. An apply receipt edited by hand after an apply returned
+    items stale or refused no longer counts, so the same decision can apply
+    again once the evidence matches what was reviewed. A hand-written,
+    shape-valid decision record that marks a flag acknowledged drops that
+    flag's recall label on read, with no review call and no digest named.
+    Signed decisions or the database backend (0.5) are the real fix.
 79. **A person's statement.** Items that need one (a retract with no other
     evidence, every confirm, every flag resolution) get the reviewer's
     statement as a source, `review:RUN/SEQ#ITEM`, added by the review step
@@ -1809,7 +1816,11 @@ N+2 (slice C, round 20). **Scope cut: no flag-only mode and no curator
     `flag-only-reset` receipts and their subject binding, `budget
     --reset-flag-only`, `curation.accept_floor`, and the gate turning
     changes into flags; the rate read `proposals.json` as it stands, so
-    planted items could switch the mode on. The `conflict_gone` report went
+    planted items could switch the mode on. A config saved before the cut
+    may still hold `accept_floor`: the shape check accepts and ignores it
+    (round 21), and the budget in force keeps each stored cap that is a
+    whole number of at least 1, using a default only for a missing or
+    invalid one. The `conflict_gone` report went
     whole too, not kept as an informational item, since that leaves less
     code: `curate --conflict-gone` and `--plan-id`, the item kind, the
     `gone-for-review` recheck outcome, the plan id, and the acceptance that

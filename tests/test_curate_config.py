@@ -23,7 +23,7 @@ def test_a_store_written_before_these_keys_still_runs_on_defaults():
 
 
 @pytest.mark.parametrize("bad", [
-    {"records": 0}, {"proposals": "many"}, {"accept_floor": 0.25}, {"unknown": 3}, {"tokens": True},
+    {"records": 0}, {"proposals": "many"}, {"unknown": 3}, {"tokens": True},
 ])
 def test_malformed_budget_is_a_shape_problem(bad):
     c = cfg.default_config("standard")

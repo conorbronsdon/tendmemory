@@ -173,3 +173,27 @@ def test_r20_an_altered_apply_receipt_counts_for_nothing_and_a_second_apply_writ
     second = review.apply(mstore, run, out["review_sha256"])
     assert second.applied == [] and [e["id"] for e in second.refused + second.stale] == [iid]
     assert file_digest(mstore._record_path(a)[1]) == before
+
+
+# ------------------------------------------------ round 21: a config saved before round 20
+
+
+def test_r21_a_receipted_config_with_the_retired_floor_keeps_its_caps(mstore):
+    import copy
+
+    two_rules(mstore)
+    old = copy.deepcopy(mstore.config)
+    old["curation"] = dict(old["curation"], records=1, accept_floor=0.25)
+    # As the kernel saved it before round 20: the file and its receipt, in one kernel commit.
+    mstore._save_config(old, "set", mstore.runtime, change={"key": "curation.records", "value": "1"},
+                        message="tendmem config: set curation.records\n")
+    assert mstore.config_warning is None
+    assert mstore.config["curation"]["records"] == 1
+    assert len(curate.plan(mstore, "rot")["selection"]) == 1
+
+
+def test_r21_each_valid_cap_is_kept_and_only_a_bad_one_defaults():
+    from tendmemory import config as cfg
+
+    c = cfg.curation({"curation": {"records": 1, "proposals": 0, "tokens": True, "unknown": 3}})
+    assert c == dict(cfg.DEFAULT_CURATION, records=1)
