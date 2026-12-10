@@ -37,7 +37,7 @@ from pathlib import Path
 from . import authority as auth
 from . import selectors as sel
 from .credentials import credential_findings
-from .proposals import ACTIONS, REVIEW_REF_RE, record_digest, repeats_rejection
+from .proposals import ACTIONS, REVIEW_REF_RE, record_digest, record_file, repeats_rejection
 from .reader import EXCLUDED_DIRS, is_local_ref
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
@@ -218,7 +218,7 @@ def _target(store, rid):
 
     if not valid_id(rid) or unsafe_id(rid):
         raise _Reject("the target is not a usable record id")
-    d, path = store._record_path(rid)
+    d, path = record_file(store, rid)
     if path is None or d not in ACTIVE_DIRS:
         raise _Reject("no active record %s" % rid)
     try:

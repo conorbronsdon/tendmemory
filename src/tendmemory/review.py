@@ -34,7 +34,7 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     GONE, RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids, flag_stale,
-    flag_state, load_run, record_digest, run_dir, write_json,
+    flag_state, load_run, record_digest, record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
@@ -264,7 +264,7 @@ def _interval(store, record) -> int:
 
 
 def _target_record(store, item: dict) -> dict:
-    _, path = store._record_path(item.get("target"))
+    _, path = record_file(store, item.get("target"))
     if path is None:
         return {}
     record, _ = split_record_file(read_text(path))
@@ -339,13 +339,12 @@ def _new_read(store, rids) -> list:
     out: no digest of it, and none of its text, reaches a committed file
     (choice 93)."""
     from .spans import file_digest
-    from .store import unsafe_id, valid_id
 
     out = []
     for r in rids:
         if not isinstance(r, str):
             continue
-        path = store._record_path(r)[1] if valid_id(r) and not unsafe_id(r) else None
+        path = record_file(store, r)[1]
         try:
             data = path.read_bytes() if path is not None else None
         except OSError:
@@ -369,7 +368,9 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     from .store import RECORD_DIRS
 
     rid = item["target"]
-    d, path = store._record_path(rid)
+    d, path = record_file(store, rid)
+    if path is None:
+        raise Refused("no record %s that is a regular file reached through no link" % rid)
     record, body = split_record_file(read_text(path))
     now = store.clock()
     today, at = now.date(), _ts(store)

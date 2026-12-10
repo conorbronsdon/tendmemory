@@ -1734,6 +1734,11 @@ Numbered after export and restore's 40 to 52.
     epoch again before their first write. `doctor` still runs mid-restore:
     it reports the unfinished restore and skips the escalated-recheck and
     refused-run lists.
+    Every record file curation, the gate and review open goes through
+    `proposals.record_file` (the curator pool through `plain_file`): renewal's
+    link check, so a record file is read only when it is a regular file
+    and no directory on the way from the store's root, `records/`
+    included, is a symlink or a junction. Anything else reads as no record.
     The per-record helpers (`record_digest`, `material_digest`,
     `flag_stale`, `flag_state` and the recheck bookkeeping) carry no guard
     of their own; every caller in the package runs them inside one.

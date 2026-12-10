@@ -32,7 +32,7 @@ from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
     GONE, ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
     material_of,
-    needs_recheck, open_flags, record_digest, write_json,
+    needs_recheck, open_flags, plain_file, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
@@ -78,7 +78,7 @@ def _active(store):
     from .store import ACTIVE_DIRS, unsafe_id, valid_id
 
     for _, p in store.iter_record_files(ACTIVE_DIRS):
-        if not valid_id(p.stem) or unsafe_id(p.stem):
+        if not valid_id(p.stem) or unsafe_id(p.stem) or not plain_file(store, p):
             continue
         try:
             text = read_text(p)

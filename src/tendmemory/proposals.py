@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 
 from .recordfile import read_text, write_text_lf
@@ -54,13 +56,35 @@ def file_digest(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def record_digest(store, rid):
-    """SHA-256 of a record file's bytes, wherever it lives, or None."""
+def record_file(store, rid):
+    """(directory, path) of the record file a curation or review read may
+    open, or (None, None). The id passes the kernel's record-id check, and
+    the file is read only when it is a regular file reached through no
+    link: renewal's check (`Store._crosses_a_link` for every parent under
+    the store, then the leaf itself), so a symlink or a junction, on the
+    file or on a directory such as `records/`, is never followed."""
     from .store import unsafe_id, valid_id
 
-    if not valid_id(rid) or unsafe_id(rid):
-        return None
-    _, path = store._record_path(rid)
+    if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
+        return None, None
+    d, path = store._record_path(rid)
+    return (d, path) if path is not None and plain_file(store, path) else (None, None)
+
+
+def plain_file(store, path) -> bool:
+    """A regular file reached through no link from the store's root."""
+    if store._crosses_a_link(path):
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode)
+
+
+def record_digest(store, rid):
+    """SHA-256 of a record file's bytes, wherever it lives, or None."""
+    _, path = record_file(store, rid)
     return file_digest(path) if path is not None else None
 
 
@@ -520,14 +544,11 @@ def _record(store, rid, snapshot=None):
     record in `snapshot` (id -> (directory, record, sha256), what a pass
     already read) is taken from it and not read again (choice 90)."""
     from .recordfile import RecordFileError, split_record_file
-    from .store import unsafe_id, valid_id
 
     if snapshot is not None and isinstance(rid, str) and rid in snapshot:
         return snapshot[rid][0], snapshot[rid][1]
 
-    if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
-        return None, None
-    d, path = store._record_path(rid)
+    d, path = record_file(store, rid)
     if path is None:
         return None, None
     try:
