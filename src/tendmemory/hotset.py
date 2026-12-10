@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 from . import config as cfg
 from .recall import inline
-from .store import StoreError, _git
+from .store import StoreError, _git, derived_write_problem
 from .textsafe import visible
 
 # DESIGN section 12: 100 lines and 10 KB, whichever is hit first. Lines are
@@ -169,8 +169,19 @@ def generate(store) -> str:
     return text
 
 
+def _check_destination(store, path) -> None:
+    """The file is an untracked cache: a link at `.derived` (one committed
+    in a checkout, say) could carry the replace onto a tracked file, so the
+    directory must resolve to the store's own `.derived`, and git must not
+    track the file."""
+    problem = derived_write_problem(store.root, path)
+    if problem:
+        raise HotSetError("%s; refusing to write the hot set" % problem)
+
+
 def _write(store, text) -> bool:
     path = index_path(store)
+    _check_destination(store, path)
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == text:
             return False

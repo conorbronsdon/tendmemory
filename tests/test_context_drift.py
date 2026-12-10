@@ -294,3 +294,13 @@ def test_the_queue_is_never_written_through_a_linked_directory(tree, tmp_path):
     with pytest.raises(drift.DriftError, match="outside the store"):
         drift.events(store, drift.parse_report({"facts": [fact]}), "2026-12-07T12:00:00Z")
     assert list(outside.iterdir()) == []
+
+
+def test_the_checker_output_is_capped(tmp_path, monkeypatch):
+    """Output past the cap is refused, never parsed (#44)."""
+    monkeypatch.setattr(drift, "MAX_REPORT", 1024)
+    path = tmp_path / "loud.py"
+    path.write_text("import json, sys\nsys.stdout.write(json.dumps({'facts': [], 'pad': 'x' * 4096}))\n",
+                    encoding="utf-8")
+    code, data, problem = drift.run_checker(str(path), [])
+    assert data is None and "too large" in problem
