@@ -654,18 +654,23 @@ def status(store) -> dict:
 
 
 def show(store, run: str) -> str:
+    # Every field comes from the stored batch: each is printed on one line
+    # (textsafe.line), so a line feed in it cannot start a line of its own.
+    from .textsafe import line
+
     data, raw, _ = _load_run(store, run)
     out = ["[run %s | migrate spec %s to %s | %d items | batch digest %s]"
-           % (run, data.get("from"), data.get("to"), len(data["items"]), file_digest(raw))]
+           % (run, line(data.get("from")), line(data.get("to")), len(data["items"]), file_digest(raw))]
     for item in data["items"]:
         if not isinstance(item, dict):
             continue
         if item.get("action") == CONFIG_ACTION:
             out.append("item %s %s config.yaml spec_version %s -> %s"
-                       % (item.get("id"), item.get("action"), item.get("from"), item.get("to")))
+                       % tuple(line(item.get(k)) for k in ("id", "action", "from", "to")))
         else:
-            out.append("item %s %s %s unchanged (%s)" % (item.get("id"), item.get("action"), item.get("path"),
-                                                         str(item.get("base_sha256"))[:12]))
+            out.append("item %s %s %s unchanged (%s)" % (line(item.get("id")), line(item.get("action")),
+                                                         line(item.get("path")),
+                                                         line(str(item.get("base_sha256"))[:12])))
     return "\n".join(out) + "\n"
 
 
