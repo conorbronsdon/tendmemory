@@ -270,15 +270,27 @@ def _records(store):
     return sorted(p.name for p in (store.root / "records").glob("*.md"))
 
 
+def _tree(root):
+    """Every path under root with its bytes (None for a directory), or
+    None when root does not exist."""
+    if not os.path.lexists(root):
+        return None
+    return sorted((p.relative_to(root).as_posix(), None if p.is_dir() else p.read_bytes())
+                  for p in root.rglob("*"))
+
+
 def test_hot_sensitive_capture_is_refused_with_no_record(standard, capsys):
     from tendmemory.store import HOT_SENSITIVE
 
     before = _records(standard)
+    sidecar_before = _tree(standard.root / ".sidecar")
     assert run("--store", str(standard.root), "capture", "--claim", "The on-call phone is 555-0100.",
                "--subject", "owner/contact/on-call-phone", "--source", "session:2026-12-07-a/turn-3",
                "--invalidated-if", "event:The number changes.", "--hot", "--sensitive") == 1
     assert HOT_SENSITIVE in capsys.readouterr().err
-    assert _records(standard) == before and not list((standard.root / ".sidecar").rglob("*.json"))
+    # Sealed entries are .enc and key locators .where: nothing under
+    # .sidecar may change, whatever its name.
+    assert _records(standard) == before and _tree(standard.root / ".sidecar") == sidecar_before
 
 
 def test_hot_capture_auto_classified_sensitive_is_refused(standard):
@@ -318,3 +330,113 @@ def test_a_sensitive_stub_marked_hot_is_not_counted_at_the_budget(standard, monk
     load = hotset.load(standard)
     assert load.ok, load.reason
     assert len(load.text.encode("utf-8")) == size
+
+
+# ---------------------------------------- the write stays in .derived (#42)
+
+
+def _dir_link(link, target):
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError):
+        if sys.platform != "win32":
+            raise
+        import _winapi  # a junction needs no privilege on Windows
+
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_derived_link_never_carries_the_write_onto_a_tracked_file(standard):
+    """`.derived` linked to a directory holding a tracked INDEX.md: a load
+    refuses and the tracked file keeps its content."""
+    hot(standard, 1)
+    tracked = standard.root / "notes" / "INDEX.md"
+    tracked.parent.mkdir()
+    tracked.write_text("tracked content\n", encoding="utf-8", newline="\n")
+    git(standard.root, "add", "notes/INDEX.md")
+    git(standard.root, "commit", "-q", "-m", "test: a tracked INDEX.md")
+    derived = standard.root / ".derived"
+    if derived.exists():
+        shutil.rmtree(derived)
+    _dir_link(derived, tracked.parent)
+    load = hotset.load(standard)
+    assert not load.ok and ".derived" in load.reason
+    assert tracked.read_text(encoding="utf-8") == "tracked content\n"
+    assert sorted(p.name for p in tracked.parent.iterdir()) == ["INDEX.md"]
+
+
+def test_a_tracked_index_is_never_replaced(standard):
+    hot(standard, 1)
+    index = hotset.index_path(standard)
+    index.parent.mkdir(exist_ok=True)
+    index.write_text("tracked content\n", encoding="utf-8", newline="\n")
+    git(standard.root, "add", "-f", ".derived/INDEX.md")
+    git(standard.root, "commit", "-q", "-m", "test: a tracked hot set file")
+    load = hotset.load(standard)
+    assert not load.ok and "tracked" in load.reason
+    assert index.read_text(encoding="utf-8") == "tracked content\n"
+    assert git(standard.root, "status", "--porcelain") == ""
+
+
+# ------------------- every .derived write a read makes stays in .derived (#42)
+
+TRACKED = '{"tracked": true}\n'
+
+
+def _below_profile_behind_a_derived_link(tmp_path, clock, name):
+    """Grok's case: a hot record below the profile, a tracked
+    notes/queue/<name>, and `.derived` linked to notes."""
+    from conftest import make_store
+    from tendmemory.store import Store
+
+    store = make_store(tmp_path, clock, "minimal")
+    rid = store.capture(basic_input(invalidated_if=[], hot=True)).id
+    assert store.config_change("profile", "standard")["status"] == "applied"
+    store = Store(store.root, clock=clock)
+    tracked = store.root / "notes" / "queue" / name
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text(TRACKED, encoding="utf-8", newline="\n")
+    git(store.root, "add", "notes")
+    git(store.root, "commit", "-q", "-m", "test: a tracked file under notes")
+    derived = store.root / ".derived"
+    if derived.exists():
+        shutil.rmtree(derived)
+    _dir_link(derived, store.root / "notes")
+    return store, rid, tracked
+
+
+def _nothing_written_through_the_link(store, tracked):
+    """The tracked file is unchanged, nothing new sits under the link's
+    target, and git sees no change but the test's own link: on POSIX a
+    symlink at `.derived` is untracked (the ignore rule `.derived/` matches
+    a directory, not a link), while a Windows junction is ignored."""
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    notes = store.root / "notes"
+    assert sorted(p.relative_to(notes).as_posix() for p in notes.rglob("*")) == ["queue", "queue/" + tracked.name]
+    status = git(store.root, "status", "--porcelain", "--untracked-files=all").splitlines()
+    assert [line for line in status if line != "?? .derived"] == []
+
+
+def test_recall_hot_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock, capsys):
+    store, _, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "below-profile.json")
+    assert run("--store", str(store.root), "recall", "--hot") != 0
+    _nothing_written_through_the_link(store, tracked)
+
+
+def test_get_never_writes_the_below_profile_queue_through_a_derived_link(tmp_path, clock):
+    store, rid, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "below-profile.json")
+    got = store.get(rid)
+    # The read still succeeds with its label; only the queue write is skipped.
+    assert got.record is not None and "below profile" in got.labels
+    _nothing_written_through_the_link(store, tracked)
+
+
+def test_the_checks_file_is_never_saved_through_a_derived_link(tmp_path, clock):
+    from tendmemory.checks import ChecksFile
+
+    store, rid, tracked = _below_profile_behind_a_derived_link(tmp_path, clock, "source-changed.json")
+    checks = ChecksFile(store.root)
+    checks.record(rid, {"source_root": None, "sources": []}, "changed", "2026-12-09T00:00:00Z")
+    checks.save()
+    assert tracked.read_text(encoding="utf-8") == TRACKED
+    assert sorted(p.name for p in (store.root / "notes").iterdir()) == ["queue"]
