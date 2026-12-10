@@ -11,17 +11,40 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
-**Status: in progress.** The kernel's first two slices exist: the `tendmem`
-command can create a store, capture and validate records, including pointers
-with deterministic selectors over local files, and recall them with a
-read-time source check and its read states. It also has `why`, `history`,
-`check`, `impact`, and review-date renewal. The correction-eval and attack
-fixtures exist too, with a validator, but not the harness that runs them.
-Curators, review and apply, adapters and everything else in the design are
-still to be built
-([implementation notes](docs/IMPLEMENTATION.md)). This repository holds the
-design, a record schema, example records, the eval fixtures, and that code. Read the
-[design doc](docs/DESIGN.md) and open an issue where you think it is wrong.
+**Status: in progress, toward 0.1 (the first public alpha).** Most of the
+first two releases' code is merged and runs on Windows, macOS, and Linux.
+
+The `tendmem` command can:
+- create a store, including `init --demo`, a scratch store built from an eval
+  fixture;
+- capture and validate records, with a per-session off switch;
+- point records at local files with deterministic selectors, and at GitHub
+  issues, pull requests, and files through the remote reader;
+- recall records with a read-time source check, its read states, and a hot
+  set for session start;
+- explain and trace records with `why`, `history`, `check`, and `impact`, and
+  renew their review dates.
+
+Also merged:
+- source authority and the source registry;
+- the CI check and the context-drift integration;
+- sensitive records with erase and break-glass scrub;
+- store migration between spec versions;
+- one-file export and restore;
+- adapters for Claude Code and Codex;
+- the correction-eval harness and the attack-suite runner;
+- an `npx` launcher.
+
+The curators, review, and apply are in review
+([#21](https://github.com/conorbronsdon/tendmemory/pull/21)). Importers, the
+MCP server, the local UI, the modules that complete the strict profile
+(`subject-registry` and `access-inheritance`), and team stores are still to
+be built. Nothing is published to a package registry yet.
+
+[ROADMAP.md](docs/ROADMAP.md) has the build list and
+[IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
+the [design doc](docs/DESIGN.md) and open an issue where you think it is
+wrong.
 
 ## The problem
 
@@ -214,14 +237,15 @@ results are.
 | [`docs/EVAL.md`](docs/EVAL.md) | The correction eval and attack fixtures, with related work |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ordered build list, every item marked core or module |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | The code layout, how to run the tests, and the choices the code made |
-| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel's first two slices and their tests |
+| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel and its tests: the `tendmem` command and every merged module |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
 | [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
 | [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |
 | [`docs/record-schema.json`](docs/record-schema.json) | JSON Schema for a memory record, per profile |
 | [`docs/sidecar-schema.json`](docs/sidecar-schema.json) | JSON Schema for the text of a sensitive record |
+| [`adapters/`](adapters/README.md) | Command and instruction files for Claude Code and Codex |
 | [`examples/`](examples/) | Ten example records and one sidecar entry, listed in [`examples/README.md`](examples/README.md) |
-| [`eval/`](eval/README.md) | The correction-eval fixtures, six attack cases, the decision rules, and a validator for them. The harness that runs them is not built yet. |
+| [`eval/`](eval/README.md) | The correction-eval fixtures, the attack cases, the decision rules, a validator, and the harness and attack-suite runner |
 
 ## Background
 
