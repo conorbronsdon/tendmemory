@@ -385,7 +385,7 @@ def assemble(files: dict, manifest: dict, config, receipts: dict) -> dict:
 
 def export_store(store) -> dict:
     """The bundle for a store's current files (working tree, not HEAD)."""
-    from .store import _git
+    from .store import UNPARSED, _git
 
     files = {}
     for d in RECORD_DIRS:
@@ -393,10 +393,10 @@ def export_store(store) -> dict:
             files["%s/%s" % (d, p.name)] = read_text(p).replace("\r\n", "\n")
     receipts = {}
     for p in sorted((store.root / "receipts").glob("*.json")):
-        try:
-            data = json.loads(read_text(p))
-        except (OSError, ValueError):
-            raise ExportError("receipt %s is not readable JSON" % p.name) from None
+        data = store._read_receipt(p)
+        if data is UNPARSED:
+            # Not a regular file reached through no link, or does not parse.
+            raise ExportError("receipt %s is not readable JSON" % p.name)
         if isinstance(data, dict) and data.get("kind") == "restore":
             receipts["receipts/" + p.name] = data
     head = _git(store.root, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() or None

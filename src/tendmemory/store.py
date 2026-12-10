@@ -594,17 +594,32 @@ RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"
                  "curate": {"pass"}, "retract": {"proposal"}, "apply": {"apply", "witness"}}
 
 
-def _receipt_data(data: bytes):
-    """A committed receipt blob, parsed, or None."""
+# What parse_receipt returns for a payload that does not parse.
+UNPARSED = object()
+
+# Git modes of a regular file. A receipt committed with any other mode (a
+# symbolic link, 120000, or a submodule) is not a receipt.
+_REGULAR_MODES = ("100644", "100755")
+
+
+def parse_receipt(data):
+    """The JSON value a receipt's bytes (or text) hold, or UNPARSED.
+
+    Every receipt read parses through here. Any failure is "does not
+    parse": bytes that are not UTF-8, text that is not JSON, and a payload
+    nested past what the parser can hold (RecursionError). Such a receipt
+    counts for nothing and is reported (choice 66)."""
     try:
-        return json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None
+        if isinstance(data, (bytes, bytearray)):
+            data = bytes(data).decode("utf-8")
+        return json.loads(data)
+    except (ValueError, RecursionError, TypeError):
+        return UNPARSED
 
 
 def _receipt_kind(data: bytes):
     """The kind a committed receipt blob declares, or None."""
-    parsed = _receipt_data(data)
+    parsed = parse_receipt(data)
     kind = parsed.get("kind") if isinstance(parsed, dict) else None
     return kind if isinstance(kind, str) else None
 
@@ -974,20 +989,20 @@ class Store:
                 if entry[1]:
                     problems[p.name] = entry[1]
                     continue
-            try:
-                data = p.read_bytes()
-            except OSError:
-                problems[p.name] = "cannot be read"
+            data = self._receipt_bytes(p)
+            if data is None:
+                problems[p.name] = "is a link, is not a regular file, or cannot be read"
                 continue
             # Receipts this kernel call wrote under the store lock and is
             # about to commit count for its own check, as a later read will.
             if p not in writing and not _is_blob(data, entry[0]):
                 problems[p.name] = "differs from the commit that added it"
                 continue
-            try:
-                loaded.append((p, json.loads(data.decode("utf-8"))))
-            except (UnicodeDecodeError, ValueError):
+            parsed = parse_receipt(data)
+            if parsed is UNPARSED:
                 problems[p.name] = "is not JSON"
+                continue
+            loaded.append((p, parsed))
         return loaded, problems
 
     @contextlib.contextmanager
@@ -1040,8 +1055,8 @@ class Store:
                 fields = meta.split()
                 if not tab or not meta.startswith(":") or len(fields) < 5:
                     continue
-                changes.append((fields[4][:1], path.strip(), fields[3]))
-            for st, path, blob in changes:
+                changes.append((fields[4][:1], path.strip(), fields[3], fields[1]))
+            for st, path, blob, _ in changes:
                 if path.startswith("receipts/") and path.endswith(".json"):
                     touched.setdefault(path, []).append((sha, subject, st, changes, blob))
         blobs = self._blob_contents({c[2] for h in touched.values() for _, _, _, changes, _ in h
@@ -1053,6 +1068,9 @@ class Store:
                 audit[rel] = (blob, "was changed after the commit that added it")
                 continue
             sha, subject, _, changes, blob = history[0]
+            if any(c[1] == rel and c[3] not in _REGULAR_MODES for c in changes):
+                audit[rel] = (blob, "was committed as a link or not as a regular file (%s)" % sha[:12])
+                continue
             if not KERNEL_COMMIT.match(subject):
                 audit[rel] = (blob, "is in a commit the kernel did not make (%s)" % sha[:12])
                 continue
@@ -1100,15 +1118,14 @@ class Store:
         the commit's operation writes (RECEIPT_KINDS) widens it."""
         kinds = RECEIPT_KINDS.get(subject_operation(subject), set())
         allowed = set()
-        for st, path, blob in changes:
+        for st, path, blob, mode in changes:
             if path.startswith("receipts/") and path.endswith(".json"):
                 if st != "A":
                     return {path}
                 allowed.add(path)
-                try:
-                    data = json.loads(blobs.get(blob, b"").decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
-                    continue
+                # A receipt committed as a link names nothing: the audit
+                # reports it and does not count it.
+                data = parse_receipt(blobs.get(blob, b"")) if mode in _REGULAR_MODES else UNPARSED
                 if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
                     # Malformed: it widens nothing, and the audit reports it
                     # and does not count it; the commit's other receipts do.
@@ -1116,9 +1133,9 @@ class Store:
                 if data["kind"] in kinds:
                     allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
-            allowed |= {p for _, p, _ in changes
-                        if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
-        return {p for _, p, _ in changes if p not in allowed}
+            allowed |= {c[1] for c in changes
+                        if c[1] in (".gitignore", ".gitattributes") or c[1].endswith("/.gitkeep")}
+        return {c[1] for c in changes if c[1] not in allowed}
 
     def _last_config_receipt(self):
         for _, data in reversed(self.counted_receipts()[0]):
@@ -1177,27 +1194,44 @@ class Store:
                 return True
         return False
 
+    def _is_plain_file(self, path) -> bool:
+        """True when path is a regular file reached through no link: the
+        leaf and each parent under the store are checked with lstat, and
+        neither a symlink nor a junction counts. The file is not opened."""
+        if self._crosses_a_link(path):
+            return False
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_junction(path)
+
+    def _receipt_bytes(self, path):
+        """A receipt file's bytes, or None when it is not a plain file
+        (_is_plain_file) or cannot be read. A link, a FIFO or a device is
+        never opened."""
+        if not self._is_plain_file(path):
+            return None
+        try:
+            with open(path, "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def _read_receipt(self, path):
+        """The one way a receipt file in the working tree is read: its
+        parsed JSON, or UNPARSED when it is not a plain file or does not
+        parse (parse_receipt)."""
+        data = self._receipt_bytes(path)
+        return UNPARSED if data is None else parse_receipt(data)
+
     def _parsed_receipt_count(self) -> int:
         """Receipts that parse as a JSON object. A file a failed write cut
         short, or any payload that does not parse (one nested too deep
         included), is not a receipt and takes no sequence number. A path
         that is not a regular file, or that is reached through a linked
         parent, is not opened and takes no number."""
-        count = 0
-        for p in self._receipt_paths():
-            if self._crosses_a_link(p):
-                continue
-            try:
-                st = os.lstat(p)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            try:
-                count += isinstance(json.loads(read_text(p)), dict)
-            except (OSError, ValueError, RecursionError):
-                pass
-        return count
+        return sum(isinstance(self._read_receipt(p), dict) for p in self._receipt_paths())
 
     def _receipt_destination(self, kind: str):
         """(seq, path) the next receipt of this kind is written to. Erase and
@@ -2204,14 +2238,10 @@ class Store:
         that is a symlink or a junction. Replacing the leaf would swap a
         link for a regular file, or write through the directory link, and
         a failed commit would put the saved bytes back as a regular file."""
-        if self._crosses_a_link(path):
-            return None, None, "the record file is a link or not a regular file"
-        try:
-            st = os.lstat(path)
-        except OSError:
+        if not self._is_plain_file(path):
+            if os.path.lexists(path) or self._crosses_a_link(path):
+                return None, None, "the record file is a link or not a regular file"
             return None, None, "the record file cannot be read"
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            return None, None, "the record file is a link or not a regular file"
         try:
             text = read_text(path)
             record, body = split_record_file(text)
@@ -2469,10 +2499,7 @@ class Store:
         for p in self._receipt_paths():
             if not p.name.endswith("-restore.json"):
                 continue
-            try:
-                data = json.loads(read_text(p))
-            except (OSError, ValueError):
-                continue
+            data = self._read_receipt(p)
             held = data.get("inert_confirmations") if isinstance(data, dict) else None
             if isinstance(held, dict):
                 out.update((k, v) for k, v in held.items() if isinstance(k, str))
@@ -2511,6 +2538,11 @@ class Store:
             self._require_receipted_config()
             name = rid if valid_id(rid) and not unsafe_id(rid) else None
             d, path = self._record_path(name) if name else (None, None)
+            if path is not None and not self._is_plain_file(path):
+                # Replacing it would swap a link for a regular file, or
+                # write through a linked directory.
+                raise StoreError("%s: the record file is a link or not a regular file; nothing changed"
+                                 % name)
             try:
                 record, body = split_record_file(read_text(path)) if path else (None, None)
             except (OSError, UnicodeDecodeError, RecordFileError):
@@ -2794,6 +2826,8 @@ class Store:
         d, path = self._record_path(rid)
         if path is None or d not in ACTIVE_DIRS:
             raise StoreError("no active record %s" % rid)
+        if not self._is_plain_file(path):
+            raise StoreError("%s: the record file is a link or not a regular file; nothing changed" % rid)
         text = read_text(path)
         record, body = split_record_file(text)
         if record.get("status") != "active" or record.get("sensitive"):
