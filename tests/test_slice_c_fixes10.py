@@ -197,3 +197,17 @@ def test_r21_each_valid_cap_is_kept_and_only_a_bad_one_defaults():
 
     c = cfg.curation({"curation": {"records": 1, "proposals": 0, "tokens": True, "unknown": 3}})
     assert c == dict(cfg.DEFAULT_CURATION, records=1)
+
+
+def test_r21_a_retired_floor_holding_a_date_never_reaches_a_receipt(mstore, at_terminal):
+    import datetime
+
+    import yaml
+
+    edited = dict(mstore.config, curation=dict(mstore.config["curation"], accept_floor=datetime.date(2026, 1, 1)))
+    (mstore.root / "config.yaml").write_text(yaml.safe_dump(edited, sort_keys=False), encoding="utf-8")
+    assert "accept_floor: 2026-01-01" in read_text(mstore.root / "config.yaml")
+    assert main(["--store", str(mstore.root), "config", "confirm", "--accept-hand-edit", "--confirm-as-person"]) == 0
+    [(_, receipt)] = [r for r in mstore.counted_receipts()[0] if r[1].get("action") == "accept_hand_edit"]
+    assert "accept_floor" not in receipt["config"]["curation"]
+    assert receipt["config"]["curation"] == mstore.config["curation"]

@@ -71,8 +71,18 @@ DEFAULT_CURATORS = {name: False for name in CURATORS}
 # proposals per pass, and a token cap on what a pass hands a runtime's model.
 DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
 _CAPS = tuple(DEFAULT_CURATION)
-# A key a store saved before round 20 may still hold: accepted and ignored.
+# A key a store saved before round 20 may still hold. The shape check
+# accepts it so an old config loads, and every load drops it
+# (without_retired), so no receipt, save or comparison carries it.
 _RETIRED_CURATION = {"accept_floor"}
+
+
+def without_retired(config):
+    """The configuration as loaded, without the retired curation keys."""
+    if isinstance(config, dict) and isinstance(config.get("curation"), dict):
+        curation_map = {k: v for k, v in config["curation"].items() if k not in _RETIRED_CURATION}
+        config = dict(config, curation=curation_map)
+    return config
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")

@@ -1137,7 +1137,7 @@ class Store:
         except OSError:
             raw = None
         try:
-            on_disk = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+            on_disk = cfg.without_retired(yaml.safe_load(raw.decode("utf-8")) if raw is not None else None)
         except (UnicodeDecodeError, yaml.YAMLError):
             on_disk = None
         last = self._last_config_receipt()
@@ -1156,7 +1156,7 @@ class Store:
             "Running on the last receipted configuration until a person runs "
             "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
         )
-        return last["config"], warning
+        return cfg.without_retired(last["config"]), warning
 
     def _crosses_a_link(self, path) -> bool:
         """True when a parent of path under the store is a symlink or a
@@ -1231,7 +1231,7 @@ class Store:
         payload = {
             "kind": "config", "action": action, "by": by,
             "config_sha256": file_digest(raw),
-            "config": yaml.safe_load(raw.decode("utf-8")),
+            "config": cfg.without_retired(yaml.safe_load(raw.decode("utf-8"))),
         }
         if request_id:
             payload["request_id"] = request_id
@@ -1340,7 +1340,7 @@ class Store:
             if not self.config_warning:
                 raise StoreError("config.yaml matches the last receipt; nothing to accept")
             try:
-                on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+                on_disk = cfg.without_retired(yaml.safe_load(read_text(self.root / "config.yaml")))
             except yaml.YAMLError:
                 on_disk = None
             problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])

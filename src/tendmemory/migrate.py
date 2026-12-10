@@ -45,6 +45,7 @@ from typing import Callable
 import yaml
 
 from . import SPEC_VERSION
+from . import config as cfg
 from .recordfile import RecordFileError, quote_sources, split_record_file, write_text_lf
 from .schema import RECORD_SCHEMA, _messages, build_validator, record_errors
 from .spans import file_digest, span_digest
@@ -415,7 +416,7 @@ def _head_state(store) -> tuple:
     files = _head_files(store, BOUND_PATHS)
     raw = files.get("config.yaml")
     try:
-        config = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+        config = cfg.without_retired(yaml.safe_load(raw.decode("utf-8")) if raw is not None else None)
     except (UnicodeDecodeError, yaml.YAMLError):
         config = None
     if not isinstance(config, dict):
