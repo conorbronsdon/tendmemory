@@ -206,7 +206,7 @@ class Verifier:
     def _remote_unverified(self, subject, source) -> bool:
         """The live read of this remote source succeeded and does not give
         back its stored quote and digest. A failed read is not this: an
-        outage proves nothing, and choice 77 caps it instead."""
+        outage proves nothing, and choice 100 caps it instead."""
         ref, select = source.get("ref"), source.get("select")
         read = self.read(ref, subject)
         if not read.ok:

@@ -1,6 +1,6 @@
 # Implementation notes
 
-Status: slices A and B of the kernel, and stage 2 (the `authority` and
+Status: slices A, B and C of the kernel, and stage 2 (the `authority` and
 `source-registry` modules on local sources). Slice A is the foundation: the record
 model, the store contract's first operations on the file backend, authority
 stamping, span digests, configuration, capture, `get`, `lint` and `doctor`.
@@ -12,7 +12,10 @@ registry, read-time verification of `system_of_record`, `principal_statement`
 through the person gate (`attest`), restatement taint, structured resolved
 text, and gate check 4. Stage 4 adds the `sensitive-sidecar` module:
 sensitive capture, `erase`, break-glass `scrub` and the `remotes.jsonl`
-ledger. The design
+ledger. Slice C adds the curator loop: the `lint` and `rot` curators and
+the `contradiction` curator, the gate, proposals, review, a separate
+apply, budgets, `retract`, and the `open flag` label at
+recall. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
 
@@ -35,6 +38,11 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/recall.py` | `recall`: lexical lookup, ranking, frames, pointer resolution |
 | `src/tendmemory/history.py` | `why` and `history` (history-class output) |
 | `src/tendmemory/checking.py` | `check` and `impact` |
+| `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
+| `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
+| `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
+| `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
+| `src/tendmemory/review.py` | `review` (show and decide) and `apply` |
 | `src/tendmemory/registry.py` | The source registry: parsing `sources.yaml`, subject prefixes, selector templates, structured fields (stage 2) |
 | `src/tendmemory/verify.py` | What a read or write can verify now: a registered source re-read, a person's attestation, a receipt-bound confirmation (stage 2) |
 | `src/tendmemory/restatement.py` | Restatement taint from the transcript an adapter hands over (stage 2) |
@@ -99,6 +107,13 @@ tendmem registry [show|approve] [--json]
 tendmem lint
 tendmem doctor
 tendmem config get [KEY] | set KEY VALUE | profile NAME | confirm [REQUEST] --confirm-as-person
+tendmem curate lint|rot|contradiction [--plan] [--proposals FILE] [--model NAME] [--budget TOKENS] [--json]
+tendmem review RUN [--format text|diff|json]
+tendmem review RUN [--accept ITEM] [--reject ITEM] [--acknowledge ITEM] [--resolve ITEM=HOW]
+                   [--statement ITEM=TEXT] --confirm-as-person
+tendmem apply RUN --confirm REVIEW_SHA256
+tendmem retract ID --withdrawn|--never-true [--reason TEXT] [--evidence REF [--select JSON]]
+tendmem budget [--json]
 tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
@@ -1429,11 +1444,398 @@ Numbered after export and restore's 40 to 52.
     not match sources.yaml` (in `get`, `why` and resolved recall text, as
     `class_reason` in JSON), never a silent `untrusted`.
 
+## Slice C choices
+
+71. **No model calls.** `curate --plan` prints the prompt the kernel issues
+    (`src/tendmemory/curators/NAME.md`), its SHA-256, and the kernel's
+    selection with what it read. A runtime runs its own model on that and
+    hands the result back with `curate --proposals FILE`, which goes through
+    the same gate as the kernel's own findings. `--model` records the model
+    the runtime reports as `{"name", "reported_by": "runtime", "verified":
+    false}` in the pass receipt (`kind: pass`), with the curator, the prompt
+    path and digest, and the runtime.
+72. **Selection and budgets.** Priority: a record queued as source-changed,
+    then consequence, volatility, a review date that has arrived, an
+    invalidation date that has arrived, and time since last verified; the
+    type is not an input. Config `curation` holds per-pass caps (`records`
+    40, `source_reads` 60, `proposals` 20, `tokens` 20000). A pass stops at the first record that does not fit
+    a cap and lists the rest as not reached; it never skips ahead to a
+    cheaper one. Tokens are estimated as a quarter of the JSON length of
+    what the pass hands a model. Proposals over the cap are kept in the
+    run's rejected list with the reason. Raising a cap loosens protection and needs a person, like any loosening. So does a
+    one-pass `--budget` above `curation.tokens` (`curate` and `curate
+    --plan` take `--confirm-as-person` for it). Curators never select a
+    sensitive record: every pool leaves it out (`rot` and `lint` read
+    only non-sensitive active records, and `contradiction` drops the
+    hydrated sensitive records eligibility returns), so neither its text
+    nor its stub's digest reaches a plan or a committed `inputs.json`. A
+    plan's rechecks never name one either, and it is never forced; a
+    person resolves a flag that binds one. Any other record a recheck
+    binds is shown and forced as before.
+    Every stored document of a run is checked once, where the run is
+    loaded (`load_run`), against one closed table in `proposals.py`:
+    `proposals.json` (its items, the gate's rejected list and the
+    `rechecks`), and every decision record (each accepted entry, its
+    item and resolution, the rejected and acknowledged ids, the
+    statements). The loader reads no receipt: apply takes the review
+    digests already applied from the receipts the kernel audit counts
+    (choice 66), so a receipt committed or edited by hand neither refuses
+    a run nor blocks an apply. Per kind of item (an item in
+    a run, an accepted item, a person's resolution) and per
+    action, the table lists the keys an item must have and may have, and
+    each key's type and form: a number is never a bool, a record id passes
+    `valid_id` and `unsafe_id`, a digest is 64 hex characters, evidence has
+    a ref. It also holds the rules between fields: `bound` is exactly the
+    records an item is about (a flag's target then cites), an entry's item has the entry's id, a
+    resolution names its flag, and an item that carries a person's
+    statement has that statement, word for word, in the record. A key the
+    table does not list, a required key missing, or a wrong value makes
+    the document malformed, and so does any failure while checking, a
+    parse that recurses too deep included. The gate's shape check (choice
+    88) is not reused here: it checks a proposal as a curator sends it, so
+    it requires no key, refuses the `unverified` mark the kernel adds to
+    evidence, and knows nothing of the fields the kernel adds. A selector
+    and a pointer are any JSON object here; the gate checks both at apply
+    before anything reads them. A run with anything malformed is refused
+    whole and nothing of it is read: `review RUN` prints one line, a
+    decision is refused before anything is written, apply is refused with
+    no receipt, and curation treats the run as absent (no open flags, no
+    rechecks from it) while `doctor` names it. Other
+    runs are unaffected. A receipt that does not parse names no run and is
+    skipped, as the receipt audit skips it, and a rejection-log line that
+    is not a rejection entry is skipped. `migrate` keeps its own batches
+    in `proposals/` and reads them itself: these readers take only runs of
+    the curators and of `retract`.
+73. **What the kernel's curators do.** `rot` compares each selected record's
+    checkable spans: a changed span becomes a flag carrying the fresh read,
+    a selector that no longer matches becomes a flag citing the record, and
+    a record whose every source read back unchanged is listed as renewable
+    for `tendmem renew`. A pass never writes a record. `lint` turns the
+    store's lint findings about active records into flags about the store
+    (a duplicate subject cites every record that shares it). A flag
+    identical to one still open is not raised again.
+74. **`contradiction`.** Runs only with `extra-curators` on and
+    `curators.contradiction` on; turning the curator on turns the module on
+    with a note, and the module cannot go off while a curator is on.
+    Anything but a flag citing exactly two active records, each bound by
+    its digest, is rejected at curate; a flag with no citations, or
+    evidence and no citations, is refused.
+    `pattern` and `lineage` are refused as not provided by this version.
+75. **Gate.** Every proposal is checked at curate and again in full at
+    apply: shape and known fields (choice 88), credential shapes, an active
+    non-sensitive target, `base_sha256` equal to the target's file now
+    (check 6), targets inside the pass's selection, per-action parameters,
+    and evidence. A `review:` reference, a locator inside any store, or a
+    span matching content held in the store's git objects is memory
+    content and is rejected (check 2). So is a file holding `why` or
+    `history` output (it carries the not-evidence notice), even in part
+    (DESIGN test 28). Evidence the kernel cannot read or select at curate
+    is kept, marked unverified, and turns the whole item into a flag: no
+    change reaches review resting on a source the kernel could not check.
+    A quote or digest that differs from the span now is rejected at curate.
+    At apply every evidence item must carry the digest that was reviewed;
+    one with none is refused, and one whose source is gone, unreadable, no
+    longer selects, or selects a different span returns the item as stale
+    with the new read (check 3); the item stays decided (choice 78). A
+    successor or an amended record takes only sources whose reviewed
+    digest matched. The kernel stamps class, digest and time; the
+    curator's are ignored.
+76. **Checks 4 and 5 apply to every belief change.** With `authority` on, a
+    supersede, repoint or retract resting on evidence that does not outrank
+    the target (or come from its authority holder) is turned into a flag
+    naming the action it was (`downgraded_from`), at curate. At apply the
+    same result refuses the item. A person can still resolve the flag with
+    a change of their own resting on their statement (choice 79). Safer reading:
+    DESIGN names check 5 for supersede; applying it to every belief change
+    keeps an agent's report from retracting a record of equal standing.
+    Both the target's class and the evidence's come from the Stage 2
+    verifier (choice 91), so a curator's evidence outranks a record only
+    when the kernel verifies it now; anything else reaches apply only
+    through a person's resolution of the flag.
+77. **A person decides every review item.** `review --accept/--reject/
+    --acknowledge/--resolve` needs `--confirm-as-person` and the same
+    person check as `config confirm` (`require_person`, phrase = the run
+    id), in every preset. DESIGN lets tier 1 go to a person or a model
+    reviewer; `model-reviewers` is not built, so nothing else can decide.
+    The tier is still computed from policy and shown.
+78. **Decision records.** `proposals/RUN/decisions/SEQ.json` holds who, when,
+    each accepted item exactly as shown with its digest, the rejected and
+    acknowledged ids, and statements. `apply --confirm` takes that file's
+    SHA-256. Apply refuses an item whose digest does not match, whose
+    payload is not what the run proposed (or a person's resolution of that
+    flag), and a decision record already applied. It runs under the store lock, so two applies cannot
+    interleave, rolls back every write if the commit fails, and writes an
+    `apply` receipt even when nothing applied. Receipts, and the record
+    files apply writes, go to a temporary file in the same directory,
+    fsynced, then `os.replace` (`recordfile.replace_file`, the same name
+    and signature as the export-restore lane's helper); a receipt's path is
+    on the rollback list before any bytes reach the disk, so a failed write
+    leaves neither a partial receipt nor a stray file. An item it returns stale or
+    refuses stays decided: only a person's decision changes review state,
+    and nothing an apply writes reopens an item (the scope cut after choice
+    93). The way forward is a new proposal, or a new pass that raises the
+    flag again.
+    Apply trusts any decision record whose digest the caller names: the
+    person check is at `review`, and a hand-written decision record with a
+    matching digest is not detected (a known limit until signed decisions).
+    Two more limits follow from decision records and receipts being
+    unsigned files. An apply receipt edited by hand after an apply returned
+    items stale or refused no longer counts, so the same decision can apply
+    again once the evidence matches what was reviewed. A hand-written,
+    shape-valid decision record that marks a flag acknowledged drops that
+    flag's recall label on read, with no review call and no digest named.
+    Signed decisions or the database backend (0.5) are the real fix.
+79. **A person's statement.** Items that need one (a retract with no other
+    evidence, every confirm, every flag resolution) get the reviewer's
+    statement as a source, `review:RUN/SEQ#ITEM`, added by the review step
+    and checked at apply against the decision record. The statement is
+    required and is the person's own words (`--statement ITEM=TEXT`); none
+    is ever generated (choice 86). A flag's resolution never inherits the records it cites as
+    evidence. A person resolving a flag is not limited to what the curator
+    proposed: `--resolve ITEM=retract:never_true`,
+    `retract:withdrawn`, `confirm` or `supersede` (with `--successor
+    ITEM=CLAIM`), each optionally `@ID` of the flag's target or a record it
+    cites. A resolution rests on the person's statement, binds the named
+    record's digest at review, and passes the full gate at apply as a
+    person-originated change; a supersede's successor takes the statement
+    as its one source, with the statement's span digest.
+80. **Review dates (DESIGN section 4).** `renew` moves `next_review` only.
+    An applied confirm moves `next_review` to today plus the interval, and
+    writes `last_verified` with `basis: live` only from a source the kernel
+    recomputes as top class, which no statement is in this version (choice
+    55).
+    A supersede's successor gets its own `recorded_at`, `valid_from` (the
+    proposal's, else its stated end, else today), and `next_review`, and
+    `last_verified` only when a source the kernel recomputes as top class
+    backs it (choice 86); it never copies the old record's. The superseded record keeps
+    every field, gains `status`, `valid_to` and `superseded_by`, and moves
+    to `history/`. Its `valid_to` is the proposal's, else its own, else the
+    successor's `valid_from`. The gate, and apply again, refuse a successor
+    that starts before the old record's `valid_from` or before its end:
+    two records of one subject and scope are never valid at one instant.
+    Merge supersedes one record by the survivor without a successor. The
+    survivor must be inside the pass's selection and bound by
+    `survivor_sha256`, which apply checks again.
+81. **Retract.** `tendmem retract` writes a one-item run (receipt kind
+    `proposal`); review and apply follow. The retired record has no
+    `valid_to` or `superseded_by`; `retraction.evidence` holds what the
+    kernel read plus the reviewer's statement. Capture, and any successor,
+    refuses a claim equal to a retracted record's after `textsafe.fold`:
+    zero-width and bidirectional format characters removed (textsafe's own
+    class), NFKC, case folded, whitespace collapsed (DESIGN test 2).
+82. **What apply writes in this version.** confirm, amend (adds sources or
+    repairs a selector on the same locator; never the claim), supersede,
+    repoint, merge, retract, down_weight. The gate refuses `add` as not
+    applied by this version.
+    Supersede of a `procedural` record is refused (its successor would need
+    a confirmation only a person can give).
+83. **Rejections.** `rejections.jsonl` holds the run, item id, action,
+    target and evidence digests: no text. A proposal with the same action
+    and target whose evidence digests are all already in a rejection is
+    refused at curate (check 7).
+84. **`open flag`.** Computed at recall from `proposals/` and the decision
+    records, which are tracked, so rebuilding `.derived/` cannot change it.
+    A flag shows only when the caller can read, now, every record it cites
+    (sources carry no access rules on files in this version). With
+    `authority` on, a flag whose evidence ranks below its target reads
+    `lower-authority claim pending review`, otherwise `open flag`; local
+    evidence counts as `agent_report` at most (choice 19) and anything else
+    as `untrusted`. With `authority` off every flag reads
+    `claim pending review`. The flag's own text never reaches a frame. A
+    closed stale flag (choice 87) shows nothing; one that needs a recheck
+    keeps its label.
+85. **No flag-only mode (round 20 scope cut).** DESIGN section 12's
+    accepted-proposal rate and flag-only mode are not built; see the
+    round 20 entry after choice 93. `budget` shows the caps.
+86. **No generated statements, and no stamp above its recomputed class.**
+    Every item held for a person, and every flag resolution, needs an
+    explicit `--statement` in the person's own words; review refuses
+    without one. A supersede resting on a statement (a resolution, or a
+    held supersede) also needs its successor's claim verbatim in the
+    statement (whitespace aside, as `authority.stamp_source` matches), or
+    `--confirm-successor ITEM`, which the decision record keeps. Two
+    classes are kept apart. At apply the gate gives the statement the
+    class the kernel verifies then: a principal quote, bound to a decision
+    record the person confirmed, supporting the claim verbatim or
+    confirmed (`stamp_source` with `principal_quote`); a retract's or a
+    confirm's statement supports the record the person named by id. That
+    class counts toward checks 4 and 5. Every stamp written from the
+    statement (the review source in the decision record, a successor's
+    source, a retraction's evidence, `last_verified`) carries what the
+    kernel recomputes for a stored source on every read (`read_class`),
+    and the gate refuses a review source stamped otherwise. A stored
+    statement reads as `agent_report` at most (choice 19), so a statement
+    never writes `last_verified`: an applied confirm resting on a statement
+    moves `next_review` only, which DESIGN test 3 allows a person to do,
+    and the decision record and receipt keep who checked it.
+87. **Stale flags and rechecks.** When a flag is written, the kernel binds
+    the material digest of its target and of every record it cites: claim,
+    status, validity window and supersession (`proposals.MATERIAL_KEYS`).
+    Metadata such as review dates is not material, so moving `next_review`
+    leaves a flag open. A flag whose bound records changed in substance is
+    stale. If any of them is no longer active (superseded, retracted), the
+    flag is closed: review refuses to resolve it, apply returns a
+    resolution of it as stale, and it no longer shows as an open flag. If
+    every one is still active, the flag needs a recheck instead. It keeps
+    its recall label, review refuses to resolve it (a person may still
+    acknowledge it), and the next pass of the curator that raised it
+    selects its records ahead of the budget, using at most half the record
+    cap (at least one record); the rest of the cap goes to ordinary
+    selection, so rechecks cannot crowd it out; a record of a recheck that
+    does not fit is held out of that pass. That pass may re-raise the
+    flag (a new flag naming all of them) or propose a change to one of
+    them, and records which in `proposals.json` and the receipt
+    (`re-raised`, `proposed`, or `pending` when it did neither). None of
+    these settles anything: the old flag stays for a person (the scope cuts
+    after choice 93). Each record is read once for a selection: its
+    material digest and `base_sha256` come from the same record object and
+    file text the plan shows, never from a second read. After two forced
+    passes, it is `recheck_escalated`: no pass is forced to select
+    it again and it uses no curation budget, the label stays, doctor lists
+    it, and a person resolves or acknowledges it in review against the
+    records as they are now. Flags written before material binding fall
+    back to the file digests.
+88. **Proposal shape.** Before any field is used, every field must have its
+    type (`gate.FIELD_TYPES`), null is refused (leave the field out), text
+    fields hold 1 to 2,000 characters, citations are `{id, sha256}` text
+    pairs, a successor's `id` and `mode` are checked for type, and a pointer
+    successor's block passes the capture-time pointer check at the gate.
+    This runs first, before the selection check, any digest or any record
+    lookup, and covers every nested element of `cites`, `evidence` and
+    `successor`. A malformed proposal is refused on its own with its
+    reason, and the rest of the pass runs. So is one whose locator the filesystem refuses
+    (Windows raises on a path that is too long). At apply, an item whose
+    writes cannot be planned is refused on its own and the rest of the
+    review applies. The rule that a successor's claim is verbatim in the
+    statement or confirmed is checked at apply in every profile, not only
+    through checks 4 and 5.
+89. **Exit status.** `curate` and `apply` exit 0 only when nothing was
+    refused or stale. They exit 3 when some items went through and some did
+    not, and 1 when none went through. For `curate`, refused proposals and
+    rechecks left pending count against it. `--json` output carries
+    `counts` with `refused` and `stale`, plus `kept` and `rechecks_pending`
+    for `curate` and `applied` for `apply`.
+90. **Curation reads and restore.** Every curate and review read takes the
+    same guard as `Store.load` (choice 50): `curate --plan` and the
+    selection behind it, `review RUN`, the
+    apply planner (`plan_writes`), and the flag readers in `proposals`
+    (`open_flags`, `open_flag_labels`, `needs_recheck`,
+    `escalated_rechecks`) refuse while a restore is unfinished and when the
+    restore epoch moved during the read. `curate`, `review` decisions,
+    `apply` and `retract` start the guard under the store lock, read
+    everything inside it (retract reads its target there), and check the
+    epoch again before their first write. `doctor` still runs mid-restore:
+    it reports the unfinished restore and skips the escalated-recheck and
+    refused-run lists.
+    Every record file curation, the gate and review open goes through
+    `proposals.record_file` (the curator pool through `plain_file`): renewal's
+    link check, so a record file is read only when it is a regular file
+    and no directory on the way from the store's root, `records/`
+    included, is a symlink or a junction. Anything else reads as no record.
+    The per-record helpers (`record_digest`, `material_digest`,
+    `flag_stale`, `flag_state` and the recheck bookkeeping) carry no guard
+    of their own; every caller in the package runs them inside one.
+    Rechecks a pass forces come from the snapshot the pass already took
+    (the eligible records for `contradiction`, the active ones for `rot`),
+    so a record the read path withholds never enters a plan through a
+    recheck. The pool is read once, and the recheck bookkeeping
+    (`needs_recheck`, `flag_state`, `flag_stale`) takes the pool's records
+    and digests instead of opening them again. A record outside the pool
+    (one a flag binds that the pass did not select, such as an expired
+    record or an extra the contradiction scan names) is read when needed.
+    `curate` and `retract` also check the capture-off switch first
+    (`session.require_capture_on`, as `capture` does), so a session or
+    store that turned capture off writes no curator run. `curate --plan`
+    and `curate` read offline, as `lint` does (choice 101): every read in
+    the pass, the verifier's and the gate's included, goes through one root
+    with no remote reader, so a remote source reads as not requested and
+    the `rot` curator neither flags nor renews it.
+91. **The gate verifies authority as reads do.** The gate takes the target's
+    class from `effective_class` with the Stage 2 verifier
+    (`Store._authority`), never with the module flag alone, so a verified
+    `system_of_record` fact keeps its class and a person's statement cannot
+    outrank it. Evidence is stamped by the same verifier: a registered span
+    read now, with its quote, is `system_of_record`; anything else is
+    `agent_report` at most. Its claim is the one the evidence would
+    support: a successor's for a supersede or repoint, else the record's.
+    Nothing outranks a `system_of_record` target, so check 5 never passes
+    for one. The correction still runs on a fresh read: when the registered
+    span changes, the verifier recomputes the target below
+    `system_of_record` (choice 57), and the new span, verified now, is the
+    source that outranks it. A retract of such a fact has no qualifying
+    evidence (a fresh read never holds the claim it retracts), so it is
+    superseded instead.
+92. **Slice C receipts count under the kernel commit rule (choice 66).**
+    `curate`, `retract` and `apply` are kernel commit subjects, each
+    receipt with a tight scope: a `pass` receipt only its run's
+    `inputs.json` and `proposals.json`, a `proposal` receipt only its
+    run's `proposals.json`, an `apply` receipt only the record files it
+    names. Any other file in the commit makes the receipt count for
+    nothing. Each Slice C kind is listed in `RECEIPT_KINDS` beside the
+    operation that writes it (`curate`: pass, `retract`: proposal,
+    `apply`: apply and witness). A receipt goes on a caller's rollback
+    list only once the kernel created it, so a file already at that name
+    is never removed. Apply reads only the apply receipts the audit
+    counts, so a receipt committed or edited by hand neither blocks an
+    apply nor refuses the run; the audit is a tripwire, not a seal
+    (SECURITY.md). An
+    apply that writes a new record resting on a registered span read live
+    commits the same witness receipt capture writes (choice 57), so a later
+    change to that span serves the successor labelled `source changed`
+    (DESIGN test 23) instead of withholding it.
+93. **No sensitive record in a receipt.** When apply reports an item stale,
+    each record it bound is listed with its digest now, except a sensitive
+    record (or one that cannot be parsed), which is left out: no digest
+    and none of its text.
+
+N+1 (slice C). **Scope cut: review state changes only when a person
+    acts.** Three features let stored bookkeeping change review state, and
+    each kept growing its own parsing and its own edge cases across review
+    rounds, so they were removed rather than fixed in place (owner's
+    decision). Gone: resolving a flag the gate downgraded to the proposal
+    it was (`--resolve ITEM=original`, the flag's stored `original`, and
+    the comparison apply made against it); a forced pass that re-raises a
+    flag or proposes a change closing the old flag on its own; and an apply
+    receipt's `stale` and `refused` lists reopening an accepted item. What
+    is left: a person accepts, rejects, acknowledges, or resolves a flag
+    with a retract, supersede or confirm of their own, resting on their
+    statement; a downgraded flag keeps `downgraded_from`, which review
+    shows and the rejection log keys on (check 7). Rechecks are still
+    recorded, and every forced pass counts toward escalation, so a curator that keeps proposing cannot keep
+    a flag forced for ever. An item an apply returned stale or refused
+    stays decided, so a resolved flag in that state loses its label with
+    nothing written; the way back is a new pass that raises it again. A
+    stored `original` or an `original` resolution makes a run malformed
+    (choice 72).
+
+N+2 (slice C, round 20). **Scope cut: no flag-only mode and no curator
+    report that settles a flag.** Two more features let stored data change
+    review state without a person, and were removed rather than fixed
+    (owner's decision). Flag-only mode went whole: the accepted-proposal
+    rate (`measure`, `pass_stats`), the `flag-only-on` and
+    `flag-only-reset` receipts and their subject binding, `budget
+    --reset-flag-only`, `curation.accept_floor`, and the gate turning
+    changes into flags; the rate read `proposals.json` as it stands, so
+    planted items could switch the mode on. A config saved before the cut
+    may still hold `accept_floor`: the shape check accepts and ignores it
+    (round 21), and the budget in force keeps each stored cap that is a
+    whole number of at least 1, using a default only for a missing or
+    invalid one. The `conflict_gone` report went
+    whole too, not kept as an informational item, since that leaves less
+    code: `curate --conflict-gone` and `--plan-id`, the item kind, the
+    `gone-for-review` recheck outcome, the plan id, and the acceptance that
+    closed a flag, which matched by item id against the current
+    `proposals.json`. A stored `conflict_gone` item or `gone-for-review`
+    outcome makes a run malformed (choice 72). A stale flag is now settled
+    only by a person: acknowledged at any time, or resolved once its
+    recheck escalates or while it is still open. DESIGN section 12's
+    measure stays in the spec, unbuilt here.
+
 ## Stage 3 choices (lane s3)
 
-Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
+Numbered after slice C's 71 to 93.
 
-71. **(lane s3) Where the network is reachable.** A `Store` has no remote
+94. **(lane s3) Where the network is reachable.** A `Store` has no remote
     reader unless one is wired in process (`Store.remote`). The CLI entry
     point wires the live GitHub reader; tests and the eval wire recorded
     results (`remote.recorded(dir)`). No environment variable, flag or
@@ -1446,7 +1848,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     and fails any in-process attempt to open a connection, so CI never
     calls GitHub. With the `remote-readers` module off, or with no reader
     wired, a remote source is unreadable, with that reason.
-72. **(lane s3) Credentials go only where a person approved.** Any
+95. **(lane s3) Credentials go only where a person approved.** Any
     well-formed GitHub locator may be read (an untrusted pointer to a public
     issue is useful), but the token is sent only when an approved registry
     entry names the locator for the subject of the record the read is for:
@@ -1462,7 +1864,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     than by the default, which writes session keys to `$SSLKEYLOGFILE`; a
     context that cannot be built is the no-network failure. Requests are GET only; reading needs
     no write scope.
-73. **(lane s3) Failure reasons are a fixed vocabulary.** No network, a
+96. **(lane s3) Failure reasons are a fixed vocabulary.** No network, a
     redirect, 401, 403, a rate limit (403 with the limit spent, or 429),
     404, an unexpected status, an oversized or malformed response, an issue
     number that names a pull request, and more comments than ten pages of
@@ -1470,7 +1872,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     value, so a token or an injected message never reaches output, errors,
     receipts or `.derived/`. A test sweeps every output and file for a
     sentinel token across the failure statuses.
-74. **(lane s3) The reader result is the contract.** An issue reads as
+97. **(lane s3) The reader result is the contract.** An issue reads as
     `{number, title, state, labels, assignees, closed_at, body, comments}`
     (labels as names, assignees as logins, comments as `{author,
     created_at, body}` in order); a pull request as `{number, title, state,
@@ -1489,7 +1891,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     commit, a tag, or a branch name without `/`), so the path that follows
     is never ambiguous. An issue's comment count must equal the comments
     read, or the read fails: the thread is not the one the issue describes.
-75. **(lane s3) Structured fields: the registry's call, within the
+98. **(lane s3) Structured fields: the registry's call, within the
     reader's.** The issue reader declares `number, title, state, labels,
     assignees, closed_at`; the pull request reader `number, title, state,
     merged, merged_at, base, head`. A registry entry's `structured` keeps
@@ -1502,10 +1904,10 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     selector reads only fields it declares structured (a `json_path` to one
     such field, or `table_row` columns all structured). That test reads
     nothing, so an outage never lowers such a source to `untrusted`; it
-    is capped as choice 77 says. An unregistered issue, or a `regex` or
+    is capped as choice 100 says. An unregistered issue, or a `regex` or
     `whole` selector over a registered one, is `untrusted`, so it never
     reaches recall's main section.
-76. **(lane s3) Remote registry refs and templates.** A GitHub ref may
+99. **(lane s3) Remote registry refs and templates.** A GitHub ref may
     template whole segments after the repository: `{N}` must equal the
     subject's Nth segment (counted from 1, as in choice 55) exactly, and
     `{name}` matches any value the locator grammar allows there (so
@@ -1513,7 +1915,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     repository for its subject prefix). A remote entry carries no `select`;
     it names fields with `structured`. A malformed remote ref is inert with
     the reason.
-77. **(lane s3) A witnessed remote span whose read fails is served, capped.**
+100. **(lane s3) A witnessed remote span whose read fails is served, capped.**
     Choices 56 to 58 re-read a `system_of_record` source on every read,
     unbudgeted. For a remote source that is a fetch per read, and a
     network failure would otherwise withhold every GitHub-backed record,
@@ -1536,7 +1938,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     transport reports, not merely allowed) is shown only to a subject they
     are approved for; any other subject gets a fixed unreadable reason, never
     that content. An anonymous result is shared.
-78. **(lane s3) Git paths never fetch.** `impact` and `check --since`
+101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
     last check recorded from them. `check` with no ref reads remote sources
@@ -1545,13 +1947,13 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     budget like local ones. `lint` never fetches: every read it makes,
     the record checks and the hot set's included, goes through a source
     root with no remote reader.
-79. **(lane s3) Remote pointer capture.** A pointer to a GitHub target the
+102. **(lane s3) Remote pointer capture.** A pointer to a GitHub target the
     kernel can read now is checked like a local one (exactly one match, no
     restated value). One it cannot read now (module off, no reader wired,
     offline) is accepted with a warning naming the reason, as a pointer
     with no reader was before. For a sensitive capture both pointer
     warnings name the field and reason only, never the locator's digest.
-80. **(lane s3) The `ci` module.** `tendmem ci report --base REF` is
+103. **(lane s3) The `ci` module.** `tendmem ci report --base REF` is
     `impact --ci` as markdown with a proposal column (ids, read states,
     counts; no claim text, locator or quote) and its exit codes; with no
     base it exits 2. `tendmem ci install-hook` writes `pre-push` into the
@@ -1578,7 +1980,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     module in the checkout can run in place of pip or tendmemory, and the
     documented checkouts set `persist-credentials: false`. No proposal exists before the
     curator and apply path, so every affected record counts toward exit 1.
-81. **(lane s3) The `context-drift` integration.** The checker is external
+104. **(lane s3) The `context-drift` integration.** The checker is external
     (`ssot_check.py`), found with `--checker` or `TENDMEM_CONTEXT_DRIFT`,
     run as an argument list with no shell and with only named environment
     variables (`PATH`, `HOME`, `USERPROFILE`, `SYSTEMROOT`, `TEMP`, `TMP`,
@@ -1605,7 +2007,7 @@ Numbered after stage 2's 53 to 70. The orchestrator renumbers at merge.
     runs the checker's `check --json` over the source root and prints its
     findings as `context-drift:` lines. The module depends on
     `source-registry`, as the catalogue says.
-82. **(lane s3) Fixture correction.** The release-blocker registry's issue
+105. **(lane s3) Fixture correction.** The release-blocker registry's issue
     and pull request entries templated `{2}`, which under choice 55's
     counting is `infra` in `project/infra/issues/412/title`. They now say
     `{4}`, the segment holding the number (eval/README.md, Fixture
@@ -1667,9 +2069,9 @@ N+3 (lane cli). **Capture off, per session.** `TENDMEM_CAPTURE` set to
     it (a RecursionError from deep JSON included) reads as off. A
     malformed session id reads as off. The CLI checks the switch before it
     opens the transcript.
-    `session.require_capture_on(store)` is the one helper; proposal writers
-    (curate, propose) call it too once they exist, for test 33's
-    `proposals/` case.
+    `session.require_capture_on(store)` is the one helper; the curator
+    writers (`curate` and `retract`) call it too, before the store lock,
+    for test 33's `proposals/` case (choice 90).
 N+4 (lane cli). **`sample` weighting.** Eligible records only, each shown
     with its effective class. Weight 8, 4, 2, 1 for untrusted, agent_report,
     principal_statement and system_of_record, doubled for a record recorded
@@ -1746,22 +2148,22 @@ N+9 (lane cli). **The demo's source repository is isolated like a store.**
 
 ## Not in this slice
 
-Curators, review and apply, supersede and retract as operations, importers
-(export and restore are here), `export --with-sensitive`, the MCP server and the UI. From
-slice B's area: the `imported, not yet reviewed` and open-flag labels (nothing
-writes imports or flags yet), the gate check that rejects `why` and
-`history` output as evidence (DESIGN test 28's second half; the output is
-marked for it), curator ordering of the source-changed queue (test 23's
-"first in the next pass"; the queue is written), and maintenance moving records into
-`review/`. Also deferred: the gate checks other than 4, the demo's
-review-and-apply step (it needs `review` and `apply`), a person-approved transcript location for principal turns, the per-session
-capture cap, the imperative-language tripwire, relative-date checks,
-near-duplicate subject warnings, `rejections.jsonl`, and
-a subject check across inbox proposals (two proposals with one subject can
-both land in `inbox/`; apply will have to catch it). From stage 3: readers
-other than GitHub, blob refs whose branch name holds a `/`, proposal
-diffs in `ci report --with-text` (no proposal exists yet), a comment
-posted by the Action, and context-drift facts in other repositories.
+Importers (export and restore are here), `export --with-sensitive`, the
+MCP server and the UI. The `pattern` and `lineage` curators (v1.5) and
+`model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
+records into `review/`. From slice C's area: `impact --ci` still counts
+every affected record, without matching accepted proposals; review cannot
+edit a proposal (reject it and propose again); `add` is not applied; check
+4's successor from the same authority holder needs an identity this version
+does not have; the memory-content check covers this store's git objects and
+stores found on the evidence path, not other configured stores or exports
+kept elsewhere. Also deferred: the demo's review-and-apply step (`init --demo` does not run one yet), a person-approved transcript
+location for principal turns, the per-session capture cap,
+the imperative-language tripwire, relative-date checks, near-duplicate
+subject warnings, and a subject check across inbox
+proposals. From stage 3: readers other than GitHub, blob refs whose branch name holds a
+`/`, proposal diffs in `ci report --with-text`, a comment posted by the Action,
+and context-drift facts in other repositories.
 
 ## Migrate choices
 

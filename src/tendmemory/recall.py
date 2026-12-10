@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from . import checks as chk
 from . import selectors as sel
 from .textsafe import invisible_characters, visible
+from .proposals import open_flag_labels
 from .reader import has_reader
 from .store import Store, _ts, refuses_unfinished_restore
 
@@ -260,8 +261,9 @@ def recall(store: Store, query: str, resolve_pointers: bool = False,
 
 
 def _recall(store, query, resolve_pointers, token_budget, read_budget) -> RecallResult:
-    candidates = []
+    candidates, readable = [], {}
     for rid, found in store.iter_eligible():
+        readable[rid] = found.authority
         s = score(found.record, query)
         if s <= 0:
             continue
@@ -274,9 +276,12 @@ def _recall(store, query, resolve_pointers, token_budget, read_budget) -> Recall
     root = store.source_root()
     at = _ts(store.clock())
     used = 0
+    # Open flags (stage 1): labels only, on the target's frame.
+    flags = open_flag_labels(store, bool(store.config["modules"].get("authority")), readable)
     for n, (_, _, _, _, rid, found) in enumerate(candidates):
         state = chk.read_state(found.record, root, budget, checks, at)
         entry = build_entry(store, rid, found, state, resolve_pointers, token_budget - used, at, budget)
+        entry["labels"] += flags.get(rid, [])
         cost = _tokens(render(entry))
         if used + cost > token_budget:
             result.omitted = len(candidates) - n

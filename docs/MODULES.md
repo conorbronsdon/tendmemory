@@ -335,7 +335,7 @@ a token, if any, comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
 `GH_TOKEN` at each request and is sent only for locators an approved registry
 entry names. Tests and the eval read recorded responses and never the
 network. `check` reads remote sources only with `--remote`; `impact` and
-`check --since` never fetch. IMPLEMENTATION.md choices 71 to 79 give the
+`check --since` never fetch. IMPLEMENTATION.md choices 94 to 102 give the
 details.
 
 ## 7. sensitive-sidecar
@@ -812,7 +812,7 @@ What the module does, using what that tool has today:
   the store's own findings.
 
 Built in 0.2 as `tendmem drift sources | events | budget` and `lint` with the
-module on (IMPLEMENTATION.md choice 81). The module prints registry
+module on (IMPLEMENTATION.md choice 104). The module prints registry
 candidates and never edits `sources.yaml`; the checker's report is read as
 untrusted input.
 

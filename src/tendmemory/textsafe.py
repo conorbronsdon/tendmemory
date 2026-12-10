@@ -13,6 +13,7 @@ happens only on output, so quotes and span digests stay as stored.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # C0 controls except LF, DEL, and C1 controls (U+0080 to U+009F, which holds
 # U+0085 NEL and U+009B CSI).
@@ -64,3 +65,13 @@ class SafeStream:
 
     def __getattr__(self, name):
         return getattr(self._raw, name)
+
+
+def fold(text: str) -> str:
+    """text as compared for sameness, not shown: zero-width and
+    bidirectional formatting characters removed, NFKC, case folded, runs of
+    whitespace collapsed. Used to match a claim against a retracted one."""
+    text = _INVISIBLE.sub("", text)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", text)
+    return " ".join(text.split())

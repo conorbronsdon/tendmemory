@@ -42,7 +42,15 @@ constrained" and avoids "enforced" for that reason.
   with file access can forge an attest or config receipt, including the
   commit that adds it. The kernel ignores receipts that no kernel commit
   added and `doctor` names them, but that is a tripwire, not a control.
-  The database backend is the fix.
+  The same holds for apply receipts: apply reads only those the audit
+  counts, and a hand commit whose subject looks like the kernel's
+  (`tendmem apply: ...`) and whose files fit the receipt's scope still
+  counts. Decision records are unsigned files too: an apply receipt
+  edited by hand after an apply returned items stale or refused no longer
+  counts, so the same decision can apply again once the evidence matches
+  what was reviewed, and a hand-written, shape-valid decision record that
+  marks a flag acknowledged drops its recall label on read, with no review
+  call. Signed decisions or the database backend (0.5) are the fix.
 - **Not a guard on registered files.** A file in the source registry is
   only as trustworthy as who can write it; don't register files an agent
   edits. Its content is read as the system of record by design. Paths

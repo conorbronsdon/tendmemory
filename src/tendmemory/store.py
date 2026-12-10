@@ -439,7 +439,8 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
                           "approvals need re-confirming")
 
 # The subjects of the commits the kernel makes (choice 66).
-KERNEL_COMMIT = re.compile(r"^tendmem (init|config|capture|renew|attest|erase|scrub)\b")
+KERNEL_COMMIT = re.compile(
+    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|apply)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -518,6 +519,25 @@ def receipt_scope(data) -> set:
         return scope | {p for p in purged if isinstance(p, str) and erase_owned(p)}
     if kind == "scrub":
         return {"remotes.jsonl"}  # the ledger, when it records what each remote needs
+    return _curation_scope(kind, data)
+
+
+_RECORD_FILE = re.compile(r"(records|review|history)/([^/]+)\.md")
+
+
+def _curation_scope(kind, data) -> set:
+    """Slice C receipts (choice 92): a pass or a request run names only its
+    own run's files, and an apply only record files."""
+    run = data.get("run")
+    files = data.get("files") if isinstance(data.get("files"), dict) else {}
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z-]{0,99}", run):
+        return set()
+    if kind in ("pass", "proposal"):
+        names = ("inputs.json", "proposals.json") if kind == "pass" else ("proposals.json",)
+        return {k for k in files if k in {"proposals/%s/%s" % (run, n) for n in names}}
+    if kind == "apply":
+        return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
+                and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
     return set()
 
 
@@ -569,7 +589,9 @@ def erase_owned(rel: str) -> bool:
 # What each kernel commit subject may add (choice 66): a receipt of another
 # kind in that commit widens its scope by nothing.
 RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
-                 "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"}}
+                 "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
+                 # Slice C (choice 92).
+                 "curate": {"pass"}, "retract": {"proposal"}, "apply": {"apply", "witness"}}
 
 
 # What parse_receipt returns for a payload that does not parse.
@@ -615,6 +637,9 @@ class Eligibility:
     labels: list = field(default_factory=list)
     authority: str | None = None
     unreadable: bool = False
+    # SHA-256 of the file text this judgement was read from, so a caller
+    # can bind exactly what it shows without reading the file again.
+    sha256: str | None = None
 
     @property
     def eligible(self) -> bool:
@@ -946,7 +971,7 @@ class Store:
         """([(path, data)] for receipts that count, {name: why not}).
 
         A receipt counts only when a commit the kernel made added it (its
-        subject starts `tendmem init|config|capture|renew|attest|erase|scrub`), no other
+        subject is one KERNEL_COMMIT names), no other
         commit touched it, the commit changed nothing outside the receipts
         it added and the files they name, and the bytes read here, once,
         are the blob that commit added; the data returned is parsed from
@@ -1129,7 +1154,7 @@ class Store:
         except OSError:
             raw = None
         try:
-            on_disk = yaml.safe_load(raw.decode("utf-8")) if raw is not None else None
+            on_disk = cfg.without_retired(yaml.safe_load(raw.decode("utf-8")) if raw is not None else None)
         except (UnicodeDecodeError, yaml.YAMLError):
             on_disk = None
         last = self._last_config_receipt()
@@ -1148,7 +1173,7 @@ class Store:
             "Running on the last receipted configuration until a person runs "
             "`tendmem config confirm --accept-hand-edit --confirm-as-person`."
         )
-        return last["config"], warning
+        return cfg.without_retired(last["config"]), warning
 
     def _crosses_a_link(self, path) -> bool:
         """True when a parent of path under the store is a symlink or a
@@ -1215,9 +1240,11 @@ class Store:
         stamp = self.clock().strftime("%Y%m%dT%H%M%SZ")
         return seq, self.root / "receipts" / ("%06d-%s-%s.json" % (seq, stamp, kind))
 
-    def _write_receipt(self, payload: dict, destination=None) -> Path:
+    def _write_receipt(self, payload: dict, destination=None, created: list | None = None) -> Path:
         """destination, when given, is the (seq, path) a caller took from
-        _receipt_destination and checked before it destroyed anything."""
+        _receipt_destination and checked before it destroyed anything. A
+        caller that may roll back passes `created`: the path goes on it once
+        the file is ours, never when a file already sat at that name."""
         seq, path = destination or self._receipt_destination(payload["kind"])
         payload = dict(payload, seq=seq, at=_ts(self.clock()))
         from .sidecar import SidecarError, guard_paths
@@ -1229,6 +1256,8 @@ class Store:
         # Never written in place: a temporary file, fsync, then a link that
         # refuses an existing name, so a failure leaves no receipt at all.
         create_file(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        if created is not None:
+            created.append(path)
         return path
 
     def _config_receipt(self, action, by, request_id=None, change=None) -> Path:
@@ -1236,7 +1265,7 @@ class Store:
         payload = {
             "kind": "config", "action": action, "by": by,
             "config_sha256": file_digest(raw),
-            "config": yaml.safe_load(raw.decode("utf-8")),
+            "config": cfg.without_retired(yaml.safe_load(raw.decode("utf-8"))),
         }
         if request_id:
             payload["request_id"] = request_id
@@ -1345,7 +1374,7 @@ class Store:
             if not self.config_warning:
                 raise StoreError("config.yaml matches the last receipt; nothing to accept")
             try:
-                on_disk = yaml.safe_load(read_text(self.root / "config.yaml"))
+                on_disk = cfg.without_retired(yaml.safe_load(read_text(self.root / "config.yaml")))
             except yaml.YAMLError:
                 on_disk = None
             problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])
@@ -1508,6 +1537,32 @@ class Store:
             if record.get("subject") == subject and self.scope_key(record) == scope:
                 rid = record.get("id")
                 return rid if isinstance(rid, str) else p.stem
+        return None
+
+    def retracted_claim(self, claim):
+        """Id of a retracted record in history/ that held this claim, or None.
+        Compared after textsafe.fold: NFKC, case folded, zero-width and
+        bidirectional characters removed, whitespace collapsed."""
+        from .proposals import plain_file
+        from .textsafe import fold
+
+        if not isinstance(claim, str):
+            return None
+        want = fold(claim)
+        for _, p in self.iter_record_files(("history",)):
+            # Each history file itself, read through no link (a linked
+            # parent or the file itself); a file of the same name elsewhere
+            # never stands in for it.
+            if not plain_file(self, p):
+                continue
+            try:
+                record, _ = split_record_file(read_text(p))
+            except (OSError, UnicodeDecodeError, RecordFileError):
+                continue
+            if (isinstance(record, dict) and record.get("status") == "retracted"
+                    and isinstance(record.get("claim"), str)
+                    and fold(record["claim"]) == want):
+                return record.get("id") if isinstance(record.get("id"), str) else p.stem
         return None
 
     @staticmethod
@@ -1760,7 +1815,7 @@ class Store:
     def shared_reads(self):
         """One source root, so one fetch per remote locator, for every read
         inside the block: a recall sees one snapshot of each source
-        (remote-readers, choice 77)."""
+        (remote-readers, choice 100)."""
         if self._shared_root is not None:
             yield self._shared_root
             return
@@ -1895,6 +1950,12 @@ class Store:
                       or sidecar_capture.sensitive_holder(self, record["subject"], self.scope_key(record)))
             if holder is not None:
                 raise SubjectHeld(holder, self.scope_key(record))
+            retracted = self.retracted_claim(record["claim"])
+            if retracted is not None:
+                # DESIGN test 2: the retraction is what stops an old
+                # transcript putting the same claim back.
+                raise CaptureRejected("a retracted record (%s) held this claim; it is not captured again. "
+                                      "Nothing was written." % retracted)
             if (record.get("retrieval") or {}).get("hot") is True:
                 from .hotset import check_capture
 
@@ -2094,7 +2155,8 @@ class Store:
                 if (isinstance(source, dict) and isinstance(now, dict) and source.get("authority") in auth.RANK
                         and now.get("authority") in auth.RANK):
                     source["authority"] = auth.weakest([source["authority"], now["authority"]])
-        return Eligibility(record, body, [], labels, authority)
+        return Eligibility(record, body, [], labels, authority,
+                           sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
 
     def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:
         """Every derived_from parent must pass the same full check as the
@@ -2984,7 +3046,7 @@ class Store:
             report.errors.append(problem)
 
     def lint(self) -> Report:
-        # lint never fetches (choice 78): every read it makes, the record
+        # lint never fetches (choice 101): every read it makes, the record
         # checks and the hot set's included, goes through one root with no
         # remote reader, so a remote source reads as not requested.
         previous = self._shared_root
@@ -3184,6 +3246,18 @@ class Store:
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)
+        from .proposals import escalated_rechecks, refused_runs
+
+        try:
+            escalated = escalated_rechecks(self)
+            refused = refused_runs(self)
+        except StoreError:
+            escalated, refused = [], []          # mid-restore: reported above, nothing read
+        for _, why in refused:
+            report.warnings.append("proposal %s; review, apply and curation treat the run as absent" % why)
+        for ref in escalated:
+            report.warnings.append("flag %s: recheck_escalated; its records changed and the curator left it "
+                                   "pending twice, so a person decides it in review" % ref)
         late = self._read_problem(epoch)
         if late and late not in report.errors:
             report.errors.append(late)
