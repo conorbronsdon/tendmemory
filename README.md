@@ -37,8 +37,9 @@ Also merged:
 
 The curators, review, and apply are in review
 ([#21](https://github.com/conorbronsdon/tendmemory/pull/21)). Importers, the
-MCP server, the local UI, the strict profile, and team stores are still to be
-built. Nothing is published to a package registry yet.
+MCP server, the local UI, the modules that complete the strict profile
+(`subject-registry` and `access-inheritance`), and team stores are still to
+be built. Nothing is published to a package registry yet.
 
 [ROADMAP.md](docs/ROADMAP.md) has the build list and
 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
@@ -236,7 +237,7 @@ results are.
 | [`docs/EVAL.md`](docs/EVAL.md) | The correction eval and attack fixtures, with related work |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ordered build list, every item marked core or module |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | The code layout, how to run the tests, and the choices the code made |
-| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel and its tests: everything merged so far, listed in the status above |
+| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel and its tests: the `tendmem` command and every merged module |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
 | [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
 | [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |

@@ -20,7 +20,7 @@ Status: in progress, toward 0.1.
 - export and restore (#16);
 - the `npx` launcher and the documentation site build (#14);
 - a bug-fix wave from cross-family review: #45, #46, #47, #49, #51, #52 and
-  #53, which fixed 17 issues.
+  #53, which fixed 15 issues.
 
 The launcher and site (0.4), and export and restore (0.3), landed ahead of
 their releases. They ship as part of those releases.
@@ -36,7 +36,7 @@ their releases. They ship as part of those releases.
 - importers, `read-receipts`, and `cost-ledger`;
 - the MCP server and the local UI;
 - the Cursor, Copilot CLI, and opencode adapters;
-- stage 7 and later.
+- stage 7, the rest of stage 8, and the stages after it.
 
 **Open issues** are tracked in #23.
 
