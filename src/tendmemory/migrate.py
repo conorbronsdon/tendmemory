@@ -543,10 +543,7 @@ def _used(store, run: str) -> str | None:
     """Why the run counts as applied, or None: a receipt in the tree that
     names it, whether that receipt counts or not."""
     for p in store._receipt_paths():
-        try:
-            data = json.loads(p.read_bytes().decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
+        data = store._read_receipt(p)
         change = data.get("change") if isinstance(data, dict) else None
         if isinstance(change, dict) and change.get("run") == run:
             return "receipt %s names it" % p.name

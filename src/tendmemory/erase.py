@@ -263,14 +263,15 @@ def _erase_receipts_at(store, head) -> tuple:
     """(ids an erase receipt at head names, as its id or in its cascade;
     count of receipts skipped as malformed). Receipts are known by their
     parsed kind, never by file name."""
+    from .store import parse_receipt
+
     named, skipped = set(), 0
-    for rel, (_, kind, oid) in sorted(_tree_entries(store, head, "receipts").items()):
-        if kind != "blob" or not rel.endswith(".json"):
+    for rel, (mode, kind, oid) in sorted(_tree_entries(store, head, "receipts").items()):
+        # A link (mode 120000) is a blob too, but not a receipt.
+        if kind != "blob" or mode not in ("100644", "100755") or not rel.endswith(".json"):
             continue
-        try:
-            payload = json.loads(_git_bytes(store, "cat-file", "blob", oid).decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            continue  # not JSON: not a receipt of any kind
+        # Not JSON, or nested too deep to parse: not a receipt of any kind.
+        payload = parse_receipt(_git_bytes(store, "cat-file", "blob", oid))
         if not isinstance(payload, dict) or payload.get("kind") != "erase":
             continue
         rid, cascade = payload.get("id"), payload.get("cascade") or []
@@ -460,10 +461,7 @@ def _pending_receipt(store, rid: str):
                        "receipts").stdout
     for rel in sorted({line for line in out.splitlines() if line.strip()}):
         path = store.root / rel
-        try:
-            payload = json.loads(read_text(path))
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
+        payload = store._read_receipt(path)
         if isinstance(payload, dict) and payload.get("kind") == "erase" and payload.get("id") == rid:
             return path, payload
     return None

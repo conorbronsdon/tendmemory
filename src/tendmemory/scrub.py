@@ -26,7 +26,6 @@ old content.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -146,10 +145,7 @@ def _refuse_stranded_confirmations(store, ids, paths) -> None:
     for rel in paths:
         if not (rel.startswith("receipts/") and rel.endswith("-restore.json")):
             continue
-        try:
-            data = json.loads((store.root / rel).read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
+        data = store._read_receipt(store.root / rel)
         held = data.get("inert_confirmations") if isinstance(data, dict) else None
         if isinstance(held, dict):
             others |= {k for k in held if isinstance(k, str) and k in pending and k not in ids}
@@ -163,7 +159,7 @@ def _record_receipts(store, commits, rid) -> set:
     """receipts/ paths that, at any of these commits, hold a receipt that
     carries rid's claim digest, file digests, locators or selectors, by the
     one index of such receipts (store.receipt_record_ids)."""
-    from .store import StoreError, _git, receipt_record_ids
+    from .store import UNPARSED, StoreError, _git, parse_receipt, receipt_record_ids
 
     proc = _git(store.root, "grep", "-l", "-F", "-e", rid, *commits, "--", "receipts", check=False)
     if proc.returncode not in (0, 1):
@@ -174,9 +170,8 @@ def _record_receipts(store, commits, rid) -> set:
         if path in found or not path.startswith("receipts/"):
             continue
         shown = _git(store.root, "show", "%s:%s" % (commit, path), check=False)
-        try:
-            data = json.loads(shown.stdout)
-        except ValueError:
+        data = parse_receipt(shown.stdout)
+        if data is UNPARSED:
             continue
         if rid in receipt_record_ids(data):
             found.add(path)

@@ -507,10 +507,8 @@ def destination_problems(store) -> list:
         if any(p.name != ".gitkeep" for p in (store.root / d).iterdir()):
             problems.append("%s/ is not empty" % d)
     for p in sorted((store.root / "receipts").iterdir()):
-        try:
-            kind = json.loads(p.read_text(encoding="utf-8")).get("kind") if p.is_file() else None
-        except (OSError, ValueError, AttributeError):
-            kind = None
+        data = store._read_receipt(p)
+        kind = data.get("kind") if isinstance(data, dict) else None
         if p.name != ".gitkeep" and kind != "config":
             problems.append("receipts/ holds a %s receipt" % (kind or "non-config"))
             break
@@ -688,7 +686,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     created, marked = [], False
     try:
         m = bundle["manifest"]
-        seq = len(store._receipt_paths()) + 1
+        seq = store._parsed_receipt_count() + 1
         moment = store.clock()
         receipt_rel = "receipts/%06d-%s-restore.json" % (seq, moment.strftime("%Y%m%dT%H%M%SZ"))
         receipt = {

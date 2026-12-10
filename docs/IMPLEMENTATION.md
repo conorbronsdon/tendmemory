@@ -1941,3 +1941,24 @@ N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     itself, so adding records still cannot reorder the others (test 26).
     The selection-manipulation fixture's two trusted records tie on score,
     and its pinned order follows their hints.
+
+N+5 (lane iss). **Every receipt read goes through one helper (issue 48).**
+    A receipt in the working tree is read only through
+    `Store._read_receipt`: the leaf and each parent directory under the
+    store are checked with `lstat`, and a symlink, a junction, a FIFO or
+    anything else that is not a regular file is not opened. Its bytes, and
+    a committed receipt blob, parse through `store.parse_receipt`, which
+    treats every failure as "does not parse": bytes that are not UTF-8,
+    text that is not JSON, and a payload nested too deep for the parser
+    (a RecursionError). Such a receipt counts for nothing and is reported
+    (choice 66), so a nested receipt under a kernel subject no longer
+    stops the store from opening, and a nested restore receipt no longer
+    stops `doctor`, `export`, `restore-confirm` or `scrub`. The readers
+    are the history audit, the counted receipts, the sequence number
+    (restore's included, which now counts as every other writer does),
+    the held confirmations, restore's destination check, export, migrate,
+    erase and scrub. The history audit does not count a receipt committed
+    with a git mode other than a regular file's (a link, 120000), and such
+    a receipt widens its commit's scope by nothing; erase skips one too.
+    `restore-confirm` and `attest` refuse a record file that is a link or
+    not a regular file, as renewal does, before they read or replace it.
