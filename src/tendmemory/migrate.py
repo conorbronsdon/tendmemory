@@ -13,8 +13,8 @@ The batch is a proposal run (`proposals/<run>/proposals.json`, curator
 file's digest, with the change the registered steps would make to it, which
 must be none; and one item for `config.yaml`. Plan and apply refuse while
 any of those paths differs from HEAD (uncommitted, untracked or ignored
-files), and read every file from HEAD's blobs, refusing a symlink or a
-submodule, so what is checked is what the migration commit holds. Apply is bound to the
+files), and read every file from HEAD's blobs, refusing a symlink, a
+submodule or an empty subtree, so what is checked is what the migration commit holds. Apply is bound to the
 digest of `proposals.json`, needs a person (a `spec_version` change lowers
 protection, config.loosening_reasons), and plans again from HEAD, guard
 included, before the prompt. Anything that differs from what was reviewed
@@ -61,7 +61,8 @@ NEWER = "written to a newer minor version"
 # The paths a migration reads and binds. They must equal HEAD at plan and at
 # apply: the migration commit holds HEAD's records, so the working tree may
 # not differ from it.
-BOUND_PATHS = ("records", "review", "history", "inbox", "config.yaml")
+BOUND_DIRS = ("records", "review", "history", "inbox")
+BOUND_PATHS = (*BOUND_DIRS, "config.yaml")
 
 # A version is `major.minor`: each part 0 or a number without a leading
 # zero, at most four digits. Matched whole (fullmatch), so no trailing
@@ -307,35 +308,43 @@ def _require_clean(store) -> None:
     dirty = sorted({line[3:].strip() for line in proc.stdout.splitlines() if line.strip()})
     if dirty:
         raise MigrateError("these differ from the store's last commit: %s. Commit or discard them, then plan "
-                           "again; nothing was changed" % ", ".join(dirty[:10]))
+                           "again; nothing was changed" % ", ".join(dirty))
 
 
 def _head_files(store, paths) -> dict:
     """{path: bytes} for every entry HEAD holds under ``paths``, read from
     one pinned commit, so what is checked is what a commit made now holds.
-    Refuses an entry that is not a regular file (a symlink or a submodule),
-    and a file in the working tree under ``paths`` that HEAD lacks, ignored
-    files included."""
+    Refuses an entry that is not a regular file (a symlink, a submodule or an
+    empty subtree), and a file in the working tree under ``paths`` that HEAD
+    lacks, ignored files included."""
     head = _git(store.root, "rev-parse", "--verify", "HEAD^{commit}", check=False)
     if head.returncode != 0:
         raise MigrateError("the store has no readable last commit; nothing was changed")
     sha = head.stdout.strip()
-    ls = _git(store.root, "ls-tree", "-r", "-z", "--full-tree", sha, "--", *paths, check=False)
+    ls = _git(store.root, "ls-tree", "-r", "-t", "-z", "--full-tree", sha, "--", *paths, check=False)
     if ls.returncode != 0:
         raise MigrateError("cannot read the store's last commit; nothing was changed")
-    blobs, odd = {}, []
+    blobs, trees, odd, seen = {}, [], [], set()
     for entry in ls.stdout.split("\0"):
         if not entry:
             continue
         meta, _, rel = entry.partition("\t")
         mode, kind, obj = meta.split(" ")
+        seen.add(rel)
+        if kind == "tree" and mode == "040000":
+            trees.append(rel)
+            continue
         if kind != "blob" or mode not in ("100644", "100755"):
             odd.append(rel)
             continue
         blobs[rel] = obj
+    parents = {rel.rsplit("/", 1)[0] for rel in seen if "/" in rel}
+    for rel in trees:
+        if rel not in parents or (rel not in BOUND_DIRS and "/" not in rel):
+            odd.append(rel)
     if odd:
         raise MigrateError("the last commit holds entries that are not regular files: %s; nothing was "
-                           "changed" % ", ".join(sorted(odd)[:10]))
+                           "changed" % ", ".join(sorted(odd)))
     extra = []
     for top in paths:
         base = store.root / top
@@ -351,7 +360,7 @@ def _head_files(store, paths) -> dict:
                     extra.append(rel)
     if extra:
         raise MigrateError("these are in the working tree but not in the store's last commit: %s. Commit or "
-                           "remove them, then plan again; nothing was changed" % ", ".join(sorted(extra)[:10]))
+                           "remove them, then plan again; nothing was changed" % ", ".join(sorted(extra)))
     out = {}
     if blobs:
         cat = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), "cat-file", "--batch"],
@@ -392,7 +401,7 @@ def _bound_files(files: dict) -> list:
             odd.append(rel)
     if odd:
         raise MigrateError("these are not record files (*.md) or inbox drafts (*.json): %s. Rename or remove "
-                           "them, then plan again; nothing was changed" % ", ".join(odd[:10]))
+                           "them, then plan again; nothing was changed" % ", ".join(odd))
     order = {RECORD_ACTION: 0, INBOX_ACTION: 1}
     return sorted(out, key=lambda e: (order[e[0]], e[1].split("/", 1)[0] != "records",
                                       e[1].split("/", 1)[0] != "review", e[1]))
@@ -522,6 +531,7 @@ def plan(store, target: str) -> dict:
     """Write a migration batch and commit it. Changes no record and no
     configuration. Returns {"run", "from", "to", "items", "batch_sha256"}."""
     with store._lock():
+        store._require_receipted_config()
         files, config = _head_state(store)
         source, target = _endpoints(store, target, config)
         items = _items(store, source, target, files)
@@ -623,7 +633,7 @@ def hand_edit_problem(store, on_disk: dict) -> str | None:
         # The accept commit holds config.yaml and its receipt, so the records
         # it leaves are HEAD's: scan those.
         try:
-            files = _head_files(store, BOUND_PATHS[:4])
+            files = _head_files(store, BOUND_DIRS)
             bound = _bound_files(files)
         except MigrateError as exc:
             return str(exc)
