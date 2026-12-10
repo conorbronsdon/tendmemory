@@ -299,3 +299,42 @@ def test_a_default_export_round_trips_active_and_erased_stubs_with_no_text(stand
     # No entry travelled with the bundle: content is not available here.
     assert target.get(active).record is None
     assert standard.get(active).record["claim"] == "Backup contact is 555-0123."
+
+
+# ------------------------------------------------- issue 40: preflight parse
+
+
+def _nested(depth):
+    return "[" * depth + "]" * depth
+
+
+@pytest.mark.parametrize("where,depth", [
+    ("proposals/20261207T120000Z-rot-abc123/proposals.json", 50000),  # the parse itself overflows
+    ("proposals/20261207T120000Z-rot-abc123/proposals.json", 2000),   # parses; the walk overflows
+    ("inbox/20261207T120000Z-abcdef-cli.json", 50000),
+    ("rejections.jsonl", 50000),
+])
+def test_deeply_nested_json_stops_erase_before_anything_is_destroyed(standard, person, where, depth):
+    rid = standard.capture(sensitive_input()).id
+    bad = standard.root / where
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(_nested(depth) + "\n", encoding="utf-8")
+    git(standard.root, "add", "-A")
+    git(standard.root, "commit", "-q", "-m", "test: nested json")
+    head = git(standard.root, "rev-parse", "HEAD")
+    receipts = sorted(p.name for p in (standard.root / "receipts").glob("*"))
+    with pytest.raises(StoreError, match="nested too deeply") as exc:
+        standard.erase(rid, confirm_as_person=True)
+    assert "[[" not in str(exc.value)
+    assert person == []  # the person was never shown the erase
+    assert git(standard.root, "rev-parse", "HEAD") == head
+    assert sorted(p.name for p in (standard.root / "receipts").glob("*")) == receipts
+    stub, _ = split_record_file(read_text(standard.root / "records" / (rid + ".md")))
+    assert stub["status"] != "erased"
+    assert sidecar.entry_path(standard.root, rid).exists()
+    assert sidecar.key_store(standard.root).get("rec-" + rid) is not None
+    # With the file gone, the same erase goes through.
+    git(standard.root, "rm", "-q", "--", where)
+    git(standard.root, "commit", "-q", "-m", "test: drop nested json")
+    standard.erase(rid, confirm_as_person=True)
+    assert not sidecar.entry_path(standard.root, rid).exists()
