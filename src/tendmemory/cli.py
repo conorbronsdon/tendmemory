@@ -665,8 +665,7 @@ def cmd_curate(args) -> int:
                 print("refused: --proposals is a JSON list of proposals", file=sys.stderr)
                 return EXIT_REFUSED
     result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
-                        confirm_as_person=args.confirm_as_person, gone=args.conflict_gone,
-                        plan_id=args.plan_id)
+                        confirm_as_person=args.confirm_as_person)
     pending = [r for r in result.rechecks if r["outcome"] == "pending"]
     counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
               "rechecks_pending": len(pending)}
@@ -674,7 +673,7 @@ def cmd_curate(args) -> int:
     if args.json:
         _json_out({"run": result.run, "items": result.items, "rejected": result.rejected,
                    "renewable": result.renewable, "not_reached": result.not_reached,
-                   "flag_only": result.flag_only, "rechecks": result.rechecks, "counts": counts})
+                   "rechecks": result.rechecks, "counts": counts})
         return code
     print("run %s: %d proposals, %d rejected by the gate" % (result.run, len(result.items), len(result.rejected)))
     for item in result.items:
@@ -683,8 +682,6 @@ def cmd_curate(args) -> int:
         print("unchanged on re-read, renew with `tendmem renew`: %s" % ", ".join(result.renewable))
     if result.not_reached:
         print("not reached in this pass: %d records" % len(result.not_reached))
-    if result.flag_only:
-        print("flag-only mode: the accepted-proposal rate is below the floor")
     for r in result.rechecks:
         print("recheck %s: %s" % (r["flag"], r["outcome"]))
     print("review it with `tendmem review %s`" % result.run)
@@ -781,25 +778,13 @@ def cmd_retract(args) -> int:
 
 
 def cmd_budget(args) -> int:
-    from . import curate as cur
-
     store = _store(args)
-    if args.reset_flag_only:
-        cur.reset_flag_only(store, args.confirm_as_person)
-        print("flag-only mode reset")
-        return 0
     b = cfg.curation(store.config)
-    m = cur.measure(store)
     if args.json:
-        _json_out({"budget": b, "measure": m, "curators": cfg.curators(store.config)})
+        _json_out({"budget": b, "curators": cfg.curators(store.config)})
         return 0
     print("per pass: records %d, source reads %d, proposals %d, tokens %d"
           % (b["records"], b["source_reads"], b["proposals"], b["tokens"]))
-    rate = "n/a" if m["rate"] is None else "%.2f" % m["rate"]
-    print("accepted rate over the last %d reviewed passes: %s (floor %.2f)" % (len(m["passes"]), rate, m["floor"]))
-    print("flag-only: %s" % ("on" if m["flag_only"] else "off"))
-    if m["confirm_ratio"] is not None:
-        print("confirm share of accepted proposals: %.2f" % m["confirm_ratio"])
     return 0
 
 
@@ -1097,12 +1082,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
                    "needs --confirm-as-person)")
     s.add_argument("--confirm-as-person", action="store_true")
-    s.add_argument("--conflict-gone", action="append", default=[], metavar="RUN#ITEM",
-                   help="report that a flag this pass must recheck no longer describes a conflict; "
-                        "this adds a review item, and the flag stays until a person accepts it")
-    s.add_argument("--plan-id", metavar="ID",
-                   help="the plan_id of the `curate --plan` the curator read; a gone report needs it, and is "
-                        "refused if the selected records changed since that plan")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_curate)
 
@@ -1142,9 +1121,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--select", action=_EvidenceAction, metavar="JSON")
     s.set_defaults(func=cmd_retract, evidence=None)
 
-    s = sub.add_parser("budget", help="the curation budget, the accepted-proposal rate, flag-only mode")
-    s.add_argument("--reset-flag-only", action="store_true")
-    s.add_argument("--confirm-as-person", action="store_true")
+    s = sub.add_parser("budget", help="the curation budget")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_budget)
 

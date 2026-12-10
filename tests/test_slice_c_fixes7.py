@@ -1,36 +1,19 @@
-"""Round ten review fixes: the flag-only-on scope binds the run in the
-commit subject, rechecks reuse the pass's snapshot, a receipt name already
-taken is never rolled back, an applied system_of_record successor is
-witnessed, and the flag-only reader counts only audited receipts."""
+"""Round ten review fixes: rechecks reuse the pass's snapshot, a receipt
+name already taken is never rolled back, and an applied system_of_record
+successor is witnessed."""
 
 import json
 
 import pytest
 
 from conftest import ACME_ROW, REGISTER, commit_files
-from test_slice_c_fixes import three_rejected_passes
 from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, mstore, two_rules  # noqa: F401
 from test_slice_c_fixes6 import person_at_terminal, reg  # noqa: F401
 from test_source_registry import changed_register, pending_claim
-from test_stage2_review import forge
 from tendmemory import curate, proposals, review
 from tendmemory.proposals import record_digest
-from tendmemory.store import StoreError
 
 APPROVED_ROW = "| Acme Hosting | Approved | 2026-11-18 |"
-
-
-# --------------------------------------------- 1. the run in the subject
-
-
-def test_1_a_flag_only_on_receipt_for_another_run_counts_for_nothing(mstore):
-    target = mstore.root / "proposals" / "Q" / "decisions" / "1.json"
-    target.parent.mkdir(parents=True)
-    target.write_text("{}\n", encoding="utf-8")
-    forged = forge(mstore, "flag-only-on", {"run": "Q"}, commit_message="tendmem review: run R decision 1",
-                   extra=["proposals/Q/decisions/1.json"])
-    _, problems = mstore.kernel_receipts()
-    assert forged.name in problems and "outside its scope" in problems[forged.name]
 
 
 # ------------------------------------------------- 2. one read per record
@@ -113,50 +96,6 @@ def test_4_an_applied_system_of_record_successor_is_served_labelled_after_its_so
     assert "stored system_of_record; source changed" in got.labels
 
 
-# ----------------------------------------- 5. audited flag-only receipts
-
-
-@pytest.mark.parametrize("subject", [None, "test: a hand commit", "tendmem budget: reset flag-only mode"])
-def test_5_a_reset_receipt_the_audit_rejects_leaves_flag_only_on(mstore, at_terminal, subject):
-    three_rejected_passes(mstore)
-    assert curate.measure(mstore)["flag_only"] is True
-    extra = None
-    if subject and subject.startswith("tendmem"):
-        # A kernel subject, but the commit also changes a file outside the
-        # reset receipt's scope.
-        (mstore.root / "notes.txt").write_text("x\n", encoding="utf-8")
-        extra = ["notes.txt"]
-    forge(mstore, "flag-only-reset", {"by": "someone"}, commit_message=subject, extra=extra)
-    assert curate.measure(mstore)["flag_only"] is True
-    curate.reset_flag_only(mstore, confirm_as_person=True)
-    assert curate.measure(mstore)["flag_only"] is False
-
-
-# ------------------------- round 11: flag-only receipts bound to their subject
-
-
-def test_r11_a_receipt_only_flag_only_on_commit_for_another_run_counts_for_nothing(mstore, tmp_path):
-    from conftest import git
-    from tendmemory.store import Store
-
-    forged = forge(mstore, "flag-only-on", {"run": "Q", "rate": 0.0, "floor": 0.5},
-                   commit_message="tendmem review: run R decision 1")
-    clone = tmp_path / "clone"
-    git(tmp_path, "clone", "-q", str(mstore.root), str(clone))
-    for store in (mstore, Store(clone, clock=mstore.clock)):
-        _, problems = store.kernel_receipts()
-        assert forged.name in problems and "not the operation that writes it" in problems[forged.name]
-
-
-@pytest.mark.parametrize("subject", ["tendmem capture: x", "tendmem review: run R decision 1",
-                                     "tendmem budget: reset flag-only mode, and more"])
-def test_r11_a_reset_under_another_kernel_subject_leaves_flag_only_on(mstore, at_terminal, subject):
-    three_rejected_passes(mstore)
-    forged = forge(mstore, "flag-only-reset", {"by": "someone"}, commit_message=subject)
-    assert forged.name in mstore.kernel_receipts()[1]
-    assert curate.measure(mstore)["flag_only"] is True
-
-
 # ------------------------------- round 12: curators never select sensitive records
 
 
@@ -215,7 +154,7 @@ def test_r12_the_capture_off_marker_stops_curate_and_retract(mstore):
     assert after == before
 
 
-def test_r13_a_flag_binding_a_sensitive_record_cannot_be_reported_gone(standard):
+def test_r13_a_flag_binding_a_sensitive_record_never_names_it_in_the_plan(standard):
     from conftest import basic_input, hand_write
 
     assert standard.config_change("curators.contradiction", "on")["status"] == "applied"
@@ -228,10 +167,8 @@ def test_r13_a_flag_binding_a_sensitive_record_cannot_be_reported_gone(standard)
                                      "subject": "x/secret", "claim": "[sensitive]", "status": "active",
                                      "sensitive": True, "sources": [{"ref": "session:a"}]}, commit=True)
     plan = curate.plan(standard, "contradiction")
-    with pytest.raises(StoreError, match="selected every record") as refused:
-        curate.curate(standard, "contradiction", proposals=[], gone=["%s#%s" % (run, flag["id"])],
-                      plan_id=plan["plan_id"])
-    assert b not in str(refused.value)            # the refusal never names the sensitive record
+    assert b not in [rid for r in plan["rechecks"] for rid in r["records"] + r["forced"]]
+    assert b not in [e["id"] for e in plan["selection"]]
 
 
 # ------------- round 14: only sensitive records are hidden; bound matches the flag
@@ -257,28 +194,6 @@ def test_r14_a_flag_on_expired_records_still_escalates(mstore):
     assert props.flag_state(mstore, run, flag)[0] == "recheck_escalated"
 
 
-# ------------- round 15: gone needs selected records
-
-
-def test_r15_a_gone_report_on_an_expired_record_is_refused_without_a_crash(mstore):
-    from conftest import basic_input, hand_write
-    from tendmemory.recordfile import read_text, split_record_file
-
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    # b stays active on disk but leaves the eligible pool: it is forced, never selected.
-    _, path = mstore._record_path(b)
-    record, body = split_record_file(read_text(path))
-    hand_write(mstore, "records", dict(record, valid_to="2001-01-01"), body, commit=True)
-    plan = curate.plan(mstore, "contradiction")
-    assert [r["forced"] for r in plan["rechecks"]] == [[a, b]]
-    assert b not in [e["id"] for e in plan["selection"]]
-    with pytest.raises(StoreError, match="selected every record") as refused:
-        curate.curate(mstore, "contradiction", proposals=[], gone=["%s#%s" % (run, flag["id"])],
-                      plan_id=plan["plan_id"])
-    assert b not in str(refused.value)
-
-
 def _rewrite_run(store, run, change):
     from conftest import git
     from tendmemory.recordfile import read_text
@@ -291,10 +206,9 @@ def _rewrite_run(store, run, change):
     git(store.root, "commit", "-q", "-m", "notes: edit by hand")
 
 
-def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read(mstore, at_terminal):
-    from conftest import basic_input
-    from test_slice_c_fixes3 import change_validity, plan_id
-    from tendmemory.proposals import GONE
+def test_r16_a_valid_stale_resolution_on_a_record_named_malformed_keeps_its_new_read(mstore, at_terminal):
+    from conftest import basic_input, hand_write
+    from tendmemory.recordfile import read_text, split_record_file
 
     mstore.config_change("curators.contradiction", "on")
     a = mstore.capture(basic_input(id="malformed-input-rule", subject="git/merge/squash",
@@ -302,19 +216,13 @@ def test_r16_a_valid_stale_report_on_a_record_named_malformed_keeps_its_new_read
     b = mstore.capture(basic_input(id="squash-never", subject="git/history/keep",
                                    claim="Never squash commits before merging.")).id
     run, flag = contradiction(mstore, a, b)
-    change_validity(mstore, a)
-    ref = "%s#%s" % (run, flag["id"])
-    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(mstore))
-    [g] = [i for i in result.items if i["action"] == GONE]
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
-    # A record changes in substance after the review: the report is stale, not malformed.
-    from tendmemory.recordfile import read_text, split_record_file
-    from conftest import hand_write
+    out = review.decide(mstore, run, resolve={flag["id"]: "retract:never_true@" + b},
+                        statements={flag["id"]: "Never squash is wrong."}, confirm_as_person=True)
+    # A record changes in substance after the review: the resolution is stale, not malformed.
     _, path = mstore._record_path(a)
     record, body = split_record_file(read_text(path))
     hand_write(mstore, "records", dict(record, valid_to="2028-01-01"), body, commit=True)
-    applied = review.apply(mstore, result.run, out["review_sha256"])
+    applied = review.apply(mstore, run, out["review_sha256"])
     [stale] = applied.stale
     assert "malformed-input-rule" in stale["reasons"][0] and stale["new_read"], stale
 
@@ -360,33 +268,6 @@ def test_r18_each_earlier_malformed_flag_refuses_the_run_and_curation_runs(mstor
             review.show(mstore, run, fmt)
     assert proposals.open_flags(mstore) == {}
     assert curate.curate(mstore, "contradiction", proposals=[]).rechecks == []
-
-
-GONE_EDITS = {
-    "target is a number": lambda g: g.__setitem__("target", 5),
-    "records is a number": lambda g: g.__setitem__("records", 5),
-    "no bound, a base digest instead": lambda g: (g.pop("bound"), g.__setitem__("base_sha256", "0" * 64)),
-    "no bound, records a number": lambda g: (g.pop("bound"), g.__setitem__("records", 5)),
-}
-
-
-@pytest.mark.parametrize("case", sorted(GONE_EDITS))
-def test_r18_a_malformed_gone_report_in_a_decision_refuses_apply_whole(mstore, at_terminal, case):
-    from test_slice_c_fixes3 import gone_run
-    from tendmemory.proposals import digest, file_digest
-
-    run, flag, ref, result, g = gone_run(mstore)
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
-    dpath = out["path"]
-    decision = json.loads(dpath.read_text(encoding="utf-8"))
-    GONE_EDITS[case](decision["accepted"][0]["item"])
-    decision["accepted"][0]["digest"] = digest(decision["accepted"][0]["item"])
-    dpath.write_text(json.dumps(decision, indent=2), encoding="utf-8")
-    receipts = list(mstore._receipt_paths())
-    with pytest.raises(proposals.RunRefused, match="decision record 1 is malformed"):
-        review.apply(mstore, result.run, file_digest(dpath))
-    assert list(mstore._receipt_paths()) == receipts
 
 
 def test_r18_apply_refuses_a_resolution_whole_when_its_flag_became_malformed(mstore, at_terminal):

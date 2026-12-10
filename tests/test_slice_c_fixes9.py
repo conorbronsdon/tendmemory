@@ -142,7 +142,7 @@ def test_r19_a_receipt_naming_refused_ids_reopens_nothing(mstore, at_terminal):
     assert props.decided(mstore, run) == {iid: "accepted"}
 
 
-# ------------------------------------------------ fix 3: apply reads receipts once, checked
+# ------------------------------------------------ fix 3: apply reads receipts once (round 20: audited only)
 
 
 def test_r19_a_too_deep_receipt_does_not_break_apply(mstore, at_terminal):
@@ -154,22 +154,13 @@ def test_r19_a_too_deep_receipt_does_not_break_apply(mstore, at_terminal):
     assert review.apply(mstore, run, out["review_sha256"]).applied == [iid]
 
 
-@pytest.mark.parametrize("value", [5, "not a digest", None], ids=repr)
-def test_r19_an_apply_receipt_with_a_malformed_digest_refuses_the_run(mstore, value):
-    a = mstore.capture(basic_input(id="ordinary-rule")).id
-    run = curate.curate(mstore, "rot", proposals=[down(mstore, a)]).run
-    forge(mstore, "apply", {"run": run, "review_seq": 1, "review_sha256": value, "applied": [], "stale": [],
-                            "refused": []}, commit_message="notes: by hand")
-    refused(mstore, run)
-
-
-def test_r19_an_applied_review_is_known_from_the_loader(mstore, at_terminal):
+def test_r19_an_applied_review_is_known_from_the_audited_receipts(mstore, at_terminal):
     a = mstore.capture(basic_input(id="ordinary-rule")).id
     run = curate.curate(mstore, "rot", proposals=[down(mstore, a)]).run
     [iid] = [i["id"] for i in load_run(mstore, run)["items"]]
     out = review.decide(mstore, run, accept=[iid], confirm_as_person=True)
     review.apply(mstore, run, out["review_sha256"])
-    assert out["review_sha256"] in load_run(mstore, run)["applied"]
+    assert out["review_sha256"] in review._applied(mstore, run)
     with pytest.raises(StoreError, match="already applied"):
         review.apply(mstore, run, out["review_sha256"])
 

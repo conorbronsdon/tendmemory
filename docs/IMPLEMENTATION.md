@@ -14,7 +14,7 @@ text, and gate check 4. Stage 4 adds the `sensitive-sidecar` module:
 sensitive capture, `erase`, break-glass `scrub` and the `remotes.jsonl`
 ledger. Slice C adds the curator loop: the `lint` and `rot` curators and
 the `contradiction` curator, the gate, proposals, review, a separate
-apply, budgets and flag-only mode, `retract`, and the `open flag` label at
+apply, budgets, `retract`, and the `open flag` label at
 recall. The design
 documents are the spec. This file lists where the code lives, how to test it,
 and the choices the code had to make that the docs do not settle.
@@ -40,7 +40,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/checking.py` | `check` and `impact` |
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
-| `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, flag-only mode, `retract` |
+| `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
 | `src/tendmemory/review.py` | `review` (show and decide) and `apply` |
 | `src/tendmemory/registry.py` | The source registry: parsing `sources.yaml`, subject prefixes, selector templates, structured fields (stage 2) |
@@ -113,7 +113,7 @@ tendmem review RUN [--accept ITEM] [--reject ITEM] [--acknowledge ITEM] [--resol
                    [--statement ITEM=TEXT] --confirm-as-person
 tendmem apply RUN --confirm REVIEW_SHA256
 tendmem retract ID --withdrawn|--never-true [--reason TEXT] [--evidence REF [--select JSON]]
-tendmem budget [--json] | --reset-flag-only --confirm-as-person
+tendmem budget [--json]
 tendmem export [--out FILE]
 tendmem restore BUNDLE --confirm-as-person
 tendmem restore-confirm ID --confirm-as-person
@@ -1458,41 +1458,35 @@ Numbered after export and restore's 40 to 52.
     then consequence, volatility, a review date that has arrived, an
     invalidation date that has arrived, and time since last verified; the
     type is not an input. Config `curation` holds per-pass caps (`records`
-    40, `source_reads` 60, `proposals` 20, `tokens` 20000) and
-    `accept_floor` 0.25. A pass stops at the first record that does not fit
+    40, `source_reads` 60, `proposals` 20, `tokens` 20000). A pass stops at the first record that does not fit
     a cap and lists the rest as not reached; it never skips ahead to a
     cheaper one. Tokens are estimated as a quarter of the JSON length of
     what the pass hands a model. Proposals over the cap are kept in the
-    run's rejected list with the reason. Raising a cap or lowering the floor
-    loosens protection and needs a person, like any loosening. So does a
+    run's rejected list with the reason. Raising a cap loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate
     --plan` take `--confirm-as-person` for it). Curators never select a
     sensitive record: every pool leaves it out (`rot` and `lint` read
     only non-sensitive active records, and `contradiction` drops the
     hydrated sensitive records eligibility returns), so neither its text
     nor its stub's digest reaches a plan or a committed `inputs.json`. A
-    plan's rechecks never name one either, and it is never forced, so a
-    flag that binds a sensitive record cannot be reported gone by a pass
-    (the refusal names no record); a person resolves it. Any other record
-    a recheck binds is shown and forced as before, but a pass reports a
-    conflict gone only when it selected every record the flag binds, not
-    only forced it.
+    plan's rechecks never name one either, and it is never forced; a
+    person resolves a flag that binds one. Any other record a recheck
+    binds is shown and forced as before.
     Every stored document of a run is checked once, where the run is
     loaded (`load_run`), against one closed table in `proposals.py`:
     `proposals.json` (its items, the gate's rejected list and the
-    `rechecks`), every decision record (each accepted entry, its item and
-    resolution, the rejected and acknowledged ids, the statements), and
-    the one field the kernel reads from an apply receipt that names the run
-    (`review_sha256`: that decision record was applied, which apply takes
-    from the loader and never reads itself). Per kind of item (an item in
+    `rechecks`), and every decision record (each accepted entry, its
+    item and resolution, the rejected and acknowledged ids, the
+    statements). The loader reads no receipt: apply takes the review
+    digests already applied from the receipts the kernel audit counts
+    (choice 66), so a receipt committed or edited by hand neither refuses
+    a run nor blocks an apply. Per kind of item (an item in
     a run, an accepted item, a person's resolution) and per
     action, the table lists the keys an item must have and may have, and
     each key's type and form: a number is never a bool, a record id passes
     `valid_id` and `unsafe_id`, a digest is 64 hex characters, evidence has
     a ref. It also holds the rules between fields: `bound` is exactly the
-    records an item is about (a flag's target then cites, a gone report's
-    records), a gone report's
-    target is its first record, an entry's item has the entry's id, a
+    records an item is about (a flag's target then cites), an entry's item has the entry's id, a
     resolution names its flag, and an item that carries a person's
     statement has that statement, word for word, in the record. A key the
     table does not list, a required key missing, or a wrong value makes
@@ -1506,7 +1500,7 @@ Numbered after export and restore's 40 to 52.
     whole and nothing of it is read: `review RUN` prints one line, a
     decision is refused before anything is written, apply is refused with
     no receipt, and curation treats the run as absent (no open flags, no
-    rechecks, no pass statistics from it) while `doctor` names it. Other
+    rechecks from it) while `doctor` names it. Other
     runs are unaffected. A receipt that does not parse names no run and is
     skipped, as the receipt audit skips it, and a rejection-log line that
     is not a rejection entry is skipped. `migrate` keeps its own batches
@@ -1643,16 +1637,9 @@ Numbered after export and restore's 40 to 52.
     `claim pending review`. The flag's own text never reaches a frame. A
     closed stale flag (choice 87) shows nothing; one that needs a recheck
     keeps its label.
-85. **Flag-only mode.** Over the last three curator passes since the last
-    reset that have a decided proposal that changes something, accepted
-    items divided by such items kept. Flags are left out: acknowledging or
-    resolving one earns the curator nothing. Below `accept_floor`, every
-    non-flag proposal is turned into a flag. The mode is sticky: the review
-    that brings the rate under the floor writes a `flag-only-on` receipt,
-    and every pass run in the mode records it, so nothing decided later
-    clears it. Only `budget --reset-flag-only --confirm-as-person` does,
-    with a `flag-only-reset` receipt. `budget` also shows the share of
-    accepted proposals that were confirms.
+85. **No flag-only mode (round 20 scope cut).** DESIGN section 12's
+    accepted-proposal rate and flag-only mode are not built; see the
+    round 20 entry after choice 93. `budget` shows the caps.
 86. **No generated statements, and no stamp above its recomputed class.**
     Every item held for a person, and every flag resolution, needs an
     explicit `--statement` in the person's own words; review refuses
@@ -1692,29 +1679,11 @@ Numbered after export and restore's 40 to 52.
     flag (a new flag naming all of them) or propose a change to one of
     them, and records which in `proposals.json` and the receipt
     (`re-raised`, `proposed`, or `pending` when it did neither). None of
-    these settles anything: the old flag stays for a person (the scope cut
-    after choice 93). A
-    curator may also report that the conflict is gone (`curate
-    --conflict-gone RUN#ITEM`), but only from a pass that selected every
-    record the flag binds, and its word settles nothing: the pass adds a
-    `conflict_gone` review item held for a person, binding each record's
-    material digest as the curator's plan showed it. `curate --plan`
-    gives every selected record's material digest and a `plan_id` over
-    them; a gone report carries it (`--plan-id`), and the pass refuses the
-    report if its own selection gives another id, so an edit between the
-    plan and the pass is never bound unread. Each record is read once for a
-    selection: its material digest and `base_sha256` come from the same
-    record object and file text the plan shows, never from a second read.
-    A `plan_id` is recomputable and reusable for as long as the selected
-    content is unchanged; that is by design (coordinator ruling), since its
-    digests still match what was shown. While that item waits, the label
-    stays and the forced selection stops. Only a person accepting it in
-    review with a `--statement` closes the flag, and only while those
-    digests still hold: review refuses a stale report, apply returns it as
-    stale, and in either case the label stays and the recheck goes back to
-    forced selection (or escalation). Rejecting it puts the recheck back (coordinator ruling: an agent must not drop a
-    contradiction label on its own say-so). After two forced passes that
-    did not report the conflict gone, it is `recheck_escalated`: no pass is forced to select
+    these settles anything: the old flag stays for a person (the scope cuts
+    after choice 93). Each record is read once for a selection: its
+    material digest and `base_sha256` come from the same record object and
+    file text the plan shows, never from a second read. After two forced
+    passes, it is `recheck_escalated`: no pass is forced to select
     it again and it uses no curation budget, the label stays, doctor lists
     it, and a person resolves or acknowledges it in review against the
     records as they are now. Flags written before material binding fall
@@ -1741,7 +1710,7 @@ Numbered after export and restore's 40 to 52.
     for `curate` and `applied` for `apply`.
 90. **Curation reads and restore.** Every curate and review read takes the
     same guard as `Store.load` (choice 50): `curate --plan` and the
-    selection behind it, `measure`, the pass statistics, `review RUN`, the
+    selection behind it, `review RUN`, the
     apply planner (`plan_writes`), and the flag readers in `proposals`
     (`open_flags`, `open_flag_labels`, `needs_recheck`,
     `escalated_rechecks`) refuse while a restore is unfinished and when the
@@ -1790,25 +1759,19 @@ Numbered after export and restore's 40 to 52.
     evidence (a fresh read never holds the claim it retracts), so it is
     superseded instead.
 92. **Slice C receipts count under the kernel commit rule (choice 66).**
-    `curate`, `retract`, `review`, `apply` and `budget` are kernel commit
-    subjects, each receipt with a tight scope: a `pass` receipt only its
-    run's `inputs.json` and `proposals.json`, a `proposal` receipt only its
+    `curate`, `retract` and `apply` are kernel commit subjects, each
+    receipt with a tight scope: a `pass` receipt only its run's
+    `inputs.json` and `proposals.json`, a `proposal` receipt only its
     run's `proposals.json`, an `apply` receipt only the record files it
-    names, a `flag-only-on` receipt only the decision record its commit
-    subject names, when the subject's run is the receipt's run, and
-    `rejections.jsonl`, and a `flag-only-reset` receipt nothing. Any other
-    file in the commit makes the receipt count for nothing. Each Slice C
-    kind is listed in `RECEIPT_KINDS` beside the operation that writes
-    it (`curate`: pass, `retract`: proposal, `review`:
-    flag-only-on, `apply`: apply and witness, `budget`: flag-only-reset).
-    The two flag-only receipts are bound further (`receipt_subject_fits`):
-    a `flag-only-on` receipt counts only in a
-    `tendmem review` commit for its own run, and a reset only in the
-    reset's own `tendmem budget` commit, even when the commit adds nothing
-    but the receipt. A receipt goes
-    on a caller's rollback list only once the kernel created it, so a file
-    already at that name is never removed. Flag-only mode reads only the
-    receipts the audit counts, so a hand-made reset clears nothing. An
+    names. Any other file in the commit makes the receipt count for
+    nothing. Each Slice C kind is listed in `RECEIPT_KINDS` beside the
+    operation that writes it (`curate`: pass, `retract`: proposal,
+    `apply`: apply and witness). A receipt goes on a caller's rollback
+    list only once the kernel created it, so a file already at that name
+    is never removed. Apply reads only the apply receipts the audit
+    counts, so a receipt committed or edited by hand neither blocks an
+    apply nor refuses the run; the audit is a tripwire, not a seal
+    (SECURITY.md). An
     apply that writes a new record resting on a registered span read live
     commits the same witness receipt capture writes (choice 57), so a later
     change to that span serves the successor labelled `source changed`
@@ -1831,13 +1794,31 @@ N+1 (slice C). **Scope cut: review state changes only when a person
     with a retract, supersede or confirm of their own, resting on their
     statement; a downgraded flag keeps `downgraded_from`, which review
     shows and the rejection log keys on (check 7). Rechecks are still
-    recorded, and every forced pass that did not report the conflict gone
-    counts toward escalation, so a curator that keeps proposing cannot keep
+    recorded, and every forced pass counts toward escalation, so a curator that keeps proposing cannot keep
     a flag forced for ever. An item an apply returned stale or refused
     stays decided, so a resolved flag in that state loses its label with
     nothing written; the way back is a new pass that raises it again. A
     stored `original` or an `original` resolution makes a run malformed
     (choice 72).
+
+N+2 (slice C, round 20). **Scope cut: no flag-only mode and no curator
+    report that settles a flag.** Two more features let stored data change
+    review state without a person, and were removed rather than fixed
+    (owner's decision). Flag-only mode went whole: the accepted-proposal
+    rate (`measure`, `pass_stats`), the `flag-only-on` and
+    `flag-only-reset` receipts and their subject binding, `budget
+    --reset-flag-only`, `curation.accept_floor`, and the gate turning
+    changes into flags; the rate read `proposals.json` as it stands, so
+    planted items could switch the mode on. The `conflict_gone` report went
+    whole too, not kept as an informational item, since that leaves less
+    code: `curate --conflict-gone` and `--plan-id`, the item kind, the
+    `gone-for-review` recheck outcome, the plan id, and the acceptance that
+    closed a flag, which matched by item id against the current
+    `proposals.json`. A stored `conflict_gone` item or `gone-for-review`
+    outcome makes a run malformed (choice 72). A stale flag is now settled
+    only by a person: acknowledged at any time, or resolved once its
+    recheck escalates or while it is still open. DESIGN section 12's
+    measure stays in the spec, unbuilt here.
 
 ## Stage 3 choices (lane s3)
 

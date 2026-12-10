@@ -1,6 +1,6 @@
 """Fixes from cross-family review of slice C: evidence bound at apply, atomic
-receipts, contradiction flags and their resolution, budgets and flag-only
-mode, the merge survivor, successor dates, and retraction matching."""
+receipts, contradiction flags and their resolution, budgets, the
+merge survivor, successor dates, and retraction matching."""
 import json
 import os
 from datetime import date, timedelta
@@ -234,7 +234,7 @@ def test_3_a_resolution_still_passes_the_full_gate_at_apply(sstore, at_terminal)
     assert result.applied == [] and "base_sha256" in " ".join(result.refused[0]["reasons"])
 
 
-# ------------------------------------------------------------ 4. budgets and flag-only mode
+# ------------------------------------------------------------ 4. budgets
 
 
 def test_4_a_pass_budget_above_the_configured_cap_needs_a_person(sstore, at_terminal, monkeypatch):
@@ -257,40 +257,6 @@ def three_rejected_passes(store):
         run = curate.curate(store, "rot", proposals=[p]).run
         review.decide(store, run, reject=["rot-001"], confirm_as_person=True)
     return rid
-
-
-def test_4_flag_only_clears_only_through_a_person_reset(mstore, src, at_terminal):
-    rid = three_rejected_passes(mstore)
-    assert curate.measure(mstore)["flag_only"] is True
-    # Acknowledging flags does not clear it...
-    write_files(src, {"ops/approvals.md": APPROVED})
-    run = curate.curate(mstore, "rot").run
-    flags = [i["id"] for i in load_run(mstore, run)["items"] if i["action"] == "flag"]
-    assert flags
-    review.decide(mstore, run, acknowledge=flags, confirm_as_person=True)
-    assert curate.measure(mstore)["flag_only"] is True
-    # ...nor does accepting later proposals (they arrive as flags; resolving them counts for nothing).
-    for n in range(3):
-        write_files(src, {"notes.md": "later %d\n" % n})
-        p = {"action": "down_weight", "target": rid, "base_sha256": record_digest(mstore, rid), "factor": 0.5,
-             "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
-        run = curate.curate(mstore, "rot", proposals=[p]).run
-        [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "confirm"}, statements={fid: "Rarely used."},
-                      confirm_as_person=True)
-    assert curate.measure(mstore)["flag_only"] is True
-    curate.reset_flag_only(mstore, confirm_as_person=True)
-    assert curate.measure(mstore)["flag_only"] is False
-    resets = [json.loads(p.read_text(encoding="utf-8")) for p in receipts(mstore) if p.name.endswith("-reset.json")]
-    assert resets and resets[-1]["kind"] == "flag-only-reset"
-
-
-def test_4_flag_only_is_sticky_even_before_the_next_pass(mstore, src, at_terminal):
-    """The mode is recorded when a review brings the rate under the floor, so
-    nothing decided afterwards can undo it without a reset."""
-    three_rejected_passes(mstore)
-    on = [p for p in receipts(mstore) if p.name.endswith("-flag-only-on.json")]
-    assert len(on) == 1
 
 
 # ------------------------------------------------------------ 5. merge survivor
@@ -504,37 +470,3 @@ def test_3_a_tampered_resolution_target_is_refused_at_apply(sstore, at_terminal)
     with pytest.raises(RunRefused, match="decision record 1 is malformed"):
         review.apply(sstore, run, file_digest(out["path"]))
     assert sstore.load(other)[1]["status"] == "active"
-
-
-def test_4_resolving_flags_does_not_raise_the_rate(mstore, src, at_terminal):
-    rid = three_rejected_passes(mstore)
-    for n in range(3):
-        write_files(src, {"notes.md": "later %d\n" % n})
-        p = {"action": "down_weight", "target": rid, "base_sha256": record_digest(mstore, rid), "factor": 0.5,
-             "reason": "Later %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
-        run = curate.curate(mstore, "rot", proposals=[p]).run
-        [fid] = [i["id"] for i in load_run(mstore, run)["items"] if i.get("downgraded_from")]
-        review.decide(mstore, run, resolve={fid: "confirm"}, statements={fid: "Rarely used."},
-                      confirm_as_person=True)
-    assert curate.measure(mstore)["rate"] == 0
-
-
-def test_4_later_accepts_that_lift_the_rate_do_not_clear_flag_only(mstore, src, at_terminal):
-    a = mstore.capture(selected_input()).id
-    b = mstore.capture(basic_input(id="other-one", subject="x/other")).id
-    runs = []
-    for n in range(3):
-        write_files(src, {"notes.md": "note %d\n" % n})
-        ps = [{"action": "down_weight", "target": t, "base_sha256": record_digest(mstore, t), "factor": 0.5,
-               "reason": "Rarely used %d." % n, "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
-              for t in (a, b)]
-        run = curate.curate(mstore, "rot", proposals=ps).run
-        review.decide(mstore, run, reject=["rot-001"], confirm_as_person=True)
-        runs.append(run)
-    state = curate.measure(mstore)
-    assert state["rate"] == 0 and state["flag_only"] is True
-    for run in runs:
-        review.decide(mstore, run, accept=["rot-002"], confirm_as_person=True)
-    state = curate.measure(mstore)
-    assert state["rate"] == 0.5 and state["below_floor"] is False
-    assert state["flag_only"] is True

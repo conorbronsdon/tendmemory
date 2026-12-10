@@ -9,8 +9,7 @@ from conftest import make_store
 
 def test_new_stores_carry_the_pass_budget_and_curator_toggles():
     c = cfg.default_config("standard")
-    assert c["curation"] == {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000,
-                             "accept_floor": 0.25}
+    assert c["curation"] == {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
     assert c["curators"] == {"contradiction": False, "pattern": False, "lineage": False}
     assert cfg.shape_problems(c) == []
 
@@ -24,7 +23,7 @@ def test_a_store_written_before_these_keys_still_runs_on_defaults():
 
 
 @pytest.mark.parametrize("bad", [
-    {"records": 0}, {"proposals": "many"}, {"accept_floor": 1.5}, {"unknown": 3}, {"tokens": True},
+    {"records": 0}, {"proposals": "many"}, {"accept_floor": 0.25}, {"unknown": 3}, {"tokens": True},
 ])
 def test_malformed_budget_is_a_shape_problem(bad):
     c = cfg.default_config("standard")
@@ -76,10 +75,8 @@ def test_extra_curators_is_provided():
     ("curation.records", "50", True),
     ("curation.source_reads", "10", False),
     ("curation.tokens", "90000", True),
-    ("curation.accept_floor", "0.1", True),
-    ("curation.accept_floor", "0.5", False),
 ])
-def test_raising_a_cap_or_lowering_the_floor_needs_a_person(key, value, loosens):
+def test_raising_a_cap_needs_a_person(key, value, loosens):
     std = cfg.default_config("standard")
     new, _ = cfg.apply_change(std, key, value)
     assert bool(cfg.loosening_reasons(std, new)) is loosens
@@ -96,10 +93,9 @@ def test_loosening_is_judged_against_defaults_when_the_key_was_absent():
 
 def test_safest_has_every_extra_curator_off_and_the_default_budget():
     s = cfg.safest({"curators": {"contradiction": True, "pattern": False, "lineage": False},
-                    "curation": {"records": 400, "source_reads": 60, "proposals": 200, "tokens": 1,
-                                 "accept_floor": 0.0}})
+                    "curation": {"records": 400, "source_reads": 60, "proposals": 200, "tokens": 1}})
     assert s["curators"]["contradiction"] is False
-    assert s["curation"]["proposals"] == 20 and s["curation"]["accept_floor"] == 0.25
+    assert s["curation"]["proposals"] == 20 and "accept_floor" not in s["curation"]
 
 
 def test_store_change_through_the_kernel(tmp_path, clock):

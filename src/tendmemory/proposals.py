@@ -112,17 +112,14 @@ def run_dir(store, run: str) -> Path:
 
 
 class RunRefused(ProposalError):
-    """A run with anything malformed in its stored files: its proposals,
-    a decision record, or the digest an apply receipt that names it holds. It is refused
-    whole and nothing of it is read (choice 72)."""
+    """A run with anything malformed in its stored files: its proposals or
+    a decision record. It is refused whole and nothing of it is read
+    (choice 72)."""
 
 
 def load_run(store, run: str) -> dict:
     """A run's proposals.json, with `decisions` ([(seq, path, record)] in
-    order) and `applied` (the review digests an apply receipt names: those
-    decision records were applied). Apply takes that fact from here and
-    never reads a receipt itself.
-    Every stored document of the run is checked here, against the one
+    order). Every stored document of the run is checked here, against the one
     shape table below, before any of it is used. Anything malformed, or any failure while
     checking, refuses the run whole (RunRefused)."""
     path = run_dir(store, run)
@@ -136,13 +133,11 @@ def load_run(store, run: str) -> dict:
             record = read_json(p)
             _decision_shape(run, seq, record)
             decisions.append((seq, p, record))
-        where = "an apply receipt that names it"
-        applied = _applied(store, run)
     except Exception:
         # Fail closed: a parse that recursed too deep, a key missing, a
         # type nobody expected. The reason is fixed text, never a stored value.
         raise RunRefused("run %s is refused: %s is malformed, so nothing of the run is read" % (run, where)) from None
-    data["decisions"], data["applied"] = decisions, applied
+    data["decisions"] = decisions
     return data
 
 
@@ -177,28 +172,6 @@ def load_decisions(store, run: str, data=None) -> list:
     """[(seq, path, record)] for every decision record of a run, checked
     with the run (load_run)."""
     return (data if data is not None else load_run(store, run))["decisions"]
-
-
-def _applied(store, run: str) -> set:
-    """The review digests of this run that an apply receipt names. A
-    receipt reached through a link, or one that does not parse (one nested
-    too deep included), names no run and is skipped; one that names this
-    run must hold a review digest, and a malformed one refuses the run
-    (load_run). Nothing else of a receipt is read: what an apply returned
-    stale or refused stays decided (choice 78)."""
-    out = set()
-    for p in store._receipt_paths():
-        if not p.name.endswith("-apply.json") or not plain_file(store, p):
-            continue
-        try:
-            data = json.loads(read_text(p))
-        except Exception:
-            continue
-        if not isinstance(data, dict) or data.get("run") != run:
-            continue
-        _need(_hex(data.get("review_sha256")))
-        out.add(data["review_sha256"])
-    return out
 
 
 def decided(store, run: str, data=None) -> dict:
@@ -303,7 +276,6 @@ FIELDS = {
     "factor": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1,
     "cites": _list(_object({"id": _rid, "sha256": _hex}), nonempty=True),
     "bound": _list(_object({"id": _rid, "material": _hex}), nonempty=True),
-    "records": _list(_rid, nonempty=True), "recheck_of": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.match(v)),
     "downgraded_from": _one_of(*CHANGES),
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
 }
@@ -330,8 +302,6 @@ ITEM_KEYS = {
     "resolution": (("id", "action", "target", "base_sha256", "evidence", "resolved_from", "held_for_person",
                     "review_source"), ("reasoning", "confidence")),
 }
-GONE_KEYS = ("id", "action", "target", "recheck_of", "records", "origin", "held_for_person", "bound",
-             "review_tier", "reasoning")
 
 
 def _closed(item: dict, required, optional) -> None:
@@ -345,12 +315,6 @@ def _item_shape(item, kind: str) -> None:
     rules between its fields."""
     _need(isinstance(item, dict))
     action = item.get("action")
-    if action == GONE:
-        _need(kind in ("run", "accepted"))
-        _closed(item, GONE_KEYS + (("review_source",) if kind == "accepted" else ()), ())
-        _need(item["held_for_person"] is True and item["target"] == item["records"][0])
-        _need([b["id"] for b in item["bound"]] == item["records"])
-        return
     _need(action in ACTION_KEYS and (action != "flag" or kind == "run"))
     required, optional = ITEM_KEYS[kind]
     more, maybe = ACTION_KEYS[action]
@@ -372,8 +336,8 @@ def _item_shape(item, kind: str) -> None:
 _REJECTED = _object({"origin": _one_of("kernel", "runtime"), "index": _int,
                      "action": lambda v: v is None or _text(v), "target": lambda v: v is None or _text(v),
                      "reasons": _list(_text)})
-_RECHECK = _object({"flag": FIELDS["recheck_of"], "outcome": _one_of("re-raised", "proposed", "gone-for-review",
-                                                                     "pending"),
+_RECHECK = _object({"flag": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.match(v)),
+                    "outcome": _one_of("re-raised", "proposed", "pending"),
                     "items": _list(_item_id)})
 
 
@@ -501,19 +465,16 @@ def _now(store) -> str:
 # What a flag is about, for staleness: a record's claim, status, validity
 # window and supersession. Metadata such as review dates is not material.
 MATERIAL_KEYS = ("claim", "status", "valid_from", "valid_to", "superseded_by", "supersedes")
-# A curator's report that a conflict is gone. It settles nothing on its
-# own: it is a review item, and only a person accepting it closes the flag.
-GONE = "conflict_gone"
 # Passes that may be forced to recheck one flag. After that many it
 # escalates to a person and stops using curation budget.
 MAX_FORCED_ATTEMPTS = 2
 
 
 def recheck_attempts(store) -> dict:
-    """flag ref -> passes that were forced to recheck it and did not report
-    the conflict gone. A pass that re-raised the flag or proposed a change
-    settles nothing: the old flag stays for a person, and the pass counts
-    toward escalation like a pass that did neither."""
+    """flag ref -> passes that were forced to recheck it. A pass that
+    re-raised the flag or proposed a change settles nothing: the old flag
+    stays for a person, and the pass counts toward escalation like a pass
+    that did neither."""
     out = {}
     for run in iter_runs(store):
         try:
@@ -521,8 +482,7 @@ def recheck_attempts(store) -> dict:
         except ProposalError:
             continue
         for r in data.get("rechecks", []):
-            if r["outcome"] != "gone-for-review":
-                out[r["flag"]] = out.get(r["flag"], 0) + 1
+            out[r["flag"]] = out.get(r["flag"], 0) + 1
     return out
 
 
@@ -580,7 +540,7 @@ def record_id_ok(rid) -> bool:
 
 
 def flag_stale(store, flag, snapshot=None) -> str | None:
-    """Why a flag (or gone report) no longer describes the store, or None:
+    """Why a flag no longer describes the store, or None:
     a record it bound (its target, and every record it cites) changed in
     substance (claim, status, validity window or supersession) since it was
     written. A flag written before material binding falls back to the file
@@ -602,49 +562,11 @@ def flag_ref(run: str, flag: dict) -> str:
     return "%s#%s" % (run, flag.get("id"))
 
 
-def closed_rechecks(store, snapshot=None) -> dict:
-    """flag ref -> the later run whose `conflict_gone` item a person accepted
-    in review: the one way a recheck is settled. A pass that re-raised the
-    flag or proposed a change settles nothing."""
-    out = {}
-    for run in iter_runs(store):
-        try:
-            data = load_run(store, run)
-        except ProposalError:
-            continue
-        gone = [i for i in data["items"] if i["action"] == GONE]
-        if gone:
-            done = decided(store, run, data)
-            for i in gone:
-                # Accepted by a person, and the records still as the pass
-                # read them (its material digests).
-                settled = done.get(i["id"]) == "accepted"
-                if settled and flag_stale(store, i, snapshot) is None:
-                    out.setdefault(i["recheck_of"], run)
-    return out
-
-
-def gone_in_review(store, snapshot=None) -> set:
-    """Flag refs a curator reported gone that no review has decided yet."""
-    out = set()
-    for run in iter_runs(store):
-        try:
-            data = load_run(store, run)
-        except ProposalError:
-            continue
-        gone = [i for i in data["items"] if i["action"] == GONE]
-        if gone:
-            done = decided(store, run, data)
-            out |= {i["recheck_of"] for i in gone if i["id"] not in done and flag_stale(store, i, snapshot) is None}
-    return out
-
-
-def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None) -> tuple:
+def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
     """(state, reason). `open`: it still describes the store. `needs_recheck`:
-    a record it binds changed in substance, every one is still active, and
-    no person has accepted a curator's `conflict_gone` for it; the label
-    stays and the
-    curator's next pass is forced to select its records.
+    a record it binds changed in substance and every one is still active;
+    the label stays until a person decides it, and the curator's next pass
+    is forced to select its records.
     `recheck_escalated`: the same, after MAX_FORCED_ATTEMPTS forced passes
     (recheck_attempts); the label stays, a person decides it, and no pass is
     forced to select it any more. `closed`: otherwise."""
@@ -653,9 +575,6 @@ def flag_state(store, run: str, flag, closed=None, attempts=None, snapshot=None)
     why = flag_stale(store, flag, snapshot)
     if why is None:
         return "open", None
-    closed = closed_rechecks(store, snapshot) if closed is None else closed
-    if flag_ref(run, flag) in closed:
-        return "closed", "settled by run %s" % closed[flag_ref(run, flag)]
     ids = flag_record_ids(flag)
     states = [_record(store, rid, snapshot) for rid in ids]
     if ids and all(
@@ -692,9 +611,9 @@ def open_flags(store) -> dict:
     Read from proposals/ and the decision records, which are canonical and
     tracked, so rebuilding derived data cannot change it."""
     out = {}
-    closed, attempts = closed_rechecks(store), recheck_attempts(store)
+    attempts = recheck_attempts(store)
     for run, _, item in _undecided_flags(store):
-        if flag_state(store, run, item, closed, attempts)[0] in ("open", "needs_recheck", "recheck_escalated"):
+        if flag_state(store, run, item, attempts)[0] in ("open", "needs_recheck", "recheck_escalated"):
             out.setdefault(item["target"], []).append((run, item))
     return out
 
@@ -708,24 +627,21 @@ def refused_runs(store) -> list:
 @_guarded
 def escalated_rechecks(store) -> list:
     """Flag refs whose recheck escalated to a person (doctor lists them)."""
-    closed, attempts = closed_rechecks(store), recheck_attempts(store)
+    attempts = recheck_attempts(store)
     return [flag_ref(run, item) for run, _, item in _undecided_flags(store)
-            if flag_state(store, run, item, closed, attempts)[0] == "recheck_escalated"]
+            if flag_state(store, run, item, attempts)[0] == "recheck_escalated"]
 
 
 @_guarded
 def needs_recheck(store, curator: str, snapshot=None) -> list:
     """[{"flag": ref, "records": ids}] the curator's next pass must select:
-    every flag that needs a recheck, except one a person is reviewing a
-    `conflict_gone` report on. A pass passes its snapshot, so the records it
-    already read are not read again (choice 90)."""
-    closed, held = closed_rechecks(store, snapshot), gone_in_review(store, snapshot)
+    every flag that needs a recheck. A pass passes its snapshot, so the
+    records it already read are not read again (choice 90)."""
     attempts = recheck_attempts(store)
     return [{"flag": flag_ref(run, item), "records": flag_record_ids(item),
              "attempt": attempts.get(flag_ref(run, item), 0) + 1}
             for run, who, item in _undecided_flags(store)
-            if who == curator and flag_ref(run, item) not in held
-            and flag_state(store, run, item, closed, attempts, snapshot)[0] == "needs_recheck"]
+            if who == curator and flag_state(store, run, item, attempts, snapshot)[0] == "needs_recheck"]
 
 
 def _flag_class(item: dict, visible: dict) -> str | None:

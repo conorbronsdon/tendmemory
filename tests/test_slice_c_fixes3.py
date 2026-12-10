@@ -149,46 +149,6 @@ def test_2_a_material_change_with_both_active_needs_a_recheck_that_selects_the_p
     assert [r["outcome"] for r in load_run(mstore, run2)["rechecks"]] == ["re-raised"]
 
 
-def plan_id(store):
-    return curate.plan(store, "contradiction")["plan_id"]
-
-
-def gone_run(store):
-    a, b = two_rules(store)
-    run, flag = contradiction(store, a, b)
-    change_validity(store, a)
-    ref = "%s#%s" % (run, flag["id"])
-    with pytest.raises(StoreError, match="recheck"):
-        curate.curate(store, "contradiction", proposals=[], gone=["%s#contradiction-009" % run],
-                      plan_id=plan_id(store))
-    result = curate.curate(store, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(store))
-    [g] = [i for i in result.items if i["action"] == "conflict_gone"]
-    return run, flag, ref, result, g
-
-
-def test_2_a_curators_gone_leaves_the_label_up_until_a_person_accepts_it(mstore, at_terminal):
-    run, flag, ref, result, g = gone_run(mstore)
-    assert g["recheck_of"] == ref and g["held_for_person"] is True
-    assert [r["outcome"] for r in result.rechecks] == ["gone-for-review"]
-    # The curator's word alone drops nothing: the label stays.
-    assert props.flag_state(mstore, run, flag)[0] == "needs_recheck" and labelled(mstore, flag["id"])
-    # The forced selection stops while a person has it.
-    assert curate.plan(mstore, "contradiction", budget_tokens=1)["rechecks"] == []
-    with pytest.raises(StoreError, match="statement"):
-        review.decide(mstore, result.run, accept=[g["id"]], confirm_as_person=True)
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
-    assert props.flag_state(mstore, run, flag)[0] == "closed" and not labelled(mstore, flag["id"])
-    assert review.apply(mstore, result.run, out["review_sha256"]).applied == [g["id"]]
-
-
-def test_2_a_rejected_gone_puts_the_recheck_back(mstore, at_terminal):
-    run, flag, ref, result, g = gone_run(mstore)
-    review.decide(mstore, result.run, reject=[g["id"]], confirm_as_person=True)
-    assert labelled(mstore, flag["id"])
-    assert [r["flag"] for r in curate.plan(mstore, "contradiction", budget_tokens=1)["rechecks"]] == [ref]
-
-
 def test_2_a_proposed_change_is_recorded_and_settles_nothing(mstore):
     a = mstore.capture(selected_input()).id
     flag = {"action": "flag", "target": a, "base_sha256": record_digest(mstore, a), "reasoning": "Looks rare.",
@@ -305,69 +265,7 @@ def test_2_codex_repro_rechecks_never_starve_ordinary_curation_and_escalate(msto
     assert review.apply(mstore, run, out["review_sha256"]).applied == [flag["id"]]
 
 
-def test_2_a_gone_item_never_settles_another_recheck_on_the_same_record(mstore, at_terminal):
-    a, b = two_rules(mstore)
-    c = mstore.capture(basic_input(id="squash-sometimes", subject="git/merge/sometimes",
-                                   claim="Squash commits only on Fridays.")).id
-    run1, f1 = contradiction(mstore, a, b)
-    run2, f2 = contradiction(mstore, a, c)
-    change_validity(mstore, a)
-    # Report the first recheck the pass settles gone, so its item exists
-    # when the second (sharing a record) is settled.
-    ref1, ref2 = [r["flag"] for r in curate.plan(mstore, "contradiction")["rechecks"]]
-    f2 = f2 if ref2.endswith("#" + f2["id"]) and ref2.startswith(run2) else f1
-    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref1], plan_id=plan_id(mstore))
-    outcomes = {r["flag"]: r["outcome"] for r in result.rechecks}
-    assert outcomes == {ref1: "gone-for-review", ref2: "pending"}
-    assert labelled(mstore, f2["id"])
-    [g] = [i for i in result.items if i["action"] == "conflict_gone"]
-    labels = [(r, i["id"]) for flags in open_flags(mstore).values() for r, i in flags]
-    assert (result.run, g["id"]) not in labels                  # the report itself is no label
-    # Only the kernel writes one: a curator cannot propose it.
-    smuggled = curate.curate(mstore, "contradiction", proposals=[dict(g, id=None)])
-    assert smuggled.items == [] and smuggled.rejected
-
-
 def change_claim(store, rid, claim):
     _, path = store._record_path(rid)
     record, body = split_record_file(read_text(path))
     hand_write(store, "records", dict(record, claim=claim), body, commit=True)
-
-
-def test_2_a_gone_report_from_a_pass_that_omitted_a_record_is_refused(mstore, at_terminal):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    mstore.config_change("curation.records", 2)                 # one forced record per pass
-    change_validity(mstore, a)
-    ref = "%s#%s" % (run, flag["id"])
-    [r] = curate.plan(mstore, "contradiction")["rechecks"]
-    assert len(r["forced"]) == 1
-    with pytest.raises(StoreError, match="every record"):
-        curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan_id(mstore))
-    assert labelled(mstore, flag["id"])
-
-
-def test_2_codex_repro_gone_report_is_stale_once_a_record_changes(mstore, at_terminal):
-    run, flag, ref, result, g = gone_run(mstore)
-    assert sorted(b["id"] for b in g["bound"]) == sorted(g["records"])
-    a, b = g["records"]
-    change_claim(mstore, b, "Never squash commits, not even on main.")   # before review
-    with pytest.raises(StoreError, match="stale"):
-        review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                      confirm_as_person=True)
-    assert labelled(mstore, flag["id"])
-    # The recheck is forced again (it was never left pending, so not escalated).
-    assert [x["flag"] for x in curate.plan(mstore, "contradiction")["rechecks"]] == [ref]
-
-
-def test_2_a_record_change_between_review_and_apply_keeps_the_label(mstore, at_terminal):
-    run, flag, ref, result, g = gone_run(mstore)
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
-    assert not labelled(mstore, flag["id"])                      # accepted, records as read
-    change_claim(mstore, g["records"][1], "Never squash commits, not even on main.")
-    assert labelled(mstore, flag["id"])                          # stale before apply runs
-    res = review.apply(mstore, result.run, out["review_sha256"])
-    assert res.applied == [] and [s["id"] if isinstance(s, dict) else s for s in res.stale] == [g["id"]]
-    assert labelled(mstore, flag["id"])
-    assert [x["flag"] for x in curate.plan(mstore, "contradiction")["rechecks"]] == [ref]

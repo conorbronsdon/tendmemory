@@ -1,7 +1,7 @@
 """Curator passes: select, propose, gate (DESIGN section 5, Curate; section 12).
 
-    select -> verify -> propose -> gate -> review -> apply -> measure
-     kernel   curator   curator   kernel   person    kernel   kernel
+    select -> verify -> propose -> gate -> review -> apply
+     kernel   curator   curator   kernel   person    kernel
 
 A pass writes `proposals/<run>/` and a pass receipt, and nothing else: no
 record changes (invariant 5). The kernel makes no model calls. A curator that
@@ -30,13 +30,13 @@ from . import gate as gt
 from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
-    GONE, ITEM_RE, bind_flag, decided, digest, file_digest, flag_record_ids, iter_runs, load_decisions, load_run,
+    ITEM_RE, bind_flag, digest, file_digest, flag_record_ids, iter_runs, load_decisions,
     material_of,
     needs_recheck, open_flags, plain_file, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
-from .store import RESET_SUBJECT, refuses_unfinished_restore
+from .store import refuses_unfinished_restore
 
 CURATORS = ("lint", "rot", "contradiction")
 PROMPT_DIR = Path(__file__).resolve().parent / "curators"
@@ -169,7 +169,7 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     hidden = set()
     for r in needs_recheck(store, curator, snapshot):
         # A sensitive record a flag binds is never forced or named (choice
-        # 72), so a flag that binds one cannot be reported gone by a pass.
+        # 72).
         hidden |= _sensitive_outside(store, r["records"], snapshot)
         forced += [rid for rid in r["records"] if rid not in forced and rid not in hidden][
             :max(0, limit - len(forced))]
@@ -244,13 +244,6 @@ def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
                        "A pass budget of %d tokens, above curation.tokens (%d)" % (budget_tokens, cap))
 
 
-def _plan_id(curator: str, chosen: dict) -> str:
-    """What a plan showed: each selected record's material digest. A gone
-    report carries it, so the kernel can tell whether the records changed
-    between the plan the curator read and the pass it submits."""
-    return digest({"curator": curator, "selected": [[e["id"], e["material"]] for e in chosen["selected"]]})
-
-
 def _offline(fn):
     """A curator pass reads offline, as lint does (choice 101): every read
     it makes, the verifier's included, goes through one root with no remote
@@ -278,8 +271,7 @@ def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> di
     return {"curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
             "selection": chosen["selected"], "not_reached": chosen["not_reached"],
             "renewable": chosen["renewable"], "reads": chosen["reads"], "budget": chosen["budget"],
-            "flag_only": measure(store)["flag_only"], "rechecks": chosen["rechecks_shown"],
-            "plan_id": _plan_id(curator, chosen)}
+            "rechecks": chosen["rechecks_shown"]}
 
 
 def _sensitive_outside(store, ids, pool) -> set:
@@ -358,7 +350,6 @@ class CurateResult:
     receipt: Path | None = None
     renewable: list = field(default_factory=list)
     not_reached: list = field(default_factory=list)
-    flag_only: bool = False
     rechecks: list = field(default_factory=list)
 
 
@@ -373,7 +364,7 @@ def _new_run(store, curator: str) -> str:
 
 @_offline
 def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
-           confirm_as_person=False, gone=None, plan_id=None) -> CurateResult:
+           confirm_as_person=False) -> CurateResult:
     """One pass. Writes proposals/<run>/ and a pass receipt, and commits."""
     _check_curator(store, curator)
     check_budget(store, budget_tokens, confirm_as_person)
@@ -392,26 +383,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         # and refused at the end if a restore ran while it read.
         epoch = store._read_begin()
         chosen = select(store, curator, budget_tokens)
-        planned = {e["id"]: e["material"] for e in chosen["selected"]}
-        gone = list(gone or [])
-        if gone:
-            if not isinstance(plan_id, str) or not plan_id:
-                raise _store_error("a gone report carries the plan id of the `curate --plan` the curator read "
-                                   "(--plan-id)")
-            if plan_id != _plan_id(curator, chosen):
-                raise _store_error("the selected records changed since the plan, or the plan id is not this "
-                                   "pass's: run `curate --plan` again and read them before reporting a conflict gone")
         due = {r["flag"]: r["records"] for r in chosen["rechecks"]}
-        for ref in gone:
-            if ref not in due:
-                raise _store_error("%s is not a flag this pass must recheck (see `curate --plan`)" % (ref,))
-            # Every record it binds must be one this pass selected (and so
-            # read), not only one it forced.
-            missing = [rid for rid in due[ref] if rid not in planned]
-            if missing:
-                raise _store_error("%s: a conflict can be reported gone only by a pass that selected every record "
-                                   "it binds; this pass did not" % (ref,))
-        state = measure(store)
         if curator == "rot":
             kernel = _rot_proposals(store, chosen)
         elif curator == "lint":
@@ -419,8 +391,8 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         else:
             kernel = []
         selection = None if curator == "lint" else {e["id"] for e in chosen["selected"]}
-        ctx = gt.GateContext.for_curate(store, curator, selection=None, flag_only=state["flag_only"])
-        rctx = gt.GateContext.for_curate(store, curator, selection=selection, flag_only=state["flag_only"])
+        ctx = gt.GateContext.for_curate(store, curator, selection=None)
+        rctx = gt.GateContext.for_curate(store, curator, selection=selection)
         rctx.memory = ctx.memory
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
@@ -453,25 +425,14 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         rechecks = []
         for ref, ids in due.items():
             # What the pass did about the flag, recorded: re-raised it,
-            # proposed a change to one of its records, reported the conflict
-            # gone, or none of these. Only a person settles it.
+            # proposed a change to one of its records, or neither. Only a
+            # person settles it.
             raised = [i["id"] for i in items if i["action"] == "flag" and set(flag_record_ids(i)) >= set(ids)]
-            proposed = [i["id"] for i in items if i["action"] not in ("flag", GONE) and i["target"] in ids]
+            proposed = [i["id"] for i in items if i["action"] != "flag" and i["target"] in ids]
             if raised:
                 rechecks.append({"flag": ref, "outcome": "re-raised", "items": raised})
             elif proposed:
                 rechecks.append({"flag": ref, "outcome": "proposed", "items": proposed})
-            elif ref in gone:
-                # The curator's word is a review item, never a settlement:
-                # the label stays until a person accepts it (choice 87).
-                flag_target = ids[0]
-                item = {"id": "%s-%03d" % (curator, len(items) + 1), "action": GONE, "target": flag_target,
-                        "recheck_of": ref, "records": list(ids), "origin": "runtime", "held_for_person": True,
-                        "bound": [{"id": rid, "material": planned[rid]} for rid in ids],
-                        "review_tier": 2,
-                        "reasoning": "The curator reports that this conflict no longer holds."}
-                items.append(item)
-                rechecks.append({"flag": ref, "outcome": "gone-for-review", "items": [item["id"]]})
             else:
                 rechecks.append({"flag": ref, "outcome": "pending", "items": []})
         store._read_end(epoch)
@@ -480,8 +441,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         inputs = {"run": run, "curator": curator, "prompt_sha256": prompt_digest(curator),
                   "selected": [{"id": e["id"], "base_sha256": e["base_sha256"]} for e in chosen["selected"]],
                   "not_reached": chosen["not_reached"], "renewable": chosen["renewable"],
-                  "reads": chosen["reads"], "tokens": chosen["tokens"], "budget": chosen["budget"],
-                  "flag_only": state["flag_only"]}
+                  "reads": chosen["reads"], "tokens": chosen["tokens"], "budget": chosen["budget"]}
         write_json(rdir / "inputs.json", inputs)
         write_json(rdir / "proposals.json", {"run": run, "curator": curator, "items": items, "rejected": rejected,
                                              "rechecks": rechecks})
@@ -495,13 +455,13 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
             "kind": "pass", "run": run, "curator": curator, "prompt": "curators/%s.md" % curator,
             "prompt_sha256": prompt_digest(curator), "runtime": store.runtime,
             "model": ({"name": model, "reported_by": "runtime", "verified": False} if model else None),
-            "counts": counts, "flag_only": state["flag_only"],
+            "counts": counts,
             "files": {p.relative_to(store.root).as_posix(): file_digest(p) for p in files},
         }, files, rdir)
         _commit(store, files + [receipt], "tendmem curate: %s run %s\n\nproposals: %d\nflags: %d\nrejected: %d"
                 % (curator, run, len(items), counts["flags"], len(rejected)), rdir)
         return CurateResult(run, items, rejected, receipt, chosen["renewable"], chosen["not_reached"],
-                            state["flag_only"], rechecks)
+                            rechecks)
 
 
 def _receipt(store, payload, files, made_dir=None):
@@ -572,82 +532,6 @@ def write_request_run(store, curator: str, proposal: dict) -> CurateResult:
         }, files, rdir)
         _commit(store, files + [receipt], "tendmem %s: run %s\n\ntarget: %s" % (curator, run, item["target"]), rdir)
         return CurateResult(run, [item], [], receipt)
-
-
-# ------------------------------------------------------------ measure
-
-
-def _receipts(store):
-    """Receipts the kernel audit counts (choice 66): one a hand commit or an
-    edit produced, a reset included, counts for nothing here either."""
-    out = []
-    for _, data in store.counted_receipts()[0]:
-        if isinstance(data, dict) and isinstance(data.get("seq"), int):
-            out.append(data)
-    return sorted(out, key=lambda d: d["seq"])
-
-
-def _since_reset(store) -> list:
-    receipts = _receipts(store)
-    resets = [r["seq"] for r in receipts if r.get("kind") == "flag-only-reset"]
-    after = resets[-1] if resets else 0
-    return [r for r in receipts if r["seq"] > after]
-
-
-@refuses_unfinished_restore
-def pass_stats(store) -> list:
-    """Per curator pass since the last flag-only reset: the proposals it kept
-    that change something (flags are left out: acknowledging or resolving a
-    flag earns the curator nothing), and how many a review accepted.
-    Passes with no such proposal decided yet are left out."""
-    out = []
-    for r in _since_reset(store):
-        if r.get("kind") != "pass" or not isinstance(r.get("run"), str):
-            continue
-        try:
-            data = load_run(store, r["run"])
-        except ValueError:
-            continue
-        done = decided(store, r["run"], data)
-        items = [i for i in data["items"] if isinstance(i, dict) and i.get("action") not in ("flag", GONE)]
-        if not items or not any(i.get("id") in done for i in items):
-            continue
-        accepted = sum(1 for i in items if done.get(i.get("id")) == "accepted")
-        confirms = sum(1 for i in items if done.get(i.get("id")) == "accepted" and i.get("action") == "confirm")
-        out.append({"run": r["run"], "curator": r.get("curator"), "items": len(items), "accepted": accepted,
-                    "confirms": confirms})
-    return out
-
-
-@refuses_unfinished_restore
-def measure(store) -> dict:
-    """The accepted-proposal rate over the last three reviewed passes. Below
-    the floor, the curator drops to flag-only mode. The mode is sticky: once
-    a pass ran in it or a review recorded it, only a person's reset clears
-    it, whatever is decided afterwards."""
-    floor = cfg.curation(store.config)["accept_floor"]
-    stats = pass_stats(store)
-    last = stats[-3:]
-    total = sum(s["items"] for s in last)
-    rate = (sum(s["accepted"] for s in last) / total) if total else None
-    accepted = sum(s["accepted"] for s in stats)
-    below = len(last) == 3 and rate is not None and rate < floor
-    sticky = any(r.get("kind") == "flag-only-on" or (r.get("kind") == "pass" and r.get("flag_only") is True)
-                 for r in _since_reset(store))
-    return {"passes": last, "rate": rate, "floor": floor, "below_floor": below, "sticky": sticky,
-            "flag_only": below or sticky,
-            "confirm_ratio": (sum(s["confirms"] for s in stats) / accepted) if accepted else None}
-
-
-def reset_flag_only(store, confirm_as_person: bool) -> None:
-    from .person import require_person
-
-    with store._lock():
-        store._require_receipted_config()
-        require_person(confirm_as_person, "reset", "Resetting the curator's flag-only mode")
-        receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"],
-                                        "rate": measure(store)["rate"]})
-        _commit(store, [receipt], RESET_SUBJECT)
 
 
 # ------------------------------------------------------------ retract

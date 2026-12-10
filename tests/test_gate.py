@@ -292,14 +292,6 @@ def test_contradiction_output_is_always_a_flag_on_two_records(sstore):
     assert not_flag.outcome == REJECT
 
 
-def test_flag_only_mode_turns_changes_into_flags(tmp_path, clock, src):
-    store = store_on(tmp_path, clock, src, "minimal")
-    rid = store.capture(selected_input()).id
-    write_files(src, {"ops/approvals.md": APPROVED})
-    res = run(store, supersede(store, rid), flag_only=True)
-    assert res.outcome == FLAG and res.item["downgraded_from"] == "supersede"
-
-
 def test_selection_bounds_what_a_runtime_may_target(setup):
     store, _, rid = setup
     res = run(store, supersede(store, rid), selection={"some-other-id"})

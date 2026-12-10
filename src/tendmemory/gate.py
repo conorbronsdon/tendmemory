@@ -11,8 +11,7 @@ three outcomes:
   flag for a person, naming the action it was (`downgraded_from`); a person
   resolves it with a change of their own (review.py). This happens when evidence is at a location the kernel cannot read
   (check 3), when the evidence does not outrank the record or does not come
-  from its authority holder (checks 4 and 5, `authority` module), and in
-  flag-only mode.
+  from its authority holder (checks 4 and 5, `authority` module).
 - reject: the proposal is malformed, cites memory content (check 2), quotes
   a span that is not there now (check 3), targets a record that changed
   since it was written (check 6), or repeats a rejection (check 7).
@@ -165,18 +164,17 @@ class GateContext:
     phase: str                       # "curate" or "apply"
     now: datetime
     selection: set | None = None     # ids a runtime's proposals may target in this pass
-    flag_only: bool = False
     memory: MemoryIndex | None = None
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
 
     @classmethod
-    def for_curate(cls, store, curator, selection=None, flag_only=False):
+    def for_curate(cls, store, curator, selection=None):
         return cls(curator, "curate", store.clock(), set(selection) if selection is not None else None,
-                   flag_only, MemoryIndex(store))
+                   MemoryIndex(store))
 
     @classmethod
     def for_apply(cls, store, curator, review):
-        return cls(curator, "apply", store.clock(), None, False, MemoryIndex(store), review)
+        return cls(curator, "apply", store.clock(), None, MemoryIndex(store), review)
 
 
 # ------------------------------------------------------------ helpers
@@ -536,8 +534,6 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         elif not qualifies_check5(target_class, entries, same):
             downgrade = ("the evidence does not come from the record's authority holder; a %s record "
                          "changes only on a source that outranks it (check 5)" % target_class)
-    if downgrade is None and ctx.flag_only and action != "flag":
-        downgrade = "the curator is in flag-only mode until a person resets it"
 
     # Check 7: not a repeat of a rejection without new evidence.
     if ctx.phase == "curate" and repeats_rejection(store, item):

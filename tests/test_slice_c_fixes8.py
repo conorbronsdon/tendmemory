@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, down, gone_run, mstore, two_rules  # noqa: F401
+from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, down, mstore, two_rules  # noqa: F401
 from test_slice_c_fixes7 import _rewrite_run
 from tendmemory import curate, gate, proposals, review
 from tendmemory.proposals import ProposalError

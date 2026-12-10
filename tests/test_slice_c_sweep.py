@@ -1,14 +1,13 @@
-"""The stored-document sweep (rounds 18 and 19): every key of every
+"""The stored-document sweep (rounds 18 to 20): every key of every
 document a run stores, deleted and set in turn to a wrong value, refuses
 the run whole.
 
 The matrix runs against the loader directly. The corpus is what the kernel
 writes: a pass with changes and a downgraded flag, a contradiction pass
-with a bound flag, a gone report and its rechecks, the same flag as an
-older version wrote it (no `bound`), decision records with an accepted
-change, an accepted gone report and a person's own resolutions (a confirm
-and a retract), and the review digest of an apply receipt, the one receipt
-field the loader reads. After every edit to a
+with a bound flag, a re-raised flag and its recheck, the same flag as an
+older version wrote it (no `bound`), and decision records with an accepted
+change and a person's own resolutions (a confirm and a retract). The loader
+reads no receipt (round 20). After every edit to a
 decision entry its digest is recomputed, so the edit is caught by the shape
 check and not by the digest. A short list, written out below, names the
 edits that leave a document valid; every other edit must refuse the run,
@@ -21,13 +20,12 @@ import shutil
 import pytest
 
 from conftest import basic_input, git, selected_input
-from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, down, plan_id, two_rules  # noqa: F401
+from test_slice_c_fixes3 import at_terminal, change_validity, contradiction, down, two_rules  # noqa: F401
 from tendmemory import curate, proposals, review
 from tendmemory.cli import main
 from tendmemory.proposals import RunRefused, digest, file_digest, load_run, record_digest
 from tendmemory.store import Store
 
-SAID = "They no longer conflict."
 # Wrong values for any field. "../../outside" is also tried on every field
 # that names a record.
 VALUES = [None, 5, True, [], {}, [5]]
@@ -43,8 +41,10 @@ def build(store):
     change_validity(store, a)
     new_flag = {"action": "flag", "target": c, "base_sha256": record_digest(store, c), "reasoning": "Clash.",
                 "cites": [{"id": c, "sha256": record_digest(store, c)}, {"id": b, "sha256": record_digest(store, b)}]}
-    ref = "%s#%s" % (run, flag["id"])
-    flags = curate.curate(store, "contradiction", proposals=[new_flag], gone=[ref], plan_id=plan_id(store)).run
+    again = {"action": "flag", "target": a, "base_sha256": record_digest(store, a), "reasoning": "Still.",
+             "cites": [{"id": i, "sha256": record_digest(store, i)} for i in (a, b)]}
+    flags = curate.curate(store, "contradiction", proposals=[new_flag, again]).run
+    assert [r["outcome"] for r in load_run(store, flags)["rechecks"]] == ["re-raised"]
     unread = dict(down(store, d, 2), evidence=[{"ref": "ops/nothing-here.md", "select": {"kind": "whole"}}])
     wrong = {"action": "down_weight", "target": d}           # rejected by the gate
     changes = curate.curate(store, "rot", proposals=[dict(down(store, d, 0), confidence="low"), down(store, b, 1),
@@ -54,9 +54,8 @@ def build(store):
     assert data["items"][2]["downgraded_from"] == "down_weight", data["items"][2]
     review.decide(store, changes, accept=["rot-001"], resolve={"rot-003": "confirm"},
                   statements={"rot-003": "Rarely used now."}, confirm_as_person=True)
-    review.decide(store, flags, accept=["contradiction-002"], resolve={"contradiction-001": "retract:never_true@" + b},
-                  statements={"contradiction-002": SAID, "contradiction-001": "Tabs is wrong."},
-                  confirm_as_person=True)
+    review.decide(store, flags, resolve={"contradiction-001": "retract:never_true@" + b},
+                  statements={"contradiction-001": "Tabs is wrong."}, confirm_as_person=True)
     out = review.decide(store, changes, accept=["rot-002"], confirm_as_person=True)
     review.apply(store, changes, out["review_sha256"])
     return {"changes": changes, "flags": flags}
@@ -127,14 +126,10 @@ def get(doc, path):
 
 def edits(doc, name):
     """(path, op, value): every key deleted, every value replaced, and a key
-    no table lists added to every object. In an apply receipt (the kernel
-    audit's format), only the field read here."""
-    if name != "receipt":
-        yield (), "add", None
+    no table lists added to every object."""
+    yield (), "add", None
     for path in paths(doc):
-        if name == "receipt" and path[0] != "review_sha256":
-            continue
-        if name != "receipt" and isinstance(get(doc, path), dict) and path[-1] not in ("select", "pointer"):
+        if isinstance(get(doc, path), dict) and path[-1] not in ("select", "pointer"):
             yield path, "add", None
         if isinstance(path[-1], str):
             yield path, "delete", None
@@ -208,7 +203,6 @@ def documents(store, runs):
         base = store.root / "proposals" / run
         out.append(("proposals", base / "proposals.json"))
         out += [("decision", p) for p in sorted((base / "decisions").glob("*.json"))]
-    out += [("receipt", p) for p in store._receipt_paths() if p.name.endswith("-apply.json")]
     docs = [(name, path, json.loads(path.read_text(encoding="utf-8"))) for name, path in out]
     # The contradiction run as an older version wrote its flag: no `bound`.
     path = store.root / "proposals" / runs["flags"] / "proposals.json"
@@ -241,18 +235,16 @@ def test_the_corpus_is_valid_and_covers_every_kind_of_item(corpus):
             seen.add((name, item["action"], "bound" in item, "downgraded_from" in item, "resolved_from" in item))
     assert ("proposals", "flag", True, False, False) in seen and ("proposals", "flag", True, True, False) in seen
     assert ("legacy", "flag", False, False, False) in seen
-    assert ("proposals", "conflict_gone", True, False, False) in seen
     assert ("decision", "confirm", False, False, True) in seen           # a person's own resolutions
     assert ("decision", "retract", False, False, True) in seen
-    assert ("decision", "conflict_gone", True, False, False) in seen
-    assert any(name == "receipt" for name, _, _ in documents(store, runs))
+    assert any(r["outcome"] == "re-raised" and r["items"] for r in load_run(store, runs["flags"])["rechecks"])
 
 
 def test_a_legacy_flag_without_bound_is_valid(corpus):
     store, runs = corpus
     path = store.root / "proposals" / runs["flags"] / "proposals.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    [flag] = [i for i in data["items"] if i["action"] == "flag"]
+    flag = [i for i in data["items"] if i["action"] == "flag"][0]
     del flag["bound"]
     path.write_text(json.dumps(data), encoding="utf-8")
     load_run(store, runs["flags"])
@@ -371,7 +363,7 @@ def test_cli_apply_of_a_refused_run_writes_nothing(corpus, inside, capsys):
     [(_, dpath)] = proposals.decision_files(store, runs["flags"])
     decision = json.loads(dpath.read_text(encoding="utf-8"))
     entry = decision["accepted"][0]
-    entry["item"]["records"] = [5]
+    entry["item"]["target"] = 5
     entry["digest"] = digest(entry["item"])
     dpath.write_text(json.dumps(decision), encoding="utf-8")
     git(store.root, "add", "-A")
@@ -396,15 +388,16 @@ def test_cli_the_other_run_is_unaffected(corpus, inside, capsys):
     assert "rot-001" in capsys.readouterr().out
 
 
-def test_cli_a_malformed_apply_receipt_for_the_run_refuses_it(corpus, inside, capsys):
+def test_cli_a_malformed_apply_receipt_leaves_the_run_readable(corpus, inside, capsys):
+    """The loader reads no receipt (round 20): a receipt edited by hand
+    refuses no run."""
     store, runs = corpus
     [receipt] = [p for p in store._receipt_paths() if p.name.endswith("-apply.json")]
     data = json.loads(receipt.read_text(encoding="utf-8"))
     data["review_sha256"] = 5
     receipt.write_text(json.dumps(data), encoding="utf-8")
     capsys.readouterr()
-    assert cli(store, "review", runs["changes"]) != 0
-    assert "is refused" in capsys.readouterr().err
+    assert cli(store, "review", runs["changes"]) == 0
 
 
 def test_a_run_copied_elsewhere_is_not_read_through_a_record_path_outside(corpus):

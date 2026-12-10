@@ -440,7 +440,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
 
 # The subjects of the commits the kernel makes (choice 66).
 KERNEL_COMMIT = re.compile(
-    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|review|apply|budget)\b")
+    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|apply)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -497,7 +497,7 @@ def _is_blob(data: bytes, blob: str) -> bool:
         b"\r\n" in data and _blob_id(data.replace(b"\r\n", b"\n"), blob) == blob)
 
 
-def receipt_scope(data, subject: str = "") -> set:
+def receipt_scope(data) -> set:
     """The store files a receipt names, which its commit may also change."""
     if not isinstance(data, dict):
         return set()
@@ -519,33 +519,15 @@ def receipt_scope(data, subject: str = "") -> set:
         return scope | {p for p in purged if isinstance(p, str) and erase_owned(p)}
     if kind == "scrub":
         return {"remotes.jsonl"}  # the ledger, when it records what each remote needs
-    return _curation_scope(kind, data, subject)
+    return _curation_scope(kind, data)
 
 
 _RECORD_FILE = re.compile(r"(records|review|history)/([^/]+)\.md")
-_REVIEW_SUBJECT = re.compile(r"tendmem review: run (\S+) decision ([1-9][0-9]*)$")
-RESET_SUBJECT = "tendmem budget: reset flag-only mode"
 
 
-def receipt_subject_fits(data, subject: str) -> bool:
-    """Whether the commit that added a receipt is the operation that writes
-    its kind (choice 92). Only the flag-only receipts are bound: flag-only-on
-    to the review of its own run, a reset to the reset itself."""
-    kind = data.get("kind") if isinstance(data, dict) else None
-    first = subject.split("\n", 1)[0]
-    if kind == "flag-only-on":
-        m = _REVIEW_SUBJECT.match(first)
-        return bool(m) and m.group(1) == data.get("run")
-    if kind == "flag-only-reset":
-        return first == RESET_SUBJECT
-    return True
-
-
-def _curation_scope(kind, data, subject) -> set:
+def _curation_scope(kind, data) -> set:
     """Slice C receipts (choice 92): a pass or a request run names only its
-    own run's files, an apply only record files, a flag-only-on receipt only
-    the decision record its commit subject names, for its run, and the
-    rejections log."""
+    own run's files, and an apply only record files."""
     run = data.get("run")
     files = data.get("files") if isinstance(data.get("files"), dict) else {}
     if not isinstance(run, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z-]{0,99}", run):
@@ -556,9 +538,6 @@ def _curation_scope(kind, data, subject) -> set:
     if kind == "apply":
         return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
                 and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
-    m = _REVIEW_SUBJECT.match(subject.split("\n", 1)[0])
-    if kind == "flag-only-on" and m and m.group(1) == run:
-        return {"proposals/%s/decisions/%s.json" % (run, m.group(2)), "rejections.jsonl"}
     return set()
 
 
@@ -612,8 +591,7 @@ def erase_owned(rel: str) -> bool:
 RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
                  "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
                  # Slice C (choice 92).
-                 "curate": {"pass"}, "retract": {"proposal"}, "review": {"flag-only-on"},
-                 "apply": {"apply", "witness"}, "budget": {"flag-only-reset"}}
+                 "curate": {"pass"}, "retract": {"proposal"}, "apply": {"apply", "witness"}}
 
 
 def _receipt_data(data: bytes):
@@ -1091,9 +1069,6 @@ class Store:
                 audit[rel] = (blob, "is a %s receipt in a %s commit, which does not write that kind" % (
                     kind if isinstance(kind, str) else "malformed", operation))
                 continue
-            if not receipt_subject_fits(_receipt_data(blobs.get(blob, b"")), subject):
-                audit[rel] = (blob, "is a %s receipt whose commit is not the operation that writes it" % kind)
-                continue
             audit[rel] = (blob, None)
         return audit
 
@@ -1139,7 +1114,7 @@ class Store:
                     # and does not count it; the commit's other receipts do.
                     continue
                 if data["kind"] in kinds:
-                    allowed |= receipt_scope(data, subject)
+                    allowed |= receipt_scope(data)
         if subject.startswith("tendmem init"):
             allowed |= {p for _, p, _ in changes
                         if p in (".gitignore", ".gitattributes") or p.endswith("/.gitkeep")}
@@ -1534,17 +1509,17 @@ class Store:
         """Id of a retracted record in history/ that held this claim, or None.
         Compared after textsafe.fold: NFKC, case folded, zero-width and
         bidirectional characters removed, whitespace collapsed."""
+        from .proposals import plain_file
         from .textsafe import fold
 
         if not isinstance(claim, str):
             return None
         want = fold(claim)
         for _, p in self.iter_record_files(("history",)):
-            # Read through no link (proposals.record_file), and only the
-            # file the id names in history/.
-            from .proposals import record_file
-
-            if record_file(self, p.stem) != ("history", p):
+            # Each history file itself, read through no link (a linked
+            # parent or the file itself); a file of the same name elsewhere
+            # never stands in for it.
+            if not plain_file(self, p):
                 continue
             try:
                 record, _ = split_record_file(read_text(p))

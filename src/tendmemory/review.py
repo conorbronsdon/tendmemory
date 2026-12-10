@@ -32,7 +32,7 @@ from . import authority as auth
 from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
-    GONE, RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids, flag_stale,
+    RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids,
     flag_state, load_run, record_digest, record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -135,11 +135,6 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             if items[iid]["action"] == "flag":
                 raise _err("%s is a flag, which writes nothing: resolve it (%s) or acknowledge it"
                            % (iid, ", ".join(RESOLUTIONS)))
-            if items[iid]["action"] == GONE:
-                why = flag_stale(store, items[iid])
-                if why:
-                    raise _err("%s is stale: %s. The curator's report no longer describes the records; "
-                               "the recheck goes back to the curator" % (iid, why))
         for iid in acknowledge + list(resolve):
             if items[iid]["action"] != "flag":
                 raise _err("%s is not a flag; accept or reject it" % iid)
@@ -153,8 +148,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             state, why = flag_state(store, run, items[iid])
             if state == "needs_recheck":
                 raise _err("flag %s needs a recheck: %s. The curator's next passes select its records; acknowledge "
-                           "it, accept a conflict_gone report on it, or resolve it once its recheck escalates to a "
-                           "person" % (iid, why))
+                           "it, or resolve it once its recheck escalates to a person" % (iid, why))
             if state == "closed":
                 raise _err("flag %s is stale: %s. It is closed; a new pass can raise it again" % (iid, why))
         for iid, text in statements.items():
@@ -215,28 +209,15 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         write_json(path, record)
         paths = [path]
         sha = file_digest(path)
-        created = []
         try:
             for iid in reject:
                 paths.append(append_rejection(store, run, items[iid]))
-            # Flag-only mode is recorded the moment a review brings the rate
-            # under the floor, so nothing decided later can undo it; only a
-            # person's reset clears it.
-            from .curate import measure
-
-            state = measure(store)
-            if state["below_floor"] and not state["sticky"]:
-                paths.append(store._write_receipt({"kind": "flag-only-on", "run": run, "rate": state["rate"],
-                                                   "floor": state["floor"]}, created=created))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
                           "review-sha256: %s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha))
         except BaseException:
             store._unstage(paths)
             os.remove(path)
-            for p in created:
-                if p.exists():
-                    os.remove(p)
             from .store import _git
             _git(store.root, "checkout", "--", "rejections.jsonl", check=False)
             raise
@@ -521,6 +502,15 @@ def _derivation_problem(data: dict, item: dict, iid: str):
     return None
 
 
+def _applied(store, run: str) -> set:
+    """The review digests of this run that an apply receipt names, from the
+    receipts the kernel audit counts (choice 66) and nothing else: a receipt
+    committed or edited by hand neither blocks an apply nor refuses the run.
+    The audit is a tripwire on a file store, not a seal (SECURITY.md)."""
+    return {data.get("review_sha256") for _, data in store.counted_receipts()[0]
+            if isinstance(data, dict) and data.get("kind") == "apply" and data.get("run") == run}
+
+
 def apply(store, run: str, confirm: str) -> ApplyResult:
     if not isinstance(confirm, str) or not _HEX.match(confirm):
         raise _err("--confirm takes the review digest that `tendmem review` printed")
@@ -532,8 +522,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
         if not match:
             raise _err("no review of run %s has that digest; nothing was applied" % run)
         seq, dpath, decision = match[0]
-        # Taken from the checked loader: apply never reads a receipt itself.
-        if confirm in data["applied"]:
+        if confirm in _applied(store, run):
             raise _err("review %d of run %s was already applied" % (seq, run))
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
@@ -549,16 +538,6 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 problem = _derivation_problem(data, item, iid)
                 if problem:
                     result.refused.append({"id": iid, "reasons": [problem]})
-                    continue
-                if item.get("action") == GONE:
-                    # It writes nothing. A record it bound changed since the
-                    # pass read it: the report is stale and the label stays.
-                    why = flag_stale(store, item)
-                    if why:
-                        result.stale.append({"id": iid, "reasons": ["%s is stale: %s" % (iid, why)],
-                                             "new_read": _new_read(store, item["records"])})
-                    else:
-                        result.applied.append(iid)
                     continue
                 flag = next(i for i in data["items"] if i["id"] == iid)
                 stale = None

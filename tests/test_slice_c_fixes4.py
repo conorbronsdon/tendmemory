@@ -1,5 +1,5 @@
-"""Round seven review fixes: a gone report is bound to the plan the curator
-read, and every curate and review read refuses a store mid-restore."""
+"""Round seven review fixes: every curate and review read refuses a store
+mid-restore."""
 
 import pytest
 
@@ -7,30 +7,8 @@ from tendmemory import curate, review
 from tendmemory import restore as restore_mod
 from tendmemory.store import StoreError
 
-from test_slice_c_fixes3 import (at_terminal, change_claim, change_validity, contradiction, gone_run,  # noqa: F401
+from test_slice_c_fixes3 import (at_terminal, change_claim, change_validity, contradiction, down,  # noqa: F401
                                  labelled, mstore, two_rules)
-
-
-def test_1_an_edit_after_the_plan_refuses_the_gone_report(mstore, at_terminal):
-    a, b = two_rules(mstore)
-    run, flag = contradiction(mstore, a, b)
-    change_validity(mstore, a)
-    ref = "%s#%s" % (run, flag["id"])
-    plan = curate.plan(mstore, "contradiction")
-    planned = {e["id"]: e["material"] for e in plan["selection"]}
-    assert {a, b} <= set(planned) and plan["plan_id"]
-    with pytest.raises(StoreError, match="carries the plan id"):
-        curate.curate(mstore, "contradiction", proposals=[], gone=[ref])       # no plan id
-    change_claim(mstore, b, "Never squash commits, not even on main.")    # after --plan
-    with pytest.raises(StoreError, match="changed since the plan"):
-        curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan["plan_id"])
-    assert labelled(mstore, flag["id"])
-    # A fresh plan reads the edit; its report binds what that plan showed.
-    plan = curate.plan(mstore, "contradiction")
-    result = curate.curate(mstore, "contradiction", proposals=[], gone=[ref], plan_id=plan["plan_id"])
-    [g] = [i for i in result.items if i["action"] == "conflict_gone"]
-    shown = {e["id"]: e["material"] for e in plan["selection"]}
-    assert {x["id"]: x["material"] for x in g["bound"]} == {a: shown[a], b: shown[b]}
 
 
 def mark_restore(store):
@@ -38,20 +16,19 @@ def mark_restore(store):
 
 
 def test_2_every_curate_and_review_read_refuses_a_store_mid_restore(mstore, at_terminal):
-    run, flag, ref, result, g = gone_run(mstore)
-    out = review.decide(mstore, result.run, accept=[g["id"]], statements={g["id"]: "They no longer conflict."},
-                        confirm_as_person=True)
+    a, b = two_rules(mstore)
+    run, flag = contradiction(mstore, a, b)
+    changes = curate.curate(mstore, "rot", proposals=[down(mstore, b)]).run
+    out = review.decide(mstore, changes, accept=["rot-001"], confirm_as_person=True)
     mark_restore(mstore)
     calls = [
         lambda: curate.plan(mstore, "rot"),
         lambda: curate.plan(mstore, "lint"),
         lambda: curate.plan(mstore, "contradiction"),
         lambda: curate.curate(mstore, "rot", proposals=[]),
-        lambda: curate.measure(mstore),
-        lambda: curate.pass_stats(mstore),
         lambda: review.show(mstore, run),
         lambda: review.decide(mstore, run, acknowledge=[flag["id"]], confirm_as_person=True),
-        lambda: review.apply(mstore, result.run, out["review_sha256"]),
+        lambda: review.apply(mstore, changes, out["review_sha256"]),
         lambda: curate.retract(mstore, flag["target"], "withdrawn", reason="gone"),
     ]
     for call in calls:

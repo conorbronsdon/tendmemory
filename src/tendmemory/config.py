@@ -68,11 +68,9 @@ CURATORS_BUILT = ("contradiction",)
 DEFAULT_CURATORS = {name: False for name in CURATORS}
 
 # The pass budget (DESIGN section 12): records reviewed, source reads and
-# proposals per pass, a token cap on what a pass hands a runtime's model, and
-# the accepted-proposal rate below which the curator drops to flag-only mode.
-DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000,
-                    "accept_floor": 0.25}
-_CAPS = ("records", "source_reads", "proposals", "tokens")
+# proposals per pass, and a token cap on what a pass hands a runtime's model.
+DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
+_CAPS = tuple(DEFAULT_CURATION)
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")
@@ -175,11 +173,9 @@ def _curation_problems(config: dict) -> list:
     if "curation" in config:
         c = config["curation"]
         if not (isinstance(c, dict) and set(c) == set(DEFAULT_CURATION)
-                and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)
-                and isinstance(c["accept_floor"], (int, float)) and not isinstance(c["accept_floor"], bool)
-                and 0 <= c["accept_floor"] <= 1):
+                and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)):
             problems.append("curation must give whole-number records, source_reads, proposals and tokens "
-                            "of at least 1, and an accept_floor from 0 to 1")
+                            "of at least 1")
     if "curators" in config:
         c = config["curators"]
         if not (isinstance(c, dict) and set(c) == set(CURATORS) and all(isinstance(v, bool) for v in c.values())):
@@ -356,22 +352,13 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if name not in DEFAULT_CURATION:
             raise ConfigError("curation keys are %s" % ", ".join("curation." + k for k in DEFAULT_CURATION))
         new["curation"] = curation(new)
-        if name == "accept_floor":
-            try:
-                floor = float(value)
-            except (TypeError, ValueError):
-                raise ConfigError("curation.accept_floor is a number from 0 to 1") from None
-            if not 0 <= floor <= 1:
-                raise ConfigError("curation.accept_floor is a number from 0 to 1")
-            new["curation"][name] = floor
-        else:
-            try:
-                n = int(value)
-            except (TypeError, ValueError):
-                raise ConfigError("curation.%s is a whole number" % name) from None
-            if n < 1:
-                raise ConfigError("curation.%s is at least 1" % name)
-            new["curation"][name] = n
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ConfigError("curation.%s is a whole number" % name) from None
+        if n < 1:
+            raise ConfigError("curation.%s is at least 1" % name)
+        new["curation"][name] = n
     elif key == REGISTRY_KEY:
         if value is None or str(value).strip().lower() in ("", "none", "null"):
             new.pop(REGISTRY_KEY, None)
@@ -417,16 +404,13 @@ def loosening_reasons(old: dict, new: dict) -> list:
         for con in CONSEQUENCE:
             if new["review_days"][vol][con] > old["review_days"][vol][con]:
                 reasons.append("lengthens review_days.%s.%s" % (vol, con))
-    # The pass budget: a higher cap lets more through a pass, and a lower
-    # floor keeps the curator out of flag-only mode longer. Both need a
+    # The pass budget: a higher cap lets more through a pass, so it needs a
     # person. The curators are feature toggles either way. Absent keys are
     # compared as their defaults.
     was, now = curation(old), curation(new)
     for k in _CAPS:
         if now[k] > was[k]:
             reasons.append("raises curation.%s" % k)
-    if now["accept_floor"] < was["accept_floor"]:
-        reasons.append("lowers curation.accept_floor")
     known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
              "source_root", "curation", "curators", REGISTRY_KEY}
     for k in set(old) | set(new):

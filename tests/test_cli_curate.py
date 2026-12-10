@@ -95,12 +95,11 @@ def test_cli_retract_flow(mstore, capsys, at_terminal):
     assert run("--store", s, "get", rid) == 3
 
 
-def test_cli_budget_shows_the_rate_and_reset_needs_a_person(mstore, capsys):
+def test_cli_budget_shows_the_caps(mstore, capsys):
     s = str(mstore.root)
     assert run("--store", s, "budget") == 0
     out = capsys.readouterr().out
-    assert "flag-only: off" in out and "records 40" in out
-    assert run("--store", s, "budget", "--reset-flag-only", "--confirm-as-person") == 4
+    assert "records 40" in out and "flag-only" not in out
 
 
 def test_cli_curate_refuses_an_unknown_curator(mstore, capsys):

@@ -269,30 +269,3 @@ def test_contradiction_takes_flags_citing_two_records(sstore):
 
 
 # ------------------------------------------------------------ measure
-
-
-def test_flag_only_after_three_passes_below_the_floor_until_a_person_resets(tmp_path, clock, src, monkeypatch):
-    from tendmemory import person
-    from tendmemory import review
-
-    monkeypatch.setattr(person, "is_interactive", lambda: True)
-    monkeypatch.setattr(person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0])
-    store = store_on(tmp_path, clock, src, "minimal")
-    rid = store.capture(selected_input()).id
-    for n in range(3):
-        p = {"action": "down_weight", "target": rid, "base_sha256": record_digest(store, rid),
-             "factor": 0.5, "reason": "Rarely used %d." % n,
-             "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
-        write_files(src, {"notes.md": "note %d\n" % n})
-        run = curate.curate(store, "rot", proposals=[p]).run
-        review.decide(store, run, reject=["rot-001"], confirm_as_person=True)
-    assert curate.measure(store)["flag_only"] is True
-    p = {"action": "down_weight", "target": rid, "base_sha256": record_digest(store, rid), "factor": 0.5,
-         "reason": "Again.", "evidence": [{"ref": "notes.md", "select": {"kind": "whole"}}]}
-    write_files(src, {"notes.md": "note again\n"})
-    data = load_run(store, curate.curate(store, "rot", proposals=[p]).run)
-    assert data["items"][0]["action"] == "flag" and data["items"][0]["downgraded_from"] == "down_weight"
-    with pytest.raises(person.PersonRequired):
-        curate.reset_flag_only(store, confirm_as_person=False)
-    curate.reset_flag_only(store, confirm_as_person=True)
-    assert curate.measure(store)["flag_only"] is False
