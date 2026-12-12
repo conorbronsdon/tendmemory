@@ -57,7 +57,7 @@ class Verification:
     # Stage 3. remote_registered: an approved registry entry covers this
     # remote locator for the record's subject and the selector reads only
     # fields it declares structured. An outage leaves it set, so the class
-    # is capped (choice 77), never untrusted; a live read that does not give
+    # is capped (choice 100), never untrusted; a live read that does not give
     # back the stored quote and digest clears it (the value is unverified).
     remote_registered: bool = False
     # unregistered_field: the locator is a registered source, but the

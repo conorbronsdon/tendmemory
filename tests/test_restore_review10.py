@@ -70,6 +70,11 @@ def test_a_moved_file_replaced_by_an_identical_copy_is_left(tmp_path, approve):
     rel = marker_info(store)["publishing"]["path"]
     dest = store.root / rel
     same = dest.read_bytes()
+    if os.name != "nt":
+        # Pin the inode throughout the move-to-marker crash window even
+        # on filesystems that immediately recycle unlinked inode numbers.
+        temp = restore_mod.publish_temp(dest, marker_info(store)["nonce"])
+        assert temp.samefile(dest)
     dest.unlink()
     dest.write_bytes(same)
     store.restore_recover(confirm_as_person=True)

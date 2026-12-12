@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from . import checks as chk
 from . import selectors as sel
 from .textsafe import invisible_characters, visible
+from .proposals import open_flag_labels
+from .read_receipts import record_load
 from .reader import has_reader
 from .store import Store, _ts, refuses_unfinished_restore
 
@@ -250,18 +252,22 @@ def render(entry: dict) -> str:
     return visible("\n".join(lines) + "\n")
 
 
-@refuses_unfinished_restore
 def recall(store: Store, query: str, resolve_pointers: bool = False,
            token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET) -> RecallResult:
     if not isinstance(query, str) or not words(query):
         raise ValueError("recall needs a query with at least one word")
     with store.shared_reads():
-        return _recall(store, query, resolve_pointers, token_budget, read_budget)
+        result, served = _recall(store, query, resolve_pointers, token_budget, read_budget)
+    # Log only after the final restore epoch check.
+    record_load(store, served)
+    return result
 
 
-def _recall(store, query, resolve_pointers, token_budget, read_budget) -> RecallResult:
-    candidates = []
+@refuses_unfinished_restore
+def _recall(store, query, resolve_pointers, token_budget, read_budget) -> tuple:
+    candidates, readable = [], {}
     for rid, found in store.iter_eligible():
+        readable[rid] = found.authority
         s = score(found.record, query)
         if s <= 0:
             continue
@@ -273,19 +279,30 @@ def _recall(store, query, resolve_pointers, token_budget, read_budget) -> Recall
     checks = chk.ChecksFile(store.root)
     root = store.source_root()
     at = _ts(store.clock())
-    used = 0
+    used, served = 0, []
+    # Open flags (stage 1): labels only, on the target's frame.
+    flags = open_flag_labels(store, bool(store.config["modules"].get("authority")), readable)
     for n, (_, _, _, _, rid, found) in enumerate(candidates):
         state = chk.read_state(found.record, root, budget, checks, at)
         entry = build_entry(store, rid, found, state, resolve_pointers, token_budget - used, at, budget)
-        cost = _tokens(render(entry))
+        entry["labels"] += flags.get(rid, [])
+        frame = render(entry)
+        cost = _tokens(frame)
         if used + cost > token_budget:
             result.omitted = len(candidates) - n
             break
         used += cost
         result.entries.append(entry)
+        # Never digest sensitive text or a pointer's live answer. The
+        # latter is separate source content, not part of the memory.
+        if found.record.get("sensitive"):
+            frame = None
+        elif "resolved" in entry:
+            frame = render(dict(entry, resolved=None))
+        served.append((rid, frame))
     checks.save()
     result.reads_left = budget.remaining
-    return result
+    return result, served
 
 
 def render_result(result: RecallResult) -> str:

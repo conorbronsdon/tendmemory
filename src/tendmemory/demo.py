@@ -26,8 +26,8 @@ served classes with the fixture's.
 The walkthrough then loads the hot set through the kernel, resolves the
 pointer, changes the register the way the fixture's mutation does, and
 shows the value record labelled `source changed` while the pointer reads
-the new row. Reviewing and applying the correction is the curator slice's
-part and is not in the demo yet.
+the new row. The rot curator raises a flag. The person can decide it and apply
+the correction in the terminal. The demo never supplies a statement.
 
 `corvane-staging-trial-exception`, the fixture's fourth control, is left
 out: it is a private-scope record that expires on 2026-12-31, and a scratch
@@ -182,7 +182,7 @@ def person_steps(demo: Demo) -> list:
 
 def walkthrough(demo: Demo) -> dict:
     """Run the demo's steps through the kernel. Returns each step's output."""
-    from . import hotset
+    from . import curate, hotset
     from .recall import recall, render_result
 
     out = {}
@@ -195,6 +195,10 @@ def walkthrough(demo: Demo) -> dict:
     out["value_after"] = render_result(recall(demo.store, "Corvane Hosting approval"))
     out["pointer_after"] = render_result(recall(demo.pointer_store, "Corvane Hosting approval",
                                                 resolve_pointers=True))
+    result = curate.curate(demo.store, "rot")
+    out["review_run"] = result.run
+    out["flag"] = next((i["id"] for i in result.items
+                        if i["action"] == "flag" and i["target"] == VALUE_IDS[0]), None)
     return out
 
 
@@ -220,6 +224,15 @@ def script(demo: Demo, results: dict) -> str:
     p(results["value_after"])
     p("\n6. The pointer reads the new row with no correction needed:\n\n")
     p(results["pointer_after"])
+    if results["flag"]:
+        p("\n7. The rot curator flagged the changed row. No memory has been changed.\n")
+        p("   From the value store directory, inspect the evidence:\n\n")
+        p("   tendmem review %s\n" % results["review_run"])
+        p("   To replace the claim, set CLAIM to your own wording, then in a POSIX shell run:\n\n")
+        p('   tendmem review %s --resolve %s=supersede --statement "%s=$CLAIM" '
+          '--successor "%s=$CLAIM" --confirm-as-person\n' %
+          (results["review_run"], results["flag"], results["flag"], results["flag"]))
+        p("   Review the decision and run the printed apply command. Then try tendmem recall Corvane.\n")
     p("\nA person can raise the records to the classes the fixture carries, in a terminal:\n\n")
     for line in person_steps(demo):
         p("  %s\n" % line)

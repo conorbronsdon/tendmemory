@@ -27,6 +27,7 @@ import tempfile
 from dataclasses import dataclass
 
 from . import config as cfg
+from .read_receipts import record_load
 from .recall import inline
 from .store import StoreError, _git, derived_write_problem
 from .textsafe import visible
@@ -97,7 +98,7 @@ def line_digest_ok(line: str) -> bool:
     return line.startswith("- ") and bool(sep) and hashlib.sha256(body.encode("utf-8")).hexdigest()[:16] == digest
 
 
-def lines(store, extra=None) -> tuple:
+def lines(store, extra=None, *, served=None) -> tuple:
     """(rules, facts): the hot record lines from eligible records, plus an
     `extra` (id, record, authority) a capture is about to add.
 
@@ -125,6 +126,8 @@ def lines(store, extra=None) -> tuple:
         if record.get("sensitive"):
             continue
         line = record_line(rid, record, authority, labels)
+        if served is not None:
+            served.append((rid, line))
         (rules if record.get("type") == "procedural" else facts).append(line)
     return rules, facts
 
@@ -160,8 +163,8 @@ def render(store, rules, facts) -> str:
     return "\n".join(out) + "\n"
 
 
-def generate(store) -> str:
-    rules, facts = lines(store)
+def generate(store, *, served=None) -> str:
+    rules, facts = lines(store, served=served)
     text = render(store, rules, facts)
     problem = _over_budget(rules, facts, text)
     if problem:
@@ -202,13 +205,17 @@ def _write(store, text) -> bool:
     return True
 
 
-def load(store) -> HotLoad:
+def load(store, *, session_id=None) -> HotLoad:
     """The hot set for this session, regenerated from records, or nothing."""
     try:
-        text = generate(store)
+        epoch = store._read_begin()
+        served = []
+        text = generate(store, served=served)
         regenerated = _write(store, text)
+        store._read_end(epoch)
     except (StoreError, OSError, ValueError) as exc:
         return HotLoad(None, "%s; nothing loaded from the hot set" % exc)
+    record_load(store, served, session_id=session_id)
     return HotLoad(text, None, regenerated)
 
 

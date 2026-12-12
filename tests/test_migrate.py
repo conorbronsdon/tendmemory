@@ -404,7 +404,7 @@ def test_a_committed_symlink_refuses_the_plan(tmp_path, clock, spec11):
         pytest.skip("this platform cannot create a symlink")
     _git(store.root, "add", "-A")
     _git(store.root, "commit", "-qm", "a symlink")
-    if _git(store.root, "ls-files", "-s", "records").split()[0] != "120000":
+    if _git(store.root, "ls-files", "-s", "records/" + link.name).split()[0] != "120000":
         pytest.skip("git stored the link as a regular file (core.symlinks off)")
     with pytest.raises(mg.MigrateError, match="not regular files"):
         mg.plan(store, "1.1")

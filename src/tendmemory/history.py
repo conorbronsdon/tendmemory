@@ -18,6 +18,7 @@ from . import checks as chk
 from . import selectors as sel
 from .recall import escape_line, inline, kind_of
 from .textsafe import visible
+from .read_receipts import sessions_for
 from .recordfile import RecordFileError, read_text, split_record_file
 from .store import (RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env,
                     refuses_unfinished_restore, unsafe_id, valid_id)
@@ -237,6 +238,8 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
     out = {"class": "history", "evidence": False, "notice": NOT_EVIDENCE, "id": rid,
            "banner": banner(record), "directory": d, "status": record.get("status"),
            "eligible_now": eligibility.eligible, "ineligible_because": eligibility.reasons}
+    if store.config["modules"].get("read-receipts"):
+        out["sessions"] = sessions_for(store, rid)
     if record.get("sensitive") or record.get("status") == "erased":
         out["note"] = "sensitive record, content not available here"
         return out
@@ -308,6 +311,8 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
 
 def render_why(w: dict) -> str:
     lines = [w["banner"], NOT_EVIDENCE]
+    if "sessions" in w:
+        lines.append("local sessions served: " + (", ".join(w["sessions"]) or "none recorded"))
     if w.get("note"):
         lines.append("[why %s | %s]" % (w["id"], inline(w["status"])))
         lines.append(w["note"])

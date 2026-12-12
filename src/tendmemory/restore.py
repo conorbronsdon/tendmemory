@@ -679,8 +679,6 @@ def _publish(dst: Path, data: bytes, created: list, nonce: str, record_identity)
         raise StoreError("%s appeared in the store during restore; nothing was overwritten"
                          % dst.name) from None
     created.append(dst)
-    if os.name != "nt":
-        os.remove(tmp)
 
 
 def _write_all(store, bundle, texts, inert, fixture) -> None:
@@ -788,6 +786,11 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
             marker_info["published"].append(rel)
             marker_info["publishing"] = None
             replace_file(marker, _marker_bytes(marker_info))
+            # Keep the original inode allocated until the marker no longer
+            # relies on its identity. Otherwise an unlink and recreation
+            # after a crash can reuse the same inode for a user's copy.
+            if os.name != "nt":
+                os.remove(publish_temp(root / rel, nonce))
             _checkpoint("published")
         _checkpoint("commit")
         msg = ("tendmem restore: %d records\n\nrecords: %d\nbundle-sha256: %s\nreceipt: %s\n%s: %s"

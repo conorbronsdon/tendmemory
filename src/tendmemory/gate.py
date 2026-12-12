@@ -1,0 +1,812 @@
+"""The proposal gate (DESIGN section 5, Gate; MODULES section 4).
+
+Every proposal passes through check() before a reviewer sees it, and again
+in full at apply. The kernel checks it mechanically and decides one of
+three outcomes:
+
+- pass: the proposal goes to review as it is (normalized: the kernel's own
+  read of every evidence span, its own class stamps and its own review tier;
+  nothing the curator wrote about authority, digests or tiers is kept).
+- flag: the proposal cannot change what the store believes and becomes a
+  flag for a person, naming the action it was (`downgraded_from`); a person
+  resolves it with a change of their own (review.py). This happens when evidence is at a location the kernel cannot read
+  (check 3), when the evidence does not outrank the record or does not come
+  from its authority holder (checks 4 and 5, `authority` module).
+- reject: the proposal is malformed, cites memory content (check 2), quotes
+  a span that is not there now (check 3), targets a record that changed
+  since it was written (check 6), or repeats a rejection (check 7).
+
+One exception, for flags only (keyed on `action == "flag"` and nothing
+else): a flag about the store itself may cite records by id and current file
+digest. Checks 1 and 2 accept those citations, check 3 is the kernel
+re-hashing each cited record, and checks 4 and 5 do not apply. A flag's
+resolution never inherits the citations as evidence (review.py).
+
+The gate reads sources and the store; it writes nothing.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+
+from . import authority as auth
+from . import selectors as sel
+from .credentials import credential_findings
+from .proposals import ACTIONS, REVIEW_REF_RE, record_digest, record_file, repeats_rejection
+from .reader import EXCLUDED_DIRS, is_local_ref
+from .recordfile import RecordFileError, read_text, split_record_file
+from .spans import span_digest
+
+PASS, FLAG, REJECT, STALE = "pass", "flag", "reject", "stale"
+
+# Actions that change what the store believes (DESIGN section 5, Propose).
+BELIEF_CHANGES = ("supersede", "retract", "repoint", "add")
+# Actions this version can apply. `add` passes no gate yet (IMPLEMENTATION,
+# slice C choices).
+APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "flag")
+
+KEYS = {"id", "action", "target", "base_sha256", "reasoning", "evidence", "confidence", "review_tier",
+        "valid_to", "valid_from", "successor", "survivor", "survivor_sha256", "kind", "reason", "factor",
+        "cites"}
+EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
+SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
+MAX_EVIDENCE = 10
+MAX_REASONING = 2000
+# The type of every proposal field, checked before any field is used. A
+# field is left out rather than sent as null.
+FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
+               "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
+               "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
+               "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
+               "held_for_person": bool}
+MAX_FIELD_TEXT = 2000
+MAX_BODY = 65536
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass
+class GateResult:
+    outcome: str
+    reasons: list = field(default_factory=list)
+    item: dict | None = None
+    new_read: list = field(default_factory=list)   # stale at apply: what the kernel reads now
+
+
+class _Reject(Exception):
+    pass
+
+
+class _Stale(Exception):
+    def __init__(self, reason, new_read):
+        super().__init__(reason)
+        self.new_read = new_read
+
+
+# ------------------------------------------------------------ memory index
+
+
+def is_store_dir(path: Path) -> bool:
+    """A directory laid out as a memory store (any store, not only this one)."""
+    try:
+        return ((path / "config.yaml").is_file() and (path / "records").is_dir()
+                and (path / "receipts").is_dir())
+    except OSError:
+        return True  # cannot tell: fail closed
+
+
+class MemoryIndex:
+    """Digests of everything in the store's git object database (every blob
+    of every commit, reachable or not) and its working tree. Evidence whose
+    span matches one is memory content, whatever path it was read from."""
+
+    def __init__(self, store):
+        self.store = store
+        self._digests = None
+
+    def _load(self) -> set:
+        from .store import _store_git_args, git_env
+
+        out = set()
+        root = self.store.root
+        proc = subprocess.run(
+            ["git", "-C", str(root), *_store_git_args(root), "cat-file", "--batch-all-objects", "--batch"],
+            cwd=str(root), capture_output=True, env=git_env())
+        data = proc.stdout if proc.returncode == 0 else b""
+        pos = 0
+        while pos < len(data):
+            nl = data.find(b"\n", pos)
+            if nl < 0:
+                break
+            header = data[pos:nl].split()
+            if len(header) != 3:
+                break
+            size = int(header[2])
+            body = data[nl + 1:nl + 1 + size]
+            pos = nl + 1 + size + 1
+            if header[1] == b"blob":
+                self._add(out, body)
+        for d in ("records", "history", "review", "inbox", "proposals", "receipts", ".sidecar"):
+            base = root / d
+            for p in base.rglob("*") if base.is_dir() else []:
+                try:
+                    if p.is_file():
+                        self._add(out, p.read_bytes())
+                except OSError:
+                    continue
+        return out
+
+    @staticmethod
+    def _add(out: set, body: bytes) -> None:
+        out.add(hashlib.sha256(body).hexdigest())
+        try:
+            out.add(span_digest(body.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError):
+            pass
+
+    def matches(self, span: str) -> bool:
+        if self._digests is None:
+            self._digests = self._load()
+        return (span_digest(span) in self._digests
+                or hashlib.sha256(span.encode("utf-8")).hexdigest() in self._digests)
+
+
+# ------------------------------------------------------------ context
+
+
+@dataclass
+class GateContext:
+    curator: str
+    phase: str                       # "curate" or "apply"
+    now: datetime
+    selection: set | None = None     # ids a runtime's proposals may target in this pass
+    memory: MemoryIndex | None = None
+    review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
+
+    @classmethod
+    def for_curate(cls, store, curator, selection=None):
+        return cls(curator, "curate", store.clock(), set(selection) if selection is not None else None,
+                   MemoryIndex(store))
+
+    @classmethod
+    def for_apply(cls, store, curator, review):
+        return cls(curator, "apply", store.clock(), None, MemoryIndex(store), review)
+
+
+# ------------------------------------------------------------ helpers
+
+
+def locate(store, ref):
+    """Where a locator resolves: ("ok", None, path), ("memory", reason, None),
+    or ("unknown", reason, None) when the kernel cannot determine it."""
+    if not is_local_ref(ref):
+        return "unknown", "the kernel cannot determine where this locator resolves", None
+    root = store.source_root()
+    if root.root is None:
+        return "unknown", "no source_root is configured, so the kernel cannot place this locator", None
+    problem = root.problem()
+    if problem:
+        kind = "memory" if "memory store" in problem else "unknown"
+        return kind, problem, None
+    lexical = root.root / ref
+    try:
+        resolved = lexical.resolve()
+    except (OSError, RuntimeError):
+        return "unknown", "the locator cannot be resolved", None
+    for path in (lexical, resolved):
+        for anc in (path, *path.parents):
+            if anc == store.root or is_store_dir(anc):
+                return "memory", "the locator resolves inside a memory store", None
+    if any(p.casefold() in EXCLUDED_DIRS for p in ref.split("/")):
+        return "unknown", "the locator is in an excluded directory", None
+    try:
+        resolved.relative_to(root.root)
+    except ValueError:
+        return "unknown", "the locator resolves outside the source root", None
+    return "ok", None, resolved
+
+
+def _target(store, rid):
+    """(record, body, directory) of an active target, or raise _Reject."""
+    from .store import ACTIVE_DIRS, unsafe_id, valid_id
+
+    if not valid_id(rid) or unsafe_id(rid):
+        raise _Reject("the target is not a usable record id")
+    d, path = record_file(store, rid)
+    if path is None or d not in ACTIVE_DIRS:
+        raise _Reject("no active record %s" % rid)
+    try:
+        record, body = split_record_file(read_text(path))
+    except (OSError, UnicodeDecodeError, RecordFileError):
+        raise _Reject("the record file of %s cannot be read" % rid) from None
+    if not isinstance(record, dict) or record.get("status") != "active" or record.get("id") != rid:
+        raise _Reject("%s is not an active record" % rid)
+    if record.get("sensitive"):
+        raise _Reject("%s is a sensitive stub; this version has no sidecar to curate it" % rid)
+    return record, body, d
+
+
+def _is_date(value) -> bool:
+    if not isinstance(value, str) or not _DATE.match(value):
+        return False
+    try:
+        date.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _text(value, limit, what, required=False):
+    if value is None:
+        if required:
+            raise _Reject("%s is required" % what)
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise _Reject("%s must be text of 1 to %d characters" % (what, limit))
+    return value
+
+
+def qualifies_check4(target_class: str, entries: list) -> bool:
+    """Check 4: at least one item outranks the record, or is a fresh read of
+    the record's own source showing a different span. (A successor from the
+    same authority holder needs an identity this version does not have.)"""
+    for e in entries:
+        if auth.RANK[e["class"]] > auth.RANK[target_class] or e.get("own_source_changed"):
+            return True
+    return False
+
+
+def qualifies_check5(target_class: str, entries: list, same_principal: bool = False) -> bool:
+    """Check 5: the evidence comes from the record's authority holder
+    (MODULES section 4). A record resting on a system of record changes only
+    on a newer read of that registered source, which needs source-registry;
+    a principal's own record changes on a later statement by the same
+    principal; anything lower changes on a source that outranks it."""
+    if target_class == "system_of_record":
+        # A verified system_of_record target is one whose registered span
+        # still reads as captured; a newer read of a changed span lowers the
+        # target's class first, and is then the source that outranks it
+        # (choice 91).
+        return False
+    if target_class == "principal_statement":
+        return any(e["class"] == "principal_statement" and same_principal for e in entries) or any(
+            auth.RANK[e["class"]] > auth.RANK[target_class] for e in entries)
+    return any(auth.RANK[e["class"]] > auth.RANK[target_class] for e in entries)
+
+
+def review_tier(store, action: str, target: dict | None, classes: list, confidence) -> int:
+    """Tier from policy (DESIGN section 5, Review). Never the curator's."""
+    review = (target or {}).get("review") or {}
+    scope = (target or {}).get("scope") or store.config["scope"]
+    if action in ("retract", "add", "flag", "repoint"):
+        return 2
+    if target and (target.get("type") == "procedural" or (target.get("retrieval") or {}).get("hot")
+                   or scope.get("level") == "shared" or review.get("consequence") == "high"):
+        return 2
+    if action in ("confirm", "amend", "down_weight", "merge"):
+        return 1
+    if (action == "supersede" and scope.get("level") == "private" and review.get("consequence") == "low"
+            and "system_of_record" in classes and confidence == "high"):
+        return 1
+    return 2
+
+
+# ------------------------------------------------------------ the gate
+
+
+def check(store, proposal, ctx: GateContext) -> GateResult:
+    try:
+        return _check(store, proposal, ctx)
+    except _Reject as exc:
+        return GateResult(REJECT, [str(exc)])
+    except _Stale as exc:
+        return GateResult(STALE, [str(exc)], new_read=exc.new_read)
+    except (OSError, ValueError) as exc:
+        # A locator the filesystem refuses (Windows raises ValueError on a
+        # path that is too long). Refused on its own; the pass runs on.
+        return GateResult(REJECT, ["the proposal cannot be checked: the filesystem refused a locator (%s)"
+                                   % type(exc).__name__])
+
+
+def _shape(proposal: dict) -> None:
+    """Every field has its type, and no text field is empty or huge, before
+    any of them is used. A malformed proposal is refused on its own."""
+    for k, v in proposal.items():
+        want = FIELD_TYPES.get(k)
+        if want is None:
+            continue
+        if v is None:
+            raise _Reject("%s is null; leave a field out instead" % k)
+        if (isinstance(v, bool) and want is not bool) or not isinstance(v, want):
+            raise _Reject("%s has the wrong type" % k)
+        if isinstance(v, str) and (not v.strip() or len(v) > MAX_FIELD_TEXT):
+            raise _Reject("%s must be text of 1 to %d characters" % (k, MAX_FIELD_TEXT))
+        if k == "review_tier" and not 0 <= v <= 3:
+            raise _Reject("review_tier is 0 to 3, and the kernel sets it")
+    # Every nested element, before anything hashes, compares or looks up a
+    # value in it (selection, digests, record lookups).
+    evidence = proposal.get("evidence") or []
+    if len(evidence) > MAX_EVIDENCE:
+        raise _Reject("evidence is a list of at most %d items" % MAX_EVIDENCE)
+    for n, e in enumerate(evidence, 1):
+        if isinstance(e, dict) and any(v is None for v in e.values()):
+            raise _Reject("evidence %d has a null field; leave it out instead" % n)
+        if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not _short_text(e.get("ref")):
+            raise _Reject("evidence %d is an object with a ref and at most %s" % (n, ", ".join(sorted(EVIDENCE_KEYS))))
+        if any(not isinstance(e[k], str) for k in ("quote", "sha256", "authority", "observed_at") if k in e):
+            raise _Reject("evidence %d: quote, sha256, authority and observed_at are text" % n)
+        if "select" in e and not isinstance(e["select"], dict):
+            raise _Reject("evidence %d: a selector is an object" % n)
+    for c in proposal.get("cites") or []:
+        if not isinstance(c, dict) or set(c) != {"id", "sha256"} or not _short_text(c["id"])                 or not _short_text(c["sha256"]):
+            raise _Reject("each citation is {id, sha256}")
+    succ = proposal.get("successor")
+    if succ is not None:
+        if set(succ) - SUCCESSOR_KEYS:
+            raise _Reject("successor is an object with %s" % ", ".join(sorted(SUCCESSOR_KEYS)))
+        if any(v is None for v in succ.values()):
+            raise _Reject("a successor field is null; leave it out instead")
+        if any(not _short_text(succ[k]) for k in ("id", "claim", "mode") if k in succ):
+            raise _Reject("successor.id, claim and mode are text")
+        if "body" in succ and (not isinstance(succ["body"], str) or len(succ["body"]) > MAX_BODY):
+            raise _Reject("successor.body is text of at most %d characters" % MAX_BODY)
+        pointer = succ.get("pointer")
+        if pointer is not None:
+            if not isinstance(pointer, dict) or any(v is None for v in pointer.values()):
+                raise _Reject("successor.pointer is an object with no null field")
+            if ("ref" in pointer and not _short_text(pointer["ref"])) or (
+                    "select" in pointer and not isinstance(pointer["select"], dict)):
+                raise _Reject("successor.pointer has a text ref and an object selector")
+    src = proposal.get("review_source")
+    if src is not None and any(not isinstance(v, str) for v in src.values()):
+        raise _Reject("the review source is malformed")
+
+
+def _short_text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_FIELD_TEXT
+
+
+def supported_claim(proposal: dict, target: dict) -> tuple:
+    """(claim, confirmed) a person's statement on this item supports. A
+    supersede's statement supports its successor's claim, which must be
+    verbatim in it unless the person confirmed it in the same decision. A
+    retract or confirm names the record itself, which the person decided by
+    id in a typed confirmation."""
+    if proposal.get("action") in ("supersede", "repoint"):
+        return (proposal.get("successor") or {}).get("claim", ""), False
+    return target.get("claim", ""), True
+
+
+def statement_class(store, proposal: dict, target: dict, statement: dict) -> str:
+    """The class the kernel verifies at apply for a person's review
+    statement: their own words (a principal quote) supporting the claim."""
+    claim, confirmed = supported_claim(proposal, target)
+    confirmed = confirmed or statement.get("confirms_successor") is True
+    on = bool(store.config["modules"].get("authority"))
+    return auth.stamp_source("review:", auth.CHANNEL_AGENT, statement.get("text"), claim,
+                             auth.Verification(principal_quote=True), on, confirmed)
+
+
+def stored_statement_class(store, claim: str, quote: str, confirmed: bool) -> str:
+    """The class a stored statement source reads as: what the kernel
+    recomputes for it on every read, which is what every stamp written from
+    it carries. Never higher."""
+    on = bool(store.config["modules"].get("authority"))
+    return auth.read_class({"ref": "review:", "authority": "principal_statement", "quote": quote}, claim, on,
+                           confirmed)
+
+
+def _check(store, proposal, ctx: GateContext) -> GateResult:
+    if not isinstance(proposal, dict):
+        raise _Reject("a proposal is a JSON object")
+    # Shape first, before selection, hashing or any lookup (choice 88).
+    _shape(proposal)
+    extra = set(proposal) - KEYS - ({"review_source", "held_for_person", "downgraded_from",
+                                     "resolved_from", "review_tier"} if ctx.phase == "apply" else set())
+    if extra:
+        raise _Reject("unknown fields: %s" % ", ".join(sorted(extra)))
+    if credential_findings(proposal, ""):
+        raise _Reject("credential-shaped content; nothing from this proposal is kept")
+    action = proposal.get("action")
+    if action not in ACTIONS:
+        raise _Reject("unknown action")
+    if action not in APPLIED:
+        raise _Reject("%s is not applied by this version" % action)
+    if ctx.curator == "contradiction" and ctx.phase == "curate" and action != "flag":
+        # At apply, a person's resolution of its flag is the change.
+        raise _Reject("the contradiction curator only flags")
+    if ctx.curator == "contradiction" and ctx.phase == "curate" and "cites" not in proposal:
+        raise _Reject("a contradiction cites exactly two active records, each with its digest")
+    if "cites" in proposal and action != "flag":
+        raise _Reject("only a flag may cite records; records are never evidence for a change")
+
+    rid = proposal.get("target")
+    target, _, _ = _target(store, rid)
+    item = {"action": action, "target": rid}
+    if isinstance(proposal.get("id"), str):
+        item["id"] = proposal["id"]
+
+    # Check 6: the target still matches base_sha256.
+    base = proposal.get("base_sha256")
+    if not isinstance(base, str) or not _SHA.match(base):
+        raise _Reject("base_sha256 is required: the digest of the target's file as the curator read it")
+    if record_digest(store, rid) != base:
+        raise _Reject("the target changed since the proposal was written (base_sha256 differs)")
+    item["base_sha256"] = base
+
+    if ctx.selection is not None:
+        named = [rid] + [c.get("id") for c in proposal.get("cites") or [] if isinstance(c, dict)]
+        if action == "merge":
+            named.append(proposal.get("survivor"))
+        outside = [n for n in named if n not in ctx.selection]
+        if outside:
+            raise _Reject("names a record not selected in this pass: %s" % ", ".join(map(str, outside)))
+
+    reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=(action == "flag"))
+    if reasoning:
+        item["reasoning"] = reasoning
+    confidence = proposal.get("confidence")
+    if "confidence" in proposal:
+        if confidence not in ("high", "medium", "low"):
+            raise _Reject("confidence is high, medium or low")
+        item["confidence"] = confidence
+    _params(store, proposal, action, target, item, ctx)
+
+    # Citations, for a flag about the store itself (checks 1 to 3 for flags).
+    if action == "flag" and "cites" in proposal:
+        item["cites"] = _cites(store, proposal["cites"], rid, ctx)
+
+    # Evidence: checks 2 and 3, item by item.
+    raw = proposal.get("evidence")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list) or len(raw) > MAX_EVIDENCE:
+        raise _Reject("evidence is a list of at most %d items" % MAX_EVIDENCE)
+    # Evidence is stamped against the claim it would support: a successor's
+    # for a supersede or repoint, else the record's own (choice 91).
+    claim = supported_claim(proposal, target)[0]
+    authority = store._authority()
+    own = {(s.get("ref"), _sel_key(s.get("select"))): s.get("sha256")
+           for s in target.get("sources") or [] if isinstance(s, dict)}
+    evidence, entries, uncounted = [], [], []
+    for n, e in enumerate(raw, 1):
+        norm, entry, why_not = _evidence(store, e, n, claim, own, ctx, target, authority)
+        evidence.append(norm)
+        if entry is not None:
+            entries.append(entry)
+        else:
+            uncounted.append(why_not)
+    item["evidence"] = evidence
+
+    # The review step's source: the reviewer's own statement, at apply only.
+    statement = None
+    if "review_source" in proposal:
+        statement = _review_source(store, proposal, target, ctx)
+        item["review_source"] = proposal["review_source"]
+        # The class the kernel verified for this statement now: the person's
+        # own words, bound to a decision record they confirmed, and holding
+        # the claim it supports verbatim or confirmed. Never a fixed class.
+        entries.append({"class": statement_class(store, proposal, target, statement), "own_source_changed": False,
+                        "review": True, "same_principal": statement["by"] == store.config["principal"]})
+    for k in ("resolved_from",):
+        if k in proposal and ctx.phase == "apply":
+            item[k] = proposal[k]
+
+    # Check 1: evidence is present. A retract with none is held for the
+    # person whose request or knowledge is its evidence (DESIGN section 6).
+    store_flag = action == "flag" and bool(item.get("cites"))
+    held = False
+    if not raw and not store_flag:
+        # A retract is held for the person whose request is its evidence. At
+        # apply, a person's resolution of a flag rests on their statement.
+        if action == "retract" or (statement is not None and action in ("confirm", "supersede")):
+            held = True
+        else:
+            raise _Reject("no evidence (check 1)")
+    if action == "confirm":
+        # A confirm rests on a source the kernel stamps top class (a
+        # registered span the Stage 2 verifier reads now, choice 91), or on a
+        # person's check, which moves next_review and writes no
+        # last_verified (choice 86).
+        held = held or not any(e["class"] in auth.TOP_CLASSES for e in entries if not e.get("review"))
+    if held:
+        item["held_for_person"] = True
+        if ctx.phase == "apply" and statement is None:
+            raise _Reject("held for a person's statement, and the review added none")
+
+    reasons = []
+    downgrade = None
+    if uncounted and action != "flag":
+        # Every evidence item must be one the kernel read and digested: a
+        # change never reaches review resting on a source nobody can check.
+        downgrade = "evidence the kernel could not read and check (check 3): %s" % "; ".join(uncounted)
+    authority_on = bool(store.config["modules"].get("authority"))
+    if downgrade is None and authority_on and action in BELIEF_CHANGES and not (held and statement is None):
+        target_class = auth.effective_class(target, store._parent, authority)
+        same = any(e.get("same_principal") for e in entries)
+        if not qualifies_check4(target_class, entries):
+            downgrade = ("no evidence outranks the record (%s) or is a fresh read of its own source "
+                         "showing a different span (check 4)" % target_class)
+        elif not qualifies_check5(target_class, entries, same):
+            downgrade = ("the evidence does not come from the record's authority holder; a %s record "
+                         "changes only on a source that outranks it (check 5)" % target_class)
+
+    # Check 7: not a repeat of a rejection without new evidence.
+    if ctx.phase == "curate" and repeats_rejection(store, item):
+        raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
+
+    classes = [e["class"] for e in entries]
+    if downgrade is not None:
+        if ctx.phase == "apply":
+            raise _Reject("would be a flag now: %s" % downgrade)
+        flag = {"action": "flag", "target": rid, "base_sha256": base, "evidence": evidence,
+                "reasoning": reasoning or "The gate turned a %s into a flag." % action,
+                "downgraded_from": action,
+                "review_tier": review_tier(store, "flag", target, classes, confidence)}
+        if "id" in item:
+            flag["id"] = item["id"]
+        return GateResult(FLAG, [downgrade], flag)
+    item["review_tier"] = review_tier(store, action, target, classes, confidence)
+    return GateResult(PASS, reasons, item)
+
+
+def successor_dates(target: dict, item: dict, today) -> tuple:
+    """(predecessor valid_to, successor valid_from) for a supersede. The
+    successor starts at the proposal's valid_from, else the stated end, else
+    today; the predecessor ends at the stated end, else its own valid_to,
+    else where the successor begins."""
+    start = item.get("valid_from") or item.get("valid_to") or today.isoformat()
+    end = item.get("valid_to") or target.get("valid_to") or start
+    return end, start
+
+
+def successor_dates_problem(target: dict, item: dict, today):
+    """Why the two validity windows would be wrong, or None: a successor may
+    not start before its predecessor did, nor while it is still valid."""
+    end, start = successor_dates(target, item, today)
+    own = target.get("valid_from")
+    if _is_date(own) and start < own:
+        return "the successor's valid_from (%s) is before the record's valid_from (%s)" % (start, own)
+    if start < end:
+        return "the successor would overlap the record: it begins %s, the record ends %s" % (start, end)
+    return None
+
+
+def _sel_key(selector):
+    import json
+
+    return json.dumps(selector, sort_keys=True) if isinstance(selector, dict) else None
+
+
+def _params(store, proposal, action, target, item, ctx) -> None:
+    """Per-action fields, checked for shape."""
+    from .store import unsafe_id, valid_id
+
+    allowed = {
+        "supersede": {"successor", "valid_to", "valid_from"},
+        "repoint": {"successor", "valid_to", "valid_from"},
+        "retract": {"kind", "reason"},
+        "merge": {"survivor", "survivor_sha256"},
+        "down_weight": {"factor", "reason"},
+    }.get(action, set())
+    given = {k for k in ("successor", "valid_to", "valid_from", "survivor", "survivor_sha256", "kind", "reason",
+                         "factor")
+             if k in proposal}
+    if given - allowed:
+        raise _Reject("%s takes no %s" % (action, ", ".join(sorted(given - allowed))))
+    today = ctx.now.date()
+    if action in ("supersede", "repoint"):
+        succ = proposal.get("successor")
+        if not isinstance(succ, dict) or set(succ) - SUCCESSOR_KEYS:
+            raise _Reject("successor is an object with %s" % ", ".join(sorted(SUCCESSOR_KEYS)))
+        if any(v is None for v in succ.values()):
+            raise _Reject("a successor field is null; leave it out instead")
+        _text(succ.get("claim"), 1000, "successor.claim", required=True)
+        mode = succ.get("mode", "pointer" if action == "repoint" else "value")
+        if mode not in ("pointer", "value"):
+            raise _Reject("successor.mode is pointer or value")
+        if (action == "repoint") != (mode == "pointer"):
+            raise _Reject("a repoint's successor is a pointer, and a supersede's is a value record")
+        if (mode == "pointer") != ("pointer" in succ) or ("pointer" in succ and not isinstance(succ["pointer"], dict)):
+            raise _Reject("a pointer successor needs a pointer block, and a value successor has none")
+        if "id" in succ and (not isinstance(succ["id"], str) or not valid_id(succ["id"]) or unsafe_id(succ["id"])):
+            raise _Reject("successor.id is not a usable record id")
+        if "body" in succ and (not isinstance(succ["body"], str) or len(succ["body"]) > MAX_BODY):
+            raise _Reject("successor.body is text of at most %d characters" % MAX_BODY)
+        if mode == "pointer":
+            from .store import CaptureRejected
+
+            try:
+                store._capture_pointer(succ["pointer"], store.source_root(), succ["claim"])
+            except CaptureRejected as exc:
+                raise _Reject("the successor's pointer: %s" % exc) from None
+        if target.get("type") == "procedural":
+            raise _Reject("a rule's successor needs a principal's confirmation of its wording, "
+                          "which this version cannot record")
+        item["successor"] = dict(succ, mode=mode)
+        for k in ("valid_to", "valid_from"):
+            if k in proposal:
+                if not _is_date(proposal[k]) or date.fromisoformat(proposal[k]) > today:
+                    raise _Reject("%s is a past or present date (YYYY-MM-DD)" % k)
+                item[k] = proposal[k]
+        start = target.get("valid_from")
+        if "valid_to" in item and _is_date(start) and item["valid_to"] < start:
+            raise _Reject("valid_to is before the record's valid_from")
+        problem = successor_dates_problem(target, item, today)
+        if problem:
+            raise _Reject(problem)
+    elif action == "retract":
+        if proposal.get("kind") not in ("never_true", "withdrawn"):
+            raise _Reject("a retract's kind is never_true or withdrawn")
+        item["kind"] = proposal["kind"]
+        item["reason"] = _text(proposal.get("reason"), 300, "reason", required=True)
+    elif action == "merge":
+        survivor = proposal.get("survivor")
+        if survivor == item["target"]:
+            raise _Reject("a record cannot merge into itself")
+        _target(store, survivor)
+        digest = proposal.get("survivor_sha256")
+        if not isinstance(digest, str) or not _SHA.match(digest):
+            raise _Reject("survivor_sha256 is required: the digest of the survivor's file as the curator read it")
+        if record_digest(store, survivor) != digest:
+            raise _Reject("the survivor changed since the proposal was written (survivor_sha256 differs)")
+        item["survivor"] = survivor
+        item["survivor_sha256"] = digest
+    elif action == "down_weight":
+        factor = proposal.get("factor")
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 0 < factor < 1:
+            raise _Reject("factor is a number between 0 and 1")
+        item["factor"] = factor
+        item["reason"] = _text(proposal.get("reason"), 200, "reason", required=True)
+
+
+def _cites(store, cites, rid, ctx):
+    if not isinstance(cites, list) or not cites:
+        raise _Reject("cites is a list of {id, sha256}")
+    out, ids = [], []
+    for c in cites:
+        if (not isinstance(c, dict) or set(c) != {"id", "sha256"} or not isinstance(c["id"], str)
+                or not isinstance(c["sha256"], str)):
+            raise _Reject("each citation is {id, sha256}")
+        record, _, _ = _target(store, c["id"])
+        if record_digest(store, c["id"]) != c["sha256"]:
+            raise _Reject("cited record %s changed since it was cited" % c["id"])
+        out.append({"id": c["id"], "sha256": c["sha256"]})
+        ids.append(c["id"])
+    if len(set(ids)) != len(ids):
+        raise _Reject("a record is cited twice")
+    if rid not in ids:
+        raise _Reject("a flag about the store cites its own target")
+    if ctx.curator == "contradiction" and len(ids) != 2:
+        raise _Reject("a contradiction cites exactly two records")
+    return out
+
+
+def _history_class(text: str) -> bool:
+    from .history import NOT_EVIDENCE
+
+    flat = " ".join(text.split())
+    return " ".join(NOT_EVIDENCE.split()) in flat
+
+
+def _unread(norm, n, reason, ctx):
+    """Evidence the kernel cannot read and select now. At curate it is kept,
+    marked, and does not count; at apply the reviewed span is gone, so apply
+    returns the item stale."""
+    if ctx.phase == "apply":
+        raise _Stale("evidence %d: the reviewed span cannot be read now: %s" % (n, reason),
+                     [{"ref": norm["ref"], "sha256": None, "reason": reason}])
+    norm["unverified"] = reason
+    return norm, None, "evidence %d: %s" % (n, reason)
+
+
+def _evidence(store, e, n, claim, own, ctx, target, authority):
+    """(normalized item, ranking entry or None, why it does not count)."""
+    if isinstance(e, dict) and any(v is None for v in e.values()):
+        raise _Reject("evidence %d has a null field; leave it out instead" % n)
+    if not isinstance(e, dict) or set(e) - EVIDENCE_KEYS or not isinstance(e.get("ref"), str) or not e["ref"]:
+        raise _Reject("evidence %d is an object with a ref and at most %s" % (n, ", ".join(sorted(EVIDENCE_KEYS))))
+    if len(e["ref"]) > MAX_FIELD_TEXT or any(not isinstance(e[k], str) for k in ("authority", "observed_at")
+                                             if k in e):
+        raise _Reject("evidence %d: ref, authority and observed_at are text, a ref of at most %d characters"
+                      % (n, MAX_FIELD_TEXT))
+    ref = e["ref"]
+    quote = e.get("quote")
+    if quote is not None and (not isinstance(quote, str) or len(quote) > 500):
+        raise _Reject("evidence %d: a quote is text of at most 500 characters" % n)
+    selector = e.get("select")
+    if selector is not None and not isinstance(selector, dict):
+        raise _Reject("evidence %d: a selector is an object" % n)
+    given = e.get("sha256")
+    if ctx.phase == "apply" and (not isinstance(given, str) or not _SHA.match(given)):
+        # Apply binds every evidence span to the digest a person reviewed.
+        raise _Reject("evidence %d carries no reviewed digest" % n)
+    if ref.startswith("review:"):
+        # Decision records are store content. Only the review step adds a
+        # reviewer's statement, and never as a curator's evidence.
+        raise _Reject("evidence %d is memory content: a review record (check 2)" % n)
+    status, reason, _ = locate(store, ref)
+    if status == "memory":
+        raise _Reject("evidence %d is memory content: %s (check 2)" % (n, reason))
+    norm = {"ref": ref}
+    if selector is not None:
+        norm["select"] = selector
+    if quote is not None:
+        norm["quote"] = quote
+    if status == "unknown":
+        return _unread(norm, n, reason, ctx)
+    if selector is None:
+        return _unread(norm, n, "no selector, so the kernel has no span to compare", ctx)
+    problem = sel.validate(selector)
+    if problem:
+        raise _Reject("evidence %d: the selector cannot run: %s" % (n, problem))
+    read = store.source_root().read(ref)
+    if not read.ok:
+        return _unread(norm, n, read.reason, ctx)
+    if _history_class(read.text):
+        # DESIGN test 28: `why` and `history` output describes what the
+        # store holds. Copied into a file, it is still memory content, and
+        # the whole file is refused, not just a span holding the banner.
+        raise _Reject("evidence %d is history-class output from `why` or `history` (check 2)" % n)
+    selection = sel.select(read.text, selector, ref)
+    if not selection.ok:
+        return _unread(norm, n, selection.reason, ctx)
+    span = selection.span
+    now_digest = span_digest(span)
+    new_read = [{"ref": ref, "sha256": now_digest}]
+    if quote is not None and quote != span:
+        if ctx.phase == "apply":
+            raise _Stale("evidence %d: the selected span changed after review" % n, new_read)
+        raise _Reject("evidence %d: the quote differs from the selected span now (check 3)" % n)
+    if given is not None and given != now_digest:
+        if ctx.phase == "apply":
+            raise _Stale("evidence %d: the selected span changed after review" % n, new_read)
+        raise _Reject("evidence %d: the digest differs from the selected span now (check 3)" % n)
+    if ctx.memory is not None and ctx.memory.matches(span):
+        raise _Reject("evidence %d matches content held in a memory store (check 2)" % n)
+    # The Stage 2 verifier stamps it: a registered span read now is
+    # system_of_record, as at capture; anything else is agent_report at most.
+    probe = {"subject": target.get("subject"), "claim": claim}
+    source = dict(norm, sha256=now_digest)
+    cls = auth.stamp_source(ref, auth.CHANNEL_AGENT, quote, claim,
+                            auth._verify(authority, probe, None, source), bool(authority))
+    norm.update(sha256=now_digest, authority=cls, observed_at=_ts(ctx.now))
+    stored = own.get((ref, _sel_key(selector)), "absent")
+    own_changed = stored != "absent" and stored != now_digest
+    return norm, {"class": cls, "own_source_changed": own_changed}, None
+
+
+def _review_source(store, proposal, target, ctx):
+    """The source the review step added: it must resolve to this run's
+    decision record, which holds the reviewer's statement keyed by item id."""
+    src = proposal.get("review_source")
+    if ctx.phase != "apply" or ctx.review is None:
+        raise _Reject("only the review step adds a reviewer's statement")
+    if not isinstance(src, dict) or set(src) != {"ref", "authority", "observed_at", "quote"}:
+        raise _Reject("the review source is malformed")
+    m = REVIEW_REF_RE.match(src.get("ref") or "")
+    if not m or m.group("run") != ctx.review["run"] or int(m.group("seq")) != ctx.review["seq"] \
+            or m.group("item") != proposal.get("id"):
+        raise _Reject("the review source does not resolve to this decision record")
+    st = (ctx.review.get("statements") or {}).get(proposal.get("id"))
+    if not isinstance(st, dict) or st.get("text") != src["quote"] or st.get("at") != src["observed_at"] \
+            or ctx.review.get("by") != st.get("by") or not isinstance(st.get("text"), str):
+        raise _Reject("the review source differs from the statement in the decision record")
+    claim, confirmed = supported_claim(proposal, target)
+    if not (confirmed or st.get("confirms_successor") is True or auth._claim_in_quote(claim, st["text"])):
+        # In every profile, not only through checks 4 and 5.
+        raise _Reject("the successor's claim is neither verbatim in the statement nor confirmed by the person")
+    if src["authority"] != stored_statement_class(store, claim, st["text"],
+                                                  confirmed or st.get("confirms_successor") is True):
+        raise _Reject("the review source is stamped other than the kernel recomputes for it")
+    return st
+
+
+def _ts(moment: datetime) -> str:
+    from .store import _ts as ts
+
+    return ts(moment)

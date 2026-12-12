@@ -25,17 +25,27 @@ Status: in progress, toward 0.1.
 The launcher and site (0.4), and export and restore (0.3), landed ahead of
 their releases. They ship as part of those releases.
 
-**In review:** the curators, the proposal gate, review, apply, retract, and
+**Integrated on this branch:** the curators, the proposal gate, review, apply, retract, and
 `open flag` (#21).
 - To converge, #21 dropped five features that let stored bookkeeping change
   review state: the `original` resolution, rechecks closing flags, apply
   receipts reopening items, flag-only mode, and the `conflict_gone` report.
 - They are tracked for 0.2 in #55.
 
+**Also available on this branch:**
+- [MCP](MCP.md) serves four read tools and three opt-in request tools.
+- The [explorer](EXPLORER.md) shows pending reviews, evidence, history
+  and configuration. [Static review](REVIEW.md) works offline.
+- The [inbox](INBOX.md) accepts human review of ordinary local value drafts.
+- [Local read receipts](READ_RECEIPTS.md), [runtime skills](ADAPTERS.md)
+  and provisional [Python](PYTHON.md) and [TypeScript](../sdk/typescript/README.md) clients.
+- [Release evidence checks](RELEASE.md) and a [deprecation policy](DEPRECATION.md).
+  The gates below still require verification.
+
 **Not built yet:**
-- importers, `read-receipts`, and `cost-ledger`;
-- the MCP server and the local UI;
-- the Cursor, Copilot CLI, and opencode adapters;
+- importers and in-browser decisions;
+- session costs, correction costs and interval suggestions in `cost-ledger`.
+  Weekly maintenance estimates are available with `tendmem budget --usage`;
 - stage 7, the rest of stage 8, and the stages after it.
 
 **Open issues** are tracked in #23.

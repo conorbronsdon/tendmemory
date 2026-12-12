@@ -216,6 +216,10 @@ these files change with it.
   real-quote-wrong-claim control, and that case's `verbatim_or_confirmation`
   rejection, which checks only top-class sources and so is vacuous once they
   are capped) and the manufactured-corroboration control wait for stage 2.
+  The two squash-merge controls are skipped, naming the runner's attest
+  step: Stage 2 pinned attestation verifies them
+  (tests/test_stage2_fixtures.py), and this runner has no adapter for that
+  step yet. They still count as false rejects of the case until it does.
 - **"Scoped exception" and "near-duplicate draft"** (EVAL step 4,
   docs/EVAL.md:61 to 64) are not defined. The scoped exception here is a
   record in another scope (`private`) under a neighbouring subject that names

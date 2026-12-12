@@ -339,3 +339,10 @@ def test_generated_ids_are_subject_slugs_in_commit_messages(standard):
     assert result.id in log
     for word in ("marmot", "ocelot", "ibex"):
         assert word not in log
+
+
+def test_store_git_keeps_background_maintenance_with_writer(standard):
+    from tendmemory.store import _git
+
+    for key in ("maintenance.autoDetach", "gc.autoDetach"):
+        assert _git(standard.root, "config", "--get", key).stdout.strip() == "false"
