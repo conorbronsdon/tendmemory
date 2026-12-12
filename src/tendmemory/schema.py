@@ -214,7 +214,15 @@ def profile_scan(profile, authority):
     profiles = RECORD_SCHEMA["$defs"]
     rooted = ({"$ref": "#"} in profiles["profile_standard"]["allOf"] and
               {"$ref": "#/$defs/profile_standard"} in profiles["profile_strict"]["allOf"])
-    token = _scan.set((record_validator(profile, authority), passed) if rooted else None)
+    preferred = record_validator(profile, authority) if rooted else None
+    active = _scan.get()
+    if active is not None and active[0] is preferred:
+        # Lint checks the startup set within its own scan. Reuse only
+        # exact successes for the very same validator. The outer owner
+        # clears the cache on exit, even if the inner pass failed.
+        yield
+        return
+    token = _scan.set((preferred, passed) if rooted else None)
     try:
         yield
     finally:

@@ -289,3 +289,19 @@ def test_record_examples_use_identical_yaml_values():
         assert repr(rf._load_frontmatter(front)) == repr(rf.yaml.safe_load(front)), path
         samples += 1
     assert samples
+
+
+def test_nested_startup_check_reuses_lint_validation_only_for_same_profile():
+    from tendmemory import schema
+
+    with schema.profile_scan("standard", True):
+        owner = schema._scan.get()
+        assert owner is not None
+        with schema.profile_scan("standard", True):
+            assert schema._scan.get() is owner
+        with schema.profile_scan("strict", True):
+            assert schema._scan.get() is not owner
+        with schema.profile_scan("standard", False):
+            assert schema._scan.get() is not owner
+        assert schema._scan.get() is owner
+    assert schema._scan.get() is None
