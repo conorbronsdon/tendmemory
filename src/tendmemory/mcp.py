@@ -8,8 +8,9 @@ from jsonschema import Draft202012Validator
 from . import __version__, reader
 from .credentials import find_credentials
 from .history import history, render_history, render_why, why
-from .recall import recall, render_result, words
-from .store import RECORD_ID_RE, CaptureInput, SourceInput, Store, StoreError
+from .recall import _subject_prefix, recall, render_result, words
+from .schema import RECORD_SCHEMA
+from .store import RECORD_ID_RE, CaptureInput, CaptureRejected, SourceInput, Store, StoreError
 from .sdk import lookup
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -33,7 +34,13 @@ TOOLS = {
     t["name"]: t for t in (
         _tool("recall", "Search eligible memories by words or subject path. Check the read state "
               "and authority before relying on a result.",
-              {"query": {"type": "string", "minLength": 1, "maxLength": 1024},
+              {"query": {"type": "string", "maxLength": 1024,
+                         "description": "Unicode words to find. Use an empty string only to browse a subject."},
+               "subject": {"type": "string", "minLength": 1,
+                           "maxLength": RECORD_SCHEMA["properties"]["subject"]["maxLength"] + 1,
+                           "description": "Limit to an ASCII subject path and its descendants, e.g. vendor/acme."},
+               "match": {"type": "string", "enum": ["any", "all"], "default": "any",
+                         "description": "Require any or all query words across subject, entities and claim."},
                "resolve": _RESOLVE}, ["query"]),
         _tool("get", "Read one eligible memory by ID, following supersession. Returns its current "
               "read state and claim, or a pointer.", {"id": _ID, "resolve": _RESOLVE}, ["id"]),
@@ -44,6 +51,10 @@ TOOLS = {
               {"id": _ID, "valid_at": _DAY, "believed_at": _DAY}, []),
     )
 }
+TOOLS["recall"]["inputSchema"].update({
+    "if": {"properties": {"query": {"const": ""}}},
+    "then": {"required": ["subject"]},
+})
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _SOURCE = {"ref": _TEXT, "select": {"type": "object"}, "quote": _TEXT}
 _REQUESTS = {t["name"]: t for t in (
@@ -55,8 +66,8 @@ _REQUESTS = {t["name"]: t for t in (
           {"target": _ID, "base_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
            "reasoning": _TEXT, "replacement": _TEXT, **_SOURCE},
           ["target", "base_sha256", "reasoning", "ref", "select", "quote"], read_only=False),
-    _tool("config", "Read effective protection switches or request a change with module and enabled. "
-          "Reductions require a separate human decision.",
+    _tool("config", "Omit both arguments to read the three supported switches. Supply both to request "
+          "a change. Reductions need human approval. Subject policy is managed locally.",
           {"module": {"enum": ["authority", "source-registry", "sensitive-sidecar"]},
            "enabled": {"type": "boolean"}}, [], read_only=False),
 )}
@@ -86,7 +97,11 @@ def _request(store, name, args):
                            sources=[SourceInput(args["ref"], args.get("quote"), select=args["select"])],
                            invalidated_if=[{"kind": "source_changed", "detail": "The selected source changes."}],
                            transcript=_transcript(None))
-        draft = store.capture(inp, proposal_only=True)
+        try:
+            draft = store.capture(inp, proposal_only=True)
+        except CaptureRejected:
+            return _result("Draft refused. Check the local source, selector, profile and subject policy "
+                           "with the store owner.", True)
         return _result(json.dumps({"draft": draft.path.stem, "status": "awaiting review"}))
 
     def proposal():
@@ -149,9 +164,12 @@ def _call(base, name, args, allow_requests=False):
     rid = args.get("id")
     resolve = args.get("resolve", False)
     if name == "recall":
-        if not words(args["query"]):
-            return _result("Include at least one word in the query.", True)
-        return _result(render_result(recall(store, args["query"], resolve_pointers=resolve)))
+        query = args["query"]
+        if query and not words(query):
+            return _result("Include at least one word or use an empty query with a subject.", True)
+        result = recall(store, query, resolve_pointers=resolve,
+                        subject=args.get("subject"), match=args.get("match", "any"))
+        return _result(render_result(result))
     if name == "get":
         result = lookup(store, rid, resolve=resolve)
         if result.entry is None:
@@ -218,6 +236,11 @@ class Session:
                 return _error(rid, -32602, "Unknown tool")
             if not _VALIDATORS[name].is_valid(args):
                 return _error(rid, -32602, "Arguments do not match the tool input schema")
+            if name == "recall" and "subject" in args:
+                try:
+                    _subject_prefix(args["subject"])
+                except ValueError:
+                    return _error(rid, -32602, "Use a subject path such as vendor/acme, without wildcards.")
             try:
                 result = _call(self.store, name, args, self.allow_requests)
             except (ValueError, StoreError, OSError):

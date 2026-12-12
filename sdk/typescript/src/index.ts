@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import type {
-  CheckResult, DiffReport, Curator, Explanation, HistoryQuery, HistoryResult, Lookup, Plan,
-  Proposal, ProposalResult, RecallResult, Review,
+  CheckResult, DiffReport, Curator, DraftDecision, DraftStatus, Explanation, HistoryQuery,
+  HistoryResult, Lookup, Plan, MaintenanceStatus,
+  Proposal, ProposalResult, RecallResult, Review, WhatIfResult,
 } from "./types.js";
 
 export type * from "./types.js";
@@ -17,6 +18,10 @@ export interface MemoryOptions {
 }
 
 export interface RecallOptions {
+  /** Exact subject or a parent path. Pass an empty query to browse it. */
+  subject?: string;
+  /** Require any (default) or all query words in each result. */
+  match?: "any" | "all";
   resolve?: boolean;
   tokenBudget?: number;
   readBudget?: number;
@@ -29,16 +34,18 @@ export class MemoryError extends Error {
   }
 }
 
-function searchArgs(query: string, options: RecallOptions, json: boolean): string[] {
+function searchArgs(query: string | null, options: RecallOptions, json: boolean): string[] {
   const args = ["recall"];
   if (json) args.push("--json");
+  if (options.subject !== undefined) args.push("--subject=" + options.subject);
+  if (options.match !== undefined) args.push("--match=" + options.match);
   if (options.resolve) args.push("--resolve");
   for (const [flag, value] of [["--budget", options.tokenBudget], ["--read-budget", options.readBudget]] as const) {
     if (value === undefined) continue;
     if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(flag + " needs a non-negative integer");
     args.push(flag, String(value));
   }
-  return [...args, "--", query];
+  return query === null ? [...args, "--batch"] : [...args, "--", query];
 }
 
 /** Trusted local client. Uses the CLI's permissions, including unlocked sidecars. */
@@ -108,6 +115,15 @@ export class Memory {
     return entry?.id === id;
   }
 
+  /** Search up to 32 queries in order. Both budgets cover the entire list. */
+  async recallMany(queries: readonly string[], options: RecallOptions = {}): Promise<RecallResult[]> {
+    if (!Array.isArray(queries) || queries.length < 1 || queries.length > 32 ||
+        queries.some(q => typeof q !== "string" || Array.from(q).length > 4096)) {
+      throw new RangeError("expected 1 to 32 queries, each at most 4096 characters");
+    }
+    return this.#json(searchArgs(null, options, true), [], JSON.stringify(queries));
+  }
+
   async recall(query: string, options: RecallOptions = {}): Promise<RecallResult> {
     return this.#json(searchArgs(query, options, true));
   }
@@ -125,12 +141,40 @@ export class Memory {
     return this.#json(["why", "--json", "--", id]);
   }
 
+  /** Forecast a retraction. Requires the dependencies module. */
+  whatif(id: string): Promise<WhatIfResult> {
+    return this.#json(["whatif", "--json", "--", id]);
+  }
+
   history(query: HistoryQuery): Promise<HistoryResult> {
     const args = ["history", "--json"];
     if (query.validAt !== undefined) args.push("--valid-at=" + query.validAt);
     if (query.believedAt !== undefined) args.push("--believed-at=" + query.believedAt);
     if (query.id !== undefined) args.push("--", query.id);
     return this.#json(args);
+  }
+
+  /** Local metadata only. Last comparisons can be stale. */
+  async status(days = 7, options: { includeDeadlines?: boolean } = {}): Promise<MaintenanceStatus> {
+    if (!Number.isSafeInteger(days) || days < 0 || days > 365) {
+      throw new RangeError("days must be a whole number from 0 to 365");
+    }
+    const args = ["status", "--json", "--days", String(days)];
+    if (options.includeDeadlines === true) args.push("--deadlines");
+    return this.#json(args);
+  }
+
+  /** Opaque handles only. Draft text stays in the terminal review. */
+  pendingDrafts(): Promise<string[]> {
+    return this.#json(["inbox", "list", "--json"]);
+  }
+
+  draftStatus(draft: string): Promise<DraftStatus> {
+    return this.#json(["inbox", "status", "--json", "--", draft]);
+  }
+
+  draftHistory(): Promise<DraftDecision[]> {
+    return this.#json(["inbox", "history", "--json"]);
   }
 
   /** Compare sources without renewing review dates. */

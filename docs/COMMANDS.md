@@ -1,0 +1,121 @@
+# Tend command guide
+
+After [installation](INSTALL.md), run `tendmem --help` for the command list.
+Ask for details at any level, for example `tendmem inbox show --help`.
+Run commands in the store directory or put `--store PATH` before the verb.
+
+## Try a changed source offline
+
+Use a new directory outside any Git checkout. These commands create a
+local demo with two stores and leave it there for inspection.
+
+```sh
+tendmem init demo --demo
+tendmem --store demo/store status
+tendmem --store demo/store recall Corvane
+tendmem --store demo/pointer-store recall Corvane --resolve
+```
+
+The saved value still says Pending and carries a **source changed** warning.
+The pointer reads the current register and returns Approved.
+
+## Before running a command
+
+**Read** leaves memories unchanged. Reads can update local caches or
+[read receipts](READ_RECEIPTS.md). Configured remote readers can contact
+external services. Keep terminal output private. **Write** can save data
+immediately, including drafts in Git history. **Person** means someone
+must review and confirm in an interactive terminal. A proposal or decision
+can be saved before the memory changes.
+
+## Get started
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `init` | Create a separate Git store beside your project. | Write |
+| `ui` | Compare saved claims and current sources in the [local explorer](EXPLORER.md). | Read via a local server |
+| `status` | Find [deadlines and pending work](STATUS.md) without fetching sources. | Read |
+| `doctor` | Diagnose setup, Git and configuration problems. | Read |
+
+## Add memories
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `suggest` | Find supporting text or start a [guided capture](SELECTORS.md). | Read by default. Guided save writes. |
+| `capture` | Save a claim or a pointer to a fact that changes often. | Write a record or inbox draft |
+| `import` | Preview [local notes](IMPORT.md) and select items to keep. | Staging commits drafts |
+| `inbox` | Inspect [proposed captures](INBOX.md) before they enter recall. | Read. A person applies or declines. |
+
+## Find and inspect
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `recall` | [Search](SEARCH.md) by phrase or subject. Check each result’s source state. | Read |
+| `get` | Open one record by ID. Use `--resolve` to read a pointer’s target. | Read |
+| `why` | Explain eligibility, authority, sources and review dates. | Read |
+| `history` | Trace replacements or reconstruct what the store held on a date. | Historical read |
+| `hot` | Measure the [session startup budget](HOT.md) or preview dropping a reminder. | Read or write a proposal |
+| `sample` | Spot-check memories, favoring recent and lower-authority records. | Read |
+
+## Check sources
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `check` | Compare evidence again. Use `--json` for reasons per source. | Read and update check results |
+| `impact` | Find selected passages affected by a Git change. | Read |
+| `renew` | Extend review dates after checking unchanged evidence. | Write. A person can set a date. |
+| `context` | Draft [workspace source entries](CONTEXT_STORE.md) for review. | Print suggestions |
+| `registry` | Inspect or request approval of [trusted sources](MODULES.md#5-source-registry). | Read or write a request. A person confirms. |
+| `attest` | Stand behind a claim or session quotation. | Person |
+| `bind-json` | Inspect an [ambiguous legacy value type](BIND_JSON.md). | Read or write a proposal |
+
+## Review changes
+
+Use the [review queue](REVIEW.md) for corrections to existing memories.
+Use the inbox for new captures.
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `curate` | Find stale evidence or conflicting claims. | Writes proposals by default |
+| `review` | Inspect proposals, decisions and outcomes. | Read. A person records decisions. |
+| `apply` | Recheck and carry out accepted changes. | Write using the reviewed decision digest |
+| `whatif` | Forecast [which memories a retraction affects](DEPENDENCIES.md). | Read |
+| `retract` | Propose withdrawing a claim or marking it never true. | Write a proposal |
+| `budget` | Inspect curation limits and [estimated usage](COSTS.md). | Read |
+
+## Connect tools
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `mcp` | Connect an [agent over standard input and output](MCP.md). | Read by default. Optional requests write. |
+| `adapter` | Load startup context for [supported runtimes](ADAPTERS.md). | Can write local state and hook exports |
+| `session` | Check capture status or switch capture off. | Switching off writes a local marker |
+| `ci` | Produce a [change report or install a Git hook](CI.md). | Can write reports, caches and hooks |
+| `drift` | Check [workspace drift](MODULES.md#18-context-drift) or flag affected records. | Events write local marks |
+
+## Manage the store
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `config` | Inspect or change [profiles and modules](MODULES.md). | Some changes write immediately. A person confirms weaker protections. |
+| `subjects` | Draft, test or request [subject rules](SUBJECT_POLICY.md). | Read or write a request. A person confirms. |
+| `lint` | Find invalid records and [overlapping subjects](SUBJECTS.md). | Read |
+| `remote` | List or change Git remotes for the store. | Adding or removing writes configuration and history |
+| `migrate` | Check [spec compatibility](MIGRATE.md). | Planning commits a batch. A person applies it. |
+| `erase` | Destroy sensitive local text and keys. | Person. Destructive. |
+| `scrub` | Remove record paths from local Git history. | Person. Rewrites commits. |
+
+Read the [security limits](../SECURITY.md) before erasing or scrubbing.
+Other machines, remotes and backups may retain copies.
+
+## Export and restore
+
+Keep bundles private. Read the [restore guide](RESTORE.md) before moving
+data. An export omits private keys and pending work.
+
+| Command | Use it to | Effect |
+| --- | --- | --- |
+| `export` | Package ordinary memories and history. | Print a bundle or write a new file |
+| `restore` | Preview a bundle before loading it into an empty store. | Preview reads. A person confirms the restore. |
+| `restore-confirm` | Accept a restored confirmation locally after checking the claim. | Person |
+| `restore-recover` | Clean up an interrupted restore. | Person. Removes files the restore created. |

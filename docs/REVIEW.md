@@ -4,6 +4,43 @@ A curator proposes changes. The person reviewing them decides what to keep.
 The HTML viewer gives you a printable snapshot of one run, including the
 current claims, proposed changes, evidence and decision status.
 
+## Find work across runs
+
+From the store directory, use either form without a run ID.
+
+```sh
+tendmem review --queue
+tendmem review --queue --format json
+```
+
+Each row gives a run ID, counts and commands to inspect that run. The
+queue reads local records and review history without opening sidecars or
+fetching sources. It displays no target IDs, claims, reasons, statements,
+item IDs or digests. Keep the output private. Run IDs include timestamps.
+
+| State | Next step |
+|---|---|
+| Awaiting decision | Inspect the proposed change with `tendmem review RUN`. |
+| Open flag | A person can acknowledge, reject or resolve it. |
+| Flag needing recheck | A bound record changed. Inspect the current records before deciding. |
+| Flag escalated to a person | The forced rechecks ran out. A person still needs to decide. |
+| Accepted, no apply recorded | Check the original decision and its recorded apply command before proceeding. |
+| Stale or refused at apply | Use `tendmem review RUN --outcomes` to inspect the failure. These decisions remain closed. |
+| Accepted, outcome unknown | Run `tendmem doctor` and inspect the store history. Never infer that a retry is safe. |
+
+A run can have several states across different items. The queue excludes
+completed changes, rejected items and closed flags. Recorded stale and
+refused outcomes remain visible for manual follow-up, even after someone
+starts a separate review. The queue cannot establish whether later work
+addressed the original issue.
+
+The JSON response includes total `counts`, a `runs` array with nonzero
+counts per run, and a `partial` indicator. A partial scan exits with code 3
+and reports skipped runs, unverified receipts and runs whose apply outcomes
+could not be verified. The queue compares decision files with Git and checks
+apply receipts against the reviewed actions. Missing or damaged files can
+make a run unavailable. A partial scan cannot establish that no work remains.
+
 ## Open a review
 
 Run these commands from the store directory. Replace `RUN` with the run ID
@@ -17,6 +54,17 @@ tendmem review RUN --format html > ../review.html
 Open the file in a browser. The page has no scripts or external dependencies.
 The `ui` module must be on. If it is off, use `tendmem review RUN --format diff`
 in the terminal or enable the viewer with `tendmem config set modules.ui true`.
+
+**Check startup impact.** Retiring a hot record removes its line from
+the next generated session-start context. Review warns before accepting
+such a change. A merge can leave a working redirect but drop a required
+step. Compare the survivor with the original and reject the merge if
+either step would be lost. A successor starts without hot delivery.
+Retirement can also hide a reminder derived from the target through one
+or more intermediate records. Review warns about this possibility even
+when the reminder may already be ineligible. Check `tendmem hot` to see
+which reminders are eligible now.
+See the [delivery examples](DELIVERY_SCENARIOS.md).
 
 **Keep the file private.** The HTML contains ordinary claims, proposed text
 and evidence. Deleting a record later cannot remove copies in saved pages,
@@ -58,3 +106,43 @@ To apply accepted changes, use the exact command printed by the decision
 step. It includes the digest of the decision record. Apply checks the
 records and evidence again. If a change is stale, run the curator again
 and review the new proposal.
+
+## Find out what actually changed
+
+Accepting an item records a decision. A separate apply checks that the
+record and evidence still match. If either changes, an accepted correction
+can remain unapplied. Inspect the recorded outcomes with either command.
+
+```sh
+tendmem review RUN --outcomes
+tendmem review RUN --outcomes --format json
+```
+
+Each row identifies a reviewed item, its target, the action, review number
+and outcome. The report uses counted receipts, verifies the proposal and
+decision files against their digests, and matches every accepted item to
+exactly one outcome for that apply. It displays no evidence, statements
+or raw failure messages. Keep record IDs private. Missing receipts may
+leave no rows. A refused audit calls for `tendmem doctor` and a check of
+the store history. File access remains the [trust boundary](../SECURITY.md).
+
+| Outcome | Next step |
+| --- | --- |
+| `applied` | Inspect the result with `get` or `history`. |
+| `stale` | Inspect the current record and source. A new proposal needs current evidence. |
+| `refused` | Review the original apply diagnostics and the current configuration before trying again. |
+
+For a stale or refused item, first check for an existing open flag. When
+the target still exists and has no open flag, a person can request a new
+review from the terminal.
+
+```sh
+tendmem review RUN --follow-up ITEM --confirm-as-person
+```
+
+The prompt names the action and current target. Confirmation creates a
+**new flag** that cites the current record. Inspect it with the printed
+review command. The new flag carries no prior successor, statement or
+approval. It cannot apply a correction on its own. The original decision
+stays closed and its apply digest cannot be replayed. For a new change
+that requires evidence, run a fresh curator pass with that evidence.

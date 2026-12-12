@@ -109,9 +109,8 @@ def test_scripted_results_are_never_a_valid_eval_result(offline):
 def test_memory_arms_and_after_checks_are_skipped_with_the_module(offline):
     for r in offline["runs"]:
         if r["arm"] == "memory_before":
-            # Slice B (recall, resolve, read states) is wired; the hot set is
-            # what the arm still lacks.
-            assert r["status"] == SKIPPED and "hot set" in r["reason"] and "slice B (" not in r["reason"]
+            assert r["status"] == SKIPPED and "faithful fixture load" in r["reason"]
+            assert "hot set" not in r["reason"] and "import-restore" in r["reason"]
         if r["arm"] == "memory_after":
             assert r["status"] == SKIPPED and "curator and apply" in r["reason"]
     for c in offline["store_checks"]:

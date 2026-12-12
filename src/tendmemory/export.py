@@ -35,6 +35,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 from pathlib import Path, PurePosixPath
 
@@ -389,8 +390,14 @@ def export_store(store) -> dict:
 
     files = {}
     for d in RECORD_DIRS:
-        for p in sorted((store.root / d).glob("*.md")):
-            files["%s/%s" % (d, p.name)] = read_text(p).replace("\r\n", "\n")
+        base = store.root / d
+        if os.path.lexists(base) and store._crosses_a_link(base / ".gitkeep"):
+            raise ExportError("%s is not a plain record directory" % d)
+        for p in sorted(base.glob("*.md")):
+            try:
+                files["%s/%s" % (d, p.name)] = store._read_record_text(p).replace("\r\n", "\n")
+            except (OSError, UnicodeError):
+                raise ExportError("cannot export unreadable or linked record %s/%s" % (d, p.name)) from None
     receipts = {}
     for p in sorted((store.root / "receipts").glob("*.json")):
         data = store._read_receipt(p)

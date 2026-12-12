@@ -21,6 +21,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from . import ancestry
+
 # Highest first, as in record-schema.json #/$defs/authority.
 CLASSES = ("system_of_record", "principal_statement", "agent_report", "untrusted")
 RANK = {c: len(CLASSES) - i for i, c in enumerate(CLASSES)}  # untrusted=1 .. system_of_record=4
@@ -215,6 +217,8 @@ def effective_class(record: dict, lookup, authority_module: bool, _seen=frozense
     Fails closed: a missing parent, a cycle, or a malformed value counts as
     untrusted.
     """
+    if not isinstance(record, dict):
+        return "untrusted"
     classes = [recompute(record, lookup, authority_module, _seen, memo)]
     stored = record.get("authority")
     if stored is not None:
@@ -238,28 +242,36 @@ def recompute(record: dict, lookup, authority_module: bool, _seen=frozenset(), m
     read call. That is sound under cycles: a record on a derived_from cycle
     comes out untrusted from whichever member the walk starts, and a record
     off every cycle does not depend on the walk that reached it."""
-    if not isinstance(record, dict):
+    return inherited_class(record, lookup, lambda row: source_classes(row, authority_module), _seen, memo)
+
+
+def inherited_class(record, lookup, classes_for, seen, memo):
+    """Use the same ancestry rules for live and bundled evidence.
+
+    Only parents are capped here. The caller compares the root's stored
+    class against the recomputed one to detect an overstatement.
+    """
+    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
         return "untrusted"
-    rid = record.get("id")
-    if not isinstance(rid, str) or rid in _seen:
-        return "untrusted"
-    seen = _seen | {rid}
-    classes = source_classes(record, authority_module)
-    parents = record.get("derived_from") or []
-    if not isinstance(parents, list):
-        return "untrusted"
-    for pid in parents:
-        parent = lookup(pid) if isinstance(pid, str) else None
-        if not isinstance(parent, dict):
-            classes.append("untrusted")
-        elif memo is not None and pid in memo:
-            classes.append(memo[pid])
-        else:
-            cls = effective_class(parent, lookup, authority_module, seen, memo)
-            if memo is not None:
-                memo[pid] = cls
-            classes.append(cls)
-    return weakest(classes or ["untrusted"])
+
+    def visit(rid, root):
+        row = record if root else lookup(rid)
+        if not isinstance(row, dict) or row.get("id") != rid:
+            return "untrusted"
+        parents = row.get("derived_from", [])
+        if not isinstance(parents, list):
+            return "untrusted"
+        classes = classes_for(row) or ["untrusted"]
+        for pid in parents:
+            if not isinstance(pid, str):
+                return "untrusted"
+            classes.append((yield pid))
+        stored = row.get("authority")
+        if not root and stored is not None:
+            classes.append(stored if isinstance(stored, str) and stored in RANK else "untrusted")
+        return weakest(classes)
+
+    return ancestry.fold(record["id"], visit, memo=memo, cycle="untrusted", seen=seen)
 
 
 def check_stored(stored: str | None, recomputed: str) -> None:

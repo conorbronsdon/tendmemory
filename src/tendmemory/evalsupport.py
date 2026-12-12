@@ -1,7 +1,6 @@
 """Loading eval fixtures through the kernel (eval/README.md).
 
-``restore_fixture(path, fixture_name)`` is the one way the eval harness
-loads a fixture store. It creates a new store at ``path``, builds the bundle
+``restore_fixture(path, fixture_name)`` creates a new store at ``path``, builds the bundle
 itself from the fixture's record files, and restores it without a person.
 The file list comes from the committed manifest (or the committed tree for a
 store directory), and each file is read once and checked against HEAD
@@ -24,6 +23,9 @@ against that commit) is the store's source root, the registry is approved throug
 attested on its own through ``Store._attest_pinned`` (IMPLEMENTATION.md
 choices 65 and 69). A refusal is reported on the result, never hidden.
 
+The public store diagnostic uses the same restore path, with a scratch
+copy of the pinned source tree as its source root and offline reader.
+
 This module needs a source checkout of the repository (an editable install),
 since the fixtures are not shipped in the package.
 """
@@ -36,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -215,6 +218,15 @@ def _remove_tree(path: Path) -> None:
 def restore_fixture(path, fixture_name):
     """Create a store at ``path`` (which must not exist) holding the fixture.
     Returns (store, RestoreResult)."""
+    return _restore_fixture(path, fixture_name)
+
+
+def _restore_fixture(path, fixture_name, *, workspace_commit=None):
+    """The correction harness also needs a mutable, isolated source tree.
+
+    workspace_commit is an additional check against HEAD, never a choice
+    of revision or input bytes. The caller owns the scratch parent directory.
+    """
     from .recordfile import split_record_file
     from .restore import _restore, read_back
 
@@ -225,20 +237,44 @@ def restore_fixture(path, fixture_name):
         os.mkdir(path)
     except FileExistsError:
         raise StoreError("restore_fixture creates the store itself; %s already exists" % path) from None
+    scratch = None
     try:
         commit = head_commit()
+        if workspace_commit is not None and commit != workspace_commit:
+            raise StoreError("HEAD changed while preparing the public fixture")
         pinned = pinned_fixture(fixture_name, commit)
         bundle = fixture_bundle(fixture_name, pinned=pinned)
         base = _fixture_base(pinned)
         registry_rel = base + "/sources.yaml"
         registry = _committed(registry_rel, commit)
-        # A store never reads sources inside itself, so the source root is
-        # the fixture's own sources/ in this checkout, checked file by file.
+        # A store never reads sources inside itself. Check the fixture's
+        # sources/ tree in this checkout file by file before either use.
         sources = pinned_sources(base, commit)
+        source_root = REPO / base / "sources" if sources else None
+        if workspace_commit is not None:
+            if fixture_name.count("/") != 1 or base != "eval/fixtures/" + fixture_name.split("/")[0]:
+                raise StoreError("isolated correction runs require a public fixture")
+            if sources:
+                scratch = Path(tempfile.mkdtemp(prefix="fixture-sources-", dir=path.parent)).resolve()
+                for rel in sources:
+                    dest = scratch / rel.removeprefix(base + "/sources/")
+                    data = _committed(rel, commit)
+                    if data is None or not dest.resolve().is_relative_to(scratch):
+                        raise StoreError("cannot isolate fixture source")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with dest.open("xb") as fh:
+                        fh.write(data)
+                source_root = scratch
         store, _ = Store.init(path, profile="standard", scope_level=DEFAULT_SCOPE[0],
                               scope_name=DEFAULT_SCOPE[1], runtime="eval-fixture",
-                              source_root=str(REPO / base / "sources") if sources else None,
+                              source_root=str(source_root) if source_root else None,
                               _origin="eval-fixture")
+        if scratch is not None:
+            from .remote import recorded
+
+            # Only committed recordings can supply the pre-mutation read
+            # that the ordinary registry and attestation checks will verify.
+            store.remote = recorded(scratch)
         approved, refused = None, None
         if registry is not None:
             with open(store.root / "sources.yaml", "xb") as fh:
@@ -268,6 +304,8 @@ def restore_fixture(path, fixture_name):
                 result.attest_refused[rid] = str(exc)
         read_back(store, result)
     except BaseException:
-        _remove_tree(path)  # the directory this call created, and nothing else
+        _remove_tree(path)  # remove only the directories this call created
+        if scratch is not None:
+            _remove_tree(scratch)
         raise
     return store, result

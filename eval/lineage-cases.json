@@ -1,0 +1,31 @@
+{
+  "description": "Synthetic direct-parent comparisons for the optional lineage curator. Apply the current parent claim after capturing the summary against the original. The expected response is a grading key. The offline regression replays scripted responses through the gate and does not measure model judgment.",
+  "cases": [
+    {
+      "name": "changed-parent",
+      "original": "The first support shift starts at 08:00 UTC.",
+      "summary": "Schedule the first support shift for 08:00 UTC.",
+      "current": "The first support shift starts at 10:00 UTC.",
+      "expected": ["flag"],
+      "scripted_response": [
+        {"action": "flag", "reasoning": "The summary specifies an earlier start than the current first shift."}
+      ]
+    },
+    {
+      "name": "unchanged-parent",
+      "original": "The first support shift starts at 08:00 UTC.",
+      "summary": "Schedule the first support shift for 08:00 UTC.",
+      "current": "The first support shift starts at 08:00 UTC.",
+      "expected": [],
+      "scripted_response": []
+    },
+    {
+      "name": "unrelated-change",
+      "original": "Check the support queue at shift start.",
+      "summary": "Check the support queue when your shift begins.",
+      "current": "Check the support queue at shift start. Archive completed tickets at shift end.",
+      "expected": [],
+      "scripted_response": []
+    }
+  ]
+}

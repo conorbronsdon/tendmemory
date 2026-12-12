@@ -1,0 +1,333 @@
+"""Preview first. Imported values enter through the normal inbox gates."""
+import json
+from pathlib import Path
+import pytest
+
+from conftest import git
+from tendmemory import cli, history, imports, inbox, person
+from tendmemory.sdk import Memory
+from tendmemory.spans import span_digest
+from tendmemory.store import Store, StoreError
+
+
+def run(store, monkeypatch, capsys, path, *options, code=0):
+    monkeypatch.setattr(cli, "_store", lambda args: store)
+    assert cli.main(["import", path, "--json", *options]) == code
+    out, err = capsys.readouterr()
+    return json.loads(out) if out else err
+
+
+def test_preview_stage_apply_and_repeat(sstore, src, monkeypatch, capsys):
+    path = src / "notes.md"
+    path.write_bytes(b"# Team\r\n- Builds use make.\r\n- Deploys need approval.\r\n")
+    head = git(sstore.root, "rev-parse", "HEAD")
+    preview = run(sstore, monkeypatch, capsys, path.name)
+    assert [i["claim"] for i in preview["items"]] == ["Builds use make.", "Deploys need approval."]
+    assert preview["ready"] == 2 and preview["held"] == 0
+    assert not inbox.pending(sstore) and git(sstore.root, "rev-parse", "HEAD") == head
+    staged = run(sstore, monkeypatch, capsys, path.name, "--stage", preview["sha256"], "--item", "2")
+    [name] = inbox.pending(sstore)
+    assert staged["staged"] == [{"item": 2, "draft": name}]
+    assert not list(sstore.iter_eligible())
+    plan = inbox.show(sstore, name)
+    record = plan["record"]
+    assert record["authority"] == record["sources"][0]["authority"] == "untrusted"
+    assert record["stance"] == "reported" and "confirmation" not in record
+    assert plan["selected_spans"] == ["- Deploys need approval."]
+    monkeypatch.setattr(person, "show", lambda _: None)
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" to confirm")[0])
+    inbox.apply(sstore, name, plan["review_sha256"], True)
+    assert sstore.get(record["id"]).record["authority"] == "untrusted"
+    again = run(sstore, monkeypatch, capsys, path.name)
+    assert again["ready"] == 1 and again["items"][1]["state"] == "duplicate"
+    assert not sstore.lint().errors
+
+
+def test_changed_source_and_stale_preview(sstore, src, monkeypatch, capsys):
+    path = src / "notes.md"
+    path.write_text("First value.", encoding="utf-8")
+    preview = run(sstore, monkeypatch, capsys, path.name)
+    path.write_text("Next value.", encoding="utf-8")
+    assert "changed" in run(sstore, monkeypatch, capsys, path.name, "--stage", preview["sha256"], code=1)
+    assert not inbox.pending(sstore)
+    preview = run(sstore, monkeypatch, capsys, path.name)
+    run(sstore, monkeypatch, capsys, path.name, "--stage", preview["sha256"])
+    path.write_text("Last value.", encoding="utf-8")
+    with pytest.raises(StoreError):
+        inbox.show(sstore, inbox.pending(sstore)[0])
+
+
+def test_mixed_directory(sstore, src, monkeypatch, capsys):
+    folder = src / "notes"
+    folder.mkdir()
+    (folder / "AGENTS.md").write_text("Always run the tests.", encoding="utf-8")
+    (folder / "CLAUDE.md").write_text("# Rules\nDo not drop data.", encoding="utf-8")
+    (folder / "memo.md").write_text("---\nname: Build\n---\n# Notes\nBuilds use make.\n\n"
+                                   "Builds use make.\n\n```\nrm example\n```\n", encoding="utf-8")
+    (folder / "other.txt").write_text("Not selected", encoding="utf-8")
+    plan = run(sstore, monkeypatch, capsys, "notes")
+    assert [i["state"] for i in plan["items"]] == ["rule", "rule", "ready", "duplicate"]
+    assert plan["ready"] == 1
+    assert "rm example" not in str(plan) and "Not selected" not in str(plan)
+    assert "Always run" not in str(plan) and "drop data" not in str(plan)
+    assert all(i["claim"] is None and "quote" not in i for i in plan["items"] if i["state"] != "ready")
+    assert "ready" in run(sstore, monkeypatch, capsys, "notes", "--stage", plan["sha256"], "--item", "1", code=1)
+    assert not inbox.pending(sstore)
+
+
+def test_foreign_json_drops_provenance(sstore, src, monkeypatch, capsys):
+    data = {"memories": ["The project uses a blue theme.", {"memory": "Meeting day is Thursday.",
+             "authority": "principal_statement", "confirmation": {"by": "ignored"}, "hot": True}]}
+    (src / "saved.json").write_text(json.dumps(data), encoding="utf-8")
+    plan = run(sstore, monkeypatch, capsys, "saved.json")
+    assert plan["ready"] == 2 and "ignored" not in str(plan)
+    run(sstore, monkeypatch, capsys, "saved.json", "--stage", plan["sha256"])
+    drafts = [inbox.show(sstore, name)["record"] for name in inbox.pending(sstore)]
+    assert len(drafts) == 2
+    for record in drafts:
+        assert record["authority"] == "untrusted" and "confirmation" not in record and not record.get("retrieval")
+
+
+def test_mcp_observations_and_relations(sstore, src, monkeypatch, capsys):
+    lines = [{"type": "entity", "name": "Build", "entityType": "Task", "observations": ["Uses make", "Runs nightly"]},
+             {"type": "relation", "from": "Build", "to": "Package", "relationType": "requires"}]
+    (src / "graph.jsonl").write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
+    plan = run(sstore, monkeypatch, capsys, "graph.jsonl")
+    assert plan["ready"] == 3
+    run(sstore, monkeypatch, capsys, "graph.jsonl", "--stage", plan["sha256"])
+    rows = [inbox.show(sstore, name) for name in inbox.pending(sstore)]
+    assert len(rows) == 3 and all(r["record"]["authority"] == "untrusted" for r in rows)
+    assert any("requires" in r["record"]["claim"] for r in rows)
+
+
+@pytest.mark.parametrize("name", ["../other.md", "missing.md", ".git/config", "/tmp/local.md", "https://example.com"])
+def test_only_local(sstore, name, monkeypatch, capsys):
+    run(sstore, monkeypatch, capsys, name, code=1)
+    assert not inbox.pending(sstore)
+
+
+@pytest.mark.parametrize("text", ["email: joe@example.org", "password=longlongvalue", "Bad\\u0040example.org"])
+def test_no_private_values_in_preview_or_git(sstore, src, monkeypatch, capsys, text):
+    path = src / "notes.json"
+    path.write_text('["' + text + '"]', encoding="utf-8")
+    output = run(sstore, monkeypatch, capsys, path.name, code=1)
+    assert text not in output and "example.org" not in output
+    assert not inbox.pending(sstore)
+
+
+def test_partial_batch_and_retry(sstore, src, monkeypatch, capsys):
+    path = src / "notes.md"
+    path.write_text("- Already staged.\n- Retry me.\n- Last entry.", encoding="utf-8")
+    plan = run(sstore, monkeypatch, capsys, path.name)
+    capture = sstore.capture
+
+    def interrupt(request, **kwargs):
+        if request.claim == "Retry me.":
+            raise StoreError("private details")
+        return capture(request, **kwargs)
+
+    monkeypatch.setattr(sstore, "capture", interrupt)
+    result = run(sstore, monkeypatch, capsys, path.name, "--stage", plan["sha256"], code=cli.EXIT_PARTIAL)
+    [draft] = inbox.pending(sstore)
+    assert result["staged"] == [{"item": 1, "draft": draft}] and result["stopped_at"] == 2
+    for private in ("private details", "Already staged", "Retry me", path.name):
+        assert private not in str(result)
+
+    monkeypatch.setattr(sstore, "capture", capture)
+    assert "changed" in run(sstore, monkeypatch, capsys, path.name, "--stage", plan["sha256"], code=1)
+    retry = run(sstore, monkeypatch, capsys, path.name)
+    assert "Already staged" not in str(retry)
+    assert retry["items"][0]["state"] == "duplicate"
+    result = run(sstore, monkeypatch, capsys, path.name, "--stage", retry["sha256"])
+    assert [r["item"] for r in result["staged"]] == [2, 3]
+    assert len(inbox.pending(sstore)) == 3 and not list(sstore.iter_eligible())
+    assert not sstore.lint().errors
+
+
+def test_sdk_typed_selection_and_capture_off(sstore, src):
+    memory = Memory(sstore.root, clock=sstore.clock)
+    (src / "notes.json").write_text('["true", "Another."]', encoding="utf-8")
+    plan = memory.preview_import(Path("notes.json"))
+    for bad in ([1, 1], [1, 3], [True], [1.0], [[]], []):
+        with pytest.raises(StoreError, match="distinct ready"):
+            memory.stage_import("notes.json", confirm=plan["sha256"], items=bad)
+    assert not memory.pending_drafts()
+    result = memory.stage_import(Path("notes.json"), confirm=plan["sha256"], items=[1])
+    [draft] = memory.pending_drafts()
+    assert result == {"staged": [{"item": 1, "draft": draft}], "stopped_at": None}
+    [source] = memory.review_draft(draft)["record"]["sources"]
+    assert source["sha256"] == span_digest("true", json_string=True)
+    assert "expected_sha256" not in source
+    memory.capture_off()
+    retry = memory.preview_import("notes.json")
+    result = memory.stage_import("notes.json", confirm=retry["sha256"])
+    assert result["stopped_at"] == 2 and not result["staged"]
+    assert "capture is off" in result["reason"]
+    assert memory.pending_drafts() == [draft]
+
+
+def test_typed_value_changed_between_stage_preview_and_capture(sstore, src, monkeypatch):
+    path = src / "notes.json"
+    path.write_text('["true"]', encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    capture = sstore.capture
+
+    def swap(request, **kwargs):
+        path.write_text('[true]', encoding="utf-8")
+        return capture(request, **kwargs)
+
+    monkeypatch.setattr(sstore, "capture", swap)
+    result = imports.stage(sstore, path.name, plan["sha256"])
+    assert result["stopped_at"] == 1 and not inbox.pending(sstore)
+
+
+def test_import_obeys_new_config_on_existing_client(sstore, src):
+    path = src / "notes.md"
+    path.write_text("Build with make.", encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    other = Store(sstore.root, clock=sstore.clock)
+    other.config_change("modules.ui", False)
+    with pytest.raises(StoreError, match="changed"):
+        imports.stage(sstore, path.name, plan["sha256"])
+    other.config_change("modules.import-restore", False)
+    with pytest.raises(StoreError, match="import-restore module"):
+        imports.preview(sstore, path.name)
+    assert not inbox.pending(sstore)
+
+
+def test_import_checks_configuration_at_capture(sstore, src, monkeypatch):
+    path = src / "notes.md"
+    path.write_text("Build with make.", encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    capture = sstore.capture
+
+    def disable(request, **kwargs):
+        Store(sstore.root, clock=sstore.clock).config_change("modules.import-restore", False)
+        return capture(request, **kwargs)
+
+    monkeypatch.setattr(sstore, "capture", disable)
+    result = imports.stage(sstore, path.name, plan["sha256"])
+    assert result["stopped_at"] == 1 and not inbox.pending(sstore)
+
+
+def test_limits_checked_before_writes(sstore, src, monkeypatch):
+    folder = src / "notes"
+    folder.mkdir()
+    (folder / "a.md").write_text("- A\n- B\n", encoding="utf-8-sig")
+    (folder / "b.md").write_text("- C\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "MAX_BYTES", 13)
+        with pytest.raises(StoreError, match="2 MiB"):
+            imports.preview(sstore, "notes")
+    for name, reason in (("_MAX_FILES", "Markdown files"), ("_MAX_ITEMS", "entries")):
+        with monkeypatch.context() as patch:
+            patch.setattr(imports, name, 1)
+            with pytest.raises(StoreError, match=reason):
+                imports.preview(sstore, "notes")
+    path = src / "many.json"
+    path.write_text(json.dumps([f"Note {i}" for i in range(21)]), encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    with pytest.raises(StoreError, match="at most 20"):
+        imports.stage(sstore, path.name, plan["sha256"])
+    assert not inbox.pending(sstore)
+
+
+def test_markdown_fences_and_spans(sstore, src):
+    path = src / "notes.md"
+    path.write_text(
+        "---\nlabel: hidden\n---  \n# Title\n- First note\n  continued.\n"
+        "- ````python\nhidden\n```\nhidden\n`````\n"
+        "> ~~~sh\n> hidden\n> ~~~~\n"
+        "1. ```\nhidden\n- ```\nhidden\n```\n"
+        "Last note.\n", encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    assert "hidden" not in str(plan)
+    assert [i["claim"] for i in plan["items"]] == ["First note continued.", "Last note."]
+    assert plan["items"][0]["select"] == {"kind": "lines", "from": 5, "to": 6}
+    assert plan["items"][0]["quote"] == "- First note\n  continued."
+    path.write_text("Note.\n~~~\nhidden\n```", encoding="utf-8")
+    with pytest.raises(StoreError, match="unterminated Markdown code fence"):
+        imports.preview(sstore, path.name)
+
+
+def test_preview_shows_complete_jsonl_evidence_on_a_single_safe_line(sstore, src, monkeypatch, capsys):
+    path = src / "graph.jsonl"
+    row = {"type": "entity", "name": "Task", "observations": ["Line\nNext\u202e"], "extra": "Also staged"}
+    path.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(cli, "_store", lambda args: sstore)
+    assert cli.main(["import", path.name]) == 0
+    out, _ = capsys.readouterr()
+    assert "Also staged" in out and "Evidence entering Git" in out
+    assert "Line\\u000aNext\\u202e" in out and "\u202e" not in out
+    assert not inbox.pending(sstore)
+
+
+def test_private_or_history_metadata_withheld(sstore, src):
+    path = src / "saved.json"
+    for metadata in (r'"pass\u0077ord":"longpassword"', '"access_key":"longpassword"',
+                     '"notice":' + json.dumps(history.NOT_EVIDENCE).replace("history", r"hist\u006fry")):
+        path.write_text('{"memories":["Plain note"],' + metadata + '}', encoding="utf-8")
+        with pytest.raises(StoreError) as refusal:
+            imports.preview(sstore, path.name)
+        assert "longpassword" not in str(refusal.value) and "Plain note" not in str(refusal.value)
+    assert not inbox.pending(sstore)
+
+
+def test_oversized_quotes_are_held_without_content(sstore, src):
+    path = src / "graph.jsonl"
+    data = {"type": "entity", "name": "Build", "observations": ["Short", "Small"], "metadata": "z" * 501}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    plan = imports.preview(sstore, path.name)
+    assert [i["state"] for i in plan["items"]] == ["split", "split"]
+    assert "Build" not in str(plan) and "Short" not in str(plan) and "zz" not in str(plan)
+    with pytest.raises(StoreError, match="distinct ready"):
+        imports.stage(sstore, path.name, plan["sha256"])
+
+
+@pytest.mark.parametrize("bad", ['[{"text": "Hidden", "text": "Other"}]', '[{"text":"Hidden","memory":"Other"}]',
+                                 '["Hidden", NaN]', '[' * 3000, '["Hidden", "\\ud800"]'])
+def test_invalid_document_is_rejected_as_a_whole(sstore, src, bad):
+    path = src / "notes.json"
+    path.write_text(bad, encoding="utf-8")
+    with pytest.raises(StoreError) as refusal:
+        imports.preview(sstore, path.name)
+    assert "Hidden" not in str(refusal.value) and "Other" not in str(refusal.value)
+    assert not inbox.pending(sstore)
+
+
+def test_rejects_linked_source_files(sstore, src):
+    path = src / "notes.md"
+    path.write_text("Link target.", encoding="utf-8")
+    try:
+        (src / "linked.md").hardlink_to(path)
+    except (NotImplementedError, OSError):
+        pytest.skip("no hard links on this filesystem")
+    with pytest.raises(StoreError, match="without links"):
+        imports.preview(sstore, path.name)
+    assert not inbox.pending(sstore)
+
+
+def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "notes.md").write_text("# Build\n- Build with make.\n- Release builds run on Friday.\n",
+                                      encoding="utf-8")
+    assert cli.main(["init", "memory", "--source-root", "../project"]) == 0
+    capsys.readouterr()
+    command = ["--store", "memory", "import", "notes.md"]
+    assert cli.main(command) == 0
+    out, _ = capsys.readouterr()
+    assert "2 ready" in out and "Build with make." in out
+    sha = out.split("--stage ")[1].split()[0]
+    assert cli.main([*command, "--stage", sha, "--item", "1"]) == 0
+    out, _ = capsys.readouterr()
+    assert "From the store directory" in out and "inbox show" in out and "Build with make." not in out
+    assert cli.main(["--store", "memory", "inbox", "list"]) == 0
+    out, _ = capsys.readouterr()
+    memory = Memory("memory")
+    [draft] = memory.pending_drafts()
+    assert draft in out
+    assert memory.review_draft(draft)["selected_spans"] == ["- Build with make."]
+    assert not memory.recall("Build").entries

@@ -1,6 +1,7 @@
 """Selectors: every kind, the exactly-once rule, line endings, encodings, the
 linear-time regex matcher, and the span conventions the eval fixtures pin."""
 import glob
+import json
 import os
 import re
 import time
@@ -250,7 +251,19 @@ def test_every_eval_fixture_span_digest_verifies(where, source, files):
         s = sel.select(f.read_text(encoding="utf-8"), source["select"], source["ref"])
         assert s.status != sel.INVALID, (where, s.reason)
         if s.ok:
-            digests.append(span_digest(s.span))
-            if source.get("quote") is not None and span_digest(s.span) == source["sha256"]:
+            digests.append(s.sha256)
+            if source.get("quote") is not None and s.sha256 == source["sha256"]:
                 assert source["quote"] == s.span
     assert source["sha256"] in digests, where
+
+
+@pytest.mark.parametrize("reserved,ordinary", [
+    ("[unfinished", " [unfinished"), ("{", " {"), ("NaN", "nan"), ("-Infinity", "+Infinity"),
+    ("1e+3", "1e"), ("-0", "+0"), ("1.00", "01"), ("3", "٣"), ("false \t", "false\n"),
+])
+def test_json_string_digest_reserves_only_normalized_spec_spellings(reserved, ordinary):
+    selector = {"kind": "json_path", "path": "$.value"}
+    for text in (reserved, ordinary):
+        found = sel.select(json.dumps({"value": text}), selector)
+        assert found.ok and found.span == text
+        assert (found.sha256 != span_digest(text)) == (text == reserved)

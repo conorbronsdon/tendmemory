@@ -8,6 +8,22 @@ CI builds the site and uploads it as a workflow artifact
 named `site`. Nothing deploys it. This file describes how the maintainer could
 serve it on tendmemory.com with Cloudflare Pages, if that is the decision.
 
+## Read the site locally
+
+From the checkout, with Python 3.11 or newer in a virtual environment, run
+
+```sh
+python -m pip install --require-hashes -r site/requirements.txt
+python site/test_site.py
+python site/build_site.py --out site/_build
+```
+
+Open `site/_build/index.html` or copy the entire `_build` directory to
+another device. The guides, navigation, page outlines, styles and schemas
+work offline without JavaScript or a web server. On small screens, choose
+**Browse guides**. **On this page** jumps between sections in longer guides.
+Source files on GitHub and other external references require a connection.
+
 ## What gets served
 
 `python site/build_site.py --out site/_build` writes a plain static tree:
@@ -16,9 +32,18 @@ serve it on tendmemory.com with Cloudflare Pages, if that is the decision.
 index.html              from README.md
 SECURITY.html           from SECURITY.md
 docs/<NAME>.html        from docs/<NAME>.md
+<directory>/index.html  from selected adapter, SDK, launcher and reference READMEs
+eval/RULES.html         from eval/RULES.md
+npm/RELEASING.html      from npm/RELEASING.md
 schema/*.json           every JSON file whose $id starts with https://tendmemory.com/
 style.css
 ```
+
+Add a guide to `GUIDES` in `site/build_site.py` to choose its navigation
+group and link text. New top-level Markdown files in `docs/` appear in
+**More guides** until assigned. Other directories publish only listed guides.
+Update the page inventory in `site/test_site.py` when adding a guide outside
+`docs/`.
 
 The schema files have to stay at those paths: the record and sidecar schemas
 declare `$id`s `https://tendmemory.com/schema/record-schema.json` and

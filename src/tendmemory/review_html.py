@@ -5,7 +5,6 @@ a sidecar, or copy a decision's statements into an HTML file.
 """
 from __future__ import annotations
 
-import hashlib
 from html import escape
 import json
 
@@ -13,10 +12,8 @@ from jsonschema import Draft202012Validator
 
 from . import gate, proposals, review, selectors
 from .credentials import credential_findings, find_credentials
-from .recordfile import RecordFileError, split_record_file
-from .schema import RECORD_SCHEMA, record_errors
-from .spans import span_digest
-from .store import ACTIVE_DIRS, StoreError, refuses_unfinished_restore
+from .schema import RECORD_SCHEMA
+from .store import StoreError, refuses_unfinished_restore
 from .textsafe import visible
 
 
@@ -63,25 +60,6 @@ def _text(value):
     return escape(visible(value).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
-def _record(store, rid, digest):
-    """Only show a public record from the exact bytes a proposal names."""
-    directory, path = proposals.record_file(store, rid)
-    if directory not in ACTIVE_DIRS:
-        return None
-    try:
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            return None
-        record, body = split_record_file(data.decode("utf-8"))
-        if (not isinstance(record, dict) or record.get("id") != rid or record.get("sensitive")
-                or record.get("status") != "active" or record_errors(record, "minimal", authority=False)
-                or credential_findings(record, body)):
-            return None
-        return record
-    except (OSError, ValueError, RecordFileError):
-        return None
-
-
 def _span(store, evidence):
     """Show a selected local span only if it still matches the gated digest."""
     ref, selector = evidence["ref"], evidence.get("select")
@@ -95,7 +73,9 @@ def _span(store, evidence):
     selected = selectors.select(read.text, selector, ref) if read.ok else None
     if not selected or not selected.ok:
         return "<p>Selected span unavailable.</p>"
-    if (span_digest(selected.span) != evidence["sha256"]
+    if selected.legacy_digest(evidence["sha256"]):
+        return '<p class="warn">Unverifiable. ' + _text(selectors.LEGACY_TYPE) + '.</p>'
+    if (selected.sha256 != evidence["sha256"]
             or ("quote" in evidence and selected.span != evidence["quote"])):
         return '<p class="warn">Source changed. Run the curator again before deciding.</p>'
     if "quote" in evidence:
@@ -132,6 +112,14 @@ def _after(item, records):
         return "A flag leaves memory unchanged. A person can acknowledge or resolve it."
     if action == "confirm":
         return "Keep this claim and renew its review date."
+    if action == "amend" and "demote_hot" in item:
+        return "Remove the startup line. Keep the claim, sources and review date."
+    if action == "amend" and "bind_json" in item:
+        from .bind_json import summary
+
+        return _text(summary(item))
+    if action == "amend" and "depends_on" in item:
+        return _text(review.dependency_preview(records[item["target"]], item))
     if action == "amend":
         return "Keep this claim and update its sources using the evidence below."
     if action == "retract":
@@ -153,7 +141,7 @@ def _after(item, records):
     return result
 
 
-def _item(store, item, decision):
+def _item(store, item, decision, ancestors):
     withheld = ('<article><h2>Preview withheld</h2><p>The record changed, is unavailable, '
                 'or contains protected content.</p></article>')
     if credential_findings(item) or find_credentials(json.dumps(item)):
@@ -164,7 +152,7 @@ def _item(store, item, decision):
         refs.append((item["survivor"], item["survivor_sha256"]))
     records = {}
     for rid, digest in refs:
-        record = _record(store, rid, digest)
+        record = review.preview_record(store, rid, digest)
         if not record:
             return withheld
         records[rid] = record
@@ -176,6 +164,9 @@ def _item(store, item, decision):
         f'<code>{_text(item["target"])}</code></h2>',
         f'<b>{_text(decision or "Open")}</b>',
     ]
+    warning = review.delivery_warning(store, item, before, ancestors=ancestors)
+    if warning:
+        lines.append(f'<p><strong>{_text(warning)}</strong></p>')
     if item.get("downgraded_from"):
         lines.append(f'<p>The gate changed {_text(item["downgraded_from"])} into a flag.</p>')
     if item.get("held_for_person") and not decision:
@@ -221,8 +212,9 @@ def render(store, run: str) -> str:
              f'{len(data["rejected"])} rejected by the gate</p></header>']
     if not items:
         lines.append("<h2>No proposals to review</h2>")
+    ancestors = review.startup_ancestors(store, items)
     for item in items:
-        lines.append(_item(store, item, decisions.get(item["id"])))
+        lines.append(_item(store, item, decisions.get(item["id"]), ancestors))
     lines.append(f'<footer><p>Review the current run with <code>tendmem review {_text(run)} '
                  '--format diff</code> before recording a decision in the terminal. '
                  'A separate apply step checks the evidence again.</p></footer></body></html>\n')

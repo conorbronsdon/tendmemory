@@ -9,7 +9,8 @@ export type Resolution = {
   observed_at: string;
   if_unreadable: "say_unknown" | "ask";
 } & (
-  | { status: "read"; text: string; reason: null }
+  | { status: "read"; text: string; reason: null;
+      value_type?: "string" | "array" | "object" | "boolean" | "null" | "number" }
   | { status: "unreadable"; text: null; reason: string }
 );
 
@@ -59,6 +60,26 @@ export interface RecallResult {
   reads_left: number;
 }
 
+export interface DraftDecision {
+  draft: string;
+  state: "applied" | "declined";
+  at: string;
+  receipt: string;
+  review_sha256: string;
+}
+
+export type DraftStatus =
+  | { draft: string; state: "pending"; decline_sha256: string }
+  | DraftDecision;
+
+export interface WhatIfResult {
+  id: string;
+  stale: string[];
+  flagged: string[];
+  evidence: false;
+  notice: string;
+}
+
 interface Historical {
   class: "history";
   evidence: false;
@@ -87,10 +108,12 @@ export interface HistoryResult extends Historical {
   notes: string[];
 }
 
-export type Curator = "lint" | "rot" | "contradiction";
+export type Curator = "lint" | "rot" | "contradiction" | "lineage";
 
 export interface Selection {
   id: string;
+  /** Review priority only. A changed assumption is never evidence. */
+  dependency_changed?: boolean;
   base_sha256: string;
   record: Record<string, unknown>;
   body: string;
@@ -114,6 +137,11 @@ export interface Plan {
   budget: Record<string, number>;
 }
 
+export type Dependency =
+  | { record: string; subject?: never; ref?: never }
+  | { subject: string; record?: never; ref?: never }
+  | { ref: string; record?: never; subject?: never };
+
 export interface Proposal {
   action: "confirm" | "supersede" | "repoint" | "retract" | "merge" | "down_weight" | "amend" | "flag";
   target: string;
@@ -121,6 +149,8 @@ export interface Proposal {
   reasoning?: string;
   confidence?: "low" | "medium" | "high";
   evidence?: { ref: string; select?: Selector; quote?: string }[];
+  /** An amend proposal replaces the full list. An empty list removes all assumptions. */
+  depends_on?: Dependency[];
   cites?: { id: string; sha256: string }[];
   successor?: { claim: string; [field: string]: unknown };
   valid_to?: string;
@@ -163,4 +193,27 @@ export interface DiffReport {
   counts: { candidates: number; affected: number; unreadable: number };
   affected: { id: string; state: ReadState; sources: Record<string, unknown>[] }[];
   unreadable: { id: string; end: string; reason: string }[];
+}
+
+/** Inventory of active records, including expired ones. No live source reads. */
+export interface MaintenanceStatus {
+  as_of: string;
+  days: number;
+  records: { active: number; sensitive_skipped: number };
+  /** Private record IDs appear only when includeDeadlines is true. */
+  deadline_details?: {
+    items: Array<{
+      id: string;
+      hot: boolean;
+      procedural: boolean;
+      boundary: { kind: "valid_to" | "date_reached" | "review"; date: string; days_left: number } | null;
+    }>;
+    withheld: number;
+  };
+  deadlines: { reached: number; soon: number; missing: number };
+  evidence: { verified: number; changed: number; no_result: number; no_selector: number };
+  pending: { drafts: number; reviews: number; config: number };
+  unreadable: { records: number; runs: number };
+  /** Presentation only. Do not execute output as shell commands. */
+  attention: Array<{ count: number; reason: string; command: string }>;
 }

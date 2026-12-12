@@ -17,8 +17,8 @@ files), and read every file from HEAD's blobs, refusing a symlink, a
 submodule or an empty subtree, so what is checked is what the migration commit holds. Apply is bound to the
 digest of `proposals.json`, needs a person (a `spec_version` change lowers
 protection, config.loosening_reasons), and plans again from HEAD, guard
-included, before the prompt. Anything that differs from what was reviewed
-refuses the whole batch. It writes `config.yaml` with a `config`
+included, before and after the prompt. Anything that differs from what was
+reviewed refuses the whole batch. It writes `config.yaml` with a `config`
 receipt in a `tendmem config` commit, so the configuration stays receipted.
 
 The guard (`change_problems`) holds every step to SPEC section 4 in code: a
@@ -44,12 +44,13 @@ from typing import Callable
 
 import yaml
 
+from . import audit_json
 from . import SPEC_VERSION
 from . import config as cfg
 from .recordfile import RecordFileError, quote_sources, split_record_file, write_text_lf
 from .schema import RECORD_SCHEMA, _messages, build_validator, record_errors
 from .spans import file_digest, span_digest
-from .store import RECORD_DIRS, StoreError, _git, _rand, _store_git_args, git_env
+from .store import RECORD_DIRS, StoreError, _git, _rand, _store_git_args, git_env, parse_receipt
 
 CURATOR = "migrate"
 RECORD_ACTION = "migrate_record"
@@ -435,7 +436,7 @@ def _items(store, source: str, target: str, files: dict) -> list:
         name = rel.split("/", 1)[1]
         if kind == INBOX_ACTION:
             try:
-                data = json.loads(raw.decode("utf-8"))
+                data = audit_json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
                 problems.append("inbox draft %s cannot be read: %s" % (rel, exc))
                 continue
@@ -517,10 +518,12 @@ def _load_run(store, run: str) -> tuple:
     if not isinstance(run, str) or not _RUN_RE.fullmatch(run):
         raise MigrateError("%r is not a migrate run id" % (run,))
     path = store.root / "proposals" / run / "proposals.json"
+    if not store._is_plain_file(path):
+        raise MigrateError("no readable migrate run %s" % run)
     try:
         raw = path.read_bytes()
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        data = audit_json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
         raise MigrateError("no readable migrate run %s" % run) from None
     if not (isinstance(data, dict) and data.get("run") == run and data.get("curator") == CURATOR
             and isinstance(data.get("items"), list)):
@@ -551,20 +554,47 @@ def plan(store, target: str) -> dict:
 
 
 def _used(store, run: str) -> str | None:
-    """Why the run counts as applied, or None: a receipt in the tree that
-    names it, whether that receipt counts or not."""
-    for p in store._receipt_paths():
-        data = store._read_receipt(p)
+    """A receipt can prevent replay even when it no longer grants approval.
+
+    Check every current receipt as before. For a missing or altered config
+    receipt, the audit retains the original blob id from its addition to Git.
+    This also covers runs applied before this check was introduced.
+    """
+    counted, problems = store.counted_receipts()
+    current = dict(counted)
+    prior = {oid: rel for rel, (oid, _) in store._receipt_audit().items()
+             if rel.endswith("-config.json") and store.root / rel not in current}
+    for name in problems:
+        path = store.root / "receipts" / name
+        current[path] = store._read_receipt(path)
+    for p, data in current.items():
         change = data.get("change") if isinstance(data, dict) else None
         if isinstance(change, dict) and change.get("run") == run:
             return "receipt %s names it" % p.name
+    blobs = store._blob_contents(prior)
+    for oid, rel in prior.items():
+        if oid not in blobs:
+            raise MigrateError("cannot check migration receipt history; nothing was applied")
+        data = parse_receipt(blobs[oid])
+        if not isinstance(data, dict) or data.get("kind") != "config" or data.get("action") != CURATOR:
+            continue
+        change = data.get("change")
+        if isinstance(change, dict) and change.get("run") == run:
+            return "the original receipt %s in Git names it" % Path(rel).name
     return None
 
 
-def _check_batch(store, run: str, data: dict) -> tuple:
+def _check_batch(store, run: str, confirm: str) -> tuple:
     """Plan again from the store as it is now and compare with the reviewed
     batch. Returns (source, target, files, config), the config parsed from
     the HEAD bytes the batch digests."""
+    store._require_receipted_config()
+    data, raw, _ = _load_run(store, run)
+    if file_digest(raw) != confirm:
+        raise MigrateError("run %s does not have that batch digest; nothing was applied" % run)
+    used = _used(store, run)
+    if used:
+        raise MigrateError("run %s was already applied (%s)" % (run, used))
     files, config = _head_state(store)
     source, target = _endpoints(store, data.get("to"), config)
     if data.get("from") != source:
@@ -587,19 +617,16 @@ def apply(store, run: str, confirm: str, confirm_as_person: bool = False) -> dic
     if not isinstance(confirm, str) or not _SHA.fullmatch(confirm):
         raise MigrateError("--confirm takes the batch digest that `tendmem migrate plan` printed")
     with store._lock():
-        store._require_receipted_config()
-        data, raw, _ = _load_run(store, run)
-        if file_digest(raw) != confirm:
-            raise MigrateError("run %s does not have that batch digest; nothing was applied" % run)
-        used = _used(store, run)
-        if used:
-            raise MigrateError("run %s was already applied (%s)" % (run, used))
-        source, target, files, config = _check_batch(store, run, data)
+        source, target, _, _ = _check_batch(store, run, confirm)
         require_person(confirm_as_person, run, "Migrating the store from spec %s to spec %s (run %s)"
                        % (source, target, run))
+        # The lock serializes kernel writers. A person can still change the
+        # files or commit while the prompt is open.
+        store.config, store.config_warning = store._load_config()
+        source, target, files, config = _check_batch(store, run, confirm)
         change = {"key": "spec_version", "value": target, "from": source, "run": run, "batch_sha256": confirm}
         new = dict(copy.deepcopy(config), spec_version=target)
-        store._save_config(new, "migrate", store.config["principal"], change=change,
+        store._save_config(new, "migrate", config["principal"], change=change,
                            message="tendmem config: migrate spec %s to %s\n\nrun: %s\nfiles: %d\n"
                                    "batch-sha256: %s\n" % (source, target, run, files, confirm))
         receipt = store._receipt_paths()[-1]
@@ -639,7 +666,7 @@ def hand_edit_problem(store, on_disk: dict) -> str | None:
         for kind, rel, raw in bound:
             try:
                 if kind == INBOX_ACTION:
-                    data = json.loads(raw.decode("utf-8"))
+                    data = audit_json.loads(raw.decode("utf-8"))
                     record = data.get("record") if isinstance(data, dict) else None
                 else:
                     record, _ = split_record_file(raw.decode("utf-8"))

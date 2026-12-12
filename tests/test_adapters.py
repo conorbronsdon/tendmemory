@@ -72,7 +72,7 @@ def _check_adapter(name, demo, monkeypatch, capsys):
             ran += 1
             code, out, err = run_line(line, ran, monkeypatch, capsys)
             assert code == 0, (path.name, line, err)
-            if "recall --hot" in line:
+            if "adapter session-start" in line:
                 assert "corvane-approval-pending" in out, out
             if line.startswith("tendmem capture"):
                 assert "captured record" in out

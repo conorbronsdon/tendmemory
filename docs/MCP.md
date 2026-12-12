@@ -69,7 +69,7 @@ tracked files or settings.
 
 | Tool | Arguments | What the agent receives |
 | --- | --- | --- |
-| `recall` | `query`, optional boolean `resolve` | Eligible matches in the kernel's ranked frames with authority and current read states. |
+| `recall` | `query`, optional `subject`, `match` and boolean `resolve` | Eligible matches in the kernel's ranked frames with authority and current read states. |
 | `get` | `id`, optional boolean `resolve` | One current frame, following supersession to an eligible successor. |
 | `why` | `id` | Eligibility, source comparisons, dependencies and lineage. |
 | `history` | An `id`, one date, or both | A chain, records valid on `valid_at`, or records held at the end of `believed_at` in UTC. Use YYYY-MM-DD. |
@@ -78,6 +78,36 @@ Resolution defaults to false. A pointer label cannot answer a question
 about the value. If resolution fails, follow the frame's instructions to
 ask or say the value is unknown. Both `why` and `history` may include retired
 information. Their output is historical and grants no authority.
+
+### Search or browse a subject
+
+Send these `recall` arguments to find records about café access in one
+project. Both words must appear somewhere across a memory's subject,
+entities and claim. Omit `match` or set it to `"any"` to accept either word.
+
+```json
+{"query": "café access", "subject": "projects/paris", "match": "all"}
+```
+
+Queries accept up to 1,024 characters. Matching ignores case and recognizes
+equivalent Unicode spellings, including decomposed accents. Accents still
+matter, so `cafe` and `café` are different words. The returned claim keeps
+the spelling in the record.
+
+To browse the same project, pass the required `query` key with an empty
+string and a valid subject. Whitespace or punctuation alone is invalid.
+
+```json
+{"query": "", "subject": "projects/paris"}
+```
+
+The subject filter includes `projects/paris` and `projects/paris/access`
+and excludes `projects/paris-office`. Use an ASCII path of up to 160
+characters. Capitalization and one trailing slash are optional. Wildcards
+are invalid. The same eligibility, source checks and recall budgets apply
+to browsing and searching.
+
+### Transport
 
 The transport is newline-delimited UTF-8 JSON-RPC over stdio. Starting
 `tendmem --store PATH mcp` directly waits for a client handshake. The
@@ -107,6 +137,9 @@ erase, scrub or confirmation tool.
   Pass `module` and a boolean `enabled` to request a change to `authority`,
   `source-registry` or `sensitive-sidecar`. Dependency checks still apply.
   A reduction remains pending until a person confirms it separately.
+  These three switches do not report the store's [subject policy](SUBJECT_POLICY.md).
+  An approved policy still applies to draft captures. Review and change
+  subject rules locally with `tendmem subjects` and `tendmem config`.
 
 For example, after the [build instructions walkthrough](EXPLORER.md), use
 these capture arguments on a fresh store with the same source root.

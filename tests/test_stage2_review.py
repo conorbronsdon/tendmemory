@@ -223,6 +223,8 @@ def test_evidence_on_an_unstructured_json_field_does_not_qualify(tmp_path, clock
     value = "600"
     ok = [{"ref": "api/limits.json", "select": {"kind": "json_path", "path": "$.limit"},
            "quote": value, "sha256": span_digest(value)}]
+    assert not check_evidence(store, target, ok).passed
+    ok[0]["sha256"] = span_digest(value, json_string=False)
     assert check_evidence(store, target, ok).items[0].cls == "system_of_record"
 
 

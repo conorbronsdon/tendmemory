@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import remotes, sidecar
-from .recordfile import RecordFileError, read_text, split_record_file
+from .recordfile import RecordFileError, split_record_file
 
 RESIDUE = (
     "other clones of this store, and every copy made from them",
@@ -238,7 +238,7 @@ def _related(store, ids, paths) -> list:
     current = {}
     for d, p in store.iter_record_files(RECORD_DIRS):
         try:
-            text = read_text(p)
+            text = store._read_record_text(p)
             record, _ = split_record_file(text)
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue

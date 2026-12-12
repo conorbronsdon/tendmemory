@@ -59,12 +59,13 @@ PRESETS = {
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
 PROVIDED = ("authority", "source-registry", "remote-readers", "ci", "context-drift", "sensitive-sidecar",
-            "extra-curators", "ui", "mcp-server", "read-receipts")
+            "extra-curators", "ui", "mcp-server", "read-receipts", "dependencies", "subject-registry",
+            "import-restore", "cost-ledger", "access-inheritance", "hybrid-index")
 
 # The extra-curators module's curators, each toggled on its own (MODULES
-# section 14). Only contradiction is built; pattern and lineage are v1.5.
+# section 14). Pattern remains unavailable.
 CURATORS = ("contradiction", "pattern", "lineage")
-CURATORS_BUILT = ("contradiction",)
+CURATORS_BUILT = ("contradiction", "lineage")
 DEFAULT_CURATORS = {name: False for name in CURATORS}
 
 # The pass budget (DESIGN section 12): records reviewed, source reads and
@@ -167,9 +168,10 @@ def shape_problems(config) -> list:
     if root is not None and not (isinstance(root, str) and root.strip()):
         problems.append("source_root must be a path")
     problems += _curation_problems(config)
-    digest = config.get(REGISTRY_KEY)
-    if digest is not None and not _is_digest(digest):
-        problems.append("%s must be a sha256 hex digest" % REGISTRY_KEY)
+    for key in (REGISTRY_KEY, SUBJECT_KEY):
+        digest = config.get(key)
+        if digest is not None and not _is_digest(digest):
+            problems.append("%s must be a sha256 hex digest" % key)
     if config.get(ORIGIN_KEY, None) not in (None, EVAL_ORIGIN):
         problems.append("origin, when present, is %s" % EVAL_ORIGIN)
     return problems
@@ -219,6 +221,7 @@ def curator_enabled(config: dict, name: str) -> bool:
 # section 5: the registry decides what counts as ground truth, so adding or
 # changing an entry needs a person). Any change to it needs a person.
 REGISTRY_KEY = "source_registry_sha256"
+SUBJECT_KEY = "subject_registry_sha256"
 
 # A store made by the eval support module to hold a fixture (choice 65). Set
 # only at init, by that module; no config change or accepted hand edit can
@@ -374,13 +377,15 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if n < 1:
             raise ConfigError("curation.%s is at least 1" % name)
         new["curation"][name] = n
-    elif key == REGISTRY_KEY:
+    elif key in (REGISTRY_KEY, SUBJECT_KEY):
         if value is None or str(value).strip().lower() in ("", "none", "null"):
-            new.pop(REGISTRY_KEY, None)
+            new.pop(key, None)
         elif _is_digest(str(value).strip()):
-            new[REGISTRY_KEY] = str(value).strip()
+            if key == SUBJECT_KEY and not new["modules"].get("subject-registry"):
+                raise ConfigError("enable modules.subject-registry before requesting a subject registry")
+            new[key] = str(value).strip()
         else:
-            raise ConfigError("%s must be a sha256 hex digest" % REGISTRY_KEY)
+            raise ConfigError("%s must be a sha256 hex digest" % key)
     elif key == "source_root":
         if value is None or str(value).strip().lower() in ("", "none", "null"):
             new.pop("source_root", None)
@@ -427,7 +432,7 @@ def loosening_reasons(old: dict, new: dict) -> list:
         if now[k] > was[k]:
             reasons.append("raises curation.%s" % k)
     known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
-             "source_root", "curation", "curators", REGISTRY_KEY}
+             "source_root", "curation", "curators", REGISTRY_KEY, SUBJECT_KEY}
     for k in set(old) | set(new):
         if k not in known and old.get(k) != new.get(k):
             reasons.append("changes %s, which has no protection ranking" % k)
@@ -436,7 +441,7 @@ def loosening_reasons(old: dict, new: dict) -> list:
     # change to it needs a person.
     # The registry digest decides which locations can make a source a system
     # of record, so any change to it needs a person too.
-    for k in ("spec_version", "scope", "principal", "source_root", REGISTRY_KEY):
+    for k in ("spec_version", "scope", "principal", "source_root", REGISTRY_KEY, SUBJECT_KEY):
         if old.get(k) != new.get(k):
             reasons.append("changes %s" % k)
     return reasons

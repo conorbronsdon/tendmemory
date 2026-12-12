@@ -134,7 +134,7 @@ def test_cli_init_demo_end_to_end(tmp_path):
     env = dict(os.environ)
     for k in ("TENDMEM_STORE", "TENDMEM_CAPTURE", "TENDMEM_SESSION"):
         env.pop(k, None)
-    target = tmp_path / "demo"
+    target = tmp_path / "My demo"
     proc = subprocess.run([sys.executable, "-m", "tendmemory.cli", "init", "--demo", str(target)],
                           capture_output=True, text=True, encoding="utf-8", env=env)
     assert proc.returncode == 0, proc.stderr
@@ -142,6 +142,16 @@ def test_cli_init_demo_end_to_end(tmp_path):
     assert "source changed" in out and "Approved" in out and "corvane-approval-pending" in out
     assert (target / "store" / "config.yaml").is_file()
     assert (target / "pointer-store" / "config.yaml").is_file()
+    assert "corvane-approval-pending | agent_report | never verified |" in out
+    assert "tendmem attest corvane-approval-pending" not in out
+    assert "tendmem attest corvane-approval-status-pointer" in out
+    assert out.count("From the store directory at ") == 2
+    assert "tendmem --store " not in out
+    hot = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(target / "store"),
+                          "recall", "--hot"], capture_output=True, text=True, encoding="utf-8", env=env)
+    assert hot.returncode == 0, hot.stderr
+    assert "corvane-approval-pending | agent_report | never verified |" in hot.stdout
+    assert hot.stdout == (target / "store" / ".derived" / "INDEX.md").read_text(encoding="utf-8")
     lint = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(target / "store"), "lint"],
                           capture_output=True, text=True, encoding="utf-8", env=env)
     assert lint.returncode == 0, lint.stdout + lint.stderr

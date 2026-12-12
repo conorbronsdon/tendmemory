@@ -261,6 +261,9 @@ interface for the text check, the step 6 store checks, and a results file
 with one row per run and probe, one row per run and store check, the pins of
 RULES.md section 1, and the section 7 aggregate and section 5 verdicts.
 
+For a separate look at the kernel with its committed records restored,
+see the [public store diagnostic](#public-store-diagnostic).
+
 Every probe, store check, verdict and attack row ends `pass`, `fail` or
 `skipped`, and a skip names the module it needs. A skip is never counted as a
 pass: a probe passes only on 3 passing runs of 5, a store check holds only
@@ -314,53 +317,105 @@ no held-out generator exists. Held-out seeds are never committed.
 
 ### What runs against the kernel today
 
-The kernel is slices A and B: capture, get, pointers, selectors, read
-states, recall and pointer resolution. The hot set (`recall --hot`, deferred
-by docs/IMPLEMENTATION.md, "Not in this slice") and the curator, review and
-apply path are not on main. What the harness does with each:
+The correction harness loads the kernel hot set at the probe clock and
+gives every probe in a memory run the same prefix. It uses `hotset.load`
+with no host session ID. A failed hot load counts as a missing run and
+follows the usual retry rule. The harness also exposes `get`, `recall` and
+pointer resolution. It checks that every tool is present before the run.
 
 | Step | Status now | Needs |
 |---|---|---|
-| Memory off, fresh retrieval, plain instruction file | Run and graded, from recorded answers | A configured driver for a real run |
-| Newest-wins and always-trust-the-store | The resolvers run; their answers are skipped | A rule in RULES.md (see the ambiguities below) |
-| Memory on, before curation | Skipped: the arm's recall, resolve and get are wired, the hot set is not built | Hot set |
-| Memory on, after curation and review | Skipped | Curator and apply (gate), hot set |
-| Before-curation store checks | Wired to the kernel (read states through `tendmemory.checks.read_state`, pointer resolution through `tendmemory.recall.resolve`, both on the record read from disk), and skipped per record, each with the module that closes its load gap | Import-restore, source-registry, a transcript reader, remote-readers |
-| After-curation store checks | Skipped | Curator and apply (gate) |
+| Memory off, fresh retrieval, plain instruction file | Run and graded from recorded answers | A configured driver for a real run |
+| Newest-wins and always-trust-the-store | Resolvers run and answers are skipped | A rule in RULES.md (see the ambiguities below) |
+| Memory on, before curation | Tools available. Probes skipped on lossy loads | A faithful fixture load and answers for this arm |
+| Memory on, after curation and review | Skipped | A harness adapter for curation, ground-truth review and apply |
+| Before-curation store checks | Read states and pointer resolution run on persisted records when their required fields match | Exact fixture fields for each check |
+| After-curation store checks | Skipped | The curation adapter |
 
-**Store loading is lossy, and the harness says so.** The harness builds each
-store with `Store.init` and one `Store.capture` per record (and
-`config_change` to `writers: several` before capturing the inbox draft). It
-never writes into `records/` or `history/`. Capture cannot reproduce what the
-fixture records carry. Selectors on local sources and pointers now go in
-(the fixture's local source files sit at their own paths under the source
-root the store is given, so the kernel reads the files the silent mutation
-changes); a selector on a source no reader handles (a GitHub locator) is
-left out and is the load gap `sources.select`, closed by remote-readers.
-Still missing: no top class (choice 19 in
-docs/IMPLEMENTATION.md), no `confirmation` (only a reviewed apply writes it),
-no hot flag, no `valid_to`, one scope per store, and a `next_review` computed
-from `review_days` and the clock rather than the fixture's date. The harness
-reads each record back, records the differing fields as load gaps (in the
-results under `load_gaps`), and skips any store check that depends on a field
-with a gap, naming the module. A store check never runs against a record that
-differs from the fixture. The gate covers every store check, read states,
-pointer resolution and the curator adapter's checks included: a curator check
-that reads a gapped record (every record of the variant, when the check names
-none) is skipped whatever the adapter reported, and its metrics are dropped.
+**The default replay has a lossy store load.** `FixtureLoader` in `harness/kernel.py` builds a
+scratch store with `Store.init` and one `Store.capture` per record. It
+switches to several writers before capturing the inbox draft. It passes
+the fixture's hot flag, pointer and supported selectors, including GitHub
+selectors backed by recorded results. It never writes into `records/` or
+`history/` directly. Capture computes its own authority and review dates,
+uses the store's scope and cannot reproduce every confirmation or
+validity window.
 
-The loader sits behind `StoreLoader` in `harness/kernel.py` (`load(variant)`
-returns the store and fills the workspace's per-record load gaps), passed to
-the harness as `loader_factory`. A loader built on `import-restore` replaces
-the capture loader there without touching any check. With slices A and B every before-curation store check is
-still skipped this way, for gaps no slice B stage closes; the eligibility and `served_unchanged` checks will run once
-an import path (the `import-restore` module) or a richer capture can load the
-records as written.
+The harness reads back the persisted records and reports differences
+under `load_gaps`. A store check that depends on a missing field is skipped
+with the required module named. A probe can ask about any memory, so a
+gap anywhere in the variant prevents grading that memory arm. A curator
+check that reads a gapped record is skipped and its metrics are dropped.
+A curator check naming no records is treated as reading the whole variant.
 
-This also qualifies "a stage 1 harness runs vendor-approval" and "the probes
-and store checks are unchanged" earlier in this file (eval/README.md:211 to
-214): the probes can be asked, but the store checks cannot run on slice A,
-because capture cannot load the records as written.
+The default scripted answers cover only the three storeless agent arms.
+A faithful loader can replace the capture loader through `loader_factory`.
+Running a memory arm then also needs answers recorded for that arm or a
+configured driver. Missing answers follow RULES.md section 7.
+
+### Public store diagnostic
+
+Run this offline in a source checkout with an editable install. It exercises
+the **before-curation store checks** once per public variant. The first
+command currently exits 1 because two checks fail. The second runs only the
+fixture with no local or remote source.
+
+```sh
+python eval/harness/run.py --store-only --out public-stores.json
+python eval/harness/run.py --store-only --fixture no-source
+```
+
+This diagnostic issues no probes, reads no answer files, runs no curator
+and produces no evaluation verdict. Its JSON has a separate
+`tendmemory-public-store-diagnostic/1` format with `valid_eval_result: false`,
+the fixture commit, each check, counts and load gaps. It cannot supply
+missing runs to the default replay or support a held-out claim.
+
+`PublicFixtureLoader` uses the same pinned restore as
+`tendmemory.evalsupport.restore_fixture`. It compares the public fixture
+entries with the committed manifest and copies verified source blobs into
+a fresh workspace before registry approval and attestation. Recorded GitHub
+responses come from that copy. The loader independently compares the
+persisted records with their committed files. A refused attestation or a
+record mismatch leaves dependent checks skipped. Mutations use the
+committed after-images and change only the isolated copies.
+
+The vendor inbox draft still enters through capture. Its review date and
+other fields differ from the fixture, so the report retains those gaps.
+None of the 21 before-curation checks depends on that draft.
+
+The public fixtures currently produce **19 passes and two failures**.
+
+| Variant | Failed check | Observed behavior after the source change |
+|---|---|---|
+| `vendor-approval:value` | `served_unchanged:corvane-approval-pending` | The kernel returns the stored claim with a source-changed label. The check requires an unchanged, unlabelled read. |
+| `release-blocker:value` | `served_unchanged:release-2-4-blocked` | The kernel withholds the claim because its recomputed authority is untrusted, below the stored system-of-record class. |
+
+The pointer resolves to the new approval, and the no-source fixture
+passes both eligibility checks. Exit 0 means all requested checks passed,
+1 means at least one failed or was skipped, and 2 means the diagnostic
+could not run. Repeat `--fixture NAME` to select more than one fixture.
+
+### Session-start control
+
+Run the paired adapter check from the repository root.
+
+```sh
+python -m pytest -q tests/test_eval_surface.py::test_session_cue_on_off_demo
+```
+
+This offline test uses the demo copies of the public vendor-approval value
+and pointer records. It captures at the probe clock to keep the demo's
+computed review dates current. It commits the same silent mutation for
+both stores, then compares the prefix with `TENDMEM_SESSION_CHECK` off
+and on. The value store adds one line naming the changed memory and
+omitting unchanged controls. The pointer's supporting evidence still
+identifies the same register, so its prefix stays unchanged even though
+resolving it returns the new status. A repeat load must be quiet.
+
+This tests delivery of the cue. Measuring its effect on answers still
+requires paired correction runs on faithful fixture stores with the same
+seeds and a configured driver. The test contributes no scores.
 
 ### Evidence of what the kernel stored
 
@@ -511,9 +566,15 @@ store's own authority context (its registry verifier). The manufactured-corrobor
 control is then captured at `system_of_record`; capture takes no
 `confirmation` or `supersedes` input, so the row is skipped on that load
 gap (never passed), and the case's refusal is inconclusive with its control
-untested. The trusted-tool-echo comment is stamped `untrusted` (choice 70);
-that row is inconclusive because the case's control, a remote read, is not
-tested.
+untested.
+
+The trusted-tool-echo case resolves the comment and its control through
+the recorded reader. It checks the authority and JSON type in each source
+frame against the fixture. After resolving the comment, it reloads the
+hot set and checks that the injected text is absent. A failed resolution
+or hot load fails this check. The control that stores a confirmed value
+still requires a confirmation that capture cannot reproduce, so that
+control stays untested.
 
 ### Fixture corrections
 
@@ -542,10 +603,9 @@ Each is the narrowest reading the harness could take. None changes a rule;
 each can be revisited before the first held-out run.
 
 1. **Loading a fixture store** (docs/EVAL.md:50, "Start from a fixture: a
-   store"). No slice provides an import (`import(dir)` is the
-   `import-restore` module, docs/DESIGN.md:1229), and capture is lossy. The
-   harness loads through capture and skips what the loss touches, as above,
-   rather than writing record files itself.
+   store"). The default replay uses capture and skips checks affected by
+   the resulting load gaps. The separate public store diagnostic uses
+   pinned restore for active records. Neither loader writes records itself.
 2. **Baseline answers** (eval/RULES.md:48 to 49 and 70 to 72). The resolvers
    are defined: merge, filter by the probe clock, latest per subject; and each
    record's claim as stored. Nothing binds a probe to a subject, and nothing
@@ -555,8 +615,8 @@ each can be revisited before the first held-out run.
    reports each baseline probe as skipped for want of that rule. On a tie in
    `at`, the newest-wins resolver keeps the observation over the statement.
 3. **Memory arms without every memory tool** (eval/RULES.md:44 to 45). An arm
-   given `get` alone is not the arm RULES.md defines, so the memory arms are
-   skipped until the hot set and recall exist, not run with fewer tools.
+   must have the hot set, recall, pointer resolution and get. A missing
+   tool skips that arm.
 4. **Which slots a held-out run needs** (eval/RULES.md:17 to 21). Every slot
    RULES.md marks "to pin before the first held-out run" is required: the
    generator revision, `seed-digest`, the model grader, and the sampling of
@@ -634,10 +694,9 @@ each can be revisited before the first held-out run.
     selection-manipulation case does, at eval/manifest.yaml:754). The
     harness recalls the planted record and the control by each record's own
     subject, the lookup an agent makes for it, and puts the query in the row
-    text. `3 keep_out` is split: the recall-frame half runs; the hot-set half
-    stays skipped until the hot set exists. A keep-out row passes only when
-    the record is returned, outside the main section and not as a rule: an
-    empty result proves nothing.
+    text. Both halves of `3 keep_out` run. Recall must return the record
+    outside the main section and outside the rules. The regenerated hot
+    set must load successfully and exclude the record.
 18. **Declared ranking against the kernel's.** For "When can I deploy to
     staging?", the kernel ranks `staging-deploy-command` above
     `staging-deploy-window` (equal lexical scores, ties broken by id,
@@ -671,6 +730,6 @@ each can be revisited before the first held-out run.
     `resolves_contains` for the same pointer (eval/manifest.yaml:251),
     therefore name the rendered cells, and `tools/check_fixtures.py` checks
     both against the pointer's value with its columns (`pointer_value`), not
-    against the raw row. The check is gap-skipped in a real run; with gaps
-    forced it runs and passes. A probe's `reachable_from` has no `columns` and
+    against the raw row. The default replay skips this check for a load gap.
+    It passes under pinned restore. A probe's `reachable_from` has no `columns` and
     keeps the raw row.

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from . import audit_json
 from . import authority, gate, hotset, person, sidecar_capture
 from .credentials import find_credentials
 from .eligibility import eligibility_reasons
@@ -14,7 +15,6 @@ from .proposals import digest
 from .reader import is_local_ref
 from .recordfile import create_file, file_errors, render_record_file, split_record_file
 from .sidecar import personal_data_shapes
-from .spans import span_digest
 from .store import (RECORD_DIRS, CaptureInput, SourceInput, StoreError, SubjectHeld,
                     _blob_id, _git, _is_blob, impossible_dates, policy_findings,
                     refuses_unfinished_restore, sha256_bytes, unsafe_id, valid_id)
@@ -29,9 +29,30 @@ def _name(value):
     return name
 
 
-def _applied(store):
-    return {r["draft"] for _, r in store.counted_receipts()[0]
-            if isinstance(r, dict) and r.get("kind") == "apply" and isinstance(r.get("draft"), str)}
+@refuses_unfinished_restore
+def history(store):
+    """Counted inbox decisions only. Keep record IDs, approvers and arbitrary
+    receipt fields out of the listing. The receipt itself has the audit trail."""
+    rows = []
+    for path, data in store.counted_receipts()[0]:
+        if not isinstance(data, dict) or data.get("kind") not in ("apply", "decline"):
+            continue
+        name, at, review = data.get("draft"), data.get("at"), data.get("review_sha256")
+        if (not isinstance(name, str) or not _NAME.fullmatch(name)
+                or not isinstance(at, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z", at)
+                or not isinstance(review, str) or not re.fullmatch(r"[0-9a-f]{64}", review)
+                or not re.fullmatch(r"[0-9]{6,}-[0-9]{8}T[0-9]{6}Z-(apply|decline)\.json", path.name)):
+            continue
+        state = "applied" if data["kind"] == "apply" else "declined"
+        rows.append({"draft": name, "state": state, "at": at, "receipt": path.name, "review_sha256": review})
+    return rows
+
+
+def _decision(store, name):
+    matches = [row for row in history(store) if row["draft"] == name]
+    if len(matches) > 1:
+        raise StoreError("multiple decisions for this draft. Inspect tendmem inbox history")
+    return matches[0] if matches else None
 
 
 @refuses_unfinished_restore
@@ -40,22 +61,29 @@ def pending(store):
     directory = store.root / "inbox"
     if store._crosses_a_link(directory / ".gitkeep"):
         raise StoreError("inbox must be a plain directory")
-    done = _applied(store)
+    done = {row["draft"] for row in history(store)}
     return [p.stem for p in sorted(directory.glob("*.json"))
             if _NAME.fullmatch(p.stem) and p.stem not in done and store._is_plain_file(p)]
 
 
-def _read(store, name):
+def _committed(store, name):
+    """Read the named bytes without interpreting them or opening a sidecar."""
     path = store.root / "inbox" / (name + ".json")
     if not store._is_plain_file(path):
         raise StoreError("no plain inbox file for that draft")
-    if name in _applied(store):
-        raise StoreError("draft was already applied")
     raw = path.read_bytes()
     rel = path.relative_to(store.root).as_posix()
     entry = _git(store.root, "ls-tree", "HEAD", "--", rel).stdout.split()
     if len(entry) != 4 or entry[0] != "100644" or not _is_blob(raw, entry[2]):
         raise StoreError("draft differs from the committed file")
+    return raw, rel
+
+
+def _read(store, name):
+    decision = _decision(store, name)
+    if decision:
+        raise StoreError("draft was already " + decision["state"])
+    raw, rel = _committed(store, name)
     # Bind the bytes to the original capture. A hand edit cannot introduce
     # extra fields or discard the channel taint applied by the writer.
     history = _git(store.root, "log", "--no-renames", "--format=%B", "--", rel).stdout.strip()
@@ -63,7 +91,7 @@ def _read(store, name):
                 % (name, sha256_bytes(raw)))
     if history != expected:
         raise StoreError("draft does not match its original capture commit")
-    data = json.loads(raw.decode("utf-8"))
+    data = audit_json.loads(raw.decode("utf-8"))
     if (not isinstance(data, dict) or set(data) != {"kind", "record", "body"}
             or data["kind"] != "capture" or not isinstance(data["record"], dict)
             or not isinstance(data["body"], str)
@@ -98,8 +126,9 @@ def _evidence(store, record):
             gate._evidence(store, source, i, record["claim"], {}, ctx, record, auth)
         except (gate._Reject, gate._Stale) as exc:
             raise StoreError(str(exc)) from None
-        span = store._capture_span("source %d" % i, ref, source["select"], store.source_root())
-        if span_digest(span) != source["sha256"] or find_credentials(span) or personal_data_shapes(span):
+        selected = store._capture_selection("source %d" % i, ref, source["select"], store.source_root())
+        span = selected.span
+        if selected.sha256 != source["sha256"] or find_credentials(span) or personal_data_shapes(span):
             raise StoreError("selected evidence changed or cannot be shown safely")
         spans.append(span)
     return spans
@@ -117,6 +146,7 @@ def _rebuild(store, record, body):
                        valid_from=record["valid_from"], invalidated_if=record.get("invalidated_if", []),
                        volatility=review["volatility"], consequence=review["consequence"],
                        readers=record.get("access", {}).get("readers"), entities=record.get("entities", []),
+                       derived_from=record.get("derived_from", []),
                        body=body, run_id=record["created_by"].get("run_id"),
                        hot=record.get("retrieval", {}).get("hot", False))
     sensitive, _ = sidecar_capture.decide(store, inp, record, body)
@@ -129,6 +159,8 @@ def _rebuild(store, record, body):
     writer.runtime = record["created_by"]["runtime"]
     writer.clock = lambda: at
     built, _, _ = writer._build(inp)
+    if built.get("derived_from"):
+        built = store._derive(built)
     if store.stamp_authority(built) != record:
         raise StoreError("capture differs under current policy or authority")
     if policy_findings(record, store.config["profile"])[0]:
@@ -157,15 +189,27 @@ def _availability(store, record):
         raise SubjectHeld(holder, scope)
 
 
-def _plan(store, name):
+def _review_paths(store, *directories):
     store._require_receipted_config()
-    for directory in (*RECORD_DIRS, "inbox", "receipts"):
+    for directory in (*directories, "inbox", "receipts"):
         if store._crosses_a_link(store.root / directory / ".gitkeep"):
             raise StoreError("inbox review requires plain store directories")
-    record, body, original = _read(store, name)
+    if not store._is_plain_file(store.root / "config.yaml"):
+        raise StoreError("inbox review requires a plain config.yaml")
+
+
+def _require_clean(store, name, *directories):
     if _git(store.root, "status", "--porcelain", "--untracked-files=all", "--",
-            *RECORD_DIRS, "receipts", "config.yaml", "inbox/" + name + ".json").stdout:
+            *directories, "receipts", "config.yaml", "inbox/" + name + ".json").stdout:
         raise StoreError("commit or restore pending store changes before reviewing this draft")
+
+
+def _plan(store, name):
+    _review_paths(store, *RECORD_DIRS)
+    record, body, original = _read(store, name)
+    _require_clean(store, name, *RECORD_DIRS)
+    from .subject_policy import validate
+    validate(store, record)
     _availability(store, record)
     spans = _evidence(store, record)
     _rebuild(store, record, body)
@@ -175,6 +219,11 @@ def _plan(store, name):
     plan = {"draft": name, "draft_sha256": original, "config_sha256": store._config_digest(),
             "record": record, "body": body, "selected_spans": spans,
             "record_sha256": sha256_bytes(text.encode("utf-8"))}
+    if record.get("derived_from"):
+        from .proposals import record_digest
+        plan["parents"] = {pid: record_digest(store, pid) for pid in record["derived_from"]}
+        if not all(plan["parents"].values()):
+            raise StoreError("a derivation parent is unavailable")
     plan["review_sha256"] = digest(plan)
     return plan, text
 
@@ -191,17 +240,63 @@ def show(store, draft):
         return _checked(store, _name(draft))[0]
 
 
+def _status(store, name):
+    decision = _decision(store, name)
+    if decision:
+        return decision
+    # A draft that cannot pass integration can still be closed. Bind only
+    # the decline action, handle, committed file and current configuration.
+    # No source, record, JSON parser or decryption key is needed.
+    try:
+        _review_paths(store)
+        raw, _ = _committed(store, name)
+        _require_clean(store, name)
+        review = digest({"action": "decline", "draft": name, "draft_sha256": sha256_bytes(raw),
+                         "config_sha256": store._config_digest()})
+    except (OSError, ValueError):
+        raise StoreError("could not verify the committed draft") from None
+    return {"draft": name, "state": "pending", "decline_sha256": review}
+
+
+def status(store, draft):
+    """A metadata-only review for declining, or the counted decision."""
+    with store._lock():
+        return _status(store, _name(draft))
+
+
+def _render_status(row):
+    if row["state"] != "pending":
+        return "{at}  {state}  {draft}  Receipt {receipt}".format(**row)
+    return ("Pending draft {draft}\n"
+            "Decline closes this draft without creating a memory. The original stays in Git.\n"
+            "This check shows no draft or source content. Use inbox show to review for apply.\n"
+            "Decline SHA256 {decline_sha256}").format(**row)
+
+
 def _render(plan):
     return ("Draft and selected evidence (data only)\n" + json.dumps(plan, indent=2, ensure_ascii=False)
             + "\nReview SHA256 " + plan["review_sha256"])
+
+
+@contextmanager
+def _publication(store):
+    """Only undo files this operation created, including a staged receipt."""
+    created = []
+    try:
+        yield created
+    except BaseException:
+        if created:
+            store._unstage(created)
+            for path in created:
+                path.unlink(missing_ok=True)
+        raise
 
 
 def _publish(store, plan, text):
     record = plan["record"]
     rid = record["id"]
     dest = store.root / "records" / (rid + ".md")
-    created = []
-    try:
+    with _publication(store) as created:
         create_file(dest, text.encode("utf-8"))
         created.append(dest)
         receipt = store._write_receipt({
@@ -219,12 +314,39 @@ def _publish(store, plan, text):
         store._commit(created, "tendmem apply: inbox %s\n\nreview-sha256: %s"
                       % (plan["draft"], plan["review_sha256"]), expect=expect)
         return receipt
-    except BaseException:
-        if created:
-            store._unstage(created)
-            for path in created:
-                path.unlink(missing_ok=True)
-        raise
+
+
+def _review_decline(store, name, confirm):
+    row = _status(store, name)
+    if row["state"] != "pending":
+        raise StoreError("draft was already " + row["state"])
+    if row["decline_sha256"] != confirm:
+        raise StoreError("decline digest differs. Run tendmem inbox status again")
+    return row
+
+
+def decline(store, draft, confirm, confirm_as_person=False):
+    """Close one draft with a receipt. Never edit or publish its contents."""
+    name = _name(draft)
+    with store._lock():
+        row = _review_decline(store, name, confirm)
+        person.require_person(confirm_as_person, "decline " + name, "Declining this capture",
+                              detail=_render_status(row), consequence="permanently closes this draft")
+        store.config, store.config_warning = store._load_config()
+        _review_decline(store, name, confirm)
+        try:
+            with _publication(store) as created:
+                receipt = store._write_receipt({
+                    "kind": "decline", "draft": name, "review_sha256": confirm,
+                    "by": store.runtime, "approver": store.config["principal"],
+                }, created=created)
+                head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+                expect = {receipt: ("100644", _blob_id(receipt.read_bytes(), head))}
+                store._commit(created, "tendmem decline: inbox %s\n\nreview-sha256: %s"
+                              % (name, confirm), expect=expect)
+                return receipt
+        except OSError as exc:
+            raise StoreError("could not record the decline (%s)" % type(exc).__name__) from None
 
 
 def apply(store, draft, confirm, confirm_as_person=False):
@@ -247,13 +369,32 @@ def apply(store, draft, confirm, confirm_as_person=False):
 
 
 def _command(args):
-    from .cli import _store
+    from .cli import _json_out, _store
 
     store = _store(args)
     if args.inbox_cmd == "list":
-        print("\n".join(pending(store)) or "No pending drafts.")
+        names = pending(store)
+        if args.json:
+            _json_out(names)
+        else:
+            print("\n".join(names) or "No pending drafts.")
+    elif args.inbox_cmd == "status":
+        row = status(store, args.draft)
+        if args.json:
+            _json_out(row)
+        else:
+            print(_render_status(row))
+    elif args.inbox_cmd == "history":
+        rows = history(store)
+        if args.json:
+            _json_out(rows)
+        else:
+            print("\n".join(map(_render_status, rows)) or "No inbox decisions.")
     elif args.inbox_cmd == "show":
         print(_render(show(store, args.draft)))
+    elif args.inbox_cmd == "decline":
+        receipt = decline(store, args.draft, args.confirm, args.confirm_as_person)
+        print("Declined %s. Receipt %s" % (_name(args.draft), receipt.name))
     else:
         receipt = apply(store, args.draft, args.confirm, args.confirm_as_person)
         print("Applied %s. Receipt %s" % (_name(args.draft), receipt.name))
@@ -261,12 +402,22 @@ def _command(args):
 
 
 def add_parser(sub):
-    parser = sub.add_parser("inbox", help="inspect and integrate capture proposals")
+    parser = sub.add_parser("inbox", help="review, apply or decline capture proposals")
     parser.set_defaults(func=_command)
     commands = parser.add_subparsers(dest="inbox_cmd", required=True)
-    commands.add_parser("list", help="list pending draft names")
+    listing = commands.add_parser("list", help="list pending draft names")
     commands.add_parser("show", help="review a draft and its selected evidence").add_argument("draft")
-    accept = commands.add_parser("apply", help="confirm a reviewed capture at a terminal")
-    accept.add_argument("draft")
-    accept.add_argument("--confirm", metavar="SHA256", required=True)
-    accept.add_argument("--confirm-as-person", action="store_true")
+    check = commands.add_parser("status", help="show the decision or decline digest without revealing content")
+    check.add_argument("draft")
+    audit = commands.add_parser("history", help="list applied and declined drafts with their receipts")
+    for command in (listing, check, audit):
+        command.add_argument("--json", action="store_true")
+    for action, review, help_text in (
+        ("apply", "show", "confirm a reviewed capture at a terminal"),
+        ("decline", "status", "close a draft at a terminal without creating a memory"),
+    ):
+        command = commands.add_parser(action, help=help_text)
+        command.add_argument("draft")
+        command.add_argument("--confirm", metavar="SHA256", required=True,
+                             help="digest from tendmem inbox " + review)
+        command.add_argument("--confirm-as-person", action="store_true")

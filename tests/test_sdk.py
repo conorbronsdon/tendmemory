@@ -289,6 +289,29 @@ def test_staging_is_separate_from_integration(client):
     assert saved.path.read_bytes() == initial
 
 
+def test_keyword_search_and_subject_browsing(client):
+    saved = client.capture(selected_input())
+    client.capture(basic_input())
+    assert client.recall(subject="vendor").entries == [client.get(saved.id).entry]
+    assert client.recall("hosting pending", subject="vendor", match="all").entries[0]["id"] == saved.id
+    assert not client.recall("hosting quick", match="all").entries
+
+
+def test_decline_pending_draft_with_separate_digest(client, terminal):
+    saved = client.capture(selected_input(), proposal_only=True)
+    draft = saved.path.stem
+    assert client.draft_history() == []
+    row = client.draft_status(draft)
+    assert row["state"] == "pending"
+    with pytest.raises(sdk.PersonRequired):
+        client.decline_draft(draft, confirm=row["decline_sha256"])
+    receipt = client.decline_draft(draft, confirm=row["decline_sha256"], confirm_as_person=True)
+    decision = client.draft_status(draft)
+    assert decision["state"] == "declined" and decision["receipt"] == receipt.name
+    assert client.draft_history() == [decision]
+    assert not client.pending_drafts() and not client.get(saved.id).entry
+
+
 def test_review_draft_before_publication(client, terminal):
     saved = client.capture(selected_input(), proposal_only=True)
     draft, = client.pending_drafts()
@@ -298,6 +321,7 @@ def test_review_draft_before_publication(client, terminal):
         client.apply_draft(draft, confirm=plan["review_sha256"])
     receipt = client.apply_draft(draft, confirm=plan["review_sha256"], confirm_as_person=True)
     assert receipt.is_file() and not client.pending_drafts()
+    assert client.draft_status(draft)["state"] == "applied"
     assert client.get(saved.id).entry["read_state"] == "verified"
 
 

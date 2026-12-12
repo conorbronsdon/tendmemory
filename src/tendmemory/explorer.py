@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from collections import Counter
 
-from . import authority, checks, config, history, proposals, reader, selectors
+from . import authority, checks, config, history, inbox, proposals, reader, selectors
+from .eligibility import deadline
 from .credentials import credential_findings, find_credentials
 from .recall import pointer_instruction
 from .recordfile import RecordFileError, split_record_file
@@ -37,18 +38,18 @@ class _ExplorerStore(Store):
         # Preserve the label but skip the derived queue write.
         pass
 
-    def _public_record(self, path, memo=None):
-        if not self._is_plain_file(path):
-            raise RecordFileError("not a plain file")
+    def _read_record_parts(self, path, memo=None):
+        # The base text reader checks for an ordinary file under the store.
+        # Reuse the same parse for withholding and eligibility.
         text = super()._read_record_text(path, memo)
-        record, _ = split_record_file(text)
+        record, body = split_record_file(text)
         # Refuse before eligibility would try to unlock the sidecar.
         if record.get("sensitive") or record.get("status") == "erased":
             raise RecordFileError("withheld")
-        return text, record
+        return text, record, body
 
     def _read_record_text(self, path, memo=None):
-        return self._public_record(path, memo)[0]
+        return self._read_record_parts(path, memo)[0]
 
     def iter_record_files(self, dirs=RECORD_DIRS):
         # History reads include retired records, outside default eligibility.
@@ -56,7 +57,7 @@ class _ExplorerStore(Store):
             if not valid_id(path.stem) or unsafe_id(path.stem):
                 continue
             try:
-                _, record = self._public_record(path)
+                _, record, _ = self._read_record_parts(path)
             except (RecordFileError, OSError, UnicodeDecodeError):
                 continue
             if not record_errors(record, "minimal", authority=False) and not credential_findings(record):
@@ -71,8 +72,7 @@ def _preview(root, source, read):
     result = selectors.select(read.text, selector, ref)
     if not result.ok or find_credentials(result.span):
         return None
-    span = visible(result.span)
-    return span if len(span) <= 2000 else span[:1999] + "…"
+    return visible(result.span)
 
 
 def _sources(record, root, context):
@@ -85,14 +85,17 @@ def _sources(record, root, context):
         item = {"ref": visible(ref), "quote": visible(source["quote"]) if source.get("quote") else None,
                 "authority": authority.weakest([classes[i], source.get("authority", classes[i])]),
                 "selector": (source.get("select") or {}).get("kind"),
-                "state": None, "reason": None, "current": None}
+                "state": None, "reason": None, "current": None, "truncated": False}
         if i in checkable:
             read = root.read(ref, record.get("subject"))
             outcome = checks.compare(source, read)
             outcomes.append(outcome)
             item.update(state=outcome.outcome, reason=visible(outcome.reason) if outcome.reason else None)
             if outcome.outcome == checks.CHANGED:
-                item["current"] = _preview(root, source, read)
+                current = _preview(root, source, read)
+                if current and len(current) > 2000:
+                    current, item["truncated"] = current[:1999] + "…", True
+                item["current"] = current
         sources.append(item)
     if not outcomes:
         return sources, checks.UNVERIFIABLE, "no source the kernel can read and compare"
@@ -100,13 +103,13 @@ def _sources(record, root, context):
     return sources, checks.combine(outcomes), reason or None
 
 
-def _summary(found, root, context):
+def _summary(found, root, context, today):
     record = found.record
     sources, state, reason = _sources(record, root, context)
     return {
         "id": record["id"], "subject": visible(record["subject"]), "claim": visible(record["claim"]),
         "state": state, "reason": reason, "sources": sources, "authority": found.authority,
-        "due": (record.get("review") or {}).get("next_review"),
+        "due": (record.get("review") or {}).get("next_review"), "deadline": deadline(record, today),
         "hot": bool((record.get("retrieval") or {}).get("hot")),
         "mode": record["mode"], "type": record.get("type", "semantic"),
         "pointer": visible(pointer_instruction(record["pointer"])) if record["mode"] == "pointer" else None,
@@ -156,16 +159,39 @@ def snapshot(store: Store) -> dict:
     """Eligible records and live local checks, with no persistent changes."""
     view = _ExplorerStore(store)
     cfg = view.config
-    judged = view.judge_record_files()
+    judged = view.judge_record_files(include_sensitive=False)
     counts = Counter(rid for rid, _ in judged)
     context = view._authority()
-    records = [_summary(found, view.local, context) for rid, found in judged
-               if counts[rid] == 1 and found.eligible and not credential_findings(found.record)]
+    today = view.today()
+    # Intersect explicit links with the final projection. An assumption
+    # may name a private, expired or missing record. Never reveal that ID
+    # or count it as a connection in the browser.
+    public = {rid: found for rid, found in judged
+              if counts[rid] == 1 and found.eligible and not credential_findings(found.record)}
+    records = []
+    for rid, found in public.items():
+        summary = _summary(found, view.local, context, today)
+        summary["parents"] = [pid for pid in found.record.get("derived_from", [])
+                              if pid != rid and pid in public]
+        summary["assumptions"] = []
+        if cfg["modules"].get("dependencies"):
+            summary["assumptions"] = [edge["record"] for edge in found.record.get("depends_on", [])
+                                      if edge.get("record") != rid and edge.get("record") in public]
+        records.append(summary)
     _pending_reviews(view, records)
+    # pending() yields validated filenames, even for sealed drafts. Never
+    # open a draft or run inbox.show (which locks the store) in this view.
+    try:
+        drafts = inbox.pending(view)
+    except (StoreError, OSError, ValueError):
+        drafts = None  # distinguish an unavailable inbox from an empty one
     return {
         "scope": visible("{level}/{name}".format(**cfg["scope"])), "profile": cfg["profile"],
+        "inbox": drafts,
         "checked_at": _ts(view.clock()), "records": records, "omitted": len(judged) - len(records),
         "config": {"writers": cfg["writers"], "import_mode": cfg["import"]["mode"],
+                   "subject_rules_approved": bool(cfg.get(config.SUBJECT_KEY)),
+                   "source_root_configured": bool(cfg.get("source_root")),
                    "modules": cfg["modules"], "provided": list(config.PROVIDED),
                    "protections_off": config.protections_off(cfg), "risks_on": config.risks_on(cfg),
                    "pending": len(cfg.get("pending", [])), "spec_version": cfg.get("spec_version")},

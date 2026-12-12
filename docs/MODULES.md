@@ -137,7 +137,7 @@ Off in every preset, and turned on by choice: `shared-scope`,
 | `import-restore` | `import` from a foreign directory, `export`, `restore` | | Feature | The store is still plain files that can be copied. |
 | `model-reviewers` | Tier 1 review by a model from a different family | `authority` | Risk | Every tier 1 item goes to a person. |
 | `scheduled-passes` | Curator passes that start without a person, proposals only | | Risk | A person starts every pass. |
-| `hybrid-index` | Keyword, embedding, and entity retrieval over a rebuildable local index | | Feature | Keyword and subject search over files. |
+| `hybrid-index` | Keyword, phrase, entity and event signals in a temporary local index | | Feature | Keyword and subject search over files. |
 | `extra-curators` | `contradiction`, `pattern`, `lineage`, each toggled separately | | Feature | `lint` and `rot` only. |
 | `cost-ledger` | Token accounting per pass and per record class | | Feature | Budgets still apply. No reporting on where they went. |
 | `mcp-server` | Read, propose, and config-request tools over MCP | | Feature | CLI and adapters only. |
@@ -434,6 +434,11 @@ source documents themselves.
 
 ## 8. subject-registry
 
+[Draft and test subject rules](SUBJECT_REGISTRY.md) before
+[activating them](SUBJECT_POLICY.md). The current file store needs the
+module enabled and a person-approved digest. Enabling the strict preset
+alone leaves subjects free-form until the first approval.
+
 Free-form subjects are easy to adopt and easy to fragment:
 `vendor/acme/approval` beside `vendors/acme-hosting/status`. Fragmentation
 defeats the one-active-record-per-subject check, which is how duplicates and
@@ -499,6 +504,14 @@ The rules carried over from the coordination design are in
 
 ## 10. access-inheritance
 
+[Capture with inherited readers](ACCESS.md) describes current file-store
+behavior. The kernel validates the intersection at capture and checks it
+again on reads. A newly incompatible declaration withholds a descendant
+until repaired. Automatic rewrites, individual reader authentication and
+cross-store promotion remain design goals.
+
+**Target contract**
+
 - **Inheritance.** A derived record's readers are the intersection of its
   parents' readers. Derivation can narrow an audience and never widen it.
 - **An empty audience is a real value.** If the parents share no reader, the
@@ -523,7 +536,13 @@ needs `db-backend`.
 
 ## 11. import-restore
 
-Two operations bring records in, and they differ on trust.
+**Available now.** [Preview and stage local notes](IMPORT.md), or restore
+an export. Staging always produces untrusted inbox drafts. Instruction
+files are held for manual review. Neither automatic activation nor an
+automatic curator pass runs, including with `import.mode=active_labeled`.
+
+**Design target for foreign imports.** The remaining importer behavior
+below describes the intended full module.
 
 **`import <dir>`** reads a foreign or legacy memory directory, including
 [agent-memory-kit](https://github.com/conorbronsdon/agent-memory-kit) stores.
@@ -644,51 +663,58 @@ acts.
 
 ## 14. hybrid-index, extra-curators, cost-ledger
 
-**hybrid-index.** A rebuildable local index that fuses keyword, embedding, and
-entity signals, with time-aware ranking that prefers the right dated instance
-for current state, past events, and upcoming plans. Ranking combines relevance
-to the query, stored importance, and recency of use. A score is a retrieval
-decision. An old record can be correct and a new one wrong, so no score ever
-changes a record's status. Nothing in the index is canonical, and embeddings
-are never the stored form of a record. The index reads only eligible records.
-
-Keyword and entity signals need no model. The embedding signal is optional,
-off unless configured, and is the only part that needs a model. With it off
-the module runs on keyword and entity signals alone, so the kernel still
-makes no model calls. The module has no activation dependencies.
-`sensitive-sidecar` and `access-inheritance` change what it indexes, not
-whether it runs: the index is rebuilt after any erase, and per reader when
-access is inherited.
+**hybrid-index.** The [temporary search index](INDEX.md) uses keywords,
+phrases, entities and episodic tie breakers over eligible records. A batch
+reuses one scan. No model or extra package is required. Sensitive words
+stay out of the index and the next call starts from fresh eligibility.
+Ranking cannot change record status or authority. Embedding search remains
+a possible future signal.
 
 **extra-curators.** Each is a prompt that asks one question.
 
 | Curator | Question | Output |
 |---|---|---|
 | `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`, citing the two records' ids and digests, which the gate accepts for flags only. A person decides which is right. |
-| `pattern` | What recurring friction across sessions has no record yet? | `add` |
-| `lineage` | Do derived records still match their parents? | `flag`, or regenerate |
+| `pattern` | What recurring friction across sessions has no record yet? | Planned, unavailable. |
+| `lineage` | Does a derived claim conflict with a current direct parent? | `flag` for human review. |
 
-`contradiction` ships in 0.1, because two opposite rules under different
-subjects are one of the original failures and one active record per subject
-cannot catch them. `pattern` and `lineage` follow in 0.4. Each is toggled
-separately.
+Enable each curator separately. To compare a [derived
+memory](ACCESS.md) with its parents, start in the store directory.
 
-**cost-ledger.** Run `tendmem budget --usage` for weekly maintenance totals
-or add `--json` to export them. The report groups counted pass receipts by
-ISO week in UTC. It uses the same input estimate as the curator budget,
-rounded up per selected entry at four characters per token. Lint costs
-zero model tokens. The report separates value and pointer costs. Kept
-proposals passed the gate and still need review. Missing measurements
-(including older passes) and uncounted receipts are reported separately.
-These figures exclude model output and cannot establish provider charges.
-With this module off, new passes omit the breakdown and the report is
-unavailable. `tendmem budget` still shows limits.
+```sh
+tendmem config set curators.lineage on
+tendmem curate lineage --plan
+```
 
-**Target coverage.** Each pass receipt records tokens spent, records reviewed, and
-outcomes. `tendmem budget` reports tokens per session spent loading the hot
-set, tokens per week spent on maintenance, cost per accepted correction,
-records verified many times that never changed (candidates for a longer
-interval), and value records that change often (candidates for a pointer).
+Read the plan locally or give it to an authorized runtime. It contains
+claims, subjects, stance, dates, parent IDs and file digests. It omits
+bodies, reader lists, source references and evidence quotes. Each comparison
+requires the entire family to fit the pass budget. A shared ancestor counts
+once. The plan omits ambiguous IDs, pointers, sensitive or ineligible
+records, empty audiences and records outside the store scope. A changed
+or unreadable checkable source also excludes that branch. A session claim
+without a checkable source remains a stored claim.
+
+The kernel does not run a model. Follow the prompt to prepare a JSON
+array of flags, or `[]` when nothing conflicts. A wording change alone
+does not justify a flag. Save it outside the store and submit it with
+`tendmem curate lineage --proposals /path/to/flags.json`. Each flag targets
+the child and cites exactly the child and one conflicting direct parent.
+The gate rechecks selection and digests. The pass writes proposals and a
+receipt. A person can inspect the run with `tendmem review RUN`. There is
+no automatic regeneration.
+
+**cost-ledger.** Run `tendmem budget --usage` to see weekly selection
+estimates, estimated input tokens per applied correction and an estimate
+for hot-set lines matched in existing local read receipts. Add `--json`
+for aggregate data. The report counts only applied corrections whose
+reviewed actions can be verified. It adds no tracking. Missing estimates
+stay unknown and the figures cannot establish provider charges. See
+[Cost estimates](COSTS.md) for the calculations and coverage limits.
+
+With this module off, new passes omit the token breakdown and the report
+is unavailable. `tendmem budget` still shows limits. Suggestions for
+review intervals and pointer conversions remain planned.
 
 ## 15. mcp-server and ui
 

@@ -1,14 +1,17 @@
 # Memory impact in CI
 
-Status: the `ci` module (stage 3, release 0.2). It is off in every preset;
-turn it on with `tendmem config set modules.ci on`. [MODULES.md section 17](MODULES.md#17-read-receipts-ci-dependencies-ablation)
+The `ci` module is off in every preset. Turn it on with
+`tendmem config set modules.ci on` from the store directory.
+[MODULES.md section 17](MODULES.md#17-read-receipts-ci-dependencies-ablation)
 says what it is for, and [DESIGN.md section 5](DESIGN.md#memory-impact-in-code-review)
 defines `impact`.
 
 A code change is the most common reason a record's source span moves. The
-`ci` module runs `impact` and `check --since` where changes are pushed and
-reviewed: a pre-push hook on the developer's machine, and a GitHub Action on
-the pull request. Both use the exit codes of `impact --ci`:
+`ci` module checks memory impact on the developer's machine or in a pull
+request. Choose the [pre-commit framework](#use-the-pre-commit-framework)
+for a read-only comparison, the [native hook](#the-pre-push-hook) for
+per-ref checks and cache updates, or the [GitHub Action](#the-github-action)
+for a report in CI. The comparison uses the exit codes of `impact --ci`.
 
 | Exit | Meaning |
 |---|---|
@@ -16,13 +19,12 @@ the pull request. Both use the exit codes of `impact --ci`:
 | 1 | At least one record's span differs, and it has no accepted proposal |
 | 2 | A configuration error: no source root, not a git work tree, a base ref that names no commit |
 
-Neither applies anything or changes a record. The report holds record ids,
+These checks leave the records unchanged. The report holds record ids,
 read states, whether a proposal is open, and counts. It holds no claim text,
 locator or quote, because the people who can read a pull request are not
-always the people who can read the store. `--with-text` adds proposal diffs
-for teams where the two audiences match. No proposal can be open until the
-curator and apply path lands, so in this version every affected record
-counts toward exit 1, and `--with-text` says so.
+always the people who can read the store. The current CI report does not
+match affected records to proposal decisions. Every affected record counts
+toward exit 1, and `--with-text` prints a notice in place of proposal diffs.
 
 ## The report
 
@@ -32,6 +34,56 @@ tendmem ci report --base REF [--out FILE] [--with-text]
 
 Compares the base with the source repository's `HEAD`, prints the markdown
 report (or writes it to `--out`), and exits 0, 1 or 2.
+
+## Use the pre-commit framework
+
+If the project uses [pre-commit](https://pre-commit.com/), add the
+[`tendmem-impact` hook](../.pre-commit-hooks.yaml) to its
+`.pre-commit-config.yaml`. Use pre-commit 3.2 or newer and Python 3.10 or
+newer. Choose one pre-push installation method for the project.
+
+This example assumes the memory store is a sibling directory called
+`memory`. Its approved `source_root` must point into the checkout being
+pushed. A subdirectory of that checkout also works. Replace `COMMIT_SHA`
+with a reviewed commit of tendmemory containing the hook.
+
+```yaml
+repos:
+  - repo: https://github.com/conorbronsdon/tendmemory
+    rev: COMMIT_SHA
+    hooks:
+      - id: tendmem-impact
+        args: [--store, ../memory]
+```
+
+For different store locations on each machine, omit `args` and set
+`TENDMEM_STORE` in the environment used by Git. An explicit `--store`
+takes precedence. The hook requires a store path, approved configuration
+and the enabled `ci` module.
+
+From the source checkout, enable CI for the example store and try the last
+commit before installing anything into Git. The framework sets up its own
+Python environment on the first run and may download dependencies.
+
+```sh
+tendmem --store ../memory config set modules.ci on
+pre-commit run tendmem-impact --hook-stage pre-push --from-ref HEAD~1 --to-ref HEAD --verbose
+```
+
+To run the check automatically on push, use
+`pre-commit install --hook-type pre-push`. The hook compares the two commits
+given by `PRE_COMMIT_FROM_REF` and `PRE_COMMIT_TO_REF`, even when the
+pushed commit differs from `HEAD`. It accepts no filenames. It leaves the
+Git index, working tree, records and check cache alone. The comparison
+needs two commits, so this hook runs only at the **pre-push** stage.
+
+The framework chooses the range. For a push with multiple refs it may
+supply just one range. For a first push it may supply only a file list.
+If invoked without both refs, or if a commit is unavailable locally, the
+hook reports exit 2. Fetch missing history or run the manual command with
+two known commits. The framework reports a failed run for either nonzero
+hook code. Read the hook's `exit code` line to distinguish a changed span
+from a setup problem.
 
 ## The pre-push hook
 

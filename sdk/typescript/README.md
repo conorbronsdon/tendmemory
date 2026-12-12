@@ -45,19 +45,56 @@ If the register becomes unreadable, no earlier value fills the gap.
 | --- | --- |
 | `get(id, { resolve })` | One checked entry and its frame from the same read. A superseded ID can lead to a successor. Withheld reads have a null entry and empty frame. |
 | `eligible(id)` | Whether this exact ID can be returned now. A successor does not count. |
-| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `resolve`, `tokenBudget` and `readBudget`. |
+| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `match`, `resolve`, `tokenBudget` and `readBudget`. |
+| `recallMany(queries, options)` | One `RecallResult` per query, in order, using a single CLI process and shared budgets. |
 | `frames(query, options)` | A fresh recall rendered and escaped by the kernel. Preserve the labels and frame boundaries when using this text. |
 | `hot()` | Session-start text and a regeneration indicator. |
 | `why(id)` | Historical eligibility reasons, source checks and lineage. |
+| `whatif(id)` | Read-only forecast of derived IDs that would go stale and dependents that would need review after a retraction. Requires the dependencies module. |
 | `history({ id, validAt, believedAt })` | A chain, validity on a date or belief at the end of a UTC date. Give an ID or a YYYY-MM-DD date. At most one date is allowed. |
+| `pendingDrafts()` | Pending inbox handles without the draft contents. |
+| `draftStatus(handle)` | Pending status and decline digest, or a decision with its receipt name. |
+| `draftHistory()` | Applied and declined drafts with decision times and receipt names. |
 | `check()` | Source comparisons keyed by active record ID. Review dates stay unchanged. |
 | `impact(base)` | Selected spans changed from the given Git ref to HEAD in the source repository. |
+
+Use `memory.recall("corvane approval", { subject: "vendor", match: "all" })`
+to require both words in the same memory. The default is `match: "any"`.
+Use `memory.frames("", { subject: "vendor" })` to browse a subject and its
+descendants. Both methods accept the same filters and budgets.
 
 History and explanations can include retired claims and never count as
 evidence. Each read sees a fresh store and may update derived check data.
 The options object accepts `remote: true` to permit configured remote
 readers. They default to offline. An existing `TENDMEM_REMOTE_OFFLINE=1`
 continues to take precedence. Use `onWarning` to receive CLI diagnostics.
+
+## Search a batch
+
+With the same `memory` instance, pass 1 to 32 strings of up to 4,096
+characters each. The SDK sends a JSON array to the CLI over standard input.
+
+```ts
+const batch = await memory.recallMany(["corvane approval", "migration", ""], {
+  subject: "vendor", match: "all", resolve: true,
+  tokenBudget: 2400, readBudget: 10,
+});
+for (const row of batch) {
+  console.log(row.query, row.results.length, row.omitted, row.reads_left);
+}
+```
+
+The empty string browses the subtree and requires a `subject`. Invalid
+queries reject the entire batch. Repeated queries and empty results keep
+their positions. Each query gets an equal share of the remaining tokens
+in `row.token_budget`. Unused tokens carry forward. Source checks and
+pointer resolutions draw from one read budget in query order. Check
+each entry's `read_state` and any resolved source's status and class.
+
+Both `recall` and `recallMany` honor the store's optional
+[hybrid index](../../docs/INDEX.md). A batch checks eligibility once,
+builds at most one temporary index and discards it after the call. See
+[search](../../docs/SEARCH.md) for ranking rules and the CLI equivalent.
 
 ## Propose a correction
 
@@ -111,3 +148,11 @@ From the checkout root with the same Python environment active, run
 The tests use disposable Git stores and exercise both successful and
 refused proposals. They also read stores after the kernel applies reviewed
 decisions, renews, erases and scrubs records.
+
+### Check maintenance tasks
+
+`await memory.status(14)` gives [local maintenance counts](../../docs/STATUS.md)
+for a 14-day window. Omit the argument for seven days. The result includes
+draft, review and configuration counts along with deadlines and the last
+completed comparisons. It reads no sources. Display suggested commands as
+text and let the person choose what to do.

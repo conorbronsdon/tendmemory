@@ -143,3 +143,27 @@ def test_cli_demo_exposes_changed_source_then_cleans_up(monkeypatch):
     monkeypatch.setattr(ui, "serve", inspect)
     assert cli.main(["ui", "--demo"]) == 0
     assert len(roots) == 1 and not roots[0].exists()
+
+
+def test_temporary_demo_alone_supplies_a_sample_git_identity(tmp_path, monkeypatch):
+    import os
+    from tendmemory import cli
+    from tendmemory.store import _git, commit_identity
+
+    keys = [f"GIT_{role}_{field}" for role in ("AUTHOR", "COMMITTER") for field in ("NAME", "EMAIL")]
+    for key in keys + ["EMAIL"]:
+        monkeypatch.delenv(key, raising=False)
+
+    def inspect(store, port):
+        assert all(k not in os.environ for k in keys)
+        log = _git(store.root, "log", "--format=%an <%ae> %cn <%ce>").stdout.splitlines()
+        assert set(log) == {"Tend Demo <demo@example.invalid> Tend Demo <demo@example.invalid>"}
+        with pytest.raises(StoreError, match="no commit identity"):
+            commit_identity(store.root)
+        return 0
+
+    monkeypatch.setattr(ui, "serve", inspect)
+    assert cli.main(["ui", "--demo"]) == 0
+    assert all(k not in os.environ for k in keys)
+    assert cli.main(["init", "--demo", str(tmp_path / "persistent")]) == 1
+    assert not (tmp_path / "persistent" / "store").exists()

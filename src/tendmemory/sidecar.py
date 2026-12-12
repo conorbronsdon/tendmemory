@@ -629,7 +629,7 @@ def personal_data_shapes(text) -> list:
     return found
 
 
-NOT_STORED_INPUT = ("transcript",)
+NOT_STORED_INPUT = ("transcript", "expected_sha256")
 
 
 def capture_text(inp, body: str = "") -> list:

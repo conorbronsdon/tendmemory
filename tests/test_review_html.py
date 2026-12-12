@@ -43,6 +43,19 @@ def test_changes_after_run_are_not_exported(changed, sstore, src):
     assert "Preview withheld" in html and "changed target" not in html and "Approved" not in html
 
 
+def test_legacy_digest_cannot_establish_a_type_change(sstore, src):
+    from tendmemory.spans import span_digest
+
+    write_files(src, {"feature.json": '{"enabled":true}'})
+    evidence = {"ref": "feature.json", "select": {"kind": "json_path", "path": "$.enabled"},
+                "sha256": span_digest("true")}
+    html = review_html._span(sstore, evidence)
+    assert "Unverifiable" in html and "legacy digest has no value type" in html
+    assert "Source changed" not in html and "<blockquote>" not in html
+    evidence["sha256"] = span_digest("true", json_string=True)
+    assert "Source changed" in review_html._span(sstore, evidence)
+
+
 def test_successor_and_selected_span(tmp_path, clock, src):
     sstore = store_on(tmp_path, clock, src, "minimal")
     sstore.config_change("modules.ui", True)

@@ -519,6 +519,85 @@ def test_replay_is_refused_when_the_receipt_no_longer_counts(tmp_path, clock, sp
         mg.apply(Store(store.root, clock=clock), up["run"], up["batch_sha256"], confirm_as_person=True)
 
 
+@pytest.mark.parametrize("edit", ["deleted", "committed deletion", "rewritten", "malformed"])
+def test_replay_checks_original_receipt_after_a_round_trip(tmp_path, clock, spec11, at_terminal, edit):
+    store = make_store(tmp_path, clock)
+    up, result = _migrate(store, "1.1")
+    _migrate(store, "1.0")
+    receipt = result["receipt"]
+    if edit == "rewritten":
+        receipt.write_bytes(b"{}\n")
+    elif edit == "malformed":
+        receipt.write_bytes(b"\xff")
+    else:
+        receipt.unlink()
+    if edit in ("committed deletion", "rewritten"):
+        _git(store.root, "commit", "-qam", "change old receipt")
+    # The latest config remains approved. Only the applied run is spent.
+    reopened = Store(store.root, clock=clock)
+    assert not reopened.config_warning
+    spec11.setattr(person, "ask", lambda _: pytest.fail("asked again about an applied batch"))
+    with pytest.raises(mg.MigrateError, match="already applied"):
+        mg.apply(reopened, up["run"], up["batch_sha256"], confirm_as_person=True)
+    assert _version(reopened) == "1.0"
+    assert mg._used(reopened, "unrelated-run") is None
+
+
+@pytest.mark.parametrize("edit,reason", [
+    ("batch", "batch digest"),
+    ("linked batch", "no readable migrate run"),
+    ("record", "stale"),
+    ("draft", "last commit"),
+    ("configuration", "last config receipt"),
+    ("approval", "no config receipt"),
+    ("use", "already applied"),
+    ("step", "changes its claim"),
+])
+def test_apply_checks_again_after_the_prompt(tmp_path, clock, spec11, at_terminal, edit, reason):
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    plan = mg.plan(store, "1.1")
+    config = store.root / "config.yaml"
+    state = {}
+
+    def edit_during_prompt(prompt):
+        if edit in ("batch", "linked batch"):
+            batch = store.root / "proposals" / plan["run"] / "proposals.json"
+            if edit == "batch":
+                batch.write_bytes(batch.read_bytes() + b" ")
+            else:
+                moved = tmp_path / "batch.json"
+                batch.rename(moved)
+                try:
+                    batch.symlink_to(moved)
+                except OSError:
+                    pytest.skip("this platform cannot create a symlink")
+        elif edit == "record":
+            path = store.root / "records" / EXAMPLE.name
+            path.write_bytes(path.read_bytes() + b"changed\n")
+            _git(store.root, "commit", "-qam", "record changed")
+        elif edit == "draft":
+            (store.root / "inbox" / "draft.json").write_bytes(b"{}")
+        elif edit == "configuration":
+            config.write_bytes(config.read_bytes() + b"# edited\n")
+        elif edit == "approval":
+            store._receipt_paths()[0].unlink()
+        elif edit == "use":
+            store._write_receipt({"kind": "config", "change": {"run": plan["run"]}})
+        else:
+            _register(spec11, upgrade=lambda record, body: (dict(record, claim="changed"), body))
+        state.update(head=_git(store.root, "rev-parse", "HEAD"), config=config.read_bytes(),
+                     receipts=store._receipt_paths())
+        return _type(prompt)
+
+    spec11.setattr(person, "ask", edit_during_prompt)
+    with pytest.raises(StoreError, match=reason):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _git(store.root, "rev-parse", "HEAD") == state["head"]
+    assert config.read_bytes() == state["config"]
+    assert store._receipt_paths() == state["receipts"]
+
+
 def test_the_apply_is_a_receipted_config_change(tmp_path, clock, spec11, at_terminal):
     store = make_store(tmp_path, clock)
     plan, result = _migrate(store, "1.1")
@@ -755,6 +834,7 @@ def test_apply_takes_the_version_and_config_from_the_committed_config(tmp_path, 
     assert result["from"] == "1.0" and result["to"] == "1.1"
     saved = Store(store.root).config
     assert saved["spec_version"] == "1.1" and saved["principal"] != "not-the-committed-one"
+    assert store._read_receipt(result["receipt"])["by"] == saved["principal"]
 
 
 def test_without_a_counted_receipt_an_older_version_is_checked_against_the_records(tmp_path, clock, spec11,
@@ -798,6 +878,23 @@ def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):
 
 
 # ------------------------------------------------------------ review fixes
+
+
+def test_show_refuses_a_deeply_nested_batch_without_echoing_it(tmp_path, clock, spec11, capsys):
+    from tendmemory import cli
+
+    store = make_store(tmp_path, clock)
+    run = mg.plan(store, "1.1")["run"]
+    path = store.root / "proposals" / run / "proposals.json"
+    path.write_bytes(b"[" * 50000 + b'"private payload"' + b"]" * 50000)
+    _git(store.root, "commit", "-qam", "nested batch")
+    head = _git(store.root, "rev-parse", "HEAD")
+    assert cli.main(["--store", str(store.root), "migrate", "show", run]) == cli.EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == "refused: no readable migrate run " + run
+    assert _git(store.root, "rev-parse", "HEAD") == head
+    assert not _git(store.root, "status", "--porcelain")
 
 
 @pytest.mark.parametrize("where,key", [

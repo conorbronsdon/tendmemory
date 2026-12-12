@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import checking, checks, config, curate, history, hotset, inbox, proposals, recall, review, session
+from . import checking, checks, config, curate, history, hotset, imports, inbox, proposals, recall, review, session
 from .person import PersonRequired
 from .recall import RecallResult, render_result
 from .recordfile import file_errors, split_record_file
@@ -103,6 +103,15 @@ class Memory:
         client.init_warnings = tuple(store.init_warnings)
         return client
 
+    def preview_import(self, path: str | Path) -> dict:
+        """Review local notes under the source root. Ready items include untrusted text."""
+        return imports.preview(self._open(), path.as_posix() if isinstance(path, Path) else path)
+
+    def stage_import(self, path: str | Path, *, confirm: str, items: list[int] | None = None) -> dict:
+        """Queue selected preview items. Check stopped_at for interrupted batches."""
+        ref = path.as_posix() if isinstance(path, Path) else path
+        return imports.stage(self._open(), ref, confirm, items)
+
     def capture(self, request: CaptureInput, *, proposal_only: bool = False) -> CaptureResult:
         """Capture a record or queue an inbox item when review is required."""
         store = self._open()
@@ -115,8 +124,23 @@ class Memory:
             request = replace(request, transcript=_transcript(None))
         return store.capture(request, proposal_only=proposal_only)
 
+    def status(self, *, days: int = 7, include_deadlines: bool = False) -> dict:
+        """Return local maintenance counts without reading sources or writing files."""
+        from .status import overview
+        return overview(self._open(), days, include_deadlines=include_deadlines)
+
     def pending_drafts(self) -> list[str]:
         return inbox.pending(self._open())
+
+    def draft_status(self, draft: str) -> dict:
+        """Return decision metadata or a pending draft's decline digest."""
+        return inbox.status(self._open(), draft)
+
+    def draft_history(self) -> list[dict]:
+        return inbox.history(self._open())
+
+    def decline_draft(self, draft: str, *, confirm: str, confirm_as_person: bool = False) -> Path:
+        return inbox.decline(self._open(), draft, confirm, confirm_as_person)
 
     def review_draft(self, draft: str) -> dict:
         return inbox.show(self._open(), draft)
@@ -131,16 +155,31 @@ class Memory:
             read_budget: int = checks.DEFAULT_READ_BUDGET) -> Lookup:
         return lookup(self._open(), rid, resolve=resolve, read_budget=read_budget)
 
-    def recall(self, query: str, *, resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+    def recall_many(self, queries: list[str], *, subject: str | None = None, match: str = "any",
+                    resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+                    read_budget: int = checks.DEFAULT_READ_BUDGET) -> list[RecallResult]:
+        """Search multiple queries in order with shared read and token budgets."""
+        return recall.recall_many(self._open(), queries, resolve_pointers=resolve, subject=subject,
+                                  match=match, token_budget=token_budget, read_budget=read_budget)
+
+    def recall(self, query: str = "", *, subject: str | None = None, match: str = "any",
+               resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
                read_budget: int = checks.DEFAULT_READ_BUDGET) -> RecallResult:
-        return recall.recall(self._open(), query, resolve_pointers=resolve,
-                             token_budget=token_budget, read_budget=read_budget)
+        """Search any or all words, optionally within a subject subtree."""
+        return recall.recall(self._open(), query, resolve_pointers=resolve, subject=subject,
+                             match=match, token_budget=token_budget, read_budget=read_budget)
 
     def hot(self) -> hotset.HotLoad:
         return hotset.load(self._open())
 
     def why(self, rid: str, *, read_budget: int = checks.DEFAULT_READ_BUDGET) -> dict:
         return history.why(self._open(), rid, read_budget=read_budget)
+
+    def whatif(self, rid: str) -> dict:
+        """Forecast stale and flagged record IDs without changing the store."""
+        from .dependencies import whatif
+
+        return whatif(self._open(), rid)
 
     def history(self, rid: str | None = None, *, valid_at: str | None = None,
                 believed_at: str | None = None) -> dict:
@@ -227,8 +266,12 @@ class Memory:
     def export(self, out: str | Path | None = None) -> bytes:
         return self._open().export(out)
 
-    def restore(self, bundle: bytes | str | Path | dict, *, confirm_as_person: bool = False):
-        return self._open().restore(bundle, confirm_as_person=confirm_as_person)
+    def preview_restore(self, bundle: bytes | str | Path | dict) -> dict:
+        return self._open().preview_restore(bundle)
+
+    def restore(self, bundle: bytes | str | Path | dict, *, confirm_as_person: bool = False,
+                expect: str | None = None):
+        return self._open().restore(bundle, confirm_as_person=confirm_as_person, expect=expect)
 
     def erase(self, rid: str, *, confirm_as_person: bool = False, block_recapture: bool = False,
               key_unverified: bool = False):

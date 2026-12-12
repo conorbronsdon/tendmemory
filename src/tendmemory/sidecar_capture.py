@@ -177,7 +177,7 @@ def seal(store, record: dict, body: str) -> tuple:
         sidecar.write_locator(store.root, rid, keys.primary.locator())
         stub, entry = sidecar.split(record, body, key)
         sealed.notes = _cap_to_stub(store, stub)
-        if store.config["profile"] == "strict" and not (entry.get("access") or {}).get("readers"):
+        if store.config["profile"] == "strict" and "readers" not in (entry.get("access") or {}):
             raise CaptureRejected("the strict profile needs readers (access.readers); a sensitive record "
                                   "keeps them in its sidecar entry")
         errors = record_errors(stub, store.config["profile"],
@@ -223,7 +223,7 @@ def sensitive_holder(store, subject: str, scope: tuple):
     """Id of an active sensitive record holding subject in scope, read from
     the sidecar entries this machine can open, or None. An entry this
     machine cannot open cannot be compared (MODULES section 7, the costs)."""
-    from .recordfile import RecordFileError, read_text, split_record_file
+    from .recordfile import RecordFileError, split_record_file
     from .store import ACTIVE_DIRS
 
     keys = _keys(store)
@@ -231,7 +231,7 @@ def sensitive_holder(store, subject: str, scope: tuple):
         return None
     for _, p in store.iter_record_files(ACTIVE_DIRS):
         try:
-            record, _ = split_record_file(read_text(p))
+            record, _ = split_record_file(store._read_record_text(p))
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         if not (isinstance(record, dict) and record.get("sensitive") and record.get("status") == "active"):
@@ -248,11 +248,11 @@ def sensitive_holder(store, subject: str, scope: tuple):
 def lint(store, report) -> None:
     """A record that names a sensitive parent in derived_from must itself
     be sensitive (SPEC section 2, writer rule 6)."""
-    from .recordfile import RecordFileError, read_text, split_record_file
+    from .recordfile import RecordFileError, split_record_file
 
     for _, p in store.iter_record_files():
         try:
-            record, _ = split_record_file(read_text(p))
+            record, _ = split_record_file(store._read_record_text(p))
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         if not isinstance(record, dict) or record.get("sensitive"):
@@ -281,11 +281,11 @@ def doctor(store, report) -> None:
         return
     report.info.append("sidecar keys: %s" % keys.describe())
     missing = []
-    from .recordfile import RecordFileError, read_text, split_record_file
+    from .recordfile import RecordFileError, split_record_file
 
     for _, p in store.iter_record_files():
         try:
-            record, _ = split_record_file(read_text(p))
+            record, _ = split_record_file(store._read_record_text(p))
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         if isinstance(record, dict) and record.get("sensitive") and record.get("status") != "erased":

@@ -55,6 +55,9 @@ report initialization warnings and outstanding configuration requests.
   `entries`, an `omitted` count, and `reads_left`. Its `as_json()` method
   returns a dictionary. Use `lookup.render()` or `render_result(result)`
   for the kernel's labelled frames. Treat source and record text as data.
+  Use `recall("corvane approval", subject="vendor", match="all")` to require
+  both words within that subtree. Use `recall(subject="vendor")` to browse.
+  See [keyword search](SEARCH.md) for matching and ordering.
 - On both reads, check `read_state` and the effective `class` separately.
   `verified` describes a matching span. It cannot turn an agent report into
   an authoritative fact. A pointer's claim is a label. Pass `resolve=True`
@@ -65,6 +68,9 @@ report initialization warnings and outstanding configuration requests.
   `impact(base, head="HEAD")` compares spans without writing and
   `check(since=base)` updates the affected checks. `renew(*ids)` only
   renews on an unchanged re-read. Omitting IDs considers all active records.
+- `whatif(id)` forecasts the effects of a retraction. Check `stale` for
+  derived records and `flagged` for records that would need review.
+  Enable the optional [dependencies module](DEPENDENCIES.md) first.
 - `why(id)` explains eligibility. `history(id)` traces a chain.
   `history(valid_at="2026-10-15")` asks what was valid on a date, while
   `history(believed_at="2026-10-15")` asks what the store held then.
@@ -75,6 +81,54 @@ Remote reads are opt-in. To allow configured GitHub reads, pass
 replays use `remote.recorded(directory)`. The store's module and registry
 settings still apply.
 
+## Search several queries together
+
+`Memory.recall_many` returns a list of `RecallResult` objects in input
+order, including duplicates and searches with no hits. Use a Python list
+of 1 to 32 strings with up to 4,096 characters per string. This example
+uses the store from the [search demo](SEARCH.md).
+
+```python
+from tendmemory.sdk import Memory, render_result
+
+memory = Memory("search-demo/store")
+results = memory.recall_many(
+    ["corvane approval", "migration", ""],
+    subject="vendor", match="all", token_budget=2400, read_budget=10,
+)
+for result in results:
+    print(result.query, result.omitted, result.reads_left)
+    print(render_result(result))
+```
+
+The empty string browses the subject subtree. Without a subject it raises
+`ValueError` and the entire list is rejected before searching. Pass
+`resolve=True` to request pointer reads throughout the batch. The call
+checks eligibility once and shares both budgets across queries. Each
+result's `token_budget` is its share of the remaining tokens. Leftover
+tokens carry forward. Reads are spent in order, so check `read_state`
+even for a repeated match.
+
+The store's optional [hybrid index](INDEX.md) applies to both `recall`
+and `recall_many`. When enabled, a batch uses one temporary index. The
+next call rebuilds it from newly checked eligible records.
+
+## Preview and stage local notes
+
+With `memory = Memory(path)`, call `plan = memory.preview_import("notes.md")`.
+The path is relative to the configured source root. Display each ready
+item's `claim`, `source` and entire `quote` from `plan["items"]` as untrusted
+data. Keep this report private. An MCP JSONL quote includes the whole row.
+
+After review, use
+`result = memory.stage_import("notes.md", confirm=plan["sha256"], items=[1])`
+to select ready item 1. Omitting `items` selects all ready items. A batch
+can stage up to 20 drafts, each in a separate Git commit. Review the
+`draft` handles in `result["staged"]` using `review_draft()`. If
+`result["stopped_at"]` is set, earlier drafts remain. Preview again before
+retrying. A stale preview raises `StoreError` before staging. See
+[importing notes](IMPORT.md) for formats and review steps.
+
 ## Capture, review and maintenance
 
 `capture(CaptureInput(...))` returns an ID, path, warnings and an `inbox`
@@ -83,7 +137,16 @@ flag. With multiple writers an inbox capture is pending. Use
 one writer. Get the draft handle from `saved.path.stem` or
 `pending_drafts()`. Inspect `review_draft(handle)` before calling
 `apply_draft(handle, confirm=plan["review_sha256"], confirm_as_person=True)`
-with that plan. Use `propose(proposal)` to submit one change for an existing
+with that plan.
+
+`draft_status(handle)` returns decision metadata or the pending draft's
+`decline_sha256`. To close a pending draft without publishing it, inspect
+that status and use
+`decline_draft(handle, confirm=status["decline_sha256"], confirm_as_person=True)`.
+Applying and declining require separate digests and interactive confirmation.
+`draft_history()` lists applied and declined drafts with their receipt names.
+
+Use `propose(proposal)` to submit one change for an existing
 record with its ID as `target` and its digest as `base_sha256`. Mark external
 sources with `channel="external"`. Supply runtime turns as `transcript` on
 the input, or set the same transcript environment variables as the CLI.
@@ -126,3 +189,27 @@ interface](MCP.md) when connecting an agent.
 means the input passed that layer. `split_record_file(markdown)` returns
 the frontmatter and body. Run `pytest -q tests/test_sdk.py` in a checkout
 to exercise the format cases, examples and file-store workflows.
+
+## Check maintenance tasks
+
+Use `memory.status(days=14)` for a two-week [maintenance overview](STATUS.md).
+The default window is seven days. This reads local metadata only. The
+last check is historical, so use `memory.check()` to refresh comparisons.
+The suggested commands are for display to a person.
+
+## Verify an export in an empty store
+
+```python
+from pathlib import Path
+from tendmemory.sdk import Memory
+
+destination = Memory("restored")
+backup = Path("memory-backup.json")
+preview = destination.preview_restore(backup)
+print(preview["records"], preview["different_scope"], preview["preview_sha256"])
+```
+
+After inspecting the [restore counts](RESTORE.md), use
+`destination.restore(backup, expect=preview["preview_sha256"], confirm_as_person=True)`
+from an interactive terminal. The digest catches changes to the input
+and destination. A person still needs to confirm the restore.

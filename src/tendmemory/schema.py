@@ -15,6 +15,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from importlib import resources
 
@@ -197,9 +199,79 @@ def _messages(errors) -> list:
     return out
 
 
+_scan = ContextVar("schema_scan", default=None)
+
+
+@contextmanager
+def profile_scan(profile, authority):
+    """Reuse successful shipped-schema checks within one store read only.
+
+    The standard profile includes the entire root via allOf. Strict includes
+    standard. Turning the authority module off never removes the root.
+    Version-specific validators and migration checks run independently.
+    """
+    passed = set()
+    profiles = RECORD_SCHEMA["$defs"]
+    rooted = ({"$ref": "#"} in profiles["profile_standard"]["allOf"] and
+              {"$ref": "#/$defs/profile_standard"} in profiles["profile_strict"]["allOf"])
+    token = _scan.set((record_validator(profile, authority), passed) if rooted else None)
+    try:
+        yield
+    finally:
+        passed.clear()
+        _scan.reset(token)
+
+
+def _scan_key(record):
+    """Encode bounded plain JSON trees only. Preserve types, including bool
+    versus int. Reject aliases and non-string keys before JSON encoding."""
+    pending, seen = [record], set()
+    for _ in range(128):
+        if not pending:
+            encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+            return encoded if len(encoded) <= 2048 else None
+        value = pending.pop()
+        if type(value) in (dict, list):
+            if id(value) in seen or len(value) > 128:
+                return None
+            seen.add(id(value))
+            if type(value) is dict:
+                if any(type(k) is not str or len(k) > 2048 for k in value):
+                    return None
+                pending.extend(value.values())
+            else:
+                pending.extend(value)
+        elif type(value) is str:
+            if len(value) > 2048:
+                return None
+        elif type(value) is int:
+            if value.bit_length() > 64:
+                return None
+        elif value is not None and type(value) is not bool:
+            return None
+    return None
+
+
 def record_errors(record, profile: str, authority: bool | None = None) -> list:
     """Schema errors for a record's frontmatter. Empty when it validates."""
-    return _messages(record_validator(profile, authority).iter_errors(record))
+    validator = record_validator(profile, authority)
+    scan = _scan.get()
+    if scan is not None:
+        preferred, passed = scan
+        if validator is preferred or validator is record_validator("minimal", False):
+            key = _scan_key(record)
+            if key is not None:
+                if key in passed:
+                    return []
+                if len(passed) < 10_000:
+                    try:
+                        valid = preferred.is_valid(record)
+                    except Exception:  # Preserve the requested validator's diagnostics.
+                        valid = False
+                    if valid:
+                        passed.add(key)
+                        return []
+    return _messages(validator.iter_errors(record))
 
 
 def sidecar_errors(entry) -> list:

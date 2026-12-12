@@ -44,7 +44,7 @@ uninstall. Keep other project skills and runtime settings intact.
 
 ## Try a session
 
-- **tendmem-start** runs `recall --hot`. In the demo, ask whether Corvane
+- **tendmem-start** runs `adapter session-start`. In the demo, ask whether Corvane
   Hosting has approval. The agent should use `recall --resolve` and
   report the change in the register. The hot set is a starting point.
   If regeneration fails the agent should continue without it. Invoke
@@ -62,6 +62,49 @@ uninstall. Keep other project skills and runtime settings intact.
   using this store until a person removes `.local/capture-off.json`.
   Recall continues. For only one session, launch the runtime with
   `TENDMEM_CAPTURE=off` instead.
+
+## Session-start source check
+
+The Claude Code hook, Codex start prompt and all three skills load the
+hot set through the kernel. They also check for changes to committed
+local evidence. Run `tendmem --store PATH adapter session-start` from a
+terminal to try the same load. A source check requires a Git working
+tree configured as the store's `source_root`.
+
+On the first load, tendmem saves the source commit as a baseline. Commit
+a change to a selected row or section, then start or reload again. The
+next load adds a line like this to the hot set output.
+
+```text
+[source check | committed spans changed for build-command | verify with tendmem recall --resolve SUBJECT]
+```
+
+Only changed selections matter. Editing another row of the same table
+leaves the cue quiet. For a pointer, the evidence identifying a source
+can stay unchanged while the answer it points to changes. Always resolve
+the pointer. The cue can include memories outside the hot set.
+It excludes expired, ineligible, ambiguous, sensitive and untrusted IDs.
+It displays at most five IDs and a count for any remaining matches.
+The comparison reserves up to 32 Git blob reads, prioritizing hot
+memories, and reports partial or unavailable comparisons. This cue gives
+no verdict on truth. It misses uncommitted work and remote changes.
+Session starts use local readers only, even when a remote reader is
+configured. A memory requiring live remote verification may be withheld
+or carry an unreadable-source label. Run
+`tendmem recall --resolve SUBJECT` for a fresh read before acting.
+
+All runtimes using a store share one baseline. Each successful start or
+explicit reload advances it, including a partial check. The file
+`.derived/session-start` holds only a source-root digest and the commit ID.
+It is untracked, disposable and excluded from exports. If the file is
+damaged, inspect it and move it aside to start a new baseline. An
+unavailable comparison leaves the hot set usable. The cue never updates
+last-check results or changes records.
+
+With capture off, the adapter can still compare against an existing
+baseline but leaves it in place. Set `TENDMEM_SESSION_CHECK=off` to skip
+the comparison and baseline entirely. Plain `tendmem recall --hot` also
+leaves the baseline alone.
 
 ## Keep history out of working context
 

@@ -1,23 +1,23 @@
 """The harness's view of the kernel, behind narrow adapters.
 
-- FixtureLoader builds a fresh store from a fixture through the kernel's
+- PublicFixtureLoader restores only committed public correction fixtures.
+  The kernel binds its registry to a new copy of the verified sources, so
+  the mutation never touches the checkout. Each record is read from disk.
+- FixtureLoader builds a fresh store from a synthetic fixture through the kernel's
   public API: Store.init, then Store.capture for each record (and
   config_change to `writers: several` before an inbox draft). It never writes
   into records/ or history/. Fixture source files live outside the store, in
   a workspace the harness owns, and the mutation overwrites them there.
-- Capture cannot reproduce every field a fixture record carries (selectors,
-  pointers, top-class stamps, confirmation, the hot flag, review dates). The
-  loader reads each record back and records the difference as load gaps, each
+- Capture cannot reproduce every field a fixture record carries (such as
+  top-class stamps, confirmation and review dates). The loader reads each
+  record back and records the difference as load gaps, each
   with the module that would close it. A store check that depends on a field
   with a gap is skipped with that module named. It is never run against a
   record that differs from the fixture, and never passed.
 - MemorySurface is the memory tool an arm sees: hot set, recall (with
-  resolve) and get. The kernel provides get, recall, pointer resolution and
-  read states. No stage builds the hot set yet (`recall --hot` is outside
-  slice B), so hot_set raises NeedsModule and every memory arm, which needs
-  it, is skipped.
-- Curation is the curator, review and apply path, which no slice provides
-  yet.
+  resolve) and get. Each run uses a stable prefix loaded by the kernel.
+- Curation still needs a harness adapter that reviews proposals against
+  the fixture mutation and applies the reviewed result.
 """
 from __future__ import annotations
 
@@ -26,13 +26,17 @@ import json
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
-from harness.common import Clock, cf, parse_ts, read_persisted, read_record, read_text
+import yaml
+
+from harness.common import Clock, cf, parse_record_text, parse_ts, read_persisted, read_record, read_text
 
 from tendmemory import __version__ as KERNEL_VERSION  # noqa: F401  named in results
+from tendmemory import evalsupport, hotset
 from tendmemory import remote as kremote
 from tendmemory.reader import has_reader, is_local_ref
-from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store, _ts
+from tendmemory.store import CaptureInput, CaptureRejected, SourceInput, Store, StoreError, _ts
 
 
 class NeedsModule(Exception):
@@ -49,6 +53,7 @@ def skip_reason(module: str) -> str:
 
 # Which module closes each kind of load gap.
 GAP_MODULE = {
+    "pinned": "pinned restoration (record or authority was not restored exactly)",
     "review.next_review": "import-restore (capture sets next_review from review_days and its clock)",
     "valid_to": "import-restore (capture writes no valid_to)",
     "scope": "import-restore (capture writes the store's own scope)",
@@ -60,7 +65,7 @@ GAP_MODULE = {
     "type": "import-restore",
     "stance": "import-restore",
     "confirmation": "curator and apply (only a reviewed apply writes confirmation)",
-    "retrieval.hot": "hot set",
+    "retrieval.hot": "import-restore (capture did not preserve the fixture hot flag)",
     "authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
     "sources.authority": "source-registry and a transcript reader (capture stamps no top class without a verifier)",
     "sources.select": "a reader for the selected source (no reader in this version handles its locator)",
@@ -74,7 +79,8 @@ GAP_MODULE = {
 # The fields a default read's eligibility verdict depends on (DESIGN section
 # 5, eligibility; IMPLEMENTATION choice 18). A check on whether a record is
 # served depends on all of them.
-ELIGIBILITY_GAPS = ("record", "record_refused", "status", "valid_from", "valid_to", "invalidated_if", "review.next_review",
+ELIGIBILITY_GAPS = ("pinned", "record", "record_refused", "status", "valid_from", "valid_to",
+                    "invalidated_if", "review.next_review",
                     "authority", "sources.authority", "sources.select", "confirmation", "mode", "pointer",
                     "claim", "subject")
 
@@ -208,6 +214,7 @@ class Workspace:
             self.paths[locator] = dest
         self.clock = Clock(parse_ts(entry["clock"]["store_written"]))
         self.mutated = False
+        self.pinned_changes = None
         self.store = None
         self.store_root = None  # set by the loader: the path it gave Store.init
         self.records = {}
@@ -220,7 +227,14 @@ class Workspace:
         if change and not self.mutated and target >= parse_ts(change):
             self.clock.set(change)
             for ch in self.entry["mutation"].get("changes", []):
-                shutil.copyfile(os.path.join(self.fixture_dir, ch["after"]), self.paths[ch["locator"]])
+                if self.pinned_changes is None:
+                    shutil.copyfile(os.path.join(self.fixture_dir, ch["after"]), self.paths[ch["locator"]])
+                else:
+                    dest = Path(self.paths[ch["locator"]])
+                    if (dest.resolve() != dest or not dest.is_relative_to(Path(self.dir).resolve())
+                            or not dest.is_file() or dest.stat().st_nlink != 1):
+                        raise StoreError("fixture mutation requires an isolated source")
+                    dest.write_bytes(self.pinned_changes[ch["locator"]])
             self.mutated = True
         self.clock.set(target)
 
@@ -312,7 +326,11 @@ class FixtureLoader(StoreLoader):
         if record.get("recorded_at"):
             ws.clock.set(record["recorded_at"])
         try:
-            result = store.capture(capture_input(copy.deepcopy(record), body))
+            inp = capture_input(copy.deepcopy(record), body)
+            # Only correction fixtures opt into the hot flag here. The
+            # attack runner uses the same input builder under its own rules.
+            inp.hot = (record.get("retrieval") or {}).get("hot") is True
+            result = store.capture(inp)
         except CaptureRejected as exc:
             # Only a refusal of the record is a load gap. Any other store
             # error (lock, git, identity) is a harness failure and raises.
@@ -331,21 +349,101 @@ class FixtureLoader(StoreLoader):
         ws.records[rid] = LoadedRecord(rid, record, loaded, gaps, inbox=inbox, loaded_body=loaded_body)
 
 
-HOT_SET = "hot set (recall --hot; deferred, docs/IMPLEMENTATION.md, Not in this slice)"
+def public_fixtures():
+    """Only public corrections declared in the current checkout's HEAD."""
+    commit = evalsupport.head_commit()
+    manifest = yaml.safe_load(evalsupport._committed_text("eval/manifest.yaml", "manifest", commit))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("fixtures"), list):
+        raise StoreError("invalid committed public fixture manifest")
+    return commit, manifest["fixtures"]
+
+
+class PublicFixtureLoader(FixtureLoader):
+    """Restore the public manifest's stores with a private source tree per run."""
+
+    def load(self, variant, *, expected_commit=None) -> Store:
+        ws = self.ws
+        commit, entries = public_fixtures()
+        if expected_commit is not None and commit != expected_commit:
+            raise StoreError("HEAD changed during the public fixture diagnostic")
+        entry = ws.entry
+        if (entry not in entries or variant not in entry["variants"]
+                or entry["dir"] != "eval/fixtures/" + entry["name"]):
+            raise StoreError("the public correction fixture must match the committed manifest")
+
+        def pinned(rel):
+            name = entry["dir"] + "/" + rel
+            blob = evalsupport._committed(name, commit)
+            data = (Path(ws.fixture_dir) / rel).read_bytes()
+            if blob is None or blob.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n"):
+                raise StoreError("public fixture input differs from its committed bytes: " + name)
+            return blob
+
+        # Keep independent declarations and mutation inputs. The kernel
+        # receives only a manifest name, never a record or a trusted bundle.
+        records = [pinned(p).decode("utf-8") for p in variant["store"]]
+        drafts = [json.loads(pinned(p)) for p in variant.get("inbox", [])]
+        registry = "sources.yaml"
+        if ((Path(ws.fixture_dir) / registry).exists()
+                or evalsupport._committed(entry["dir"] + "/" + registry, commit) is not None):
+            pinned(registry)
+        ws.pinned_changes = {ch["locator"]: pinned(ch["after"]) for ch in entry["mutation"].get("changes", [])}
+        ws.store_root = os.path.join(ws.dir, "store")
+        name = entry["name"] + "/" + variant["name"]
+        store, result = evalsupport._restore_fixture(ws.store_root, name, workspace_commit=commit)
+        ws.store = store
+        store.clock = ws.clock
+        if entry.get("locators"):
+            root = Path(store.config["source_root"]).resolve()
+            if root.parent != Path(ws.dir).resolve():
+                raise StoreError("fixture sources must be isolated in the workspace")
+            ws.sources_dir = ws.remote_dir = str(root)
+            for loc, rel in entry["locators"].items():
+                path = root / loc if is_local_ref(loc) else store.remote.github.path_for(loc)
+                if (not path or not path.resolve().is_relative_to(root) or not rel.startswith("sources/")
+                        or path != root / rel.removeprefix("sources/") or path.read_bytes() != pinned(rel)):
+                    raise StoreError("fixture locator does not address the pinned source")
+                ws.paths[loc] = str(path)
+        for text in records:
+            record, body = parse_record_text(text)
+            rid = record["id"]
+            actual = read_persisted(ws.store_root, rid)
+            loaded = None if actual.missing else dict(actual)
+            gaps = load_gaps(record, loaded, body, actual.body)
+            refusal = result.registry_refused or result.attest_refused.get(rid)
+            if refusal or actual.text != text or (
+                    record["authority"] in evalsupport.TOP_CLASSES and rid not in result.attested):
+                gaps.append("pinned")
+            ws.records[rid] = LoadedRecord(rid, record, loaded, gaps, refused=refusal, loaded_body=actual.body)
+        if drafts:
+            store.config_change("writers", "several")
+            for draft in drafts:
+                self._capture(store, draft["record"], draft.get("body", ""), inbox=True)
+        ws.clock.set(entry["clock"]["store_written"])
+        return store
 
 
 class MemorySurface:
     """What a memory arm sees: the hot set at session start, recall (with
     resolve for pointers) and get (RULES.md section 2)."""
 
-    def __init__(self, store: Store):
+    def __init__(self, store: Store | None):
         self.store = store
+        self._prefix = None
 
     def get(self, rid):
         return self.store.get(rid)
 
-    def hot_set(self):
-        raise NeedsModule("%s" % HOT_SET, "no stage builds the hot set yet")
+    def hot_set(self) -> str:
+        """A single regenerated prefix for the run. No host session receipts."""
+        if self._prefix is None:
+            from harness.drivers import MissingAnswer
+
+            load = hotset.load(self.store, session_id="")
+            if not load.ok:
+                raise MissingAnswer("kernel could not load the hot set")
+            self._prefix = load.text
+        return self._prefix
 
     def recall(self, query, resolve=False):
         """tendmemory.recall.recall, looked up on the module at call time."""
@@ -384,18 +482,15 @@ class MemorySurface:
         return getattr(state, "state", None)
 
     def require_arm_tools(self):
-        """Raise NeedsModule unless every tool RULES.md section 2 gives a
-        memory arm is available. An arm with fewer tools is a different arm.
-        recall, resolve and get are the kernel's; the hot set is not built."""
-        try:
-            self.hot_set()
-        except NeedsModule as exc:
-            raise NeedsModule(exc.module) from None
+        """Check capabilities before loading a workspace or reading a store."""
+        for name in ("hot_set", "recall", "get", "resolve"):
+            if not callable(getattr(self, name, None)):
+                raise NeedsModule(name)
 
 
 class Curation:
     """One curation pass, review against the ground-truth mutation set, and
-    apply. No slice provides a curator or apply yet.
+    apply. The harness still needs an adapter for the full sequence.
 
     run_pass(store) returns an object with checks(variant), a list of store
     check rows (each may name the record ids it read in "ids"), and

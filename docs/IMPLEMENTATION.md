@@ -243,12 +243,14 @@ a capture to supply.
     off, `import.mode` propose, captures through the inbox, the shorter of
     each review interval), refuses writes, and `doctor` and `lint` report it,
     until a person accepts the file the same way.
-17. **Modules on but not provided.** Only the authority module's behaviour
-    existed in slice A; stage 2 adds `source-registry` (choice 53). `lint` and `doctor` list every other module that is
-    on as "on but not provided by this version", so that "on" is never read
-    as "enforced". `sensitive-sidecar` is provided since stage 4 (choices
-    N+1 to N+15, lane s4). `import-restore` is still
-    listed as not provided: export and restore exist, importers do not.
+17. **Module availability.** `config.PROVIDED` lists implemented modules.
+    [Subject rules](SUBJECT_POLICY.md) require a separately approved digest.
+    [Dependencies](DEPENDENCIES.md) add advisory labels and review priority.
+    [Import](IMPORT.md) stages ordinary drafts only. Rule promotion, automatic
+    activation and an automatic curator pass remain outside this version.
+    [Maintenance costs](MODULES.md#14-hybrid-index-extra-curators-cost-ledger)
+    currently use estimates. A module switch alone does not promise all
+    the planned capabilities in the roadmap.
 18. **`get` is a default read.** It runs the eligibility check: active,
     inside the validity window, no `date_reached` or `next_review` arrived,
     neither date meaning ineligible, core schema valid with authority
@@ -367,15 +369,22 @@ a capture to supply.
     included. `table_row` is the raw row line
     with trailing whitespace trimmed, and `columns` narrows only what a
     pointer returns (`Status: Approved    Date: 2026-05-12`), never the
-    digested span. `json_path` gives a string as itself and any other value
-    as JSON with sorted keys and no spaces. `heading` is the text under the
+    digested span. `json_path` displays a decoded string or compact JSON
+    with sorted keys and non-ASCII characters escaped. The quote uses this
+    display text. `Selection.sha256` additionally binds the selected type
+    using the [prefixes in the spec](SPEC.md#structured-selections-and-type-changes).
+    Hashing `Selection.span` alone loses that distinction. A matching
+    legacy text digest for an ambiguous selection is unverifiable and
+    cannot establish a change or authorize renewal. See
+    [upgrade guidance](STRUCTURED_SOURCES.md#upgrade-an-existing-store).
+    `heading` is the text under the
     heading to the next heading of the same or a higher level, with blank
     lines trimmed at both ends. `regex` is the first capture group, `lines`
     is `from` to `to` inclusive, `whole` is the file. Line endings are
     normalized to LF before selecting, so CRLF files select the same span.
     `tests/test_selectors.py` recomputes every fixture span digest, and
-    `tests/test_review_b1.py` pins three digests computed by hand from the
-    convention text, so the kernel is not only checking itself.
+    `tests/test_review_b1.py` pins independently computed digests,
+    including YAML values that share display text and differ in type.
 27. **Where conventions were silent.** Headings are ATX headings (one to six
     `#`) outside fenced code blocks; a selector heading may name its level
     (`"## Status"`). Tables need a separator row, and the default key column
@@ -2224,9 +2233,10 @@ choice N+4 (lane mig). **Apply is a person's receipted config change.**
     and the batch digest, in a `tendmem config` commit. So the store's
     configuration stays receipted. A run named by any receipt in the tree,
     counted or not, is refused as already applied, so a round trip or an
-    altered receipt does not reopen it. A removed receipt is not detected;
-    that, and another process changing the store while `tendmem` runs, are
-    out of scope (SECURITY.md).
+    altered receipt does not reopen it. For a missing or altered receipt, the kernel also
+    checks the original in local Git history. It rechecks the plan after
+    the person confirms. Rewritten or incomplete Git history can still
+    remove evidence. See [migration recovery](MIGRATE.md).
 choice N+5 (lane mig). **A store newer than the tool is refused, store-wide
     for writes.** When `spec_version` in the configuration is a later minor
     than the newest version this tool's registry knows, every write that

@@ -18,10 +18,10 @@ person every record is an `agent_report`: the fixture's classes capped, as
 ROADMAP stage 1 runs the fixtures. The fixture's registry (`sources.yaml`)
 is copied into each store and left for a person to approve. The demo never
 approves, attests or confirms anything itself, so it adds no route around
-the person check. `PERSON_STEPS` lists the commands with which a person
-raises the records to the classes the fixture carries (the registry
-approval, then `attest`); `tests/test_demo.py` runs them and compares the
-served classes with the fixture's.
+the person check. `person_steps` lists the registry approval and
+attestation commands for records whose evidence remains unchanged.
+`tests/test_demo.py` also checks the original fixture's classes before
+the change.
 
 The walkthrough then loads the hot set through the kernel, resolves the
 pointer, changes the register the way the fixture's mutation does, and
@@ -36,8 +36,12 @@ store built after that date could not hold it.
 from __future__ import annotations
 
 import io
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -170,13 +174,15 @@ def mutate(demo: Demo) -> None:
 
 
 def person_steps(demo: Demo) -> list:
-    """What a person runs to give the records the fixture's classes."""
+    """Offer only unchanged records. Keep paths out of shell commands."""
+    from .textsafe import line
+
     out = []
-    for store, ids in ((demo.store, VALUE_IDS), (demo.pointer_store, (POINTER_ID,))):
-        s = str(store.root)
-        out.append("tendmem --store %s registry approve" % s)
-        out.append("tendmem --store %s config confirm REQUEST-ID --confirm-as-person" % s)
-        out += ["tendmem --store %s attest %s --confirm-as-person" % (s, rid) for rid in ids]
+    for store, ids in ((demo.store, VALUE_IDS[1:]), (demo.pointer_store, (POINTER_ID,))):
+        out.append("From the store directory at %s" % line(str(store.root)))
+        out.append("tendmem registry approve")
+        out.append("tendmem config confirm REQUEST-ID --confirm-as-person")
+        out += ["tendmem attest %s --confirm-as-person" % rid for rid in ids]
     return out
 
 
@@ -233,7 +239,8 @@ def script(demo: Demo, results: dict) -> str:
           '--successor "%s=$CLAIM" --confirm-as-person\n' %
           (results["review_run"], results["flag"], results["flag"], results["flag"]))
         p("   Review the decision and run the printed apply command. Then try tendmem recall Corvane.\n")
-    p("\nA person can raise the records to the classes the fixture carries, in a terminal:\n\n")
+    p("\nOptional exercise for the unchanged approvals and the pointer. Review each registry\n"
+      "and claim before confirming. Replace REQUEST-ID with the ID printed for that store.\n\n")
     for line in person_steps(demo):
         p("  %s\n" % line)
     p("\nThe demo stores are scratch directories. Delete %s when you are done.\n" % demo.root)
@@ -249,3 +256,23 @@ def run(path=None, clock=None) -> tuple:
 
 def remove(demo: Demo) -> None:
     shutil.rmtree(demo.root, ignore_errors=True)
+
+
+@contextmanager
+def preview():
+    """Make a disposable UI fixture without using the visitor's identity.
+
+    Scope the sample identity to a short-lived child. Never mutate process
+    environment or Git config, and never accept a destination from the user.
+    The child runs the same init, capture and curator paths as init --demo.
+    """
+    with tempfile.TemporaryDirectory(prefix="tendmem-preview-") as root:
+        env = dict(os.environ, GIT_AUTHOR_NAME="Tend Demo", GIT_COMMITTER_NAME="Tend Demo",
+                   GIT_AUTHOR_EMAIL="demo@example.invalid", GIT_COMMITTER_EMAIL="demo@example.invalid",
+                   PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONIOENCODING="utf-8")
+        result = subprocess.run([sys.executable, "-B", "-m", "tendmemory.cli", "init", "--demo", "demo"],
+                                cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        if result.returncode:
+            raise StoreError("could not prepare the temporary demo. Check that Git is installed "
+                             "and the temporary directory is outside a Git repository")
+        yield Store(Path(root) / "demo" / "store", runtime="demo")

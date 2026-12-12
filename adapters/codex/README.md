@@ -14,6 +14,10 @@ An instruction file and custom prompts over the `tendmem` CLI.
    `/prompts:tendmem-start`, `/prompts:tendmem-close` and
    `/prompts:tendmem-off`.
 
+The start prompt runs `tendmem adapter session-start` to load the hot set
+and [check committed changes](../../docs/ADAPTERS.md#session-start-source-check)
+to the local evidence since the previous start.
+
 ## The transcript
 
 Codex writes each session to a rollout file under `$CODEX_HOME/sessions`

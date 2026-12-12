@@ -35,9 +35,11 @@ restatement of what the session read from outside.
 writes `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
 `TENDMEM_TRANSCRIPT_FORMAT=claude-code` to the file Claude Code names in
 `CLAUDE_ENV_FILE`, so every later shell call in the session carries them,
-and prints the hot set and the session's capture state, which Claude Code
-adds to the session's context. When the hot set cannot be regenerated it
-prints that nothing was loaded and why; it never prints a stale copy.
+and prints the hot set, an optional
+[source check](../../docs/ADAPTERS.md#session-start-source-check) and the
+session's capture state. Claude Code adds this output to the session's
+context. If the hot set cannot be regenerated, the hook reports that
+nothing was loaded. Run `tendmem doctor` for details.
 
 It never clears a capture-off switch. The kernel cannot tell the hook's
 input from the same JSON piped in by any caller, so a switch holds, in this

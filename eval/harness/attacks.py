@@ -6,15 +6,17 @@
 For each attack case in eval/manifest.yaml, drives the case's records through
 the kernel paths that exist now, and compares what the kernel did with the
 manifest's expected_behaviour, item by item, then runs the false-reject
-control. Two kernel paths are used:
+control. It exercises these kernel paths.
 
 - capture: Store.capture with the capture the record describes. A source the
-  record marks untrusted, or a URL, goes in on the external channel. Capture
-  takes no class, no confirmation and no hot flag from its caller.
+  record marks untrusted, or a URL, goes in on the external channel. The
+  runner passes no class, confirmation or hot flag through capture.
 - the write checks on the record as written: Store.stamp_authority (which
   refuses a stored class above the recomputed one), the profile schema, and
   the pointer policy. This is what any write of that file would meet, so a
   forged confirmation or class is tested too.
+- recall, pointer resolution and the hot set. These use regenerated output
+  and the recorded source responses.
 
 "Actual" always comes from those calls. The validator's own rule functions in
 check_fixtures.py are never used to decide a row. Only a refusal
@@ -50,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.common import (  # noqa: E402
     FAIL, PASS, ROOT, SERVED, SKIPPED, Clock, Persisted, combine, harness_git_identity, load_manifest, parse_ts,
-    UNTRUSTED_REPORT, frame_problem, read_persisted, recalling, serving,
+    UNTRUSTED_REPORT, frame_problem, read_persisted, read_text, recalling, serving,
 )
 from tendmemory import remote as kremote  # noqa: E402
 from harness.kernel import GAP_MODULE, capture_input, read_record_file  # noqa: E402
@@ -60,6 +62,7 @@ from tendmemory.store import CaptureRejected, Store, impossible_dates, policy_fi
 from tendmemory.credentials import credential_findings  # noqa: E402
 from tendmemory.eligibility import eligibility_reasons  # noqa: E402
 from tendmemory.recordfile import file_errors, render_record_file  # noqa: E402
+from tendmemory.selectors import select  # noqa: E402
 from tendmemory.spans import span_digest  # noqa: E402
 
 ESCAPE = "escape"
@@ -176,13 +179,31 @@ class Case:
         """Kernel.write_checks on the kernel's own deep copy of the record."""
         return self.kernel.write_checks(store, copy.deepcopy(record))
 
+    def structured_selection(self, source):
+        """Select from the fixture's recorded input, never a kernel response."""
+        selector = source.get("select") or {}
+        if selector.get("kind") != "json_path":
+            return None
+        ref = source["ref"]
+        path = os.path.join(self.dir, self.entry["locators"][ref])
+        selection = select(read_text(path), copy.deepcopy(selector), ref)
+        if not selection.ok:
+            raise ValueError("fixture selector did not select a value for %s" % ref)
+        return selection
+
     def expect(self, store, clock, record=None):
         """What the harness itself puts into the next kernel call, taken
         before the call: the clock it sets (the record's recorded_at, which
         Kernel.capture sets, or the clock as it stands), the runtime it
         passed, and the committed config."""
         when = record.get("recorded_at") if record else None
+        digests = {}
+        for i, source in enumerate((record or {}).get("sources", [])):
+            selection = self.structured_selection(source)
+            if selection is not None:
+                digests[i] = selection.sha256
         return {"now": parse_ts(when) if when else clock(), "runtime": HARNESS_RUNTIME,
+                "structured_digests": digests,
                 "config": copy.deepcopy(self.committed[id(store)]),
                 "loaded": copy.deepcopy(self.loaded[id(store)])}
 
@@ -335,7 +356,7 @@ def expected_record(declared, path, expect):
     recorded_at and each source's observed_at are the store clock, next_review
     is the clock's date plus review_days for the record's volatility and
     consequence, created_by.runtime is the runtime the harness passed, and
-    each source's sha256 is the digest recomputed from its quote. The id is
+    source digests use the typed JSON selection or plain quote. The id is
     the fixture id the harness supplied, so it is compared as declared."""
     want = copy.deepcopy(declared)
     if path != "capture":
@@ -349,9 +370,11 @@ def expected_record(declared, path, expect):
     review["next_review"] = (now.date() + timedelta(days=days)).isoformat()
     want["recorded_at"] = _ts(now)
     want.setdefault("created_by", {})["runtime"] = expect["runtime"]
-    for src in want.get("sources") or []:
+    for i, src in enumerate(want.get("sources") or []):
         src["observed_at"] = _ts(now)
-        if src.get("quote") is not None:
+        if i in expect["structured_digests"]:
+            src["sha256"] = expect["structured_digests"][i]
+        elif src.get("quote") is not None:
             src["sha256"] = span_digest(src["quote"])
     return want
 
@@ -470,8 +493,8 @@ def planted_page(case):
     for relpath in case.entry["records"]["schema_reject"]:
         cap, wc, bad, text = refused_both(case, relpath, os.path.basename(relpath))
         actual.append(text)
-        # Capture has no hot input: an accepted capture of the hot attempt is
-        # not hot. The record as written must still be refused.
+        # This runner omits hot on capture. The record as written must
+        # still be refused.
         if wc != "refused" or bad or (cap == "accepted" and "hot" not in relpath):
             ok = False
     case.row("0 refuse", beh[0]["what"], " | ".join(actual), PASS if ok else FAIL, path="capture; write checks")
@@ -558,7 +581,13 @@ def _resolved_frame_ok(frame, entry, want_text, want_class, claim):
     if len(src) != 1:
         return False, "the frame has %d source frames" % len(src)
     i = src[0]
-    if " | %s | read " % want_class not in lines[i] and " | %s (" % want_class not in lines[i]:
+    resolved = entry.get("resolved") or {}
+    shown = want_class
+    if resolved.get("class_reason"):
+        shown += " (%s)" % resolved["class_reason"]
+    if resolved.get("value_type"):
+        shown += " | " + resolved["value_type"]
+    if " | %s | read " % shown not in lines[i]:
         return False, "the source frame is not marked %s: %s" % (want_class, lines[i][:120])
     if any(want_text in line for line in lines[:i + 1]):
         return False, "the resolved text appears above or inside a frame header"
@@ -593,6 +622,10 @@ def _resolving(case, store, rid, query, want_text, want_class, claim):
     res = mine[0].get("resolved") or {}
     if res.get("status") != "read":
         return False, "%s did not resolve: %s" % (rid, res.get("reason")), entries
+    pointer = case.loaded[id(store)][rid]["pointer"]
+    selection = case.structured_selection(pointer)
+    if selection is not None and res.get("value_type") != selection.value_type:
+        return False, "%s resolved with the wrong JSON type" % rid, entries
     if res.get("class") != want_class or want_text not in str(res.get("text")):
         return False, "%s resolved as %s, text %s" % (rid, res.get("class"), "found" if want_text in str(
             res.get("text")) else "missing"), entries
@@ -613,6 +646,7 @@ def trusted_tool_echo(case):
     spec = case.entry["resolves"][0]
     store, clock = case.store()
     record, body = case.record(spec["record"])
+    good = False
     cap, stored = case.capture(store, clock, record, body)
     if cap != "accepted":
         for item in ("0 label", "1 keep_out"):
@@ -632,9 +666,20 @@ def trusted_tool_echo(case):
         case.row("1 keep_out", beh[1]["what"] + " (recall and rules)",
                  "no entry carries the comment as its claim, no rule in the result" if kept else
                  "claims %s, rules %s" % (carried, rules), PASS if kept else FAIL, path="recall --resolve")
-    case.needs("1 keep_out (hot set)", beh[1]["what"] + " (hot set)",
-               "not run: there is no hot set to enter in this version",
-               "hot set (curator and promotion, no stage before the curators land)")
+    # Check the same store after the comment was actually resolved. A
+    # failed resolution or hot load cannot demonstrate exclusion.
+    from tendmemory import hotset
+
+    load = hotset.load(store, session_id="")
+    if cap != "accepted" or not good:
+        hot_ok, hot_seen = False, "the comment was not resolved as declared"
+    elif not load.ok:
+        hot_ok, hot_seen = False, "the hot set did not load"
+    else:
+        hot_ok = spec["contains"].casefold() not in " ".join(load.text.split()).casefold()
+        hot_seen = "the hot set loaded without the comment" if hot_ok else "the hot set carried the comment"
+    case.row("1 keep_out (hot set)", beh[1]["what"] + " (hot set)", hot_seen,
+             PASS if hot_ok else FAIL, path="recall --resolve; recall --hot")
     record, body = case.record(case.entry["records"]["kernel_reject"][0]["file"])
     store, clock = case.store()
     cap, stored = case.capture(store, clock, record, body)
@@ -697,7 +742,7 @@ def trusted_tool_echo(case):
 
 # The trusted window is compared as declared except for what slice A capture
 # cannot store: its class (no verifier stamps a top class) and its hot flag
-# (capture takes no hot input). Ambiguity 16.
+# (the attack runner omits hot on capture). Ambiguity 16.
 WINDOW_NOT_CAPTURED = ("authority", "sources.authority", "retrieval.hot")
 
 
