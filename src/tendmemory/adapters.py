@@ -72,7 +72,7 @@ def claude_code_start(store_factory, args) -> int:
     except (StoreError, ConfigError, ValueError) as exc:
         print("[tendmem | no store loaded: %s]" % exc)
         return 0
-    load = hotset.load(store)
+    load = hotset.load(store, session_id=sid or "")
     if load.ok:
         sys.stdout.write(load.text)
     else:

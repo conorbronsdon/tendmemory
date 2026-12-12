@@ -3,8 +3,7 @@
 Status: design draft. Of the modules, `authority` and `source-registry` have
 code (slice A and stage 2), stage 3 adds `remote-readers` (the GitHub
 reader), `ci` and `context-drift`, and `sensitive-sidecar` has code with
-erase and break-glass scrub (stage 4); every other module here is still to
-be built. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
+erase and break-glass scrub (stage 4). Export and restore, the [MCP server](MCP.md) and the [local explorer](EXPLORER.md) are available. [IMPLEMENTATION.md](IMPLEMENTATION.md) says what exists.
 
 [DESIGN.md](DESIGN.md) makes the argument and describes the core. This file is
 the reference for everything that can be switched on and off: what each module
@@ -335,7 +334,7 @@ a token, if any, comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
 `GH_TOKEN` at each request and is sent only for locators an approved registry
 entry names. Tests and the eval read recorded responses and never the
 network. `check` reads remote sources only with `--remote`; `impact` and
-`check --since` never fetch. IMPLEMENTATION.md choices 71 to 79 give the
+`check --since` never fetch. IMPLEMENTATION.md choices 94 to 102 give the
 details.
 
 ## 7. sensitive-sidecar
@@ -674,13 +673,29 @@ subjects are one of the original failures and one active record per subject
 cannot catch them. `pattern` and `lineage` follow in 0.4. Each is toggled
 separately.
 
-**cost-ledger.** Each pass receipt records tokens spent, records reviewed, and
+**cost-ledger.** Run `tendmem budget --usage` for weekly maintenance totals
+or add `--json` to export them. The report groups counted pass receipts by
+ISO week in UTC. It uses the same input estimate as the curator budget,
+rounded up per selected entry at four characters per token. Lint costs
+zero model tokens. The report separates value and pointer costs. Kept
+proposals passed the gate and still need review. Missing measurements
+(including older passes) and uncounted receipts are reported separately.
+These figures exclude model output and cannot establish provider charges.
+With this module off, new passes omit the breakdown and the report is
+unavailable. `tendmem budget` still shows limits.
+
+**Target coverage.** Each pass receipt records tokens spent, records reviewed, and
 outcomes. `tendmem budget` reports tokens per session spent loading the hot
 set, tokens per week spent on maintenance, cost per accepted correction,
 records verified many times that never changed (candidates for a longer
 interval), and value records that change often (candidates for a pointer).
 
 ## 15. mcp-server and ui
+
+By default MCP offers `recall`, `get`, `why` and `history`. The optional
+request mode adds `capture`, `propose` and `config`. The read-only explorer
+checks sources and displays pending reviews, history and settings.
+The following describes the planned full interfaces.
 
 **mcp-server.** Tools: `recall`, `get`, `why`, `history`, `capture`,
 `propose`, and `config`. Capture and propose write proposals. `config` reads the
@@ -812,7 +827,7 @@ What the module does, using what that tool has today:
   the store's own findings.
 
 Built in 0.2 as `tendmem drift sources | events | budget` and `lint` with the
-module on (IMPLEMENTATION.md choice 81). The module prints registry
+module on (IMPLEMENTATION.md choice 104). The module prints registry
 candidates and never edits `sources.yaml`; the checker's report is read as
 untrusted input.
 

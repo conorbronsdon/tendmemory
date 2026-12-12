@@ -124,7 +124,7 @@ class SourceRoot:
 
     def read_remote(self, ref, subject=None) -> Read:
         """One fetch per locator for this root's life: every reader of the
-        root sees the same snapshot (choice 77). Credentials are sent only
+        root sees the same snapshot (choice 100). Credentials are sent only
         when an approved registry entry names this locator for `subject`,
         decided once, at the first read of the locator through this root;
         the result is never fetched again, with or without them. A result

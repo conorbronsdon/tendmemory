@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Memory explorer · tendmemory</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="wordmark">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true" fill="currentColor">
+          <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"/>
+        </svg>tendmemory
+      </div>
+      <span id="scope"></span>
+      <span class="local"><span data-icon="lock"></span> Local · Read only</span>
+      <button id="settings" disabled><span data-icon="sliders"></span> Store settings</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <h1>Memory explorer</h1>
+      <div class="tools">
+        <span id="checked" role="status">Checking sources…</span>
+        <button id="refresh"><span data-icon="refresh"></span> Refresh</button>
+      </div>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <div id="workspace" hidden>
+      <nav id="filters" aria-label="Filter by source check"></nav>
+      <div class="panels">
+        <section class="list" aria-label="Memories">
+          <div class="search">
+            <label><span data-icon="search"></span><input id="query" type="search" aria-label="Search memories" placeholder="Search memories…" autocomplete="off" maxlength="500"><kbd>/</kbd></label>
+            <div class="sort"><span id="count" role="status"></span>
+              <select id="order" aria-label="Sort memories">
+                <option value="attention">Needs attention first</option>
+                <option value="due">Review date</option>
+                <option value="recent">Newest first</option>
+                <option value="subject">Subject A–Z</option>
+              </select>
+            </div>
+          </div>
+          <button id="queue" aria-pressed="false">Pending review</button>
+          <div id="results"></div>
+        </section>
+        <article id="detail" tabindex="-1" aria-label="Selected memory"></article>
+      </div>
+      <footer id="notice"></footer>
+    </div>
+  </main>
+  <dialog aria-labelledby="settings-title">
+    <form method="dialog"><h2 id="settings-title">Store settings</h2><button aria-label="Close"><span data-icon="close"></span></button></form>
+    <div id="config"></div>
+  </dialog>
+</body>
+</html>

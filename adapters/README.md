@@ -15,7 +15,8 @@ An adapter does three things:
 - **Capture off.** Tells the agent how to turn capture off for the session
   when the user asks.
 
-Curate and review commands join when those commands exist. Every command
+For Cursor, Copilot CLI and OpenCode, see the
+[project skills](../docs/ADAPTERS.md), including curate and review. Every command
 an adapter file shows in a `sh` block is run against a demo store by
 `tests/test_adapters.py`, so a documented command that stops working fails
 the build.

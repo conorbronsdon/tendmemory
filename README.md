@@ -14,6 +14,28 @@ cannot check.
 **Status: in progress, toward 0.1 (the first public alpha).** Most of the
 first two releases' code is merged and runs on Windows, macOS, and Linux.
 
+## Try it locally
+
+You'll need Python 3.10 or newer and Git with a name and email configured.
+Run these commands in a virtual environment from a checkout of this repository.
+
+```sh
+python -m pip install .
+tendmem ui --demo
+```
+
+Open the address printed in your terminal. Select **Source changed** to see
+why Corvane Hosting still says Pending even though the register now says
+Approved. Open **Pending review** to inspect the flagged memory.
+The demo uses a temporary store and cleans up when you press Ctrl-C.
+It runs locally without a model or API key.
+
+[Create your first memory](docs/EXPLORER.md) ·
+[Connect an agent over MCP](docs/MCP.md) ·
+[Read the design](docs/DESIGN.md)
+
+## What's available
+
 The `tendmem` command can:
 - create a store, including `init --demo`, a scratch store built from an eval
   fixture;
@@ -23,9 +45,24 @@ The `tendmem` command can:
 - recall records with a read-time source check, its read states, and a hot
   set for session start;
 - explain and trace records with `why`, `history`, `check`, and `impact`, and
-  renew their review dates.
+  renew their review dates;
+- search and inspect local evidence, history and store settings with
+  `tendmem --store PATH ui`;
+- serve read-only `recall`, `get`, `why` and `history` tools over stdio
+  with `tendmem --store PATH mcp`.
 
-Also merged:
+## Pick your workflow
+
+| I want to… | Start here |
+| --- | --- |
+| Review a correction or print evidence | [Offline review](docs/REVIEW.md) |
+| Approve a new memory from an agent | [Capture inbox](docs/INBOX.md) |
+| See which sessions loaded a claim | [Local read receipts](docs/READ_RECEIPTS.md) |
+| Use Cursor, Copilot CLI or OpenCode | [Runtime skills](docs/ADAPTERS.md) |
+| Build an integration | [Python](docs/PYTHON.md) or [TypeScript](sdk/typescript/README.md) |
+| Verify a release candidate | [Release evidence](docs/RELEASE.md) and [deprecation policy](docs/DEPRECATION.md) |
+
+## Other features
 - source authority and the source registry;
 - the CI check and the context-drift integration;
 - sensitive records with erase and break-glass scrub;
@@ -35,9 +72,14 @@ Also merged:
 - the correction-eval harness and the attack-suite runner;
 - an `npx` launcher.
 
-The curators, review, and apply are in review
-([#21](https://github.com/conorbronsdon/tendmemory/pull/21)). Importers, the
-MCP server, the local UI, the modules that complete the strict profile
+This branch includes [the curator loop](https://github.com/conorbronsdon/tendmemory/pull/21).
+Run `curate` to prepare corrections, `review` to inspect them and `apply`
+to integrate accepted changes. A person decides what to accept.
+
+MCP can also [submit requests](docs/MCP.md#let-an-agent-submit-requests)
+when explicitly enabled. Only a person can approve a proposed memory.
+
+Importers, in-browser decisions, the modules that complete the strict profile
 (`subject-registry` and `access-inheritance`), and team stores are still to
 be built. Nothing is published to a package registry yet.
 
@@ -142,8 +184,8 @@ Some other limits, stated up front:
 
 A small core is always on: the record format, capture, recall, pointers,
 curation with review and a separate apply, and an eval. Everything else is a
-module you can switch on or off from the CLI, through your agent, or in a
-local UI.
+module you can switch on or off from the CLI. The local UI shows which
+modules are enabled and available.
 
 | Profile | For | A record needs |
 |---|---|---|

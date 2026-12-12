@@ -417,10 +417,13 @@ def test_only_init_can_mark_a_store_eval_fixture():
     naming = sorted(p.name for p in src.glob("*.py")
                     if "_origin" in p.read_text(encoding="utf-8") or "EVAL_ORIGIN" in p.read_text(encoding="utf-8"))
     assert set(naming) <= {"store.py", "config.py", "evalsupport.py"}, naming
+    import re
+
     parser = build_parser()
     for action in parser._subparsers._group_actions:
         for name, sub in action.choices.items():
-            assert "origin" not in sub.format_help(), name
+            # The word, not a substring: review's `original` resolution is unrelated.
+            assert not re.search(r"\borigin\b", sub.format_help()), name
 
 
 # ------------------------------------------- round 4: clones, root links, warm reads
