@@ -123,8 +123,13 @@ python -I -B ci/installed.py
 The last command checks the installed console entry point and version,
 help, packaged explorer assets, demo, review counts, stale recall, live
 pointer resolution, a missing register after a successful read and the
-`session-start` and `claude-code-start` adapters. It refuses editable
-installs. It uses a temporary home, Git identity, stores and hook export
+`session-start` and `claude-code-start` adapters. It also rehearses the
+[four-week pilot](PILOT.md) with a fictional schedule. It checks that
+batch recall and MCP show stale evidence, staged drafts stay out of recall,
+and import and restore previews leave Git history unchanged. It checks
+the basic support report and refuses editable installs.
+
+It uses a temporary home, Git identity, stores and hook export
 file, disables remote reads and removes its scratch directory on exit.
 It starts no browser or server. A passing run prints the package and Python
 versions and exits with status 0.

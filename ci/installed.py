@@ -113,6 +113,77 @@ def exercise(command: list[str], version: str):
         exports = (root / "hook.env").read_text(encoding="utf-8").splitlines()
         require("export TENDMEM_SESSION=install-check" in exports, "hook did not export its session")
 
+        exercise_pilot(root, env, run)
+
+
+def exercise_pilot(root, env, invoke):
+    """Rehearse the pilot on a fictional schedule using the installed command."""
+    def run(*args, store="Local memory", stdin=""):
+        flags = ["--store", store] if store else []
+        return invoke(*flags, *args, stdin=stdin)
+
+    def read(*args, **kwargs):
+        return json.loads(run(*args, "--json", **kwargs))
+
+    def head(folder="Local memory"):
+        return subprocess.check_output(["git", "-C", folder, "rev-parse", "HEAD"],
+                                       cwd=root, env=env, timeout=10)
+
+    project = root / "project"
+    project.mkdir()
+    source = project / "schedule.md"
+    table = "| Service | Cadence |\n|---|---|\n| Reports | weekly |\n"
+    source.write_text(table, encoding="utf-8")
+    run("init", "Local memory", "--source-root", "../project", store=None)
+    run("capture", "--id", "pilot-reports", "--subject", "releases/reports",
+        "--claim", "Reports run weekly.", "--source", "schedule.md", "--select",
+        '{"kind":"table_row","key_column":"Service","key":"Reports"}',
+        "--invalidated-if", "source_changed:The reporting schedule changes.")
+    require(read("recall", "reports")["results"][0]["read_state"] == "verified", "Initial check")
+    source.write_text(table.replace("weekly", "daily"), encoding="utf-8")
+    batch = read("recall", "--batch", "--match", "all", "--subject", "releases",
+                 stdin=json.dumps(["reports weekly", "other", ""]))
+    require([len(row["results"]) for row in batch] == [1, 0, 1], "Batch search")
+    require(batch[0]["results"][0]["read_state"] == "source changed", "Changed evidence")
+    run("curate", "rot")
+    queue = json.loads(run("review", "--queue", "--format", "json"))
+    require(queue["counts"]["open_flags"] == 1 and not queue["partial"], "Review queue")
+    print("PASS  Source comparison, batch search and review queue")
+
+    calls = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+              "capabilities": {}, "clientInfo": {"name": "sample", "version": "1"}}},
+             {"method": "notifications/initialized"},
+             {"id": 2, "method": "tools/call", "params": {"name": "recall", "arguments":
+              {"query": "Reports weekly", "match": "all", "subject": "releases"}}}]
+    stdin = "".join(json.dumps({"jsonrpc": "2.0", **request}) + "\n" for request in calls)
+    responses = [json.loads(line) for line in run("mcp", stdin=stdin).splitlines()]
+    tool = responses[-1]["result"]["content"][0]["text"]
+    require("source changed" in tool and "open flag" in tool, "MCP framing")
+    print("PASS  MCP preserves both warnings")
+
+    notes = project / "notes.md"
+    notes.write_text("# Schedule\n- Build with make.\n- Release builds run on Friday.\n", encoding="utf-8")
+    commit = head()
+    preview = read("import", "notes.md")
+    require(head() == commit and len(preview["items"]) == 2, "Import preview")
+    run("import", "notes.md", "--stage", preview["sha256"], "--item", "2")
+    require(len(read("inbox", "list")) == 1, "Selective staging")
+    require(not read("recall", "Friday")["results"], "Draft visibility")
+    require(read("status")["pending"]["drafts"] == 1, "Draft count")
+    require(read("import", "notes.md")["items"][1]["state"] == "duplicate", "Repeat import")
+    print("PASS  Import preview, selective staging, draft exclusion and duplicate recognition")
+
+    run("export", "--out", "backup.json")
+    run("init", "Empty store", "--source-root", "../project", store=None)
+    initial = head("Empty store")
+    plan = read("restore", "backup.json", "--preview", store="Empty store")
+    require(plan["records"] == 1 and head("Empty store") == initial, "Restore preview")
+    require(read("status", store="Empty store")["records"]["active"] == 0, "Empty destination")
+    support = json.loads(run("doctor", "--support"))
+    require(support["result"] == "basic_checks_passed" and "pilot-reports" not in json.dumps(support),
+            "Support report")
+    print("PASS  Export, non-writing restore preview and basic diagnostics")
+
 
 def main(argv=None):
     argparse.ArgumentParser(description=__doc__).parse_args(argv)
@@ -125,7 +196,7 @@ def main(argv=None):
         require(cli.is_file() and cli.resolve().is_relative_to(prefix), "missing installed tendmem command")
         exercise([str(cli)], dist.version)
     except (SmokeError, importlib.metadata.PackageNotFoundError, OSError, subprocess.TimeoutExpired,
-            KeyError, TypeError, ValueError) as exc:
+            IndexError, KeyError, TypeError, ValueError) as exc:
         print(f"Installation check failed: {exc}", file=sys.stderr)
         return 1
     print(f"tendmemory {dist.version} on Python {sys.version.split()[0]} passed CLI, demo, recall, UI assets and adapters")
