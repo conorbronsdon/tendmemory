@@ -12,6 +12,25 @@ folders and shared repositories. These steps do not require a model,
 API key, agent integration or Git remote. There is no automatic feedback
 submission.
 
+## Decide when to switch
+
+Agree on the task, the owner of its source and how to restore the current
+lookup. Keep routing and required startup instructions in their existing
+locations. Use a pointer for facts that should be read live. Compare old
+and new answers before changing a default.
+
+In a disposable copy, try a normal read, a changed answer and a missing
+file after a successful read. For the last case, check that the pointer
+reports an unreadable target and the agent asks for current evidence.
+Restore the source and try again in a fresh session. Keep using the original
+lookup if the warning disappears or a required step is lost.
+
+Switch only this task after the comparison passes. Keep one writer and
+avoid copying the same change into both systems. If you see a privacy
+problem, a silent stale answer or a missing required instruction, stop
+the pilot integration, restore the original lookup and verify a new
+session. Keep a private record of the reason.
+
 ## Week 1 — Try a known answer
 
 [Install Tend](INSTALL.md) and check your Git identity. For this practice
@@ -63,6 +82,7 @@ Run these commands in a private terminal, substituting your own store.
 
 ```sh
 tendmem --store memory status --days 14 --deadlines
+tendmem --store memory review --queue
 tendmem --store memory lint
 ```
 

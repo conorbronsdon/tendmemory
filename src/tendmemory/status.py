@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import json
-import os
 
-from . import access, checks, inbox, proposals, review_queue
+from . import access, checks, inbox, review_queue
 from .credentials import credential_findings
 from .eligibility import deadline
 from .recordfile import parsed_file_errors, split_record_file
@@ -69,29 +68,6 @@ def _records(store, result, days):
                 result["unreadable"]["records"] += 1
 
 
-def _reviews(store, result):
-    """Count undecided proposals. Acknowledged, retired or closed flags drop out."""
-    if store._crosses_a_link(store.root / "proposals" / ".gitkeep"):
-        raise StoreError("cannot read the proposals directory. Run tendmem doctor")
-    first = None
-    for run in proposals.iter_runs(store):
-        try:
-            folder = store.root / "proposals" / run
-            if (not review_queue.safe_run(run) or not store._is_plain_file(folder / "proposals.json")
-                    or (os.path.lexists(folder / "decisions")
-                        and store._crosses_a_link(folder / "decisions" / ".gitkeep"))
-                    or any(not store._is_plain_file(p) for _, p in proposals.decision_files(store, run))):
-                raise ValueError
-            data = proposals.load_run(store, run)
-            count = sum(review_queue.pending(store, run, data, attempts={}).values())
-            if count:
-                first = first or run
-                result["pending"]["reviews"] += count
-        except (OSError, ValueError, KeyError, RecursionError, TypeError):
-            result["unreadable"]["runs"] += 1
-    return first
-
-
 @refuses_unfinished_restore
 def overview(store, days=7, *, include_deadlines=False):
     """An inventory by status, including records past their review date."""
@@ -116,7 +92,12 @@ def overview(store, days=7, *, include_deadlines=False):
         if include_deadlines:
             result["deadline_details"]["items"].sort(key=lambda row: (
                 (row["boundary"] or {}).get("days_left", -10_000_000), not row["hot"], row["id"]))
-        first = _reviews(store, result)
+        # Use the same pinned decisions and counted receipts as review --queue.
+        # Only undecided work belongs in pending.reviews.
+        queue = review_queue.overview(store)
+        result["unreadable"]["runs"] = queue["skipped_runs"]
+        counts = queue["counts"]
+        result["pending"]["reviews"] = review_queue.undecided(counts)
     except OSError:
         raise StoreError("cannot complete the maintenance scan. Run tendmem doctor") from None
 
@@ -128,8 +109,13 @@ def overview(store, days=7, *, include_deadlines=False):
     add(sum(result["unreadable"].values()), "unreadable records or runs", "lint")
     add(result["pending"]["config"], "configuration requests", "config get")
     add(result["pending"]["drafts"], "inbox drafts", "inbox list")
-    if first:
+    if result["pending"]["reviews"]:
+        first = next(row["run"] for row in queue["runs"] if review_queue.undecided(row["counts"]))
         add(result["pending"]["reviews"], "items awaiting review", "review " + first)
+    add(counts["awaiting_apply"], "accepted without an apply", "review --queue")
+    add(counts["stale"] + counts["refused"], "stale or refused at apply", "review --queue")
+    add(counts["unknown_outcome"], "unknown apply outcomes", "doctor")
+    add(queue["unverified_receipts"] + queue["unverified_applies"], "unverified review evidence", "doctor")
     add(result["evidence"]["changed"], "changed at last check", "check")
     add(result["deadlines"]["missing"], "missing deadlines", "lint")
     add(result["deadlines"]["reached"], "deadlines reached", "curate rot --plan")

@@ -121,7 +121,8 @@ python -I -B ci/installed.py
 ```
 
 The last command checks the installed console entry point and version,
-help, packaged explorer assets, demo, both recall results and the
+help, packaged explorer assets, demo, review counts, stale recall, live
+pointer resolution, a missing register after a successful read and the
 `session-start` and `claude-code-start` adapters. It refuses editable
 installs. It uses a temporary home, Git identity, stores and hook export
 file, disables remote reads and removes its scratch directory on exit.

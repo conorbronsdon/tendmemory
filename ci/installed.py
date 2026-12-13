@@ -83,10 +83,28 @@ def exercise(command: list[str], version: str):
         old = json.loads(run(*store, "recall", "Corvane", "--json"))["results"]
         require(any(r["id"] == "corvane-approval-pending" and r["read_state"] == "source changed" for r in old),
                 "recall did not flag the stale approval")
-        live = json.loads(run("--store", "demo/pointer-store", "recall", "Corvane", "--resolve", "--json"))["results"]
+        summary = json.loads(run(*store, "status", "--json"))
+        queue = json.loads(run(*store, "review", "--queue", "--format", "json"))
+        require(not queue["partial"] and summary["pending"]["reviews"] == queue["counts"]["open_flags"] == 1,
+                "the demo changed a source but its review was missing or incomplete")
+
+        pointer = ("--store", "demo/pointer-store", "recall", "Corvane", "--resolve", "--json")
+        live = json.loads(run(*pointer))["results"]
         require(any(r["id"] == "corvane-approval-status-pointer" and r["resolved"]["status"] == "read"
                     and "Approved" in r["resolved"]["text"] for r in live),
                 "the pointer did not resolve to the new approval")
+        # Exercise the same installed command after the source disappears.
+        # Never mistake the previous successful read for a current answer.
+        register = root / "demo" / "src" / "ops" / "approvals.md"
+        held = register.rename(register.with_suffix(".held"))
+        try:
+            missing = json.loads(run(*pointer))["results"]
+            require(any(r["id"] == "corvane-approval-status-pointer"
+                        and r["read_state"] == "unverifiable" and r["resolved"]["status"] == "unreadable"
+                        and "Approved" not in json.dumps(r["resolved"]) for r in missing),
+                    "an unavailable register must not produce a live approval")
+        finally:
+            held.rename(register)
         require("# tendmem hot set" in run(*store, "adapter", "session-start"), "session-start failed")
         hook = run(*store, "adapter", "claude-code-start", stdin='{"session_id":"install-check"}')
         # Hooks deliberately return zero even on failure. Check the result

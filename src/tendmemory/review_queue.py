@@ -26,8 +26,13 @@ def safe_run(run):
             and run.split("-")[1] in proposals.RUN_CURATORS)
 
 
+def undecided(counts):
+    """Count open decisions in either a complete total or a sparse run row."""
+    return sum(counts.get(k, 0) for k in ("proposals", "open_flags", "needs_recheck", "recheck_escalated"))
+
+
 def pending(store, run, data, attempts):
-    """Undecided actions only. Shared with status, which needs just the sum."""
+    """Undecided actions only."""
     counts = Counter()
     done = proposals.decided(store, run, data)
     for item in data["items"]:
@@ -116,7 +121,7 @@ def _accepted(data):
 def _commands(run, counts):
     inspect = "tendmem review " + run
     commands = []
-    if any(counts[key] for key in ("proposals", "open_flags", "needs_recheck", "recheck_escalated", "awaiting_apply")):
+    if undecided(counts) or counts["awaiting_apply"]:
         commands.append(inspect)
     if counts["stale"] or counts["refused"]:
         commands.append(inspect + " --outcomes")

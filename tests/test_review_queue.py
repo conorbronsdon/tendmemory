@@ -45,11 +45,16 @@ def test_decision_and_apply_are_distinct_and_no_content_is_printed(mstore, at_te
     output = capsys.readouterr().out
     data = json.loads(output)
     assert data["runs"][0]["counts"] == {"awaiting_apply": 1}
-    assert not status.overview(mstore)["pending"]["reviews"]
+    summary = status.overview(mstore)
+    assert not summary["pending"]["reviews"]
+    assert any(row["command"] == "tendmem review --queue" for row in summary["attention"])
+    assert cli.main(["--store", str(mstore.root), "status", "--fail-on-attention"]) == 1
+    assert "accepted without an apply" in capsys.readouterr().out
     for content in (rid, "retract-001", "Orion", "statement", out["review_sha256"], "--confirm", "make test"):
         assert content not in output + review_queue.render(data)
     review.apply(mstore, run, out["review_sha256"])
     assert not review_queue.overview(mstore)["runs"]
+    assert not status.overview(mstore)["attention"]
 
 
 def test_separate_rechecks_and_escalation_without_source_or_sidecar_reads(mstore, monkeypatch, at_terminal):
@@ -79,6 +84,8 @@ def test_stale_outcome_stays_closed(mstore, src, at_terminal):
     data = review_queue.overview(mstore)
     assert data["runs"] == [{"run": run, "counts": {"stale": 1}, "commands": ["tendmem review " + run + " --outcomes"]}]
     assert not data["partial"] and not status.overview(mstore)["pending"]["reviews"]
+    summary = status.overview(mstore)
+    assert any(row["reason"] == "stale or refused at apply" for row in summary["attention"])
     for content in (rid, iid, "Acme", "approvals.md", decision["review_sha256"]):
         assert content not in json.dumps(data) + review_queue.render(data)
 
@@ -110,6 +117,10 @@ def test_incomplete_receipts_never_imply_safe_replay(mstore, at_terminal, delete
     assert data["runs"][0]["counts"] == {"unknown_outcome": 1}
     assert not data["runs"][0]["commands"] and "private material" not in output
     assert "tendmem doctor" in review_queue.render(data)
+    summary = status.overview(mstore)
+    assert any(row["reason"] == "unknown apply outcomes" for row in summary["attention"])
+    assert "private material" not in json.dumps(summary)
+    assert not summary["pending"]["reviews"]
 
 
 def test_missing_decision_is_not_an_undecided_proposal(mstore, at_terminal):
@@ -118,6 +129,10 @@ def test_missing_decision_is_not_an_undecided_proposal(mstore, at_terminal):
     data = review_queue.overview(mstore)
     assert data["partial"] and data["skipped_runs"] == 1
     assert not data["runs"] and run not in json.dumps(data)
+    summary = status.overview(mstore)
+    assert summary["unreadable"]["runs"] == 1
+    assert not summary["pending"]["reviews"] and run not in json.dumps(summary)
+    assert summary["attention"]
 
 
 def test_malformed_run_skipped_without_disclosing_stored_identifiers(mstore, capsys):

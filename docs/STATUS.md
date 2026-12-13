@@ -18,9 +18,19 @@ tendmem --store PATH status --days 0 --fail-on-attention
 | A configuration warning or damaged files | Run `tendmem doctor` for the layout and configuration or `tendmem lint` for individual records. |
 | Inbox drafts | List the [drafts](INBOX.md), then inspect the evidence before deciding. |
 | Pending proposals | Inspect `tendmem review RUN`. The count covers undecided items across all runs. The suggestion opens the first run. |
+| Accepted without an apply | Check `tendmem review --queue` and inspect the original decision. |
+| Stale or refused at apply | Find the run in the queue and inspect `tendmem review RUN --outcomes`. These decisions stay closed. |
+| Unknown outcomes or unverified evidence | Run `tendmem doctor`. Do not retry a write based on an incomplete history. |
 | A configuration request | Inspect `tendmem config get`. A request stays pending until a person confirms it. |
 | A source changed at the last comparison | Run `tendmem check` for fresh local results. Keep the source and capture dates in view. |
 | A review, validity or invalidation deadline | Preview `tendmem curate rot --plan`. Inspect the evidence before proposing a change. |
+
+Status uses the same verified decisions and receipts as the [review queue](REVIEW.md).
+Only undecided items count toward `pending.reviews`. Accepted work without
+an apply, unresolved outcome warnings and incomplete scans appear separately
+in `attention` and trigger `--fail-on-attention`. A stale or refused outcome
+can remain visible after a separate follow-up. Counts describe different
+conditions and can overlap.
 
 The inventory counts ordinary files marked active even after a deadline
 has stopped them appearing in recall. It counts each memory once at its
