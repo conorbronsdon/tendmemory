@@ -12,6 +12,11 @@ folders and shared repositories. These steps do not require a model,
 API key, agent integration or Git remote. There is no automatic feedback
 submission.
 
+For an automated rehearsal, run the [offline wheel check](INSTALL.md)
+with the matching `ci/installed.py` script. It creates disposable stores
+and checks the warnings from the CLI and MCP. Use the [private log](#private-pilot-log)
+to track real use separately.
+
 ## Decide when to switch
 
 Agree on the task, the owner of its source and how to restore the current
@@ -138,6 +143,49 @@ contacts a service. It cannot establish that Git works, that configuration
 was approved, that records are valid or that the store is healthy. Ordinary
 `doctor` checks more and can update the local remotes ledger. Keep that
 output private.
+
+## Private pilot log
+
+Keep a copy outside your store and shared folders. Use broad task categories
+and counts. Leave out names, record IDs, claims, paths, excerpts and secrets.
+This log is for your own review. Nothing is submitted.
+
+### Baseline
+
+- Build or wheel digest
+- Backend and platform
+- Recurring task
+- How I check the answer today
+- Usual time and number of lookups
+- First day of real use
+
+### Observations
+
+Record one row per day you try the task. Add rows as needed.
+
+| Day | What I expected | What I observed | Did I check the source? | Time spent | What slowed me down? |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
+
+### Weekly prompts
+
+1. Could I save one fact and tell what evidence would invalidate it?
+2. When the source changed, did I notice the warning before using the old answer?
+3. Could I find an upcoming deadline and tell what needed review?
+4. Could I repeat the task without my earlier notes? Was it faster or more reliable?
+
+### Final review
+
+- Last day of actual use and elapsed days
+- Times I caught a stale answer
+- Changes I missed, relevant memories I could not find, or expired claims I saw
+- Time and number of lookups now
+- One change I would make to the commands or record format
+- What I would keep using, or why I stopped
+
+Record the actual interval if you stop early. A demo or an idle store does
+not establish 28 elapsed days of real use. Before sharing any feedback,
+review a separate summary for private details.
 
 ## Private feedback template
 
