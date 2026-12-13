@@ -325,6 +325,7 @@ def test_deeply_nested_json_stops_erase_before_anything_is_destroyed(standard, p
     receipts = sorted(p.name for p in (standard.root / "receipts").glob("*"))
     with pytest.raises(StoreError, match="nested too deeply") as exc:
         standard.erase(rid, confirm_as_person=True)
+    assert where in str(exc.value) and str(standard.root) not in str(exc.value)
     assert "[[" not in str(exc.value)
     assert person == []  # the person was never shown the erase
     assert git(standard.root, "rev-parse", "HEAD") == head
@@ -338,3 +339,67 @@ def test_deeply_nested_json_stops_erase_before_anything_is_destroyed(standard, p
     git(standard.root, "commit", "-q", "-m", "test: drop nested json")
     standard.erase(rid, confirm_as_person=True)
     assert not sidecar.entry_path(standard.root, rid).exists()
+
+
+@pytest.mark.parametrize("where", [
+    ".local/reads/session.jsonl", ".derived/checks.json", ".derived/queue/recheck.json",
+])
+def test_erase_names_the_local_file_that_cannot_be_walked(standard, person, where):
+    rid = standard.capture(sensitive_input()).id
+    bad = standard.root / where
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(_nested(50000), encoding="utf-8")
+    with pytest.raises(StoreError, match="nested too deeply") as exc:
+        standard.erase(rid, confirm_as_person=True)
+    assert where in str(exc.value) and not person
+    assert sidecar.entry_path(standard.root, rid).exists()
+
+
+def test_erase_escapes_controls_in_the_problem_filename(standard, person):
+    rid = standard.capture(sensitive_input()).id
+    bad = standard.root / "inbox" / "bad\nname\u202e.json"
+    try:
+        bad.write_text(_nested(50000), encoding="utf-8")
+    except OSError:
+        pytest.skip("filesystem does not accept this filename")
+    with pytest.raises(StoreError, match="nested too deeply") as exc:
+        standard.erase(rid, confirm_as_person=True)
+    message = str(exc.value)
+    assert len(message.splitlines()) == 1
+    assert r"inbox/bad\u000aname\u202e.json" in message and not person
+
+
+def test_erase_keeps_existing_invalid_json_policy(standard, person):
+    rid = standard.capture(sensitive_input()).id
+    proposal = standard.root / "proposals" / "invalid.json"
+    draft = standard.root / "inbox" / "invalid.json"
+    proposal.write_text("not valid JSON", encoding="utf-8")
+    draft.write_text("not JSON but names " + rid, encoding="utf-8")
+    standard.erase(rid, confirm_as_person=True)
+    assert proposal.read_text(encoding="utf-8") == "not valid JSON"
+    assert not draft.exists()
+
+
+@pytest.mark.parametrize("where", [
+    "proposals/run/proposals.json", "inbox/input.json", "rejections.jsonl",
+    ".local/reads/session.jsonl", ".derived/checks.json", ".derived/queue/recheck.json",
+])
+def test_erase_never_opens_a_linked_cleanup_input(standard, person, monkeypatch, where):
+    from tendmemory import erase
+    from test_receipt_readers import _as_link
+
+    rid = standard.capture(sensitive_input()).id
+    path = standard.root / where
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    _as_link(monkeypatch, path)
+    original = erase.read_text
+
+    def checked(candidate):
+        assert candidate != path
+        return original(candidate)
+
+    monkeypatch.setattr(erase, "read_text", checked)
+    with pytest.raises(StoreError, match="link"):
+        standard.erase(rid, confirm_as_person=True)
+    assert not person and sidecar.entry_path(standard.root, rid).exists()

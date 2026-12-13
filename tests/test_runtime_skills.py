@@ -29,6 +29,7 @@ def commands(path):
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_runtime_installs_and_runs_every_command(runtime, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("TENDMEM_SESSION_CHECK", raising=False)
     project = tmp_path / "work tree"
     project.mkdir()
     result = subprocess.run([sys.executable, "-m", "tendmemory.install_skills", runtime, str(project)],
@@ -55,12 +56,14 @@ def test_runtime_installs_and_runs_every_command(runtime, tmp_path, monkeypatch,
         return result.out if not expected else result.err
 
     start, resolve = skills["tendmem-start"]
-    assert start[3:] == ["recall", "--hot"]
+    assert start[3:] == ["adapter", "session-start"]
     hotset.index_path(store).parent.mkdir(exist_ok=True)
     hotset.index_path(store).write_text("STALE-CANARY", encoding="utf-8")
     loaded = run(start)
     assert demo.VALUE_IDS[0] in loaded and "STALE-CANARY" not in loaded
     demo.mutate(sample)
+    cue, = [line for line in run(start).splitlines() if line.startswith("[source check |")]
+    assert demo.VALUE_IDS[0] in cue and demo.VALUE_IDS[1] not in cue
     assert "source changed" in run(resolve)
 
     status, curate = skills["tendmem-curate"]

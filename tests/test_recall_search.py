@@ -1,0 +1,137 @@
+"""Keyword search, subtree browsing and the existing read boundaries."""
+import json
+from datetime import timedelta
+
+import pytest
+
+from conftest import basic_input, selected_input
+from tendmemory.cli import EXIT_REFUSED, main
+from tendmemory.recall import recall, render_result, score, words
+from tendmemory.store import SourceInput
+
+
+def ids(result):
+    return [entry["id"] for entry in result.entries]
+
+
+def test_unicode_words_do_not_split_on_accents_or_combining_marks():
+    assert words("make_test-fast.42") == ["make", "test", "fast", "42"]
+    assert words("CAFÉ, Cafe\u0301 Straße…東京 नमस्ते κόσμος") == [
+        "café", "café", "strasse", "東京", "नमस्ते", "κόσμοσ"]
+    assert words("〰️ ‼️ ++") == []
+    assert score({"claim": "naïve café"}, "na ve caf cafe") == 0
+    assert score({"claim": "naïve café"}, "NAÏVE café Cafe\u0301") == 2
+
+
+def test_query_weights_and_path_bonus():
+    record = {"subject": "project/infra", "entities": ["Infra", "Infra Tools"], "claim": "Use infra tools."}
+    assert score(record, "Infra infra") == 6
+    assert score(record, "tools") == 3
+    assert score(record, " PROJECT/INFRA ") == 19
+    assert score(record, "project/in") == 13
+    assert score(record, "/") == 0
+
+
+def test_match_all_across_fields_preserves_original_text_and_order(standard):
+    hit = standard.capture(basic_input(subject="docs/paris", entities=["Straße"],
+                                       claim="Meet at Cafe\u0301 in the morning."))
+    other = standard.capture(basic_input(subject="docs/london", claim="Use the café entrance."))
+    query = "Paris STRASSE CAFÉ café"
+    assert ids(recall(standard, query)) == [hit.id, other.id]
+    result = recall(standard, query, subject="docs", match="all")
+    assert ids(result) == [hit.id]
+    assert result.as_json()["query"] == query
+    assert "Cafe\u0301" in result.entries[0]["claim"]
+    assert not recall(standard, "london paris", match="all").entries
+
+
+def test_browse_by_complete_path_segments_keeps_trust_and_hint_order(standard):
+    exact = standard.capture(basic_input(subject="ops/acme"))
+    child = standard.capture(basic_input(subject="ops/acme/deploy", hot=True))
+    standard.capture(basic_input(subject="ops/acme-hosting/deploy", hot=True))
+    external = standard.capture(basic_input(
+        subject="ops/acme/other", sources=[SourceInput(ref="https://forum.example.com/t/1", channel="external")],
+        claim="Use quick test."))
+    result = recall(standard, subject="OPS/ACME/")
+    assert ids(result) == [child.id, exact.id, external.id]
+    assert result.entries[-1]["section"] == "untrusted"
+    assert result.query == ""
+    assert ids(recall(standard, "quick test", subject="ops/acme", match="all")) == ids(result)
+    assert ids(recall(standard, subject="ops/acme/deploy")) == [child.id]
+    assert not recall(standard, subject="ops/ac").entries
+
+
+def test_filters_before_source_comparisons_and_token_budget(sstore):
+    sstore.capture(selected_input(subject="ops/acme", hot=True))
+    wanted = sstore.capture(selected_input(subject="vendor/acme"))
+    result = recall(sstore, "acme pending", subject="vendor", match="all", read_budget=1)
+    assert ids(result) == [wanted.id]
+    assert result.entries[0]["read_state"] == "verified"
+    assert result.reads_left == 0
+    tiny = recall(sstore, subject="vendor", token_budget=0)
+    assert not tiny.entries and tiny.omitted == 1
+    assert "no eligible record matched" not in render_result(tiny)
+    assert "1 matching record omitted by the 0-token budget" in render_result(tiny)
+
+
+def test_scope_does_not_count_locked_or_expired_records(standard, monkeypatch, tmp_path, clock):
+    private = standard.capture(basic_input(subject="ops/private", claim="Use the 北口 exit.", sensitive=True))
+    other = standard.capture(basic_input(subject="ops/public", volatility="fast"))
+    monkeypatch.setenv("TENDMEM_SESSION", "filtered")
+    assert ids(recall(standard, "北口", subject="ops")) == [private.id]
+    # A filtered read of a sensitive record logs just its opaque ID.
+    receipt = standard.root / ".local" / "reads" / "filtered.jsonl"
+    assert json.loads(receipt.read_text(encoding="utf-8")) == {"id": private.id}
+    monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "other-keys"))
+    assert ids(recall(standard, subject="ops")) == [other.id]
+    assert not recall(standard, "北口", subject="ops").entries
+    clock.state["now"] += timedelta(days=40)
+    result = recall(standard, subject="ops", token_budget=0)
+    assert not result.entries and not result.omitted
+    assert "no eligible record matched" in render_result(result)
+
+
+def test_scoping_does_not_hide_an_open_flag_or_reveal_a_withheld_citation(sstore, clock):
+    from test_open_flag import contradiction, two_rules
+
+    a, b = two_rules(sstore, b_volatility="fast")
+    contradiction(sstore, a, b)
+    before = recall(sstore, "always squash", subject="git/merge", match="all")
+    assert ids(before) == [a] and "open flag" in before.entries[0]["labels"]
+    clock.state["now"] += timedelta(days=40)
+    after = recall(sstore, subject="git/merge")
+    assert ids(after) == [a] and "open flag" not in after.entries[0]["labels"]
+
+
+@pytest.mark.parametrize("subject", ["", "/", "/ops", "ops//", ".", "ops/..", "vendor/*", "ops here",
+                                     "foo\\bar", "a" * 161, "東京", True])
+def test_invalid_scope_never_turns_into_an_unfiltered_search(subject):
+    with pytest.raises(ValueError, match="subject"):
+        recall(None, "hello", subject=subject)
+
+
+def test_invalid_queries_never_turn_into_browsing():
+    with pytest.raises(ValueError, match="at least one word"):
+        recall(None, "")
+    for query in (None, "  ", "!!!", "\u0301"):
+        with pytest.raises(ValueError, match="at least one word"):
+            recall(None, query, subject="project")
+    with pytest.raises(ValueError, match="match"):
+        recall(None, "hi", match="either")
+
+
+def test_cli_word_and_scope_filters(standard, capsys):
+    hit = standard.capture(basic_input(subject="docs/team", claim="Meet in 東京.", volatility="static"))
+    standard.capture(basic_input(subject="docs/ops", claim="Meet online.", volatility="static"))
+    cmd = ["--store", str(standard.root), "recall"]
+    assert main(cmd + ["--subject", "docs", "--match", "all", "--json", "meet", "東京"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["query"] == "meet 東京"
+    assert [r["id"] for r in data["results"]] == [hit.id]
+    assert main(cmd + ["--subject", "docs/team"]) == 0
+    text = capsys.readouterr().out
+    assert "東京" in text and "online" not in text
+    for flags in (["--hot", "--subject", "docs"], ["--hot", "--match", "all"], ["--subject", "docs/*"]):
+        assert main(cmd + flags) == EXIT_REFUSED
+        captured = capsys.readouterr()
+        assert not captured.out and "refused:" in captured.err

@@ -23,6 +23,13 @@ jobs:
       - run: pip install -e .
       - run: python conformance/check.py
       - run: python eval/tools/check_fixtures.py
+      - name: Verify packaged CLI and offline demo in a clean virtual environment
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-smoke"
+          "$RUNNER_TEMP/wheel-smoke/bin/python" -m pip install .
+          "$RUNNER_TEMP/wheel-smoke/bin/python" -I -B ci/installed.py
+      - name: Validate generated store operations and report local timings
+        run: python ci/scale.py --samples 1
 
   tests:
     runs-on: ${{ matrix.os }}

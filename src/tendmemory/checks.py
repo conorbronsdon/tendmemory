@@ -29,10 +29,10 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import reader
+from . import audit_json, reader
 from . import selectors as sel
-from .recordfile import read_text, write_text_lf
 from .spans import span_digest
+from .recordfile import read_text, replace_file
 
 VERIFIED = "verified"
 CHANGED = "source changed"
@@ -64,9 +64,15 @@ def source_key(record, root: reader.SourceRoot) -> dict:
     locators were read under, and [locator, selector, digest] for every
     checkable source, in order. A change to any of them is a different check,
     so a check made under another source root is never reused."""
-    return {"source_root": root.root.as_posix() if root.root is not None else None,
-            "sources": [[s["ref"], json.dumps(s["select"], sort_keys=True, separators=(",", ":")), s["sha256"]]
-                        for _, s in checkable_sources(record)]}
+    sources = checkable_sources(record)
+    key = {"source_root": root.root.as_posix() if root.root is not None else None,
+           "sources": [[s["ref"], json.dumps(s["select"], sort_keys=True, separators=(",", ":")), s["sha256"]]
+                       for _, s in sources]}
+    # An earlier completed comparison could not distinguish a JSON value
+    # from its string spelling. Keep unrelated last checks on upgrade.
+    if any(s["select"].get("kind") == "json_path" for _, s in sources):
+        key["typed_json"] = 1
+    return key
 
 
 @dataclass
@@ -109,8 +115,14 @@ def compare(source: dict, read: reader.Read) -> SourceOutcome:
         return SourceOutcome(-1, source.get("ref"), "failed", "selector cannot run: %s" % selection.reason)
     if selection.status == sel.NO_MATCH:
         return SourceOutcome(-1, source.get("ref"), CHANGED, selection.reason)
-    if span_digest(selection.span) == source["sha256"]:
+    if selection.legacy_digest(source["sha256"]):
+        return SourceOutcome(-1, source.get("ref"), "failed", sel.LEGACY_TYPE)
+    if selection.sha256 == source["sha256"]:
         return SourceOutcome(-1, source.get("ref"), VERIFIED)
+    if selection.json_string is not None and span_digest(
+            selection.span, json_string=not selection.json_string) == source["sha256"]:
+        return SourceOutcome(-1, source.get("ref"), CHANGED,
+                             "same display text, different value type (now %s)" % selection.value_type)
     return SourceOutcome(-1, source.get("ref"), CHANGED, "the selected span differs from the stored digest")
 
 
@@ -140,11 +152,14 @@ class ChecksFile:
             self.data = {"version": 3, "records": {}}
         self.queue = self._load(self.queue_path, {})
 
-    @staticmethod
-    def _load(path, empty):
+    def _load(self, path, empty):
+        from .store import plain_file_under
+
+        if not plain_file_under(self.path.parent.parent, path):
+            return empty
         try:
-            data = json.loads(read_text(path))
-        except (OSError, ValueError):
+            data = audit_json.loads(read_text(path))
+        except (OSError, ValueError, RecursionError):
             return empty
         return data if isinstance(data, dict) else empty
 
@@ -171,11 +186,25 @@ class ChecksFile:
                 continue  # derived data: skipped, never written through a link or onto a tracked file
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(path.name + ".tmp")
-                write_text_lf(tmp, json.dumps(data, indent=2, sort_keys=True) + "\n")
-                os.replace(tmp, path)
-            except OSError:
+                # Concurrent readers must never share a staging filename.
+                content = json.dumps(data, indent=2, sort_keys=True) + "\n"
+                replace_file(path, content.encode("utf-8"))
+            except (OSError, RecursionError, ValueError):
                 pass  # derived data; the label at read time is the control
+
+
+def completed_cache(store):
+    """Only a keyed, completed comparison is useful. Never follow a link to
+    either file opened by ChecksFile, or consult the unkeyed queue."""
+    folder = store.root / ".derived"
+    queue = folder / "queue" / "source-changed.json"
+    if not store._is_plain_file(folder / "checks.json"):
+        return None
+    if os.path.lexists(queue.parent) and store._crosses_a_link(queue):
+        return None
+    if os.path.lexists(queue) and not store._is_plain_file(queue):
+        return None
+    return ChecksFile(store.root)
 
 
 def read_state(record: dict, root: reader.SourceRoot, budget: Budget, checks: ChecksFile,

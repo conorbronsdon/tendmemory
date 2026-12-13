@@ -178,7 +178,17 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 raise _err("the successor's claim for %s is not verbatim in your statement: quote it, or confirm "
                            "its wording (--confirm-successor %s)" % (iid, iid))
 
-        require_person(confirm_as_person, run, "Recording review decisions on run %s" % run)
+        accepted_items = [resolved.get(iid) or items[iid] for iid in accept + list(resolve)]
+        ancestors = startup_ancestors(store, accepted_items)
+        notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
+        detail = "\n".join(filter(None, notices))
+        require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
+                       detail or None)
+        for iid in accept:
+            if "bind_json" in items[iid]:
+                from .bind_json import confirm
+
+                confirm(store, items[iid], confirm_as_person)
 
         by, now = store.config["principal"], _ts(store)
         seq = len(decision_files(store, run)) + 1
@@ -292,6 +302,18 @@ def _check_record(store, record: dict, body: str, active=True) -> dict:
     errors = store._validate_for_profile(record) + impossible_dates(record)
     if active:
         errors += policy_findings(record, store.config["profile"])[0]
+        if not errors and store.config["modules"].get("access-inheritance"):
+            from .access import read_problem
+            problem = read_problem(store, record)
+            if problem:
+                errors.append(problem)
+        if not errors:
+            from .subject_policy import validate
+            from .store import StoreError
+            try:
+                validate(store, record)
+            except StoreError as exc:
+                raise Refused(str(exc)) from None
     if errors:
         raise Refused("the result fails the %s profile: %s" % (store.config["profile"], "; ".join(errors)))
     return record
@@ -365,6 +387,30 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         retrieval = dict(record.get("retrieval") or {})
         retrieval["down_weight"] = {"factor": item["factor"], "reason": item["reason"], "at": at}
         out.append((path, render_record_file(_check_record(store, dict(record, retrieval=retrieval), body), body)))
+    elif action == "amend" and item.get("demote_hot") is True:
+        updated = dict(record, retrieval=dict(record["retrieval"], hot=False))
+        if _check_record(store, copy.deepcopy(updated), body) != updated:
+            raise Refused("removing the startup line would change authority")
+        out.append((path, render_record_file(updated, body)))
+    elif action == "amend" and "bind_json" in item:
+        from . import bind_json
+        from .store import StoreError
+
+        try:
+            updated = bind_json.checked(store, item)
+        except StoreError as exc:
+            raise Refused(str(exc)) from None
+        if _check_record(store, updated, body) != updated:
+            raise Refused("binding would change authority")
+        out.append((path, render_record_file(updated, body)))
+    elif action == "amend" and "depends_on" in item:
+        # Evidence supports this decision. It is not new evidence for the claim.
+        updated = dict(record)
+        if item["depends_on"]:
+            updated["depends_on"] = item["depends_on"]
+        else:
+            updated.pop("depends_on", None)
+        out.append((path, render_record_file(_check_record(store, updated, body), body)))
     elif action == "amend":
         sources = [dict(s) for s in record.get("sources") or []]
         for e in item.get("evidence") or []:
@@ -442,7 +488,7 @@ def _successor(store, item, record, statement, run, today, at) -> tuple:
         "recorded_at": at, "supersedes": [record["id"]], "sources": sources, "review": review,
         "created_by": {"runtime": store.runtime, "run_id": run, "principal": store.config["principal"]},
     }
-    for k in ("event_stage", "invalidated_if", "entities", "access"):
+    for k in ("event_stage", "invalidated_if", "entities", "access", "derived_from", "depends_on"):
         if k in record:
             new[k] = copy.deepcopy(record[k])
     if new["scope"] is None:
@@ -632,8 +678,9 @@ def show(store, run: str, fmt: str = "text"):
                 "decided": done}
     out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
+    ancestors = startup_ancestors(store, data["items"])
     for item in data["items"]:
-        out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run)
+        out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run, ancestors)
     for r in data.get("rejected") or []:
         out.append("[gate rejected | %s %s | %s | target %s]" % (r.get("origin"), r.get("index"), r.get("action"),
                                                                r.get("target")))
@@ -641,7 +688,101 @@ def show(store, run: str, fmt: str = "text"):
     return visible("\n".join(out) + "\n")
 
 
-def _render_item(store, item, decision, as_diff, run) -> list:
+def preview_record(store, rid, digest):
+    """Only show a public record from the exact bytes a proposal names."""
+    import hashlib
+    from .schema import record_errors
+    from .store import ACTIVE_DIRS
+
+    directory, path = record_file(store, rid)
+    if directory not in ACTIVE_DIRS:
+        return None
+    try:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            return None
+        record, body = split_record_file(data.decode("utf-8"))
+        if (not isinstance(record, dict) or record.get("id") != rid or record.get("sensitive")
+                or record.get("status") != "active" or record_errors(record, "minimal", authority=False)
+                or credential_findings(record, body)):
+            return None
+        return record
+    except (OSError, ValueError, RecordFileError, RecursionError):
+        return None
+
+
+_RETIREMENTS = ("merge", "retract", "supersede", "repoint")
+
+
+def startup_ancestors(store, items):
+    """Find retirement targets that may indirectly remove startup lines.
+
+    Use ordinary active record metadata once per review. Never open a
+    sidecar or re-read unrelated sources. A marked descendant may not be
+    eligible at the next session, so warn of possible loss only. An
+    assumption (depends_on) does not make its owner ineligible.
+    """
+    targets = {item["target"] for item in items if item["action"] in _RETIREMENTS}
+    if not targets:
+        return set()
+
+    from . import curate, hotset
+
+    parents, pending = {}, []
+    for rid, record, _, _ in curate._active(store):
+        ids = record.get("derived_from")
+        if not isinstance(ids, list) or not ids or not all(isinstance(pid, str) for pid in ids):
+            continue
+        parents[rid] = ids
+        if hotset._is_hot(record) and record.get("authority") != "untrusted":
+            pending.extend(ids)
+
+    seen = set()
+    while pending:
+        rid = pending.pop()
+        if rid not in seen:
+            seen.add(rid)
+            pending.extend(parents.get(rid, ()))
+    return targets & seen
+
+
+def delivery_warning(store, item, record=None, *, ancestors=None):
+    """A startup line can disappear even if lookup by ID still works."""
+    if item.get("demote_hot") is True:
+        return ("Startup impact: remove %s from the next generated hot set. "
+                "The record remains available under normal recall rules." % item["target"])
+    action = item.get("action")
+    if action not in _RETIREMENTS:
+        return None
+    if record is None:
+        record = preview_record(store, item["target"], item["base_sha256"])
+    if not record:
+        return None
+    if ancestors is None:
+        ancestors = startup_ancestors(store, [item])
+    indirect = ("Hot reminders derived from this record may disappear at the next session. "
+                "Check which steps still need to appear at startup." if item["target"] in ancestors else "")
+    if (record.get("retrieval") or {}).get("hot") is not True:
+        return "Startup impact: " + indirect if indirect else None
+    warning = ("Startup impact: applying this change retires hot record %s. "
+               "Its line will leave the next regenerated hot set." % item["target"])
+    if action == "merge":
+        warning += " The survivor keeps its own settings. Check that it covers every required step."
+    elif action != "retract":
+        warning += " The successor does not inherit hot delivery."
+    return warning + " " + indirect if indirect else warning
+
+
+def dependency_preview(record, item):
+    import json
+    from .proposals import valid_dependencies
+
+    old = record.get("depends_on", []) if record is not None else None
+    before = json.dumps(old, sort_keys=True) if valid_dependencies(old) else "[withheld]"
+    return "Replace dependencies from %s to %s" % (before, json.dumps(item["depends_on"], sort_keys=True))
+
+
+def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
     head = ["item %s" % item.get("id"), item.get("action"), "target %s" % item.get("target"),
             "tier %s" % item.get("review_tier")]
     if item.get("downgraded_from"):
@@ -652,6 +793,9 @@ def _render_item(store, item, decision, as_diff, run) -> list:
         head.append("confidence %s (the curator's own estimate)" % item["confidence"])
     head.append("decided: %s" % decision if decision else "open")
     lines = ["", "[" + " | ".join(str(h).replace("|", "/") for h in head) + "]"]
+    warning = delivery_warning(store, item, ancestors=ancestors)
+    if warning:
+        lines.append("  " + warning)
     if item.get("reasoning"):
         lines.append("  The curator wrote (not evidence): " + " ".join(item["reasoning"].split()))
     for reason in item.get("gate") or []:
@@ -666,6 +810,13 @@ def _render_item(store, item, decision, as_diff, run) -> list:
     for c in item.get("cites") or []:
         lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
     succ = item.get("successor")
+    if "bind_json" in item:
+        from .bind_json import summary
+
+        lines.append("  " + summary(item))
+    if "depends_on" in item:
+        record = preview_record(store, item["target"], item["base_sha256"])
+        lines.append("  " + dependency_preview(record, item))
     if succ and not as_diff:
         lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
     if as_diff and item.get("action") not in ("flag",):

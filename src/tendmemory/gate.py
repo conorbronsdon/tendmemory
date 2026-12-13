@@ -51,7 +51,7 @@ APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 
 KEYS = {"id", "action", "target", "base_sha256", "reasoning", "evidence", "confidence", "review_tier",
         "valid_to", "valid_from", "successor", "survivor", "survivor_sha256", "kind", "reason", "factor",
-        "cites"}
+        "cites", "depends_on", "bind_json", "demote_hot"}
 EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
 SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
 MAX_EVIDENCE = 10
@@ -61,7 +61,8 @@ MAX_REASONING = 2000
 FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
                "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
-               "cites": list, "review_source": dict, "resolved_from": str, "downgraded_from": str,
+               "demote_hot": bool, "depends_on": list, "bind_json": dict, "cites": list, "review_source": dict,
+               "resolved_from": str, "downgraded_from": str,
                "held_for_person": bool}
 MAX_FIELD_TEXT = 2000
 MAX_BODY = 65536
@@ -132,9 +133,11 @@ class MemoryIndex:
                 self._add(out, body)
         for d in ("records", "history", "review", "inbox", "proposals", "receipts", ".sidecar"):
             base = root / d
-            for p in base.rglob("*") if base.is_dir() else []:
+            if self.store._crosses_a_link(base / ".gitkeep"):
+                continue
+            for p in base.rglob("*"):
                 try:
-                    if p.is_file():
+                    if self.store._is_plain_file(p):
                         self._add(out, p.read_bytes())
                 except OSError:
                     continue
@@ -327,6 +330,14 @@ def _shape(proposal: dict) -> None:
             raise _Reject("%s must be text of 1 to %d characters" % (k, MAX_FIELD_TEXT))
         if k == "review_tier" and not 0 <= v <= 3:
             raise _Reject("review_tier is 0 to 3, and the kernel sets it")
+    if "bind_json" in proposal:
+        from .proposals import valid_binding
+        if not valid_binding(proposal["bind_json"]) or "depends_on" in proposal:
+            raise _Reject("bind-json requires one source index, type and preview digest in a separate amendment")
+    if "depends_on" in proposal:
+        from .proposals import valid_dependencies
+        if not valid_dependencies(proposal["depends_on"]):
+            raise _Reject("depends_on requires at most 32 distinct, plain record, subject or ref edges")
     # Every nested element, before anything hashes, compares or looks up a
     # value in it (selection, digests, record lookups).
     evidence = proposal.get("evidence") or []
@@ -421,6 +432,11 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("the contradiction curator only flags")
     if ctx.curator == "contradiction" and ctx.phase == "curate" and "cites" not in proposal:
         raise _Reject("a contradiction cites exactly two active records, each with its digest")
+    if ctx.curator == "lineage" and ctx.phase == "curate":
+        if ctx.selection is None:
+            raise _Reject("a lineage flag requires a current selection")
+        if action != "flag" or "cites" not in proposal or proposal.get("evidence"):
+            raise _Reject("the lineage curator only flags a child and its parent by citation")
     if "cites" in proposal and action != "flag":
         raise _Reject("only a flag may cite records; records are never evidence for a change")
 
@@ -459,6 +475,11 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     # Citations, for a flag about the store itself (checks 1 to 3 for flags).
     if action == "flag" and "cites" in proposal:
         item["cites"] = _cites(store, proposal["cites"], rid, ctx)
+        if ctx.curator == "lineage" and ctx.phase == "curate":
+            parents = target.get("derived_from")
+            others = [c["id"] for c in item["cites"] if c["id"] != rid]
+            if len(others) != 1 or not isinstance(parents, list) or others[0] not in parents:
+                raise _Reject("a lineage flag cites its target and exactly one direct parent")
 
     # Evidence: checks 2 and 3, item by item.
     raw = proposal.get("evidence")
@@ -481,6 +502,8 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         else:
             uncounted.append(why_not)
     item["evidence"] = evidence
+    if "bind_json" in item and (uncounted or len(evidence) != 1 or evidence[0].get("authority") != "agent_report"):
+        raise _Reject("bind-json requires one ordinary, verifiable source")
 
     # The review step's source: the reviewer's own statement, at apply only.
     statement = None
@@ -503,7 +526,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     if not raw and not store_flag:
         # A retract is held for the person whose request is its evidence. At
         # apply, a person's resolution of a flag rests on their statement.
-        if action == "retract" or (statement is not None and action in ("confirm", "supersede")):
+        if "demote_hot" in item or action == "retract" or (statement is not None and action in ("confirm", "supersede")):
             held = True
         else:
             raise _Reject("no evidence (check 1)")
@@ -550,7 +573,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         if "id" in item:
             flag["id"] = item["id"]
         return GateResult(FLAG, [downgrade], flag)
-    item["review_tier"] = review_tier(store, action, target, classes, confidence)
+    item["review_tier"] = 3 if "demote_hot" in item else review_tier(store, action, target, classes, confidence)
     return GateResult(PASS, reasons, item)
 
 
@@ -587,6 +610,7 @@ def _params(store, proposal, action, target, item, ctx) -> None:
     from .store import unsafe_id, valid_id
 
     allowed = {
+        "amend": {"depends_on", "bind_json", "demote_hot"},
         "supersede": {"successor", "valid_to", "valid_from"},
         "repoint": {"successor", "valid_to", "valid_from"},
         "retract": {"kind", "reason"},
@@ -594,10 +618,39 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         "down_weight": {"factor", "reason"},
     }.get(action, set())
     given = {k for k in ("successor", "valid_to", "valid_from", "survivor", "survivor_sha256", "kind", "reason",
-                         "factor")
+                         "factor", "depends_on", "bind_json", "demote_hot")
              if k in proposal}
     if given - allowed:
         raise _Reject("%s takes no %s" % (action, ", ".join(sorted(given - allowed))))
+    if "demote_hot" in proposal:
+        from .hotset import _is_hot
+
+        if (ctx.curator != "propose" or given != {"demote_hot"} or proposal["demote_hot"] is not True
+                or proposal.get("evidence", []) != [] or not _is_hot(target)):
+            raise _Reject("demotion requires a separate request on a hot record and a statement at review")
+        if store._validate_for_profile(target):
+            raise _Reject("repair the record to meet the store profile before demotion. Run tendmem lint")
+        item["demote_hot"] = True
+    if "bind_json" in proposal:
+        from . import bind_json
+        from .store import StoreError
+
+        if ctx.curator != "propose":
+            raise _Reject("use tendmem bind-json to request a single source amendment")
+        try:
+            bind_json.checked(store, proposal)
+        except StoreError as exc:
+            if ctx.phase == "apply":
+                raise _Stale(str(exc), []) from None
+            raise _Reject(str(exc)) from None
+        item["bind_json"] = dict(proposal["bind_json"])
+    if "depends_on" in proposal:
+        if not store.config["modules"].get("dependencies"):
+            raise _Reject("enable modules.dependencies to amend dependencies")
+        edges = proposal["depends_on"]
+        if {"record": target["id"]} in edges or {"subject": target.get("subject")} in edges:
+            raise _Reject("a record cannot depend on itself")
+        item["depends_on"] = [dict(edge) for edge in edges]
     today = ctx.now.date()
     if action in ("supersede", "repoint"):
         succ = proposal.get("successor")
@@ -756,7 +809,7 @@ def _evidence(store, e, n, claim, own, ctx, target, authority):
     if not selection.ok:
         return _unread(norm, n, selection.reason, ctx)
     span = selection.span
-    now_digest = span_digest(span)
+    now_digest = selection.sha256
     new_read = [{"ref": ref, "sha256": now_digest}]
     if quote is not None and quote != span:
         if ctx.phase == "apply":
@@ -776,7 +829,7 @@ def _evidence(store, e, n, claim, own, ctx, target, authority):
                             auth._verify(authority, probe, None, source), bool(authority))
     norm.update(sha256=now_digest, authority=cls, observed_at=_ts(ctx.now))
     stored = own.get((ref, _sel_key(selector)), "absent")
-    own_changed = stored != "absent" and stored != now_digest
+    own_changed = stored != "absent" and stored != now_digest and not selection.legacy_digest(stored)
     return norm, {"class": cls, "own_source_changed": own_changed}, None
 
 

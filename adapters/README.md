@@ -5,8 +5,10 @@ runtime ([DESIGN.md section 10](../docs/DESIGN.md#mcp-server-local-ui-library-ad
 An adapter does three things:
 
 - **Session start.** Loads the hot set through the kernel
-  (`tendmem recall --hot`), which regenerates it from records and loads
-  nothing when it cannot. An adapter never reads `.derived/INDEX.md` itself.
+  (`tendmem adapter session-start`), which regenerates it from records and
+  loads nothing when it cannot. A [source check](../docs/ADAPTERS.md#session-start-source-check)
+  flags changes to selected local evidence since the last start. An
+  adapter never reads `.derived/INDEX.md` itself.
 - **Session close.** Proposes a few captures, each handed the session
   transcript, which restatement taint reads
   ([MODULES.md section 4](../docs/MODULES.md#4-authority)). With no

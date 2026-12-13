@@ -41,9 +41,11 @@ from dataclasses import dataclass
 import yaml
 
 from .schema import fingerprint
+from .spans import span_digest
 
 KINDS = ("regex", "heading", "table_row", "json_path", "lines", "whole")
 
+LEGACY_TYPE = "legacy digest has no value type. Inspect with tendmem bind-json ID before changing the record"
 OK = "ok"
 NO_MATCH = "no_match"      # the text was read and the selector did not match exactly once
 INVALID = "invalid"        # the selector itself cannot be run
@@ -55,6 +57,35 @@ class Selection:
     span: str | None = None
     value: str | None = None   # what a pointer returns; equals span unless columns narrow it
     reason: str | None = None
+    json_string: bool | None = None  # None for a plain text selection
+
+    @property
+    def sha256(self) -> str:
+        if not self.ok:
+            raise ValueError("there is no span to digest")
+        return span_digest(self.span, json_string=self.json_string)
+
+    @property
+    def value_type(self) -> str | None:
+        """The display text alone cannot distinguish true from "true"."""
+        if self.json_string is None:
+            return None
+        if self.json_string:
+            return "string"
+        if self.span.startswith("["):
+            return "array"
+        if self.span.startswith("{"):
+            return "object"
+        if self.span in ("true", "false"):
+            return "boolean"
+        if self.span == "null":
+            return "null"
+        return "number"
+
+    def legacy_digest(self, stored) -> bool:
+        """An old plain digest cannot prove which type was selected."""
+        return (self.json_string is not None and stored != self.sha256
+                and stored == span_digest(self.span))
 
     @property
     def ok(self) -> bool:
@@ -92,7 +123,10 @@ def select(text: str, selector, path_hint: str = "") -> Selection:
         if kind == "table_row":
             return _table_row(text, selector)
         if kind == "json_path":
-            return _json_path(text, selector, path_hint)
+            try:
+                return _json_path(text, selector, path_hint)
+            except (RecursionError, OverflowError, ValueError, TypeError):
+                return _no("the structured value cannot be represented safely")
         return _regex(text, selector)
     except RegexError as exc:
         return _invalid("regex: %s" % exc)
@@ -345,7 +379,7 @@ def _check_keys(root) -> None:
         node = stack.pop()
         if isinstance(node, yaml.MappingNode):
             for key, value in node.value:
-                if key.tag not in (_STR_TAG, _MERGE_TAG):
+                if not isinstance(key, yaml.ScalarNode) or key.tag not in (_STR_TAG, _MERGE_TAG):
                     # The key's spelling is source text: fingerprinted, never printed.
                     raise YamlKeyRefused("the YAML document has a non-string key (%s); only string keys are read"
                                          % fingerprint(_node_text(key)))
@@ -433,11 +467,23 @@ def _json_path(text: str, sel, path_hint: str) -> Selection:
             if isinstance(value, _Dup) and step in value.dups:
                 return _no("json_path matched a key given more than once")
             value = value[step]
-    if isinstance(value, str):
-        span = value
-    else:
-        span = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-    return Selection(OK, span, span)
+    # A selected container must not mask a duplicate key in a nested
+    # mapping. Keys elsewhere in the document do not affect this match.
+    pending = [value]
+    while pending:
+        part = pending.pop()
+        if isinstance(part, dict):
+            if isinstance(part, _Dup) and part.dups:
+                return _no("json_path selected a mapping with a duplicate key")
+            pending.extend(part.keys())
+            pending.extend(part.values())
+        elif isinstance(part, (list, tuple)):
+            pending.extend(part)
+        elif isinstance(part, str):
+            part.encode("utf-8")  # refuse unpaired surrogates, even in nested text
+    string = isinstance(value, str)
+    span = value if string else json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return Selection(OK, span, span, json_string=string)
 
 
 # ------------------------------------------------------------------ regex

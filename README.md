@@ -11,12 +11,14 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
-**Status: in progress, toward 0.1 (the first public alpha).** Most of the
-first two releases' code is merged and runs on Windows, macOS, and Linux.
+**Pre-release.** The local file store, CLI, review tools and explorer
+are available from source. The Python and TypeScript clients are provisional.
+See the [release checklist](docs/RELEASE.md) for the remaining 1.0 gates.
+Already have a store? [Check compatibility before upgrading](docs/UPGRADE.md).
 
 ## Try it locally
 
-You'll need Python 3.10 or newer and Git with a name and email configured.
+You'll need Python 3.10 or newer and Git.
 Run these commands in a virtual environment from a checkout of this repository.
 
 ```sh
@@ -28,11 +30,28 @@ Open the address printed in your terminal. Select **Source changed** to see
 why Corvane Hosting still says Pending even though the register now says
 Approved. Open **Pending review** to inspect the flagged memory.
 The demo uses a temporary store and cleans up when you press Ctrl-C.
-It runs locally without a model or API key.
+It uses a sample Git identity and runs locally without a model or API key.
 
-[Create your first memory](docs/EXPLORER.md) ·
+[Install and save a first memory](docs/INSTALL.md) ·
+[Explore your store](docs/EXPLORER.md) ·
 [Connect an agent over MCP](docs/MCP.md) ·
 [Read the design](docs/DESIGN.md)
+
+Prefer a demo you can keep? Configure your [Git identity](docs/INSTALL.md)
+and use a new directory name. The first
+query finds the original approval claim and compares it with the changed
+register. The second reads a live value through a pointer. Inspect the
+source and its trust label before using either answer.
+
+```sh
+tendmem init --demo search-demo
+tendmem --store search-demo/store recall --subject vendor corvane
+tendmem --store search-demo/pointer-store recall corvane --resolve
+tendmem --store search-demo/store status
+```
+
+[Status](docs/STATUS.md) is a local inventory. Run `tendmem check` from
+the store directory when you need a fresh comparison.
 
 ## What's available
 
@@ -55,11 +74,24 @@ The `tendmem` command can:
 
 | I want to… | Start here |
 | --- | --- |
+| Find the right command | [Command guide and write behavior](docs/COMMANDS.md) |
+| Check a backup or move a store | [Preview a restore](docs/RESTORE.md) |
+| Bring in existing notes safely | [Preview and stage an import](docs/IMPORT.md) |
+| Find a memory by words or subject | [Search](docs/SEARCH.md) |
+| Ask several questions in one scan | [Batch recall and ranking](docs/INDEX.md) |
+| Keep a summary within its parents’ readership | [Inherited readers on files](docs/ACCESS.md) |
+| Save a first memory with `tendmem suggest --capture` | [Guided capture](docs/SELECTORS.md) or [workspace sources](docs/CONTEXT_STORE.md) |
+| Check a JSON or YAML value | [Typed evidence](docs/STRUCTURED_SOURCES.md) and [legacy review](docs/BIND_JSON.md) |
+| See which decisions rely on a fact | [Dependencies and what-if reports](docs/DEPENDENCIES.md) |
+| Clean up duplicate names | [Lint warnings](docs/SUBJECTS.md) and [subject rules](docs/SUBJECT_REGISTRY.md) |
+| Choose what loads at session start | [Inspect startup limits](docs/HOT.md) |
+| Check deadlines, pending work or costs | [Status](docs/STATUS.md) and [cost estimates](docs/COSTS.md) |
 | Review a correction or print evidence | [Offline review](docs/REVIEW.md) |
 | Approve a new memory from an agent | [Capture inbox](docs/INBOX.md) |
 | See which sessions loaded a claim | [Local read receipts](docs/READ_RECEIPTS.md) |
 | Use Cursor, Copilot CLI or OpenCode | [Runtime skills](docs/ADAPTERS.md) |
 | Build an integration | [Python](docs/PYTHON.md) or [TypeScript](sdk/typescript/README.md) |
+| Try it privately for a month | [Four-week pilot and support report](docs/PILOT.md) |
 | Verify a release candidate | [Release evidence](docs/RELEASE.md) and [deprecation policy](docs/DEPRECATION.md) |
 
 ## Other features
@@ -72,16 +104,18 @@ The `tendmem` command can:
 - the correction-eval harness and the attack-suite runner;
 - an `npx` launcher.
 
-This branch includes [the curator loop](https://github.com/conorbronsdon/tendmemory/pull/21).
+[The curator loop](docs/REVIEW.md) separates proposing, deciding and applying.
 Run `curate` to prepare corrections, `review` to inspect them and `apply`
 to integrate accepted changes. A person decides what to accept.
 
 MCP can also [submit requests](docs/MCP.md#let-an-agent-submit-requests)
 when explicitly enabled. Only a person can approve a proposed memory.
 
-Importers, in-browser decisions, the modules that complete the strict profile
-(`subject-registry` and `access-inheritance`), and team stores are still to
-be built. Nothing is published to a package registry yet.
+Local imports create untrusted drafts for review. Decisions happen in
+the terminal. File access is the read boundary, including for strict
+stores. Keep audiences in separate stores and keep permanent operating
+rules in your runtime instructions. A memory can expire or become
+ineligible. Nothing is published to a package registry yet.
 
 [ROADMAP.md](docs/ROADMAP.md) has the build list and
 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
@@ -168,6 +202,11 @@ with a selector is verified like any other. Verification
 covers the part of memory that points at a file in the repository or, with the
 remote-readers module, at something like a GitHub issue or pull request.
 
+**Keep mandatory instructions in the project’s instruction files.**
+Even a confirmed rule in the startup set leaves default recall on its
+review date. Use [the review schedule](docs/STATUS.md) to catch upcoming
+deadlines. An agent may also miss or ignore a reminder it receives.
+
 Some other limits, stated up front:
 
 - On plain files, access control is the store boundary. Anyone who can read a
@@ -191,7 +230,7 @@ modules are enabled and available.
 |---|---|---|
 | minimal | Trying it out | Six fields: `id`, `subject`, `claim`, `mode`, `sources`, `status`. The tool fills in the rest, including a review date. |
 | standard | One developer's working memory | Those, plus a type, a stance, and what would make the claim stop being true. Adds source authority, a source registry, remote readers, the sensitive sidecar, an MCP server, and the UI. |
-| strict | Stores where a wrong answer is expensive | Those, plus explicit readers and a named person. Adds a declared list of subjects. |
+| strict | Stores where a wrong answer is expensive | Those, plus explicit readers and a named person. A person can approve a [subject policy](docs/SUBJECT_POLICY.md). |
 
 Turning a protection off is allowed, and it is always visible: `lint` and
 `doctor` list what is off. An agent can ask for a looser configuration. Only a

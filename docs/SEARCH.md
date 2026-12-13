@@ -1,0 +1,108 @@
+# Find a memory
+
+Try these searches in a fresh demo directory. The demo changes the
+approvals register after capture, so check the read state on each result.
+
+```sh
+tendmem init --demo search-demo
+tendmem --store search-demo/store recall approval
+tendmem --store search-demo/store recall --match all corvane approval
+tendmem --store search-demo/store recall --subject vendor/corvane-hosting
+tendmem --store search-demo/pointer-store recall --subject vendor --resolve corvane
+```
+
+The first search finds all three vendors. The second requires both words
+in the same memory. The third browses one vendor's records, even if you
+don't know the words in a claim. The last reads the current approval from
+the pointer's source. Keep the source frame and its trust label with the
+answer.
+
+## Choose how much to match
+
+| Goal | Example |
+| --- | --- |
+| Find any of the words | `recall migration approval` |
+| Require every word, in any order | `recall --match all migration approval` |
+| Browse a subject and its descendants | `recall --subject vendor` |
+| Require both the subtree and the words | `recall --subject vendor --match all corvane approval` |
+| Get structured results | `recall --json --subject vendor approval` |
+
+A subject filter matches whole path segments. For example,
+`--subject vendor/acme` includes `vendor/acme/billing` and excludes
+`vendor/acme-hosting`. Case and one trailing slash are optional.
+Use a valid subject path without wildcards. A path typed as a search
+query, such as `recall vendor/acme`, gives subjects beginning with that
+text a ranking bonus and can also return other word matches.
+
+Search checks the **subject, entities and claim** of each eligible memory.
+Words can match across those fields. A pointer's claim is its label.
+Resolving it reads the source after ranking, so words that appear only in
+the live answer won't find the pointer.
+
+Words are runs of letters and numbers, including attached combining marks.
+Dashes, slashes and underscores split words. Matching ignores case and
+recognizes equivalent Unicode spellings. A search for `STRASSE` finds
+`Straße` and `café` keeps its accent. Search uses whole words without
+stemming or language-specific segmentation. For instance, `東京` finds a
+standalone `東京` and skips `東京都`.
+
+## Search a batch
+
+Send one UTF-8 JSON array on standard input. This example searches the
+demo store, then browses the vendor subtree in the third result.
+
+```sh
+printf '%s\n' '["corvane approval","migration",""]' |
+  tendmem --store search-demo/store recall --batch --json \
+    --subject vendor --match all --budget 2400 --read-budget 10
+```
+
+Use `--batch` with `--json` and omit positional words and `--hot`. Supply
+1 to 32 strings of up to 4,096 characters each, with a maximum input size
+of 2 MiB. An empty string browses the supplied `--subject`. A blank or
+punctuation-only string is invalid. An invalid query rejects the entire
+list before search.
+
+The kernel checks eligibility once. Each query uses the same `--subject`,
+`--match` and `--resolve` options. The JSON array preserves order, duplicate
+queries and empty results. Each element contains the original `query`,
+its `results` array, an `omitted` count, its allocated `token_budget` and
+the `reads_left` after that query.
+
+**Both budgets cover the full batch.** Each query gets an equal share of
+the remaining tokens, rounded down. If the first query uses only 200 of
+its 800 tokens in this example, the second gets 1,100 of the 2,200 left.
+Source checks and pointer resolutions spend the read budget in request
+order. A check can spend a read even when the final frame does not fit.
+Put priority questions first or run separate calls for separate budgets.
+With [read receipts](READ_RECEIPTS.md) enabled, a repeated result can
+produce a receipt for each time the frame was served.
+
+## Read the results
+
+By default, each distinct matching word scores 3 points in the subject, 2 in the
+entities and 1 in the claim. A slash-containing query that prefixes the
+subject adds 10. Repeating a word never adds points. Ties use down-weight,
+hot status, importance and finally the record ID. Browsing a subtree gives
+every match the same score. Untrusted records always follow the others
+within each result.
+
+To favor complete entity names and contiguous phrases, enable the
+[temporary search index](INDEX.md) with
+`tendmem --store PATH config set modules.hybrid-index on`. Its date and
+event-stage cues break ties between matches. Both single and batch calls
+use this setting. A batch builds the index once and discards it after the
+call. No model or extra package is needed.
+
+Recall stops at the first frame that would exceed `--budget` (default
+2,000 estimated tokens). Check `omitted` in JSON or the summary line in
+text output. Narrow the search or raise the budget to see more.
+`--read-budget` (default 10) limits source reads separately. A match may
+still have an unverifiable or changed source. Read its label before relying
+on the claim.
+
+Search runs locally through normal eligibility checks. Locked sensitive
+records and expired memories contribute no hits or omitted counts. An
+unlocked local store can return sensitive records. Treat query arguments,
+terminal output and JSON as private. For the same filters in code, see the
+[Python SDK](PYTHON.md) and [TypeScript SDK](../sdk/typescript/README.md).

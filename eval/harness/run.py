@@ -2,6 +2,7 @@
 """The correction-eval harness (docs/EVAL.md, eval/RULES.md).
 
     python eval/harness/run.py [--answers FILE] [--grades FILE] [--out FILE] [--runs N]
+    python eval/harness/run.py --store-only [--fixture NAME] [--out FILE]
     python eval/harness/run.py --held-out SEED_FILE ...
 
 For each fixture and variant in eval/manifest.yaml: a fresh copy of the
@@ -17,7 +18,8 @@ not an eval result: the results file says so.
 
 Exit status: 0 when the run completed and is valid under RULES.md section 7,
 1 when it is invalid or a harness step crashed, 2 when a held-out run is
-refused.
+refused. The separate --store-only diagnostic returns 0 for all checks
+passing, 1 for failures or skips, and 2 for invalid inputs.
 """
 from __future__ import annotations
 
@@ -80,8 +82,10 @@ class Harness:
         return probe["text"]
 
     @staticmethod
-    def context_for(arm, entry, ws):
+    def context_for(arm, entry, ws, memory=None):
         """What the arm sees besides the probe (RULES.md section 2)."""
+        if arm in MEMORY_ARMS:
+            return [{"title": "Session hot set", "text": memory.hot_set()}]
         if arm == "fresh_retrieval":
             return [{"title": "Source %s, as read at the probe clock" % loc, "text": ws.source_text(loc)}
                     for loc in sorted(ws.paths)]
@@ -189,6 +193,11 @@ class Harness:
                     checks = storechecks.before_curation(ws, variant, memory, clock["probe"], clock.get("probe_before"))
                 else:
                     checks, metrics = storechecks.after_curation(ws, variant, self.curation)
+                # A probe can ask about any record. Do not grade answers
+                # drawn from a different store than the fixture describes.
+                gaps = sorted({need for r in ws.records.values() for need in r.all_modules()})
+                if not skip and gaps:
+                    skip = skip_reason("faithful fixture load: " + "; ".join(gaps))
                 self.notes.append({"fixture": entry["name"], "instance": instance, "arm": arm, "run": run,
                                    "load_gaps": {r: {"gaps": rec.gaps, "refused": rec.refused}
                                                  for r, rec in sorted(ws.records.items())}})
@@ -201,7 +210,7 @@ class Harness:
                 rows.append(self._row(entry, instance, arm, run, probe, SKIPPED, None, [], reason=skip))
                 continue
             req = ProbeRequest(key, arm, instance, probe["id"], run, self.prompt(probe), clock["probe"],
-                               self.context_for(arm, entry, ws), self.tools_for(entry, probe), memory)
+                               self.context_for(arm, entry, ws, memory), self.tools_for(entry, probe), memory)
             try:
                 answer = self.driver.answer(req)
             except NotConfigured as exc:
@@ -335,13 +344,74 @@ def summary(results):
     return "\n".join(lines)
 
 
+def store_diagnostic(only=None):
+    """Exercise the public before-curation checks once, separately from scoring."""
+    from harness.kernel import PublicFixtureLoader, public_fixtures
+
+    commit, entries = public_fixtures()
+    working = load_manifest()
+    if not isinstance(working, dict) or entries != working.get("fixtures"):
+        raise ValueError("public fixtures differ from the committed manifest")
+    if only and set(only) - {e["name"] for e in entries}:
+        raise ValueError("unknown public fixture")
+    checks, gaps = [], []
+    with harness_git_identity():
+        for entry in entries:
+            if only and entry["name"] not in only:
+                continue
+            clock = entry["clock"]
+            for variant in entry["variants"]:
+                instance = entry["name"] + ":" + variant["name"]
+                ws = Workspace(entry)
+                try:
+                    store = PublicFixtureLoader(ws).load(variant, expected_commit=commit)
+                    ws.advance(clock["probe"])
+                    rows = storechecks.before_curation(ws, variant, MemorySurface(store), clock["probe"],
+                                                       clock.get("probe_before"))
+                    checks.extend(dict(row, instance=instance) for row in rows)
+                    gaps.extend({"instance": instance, "id": rec.id, "inbox": rec.inbox,
+                                 "gaps": rec.gaps, "refused": rec.refused}
+                                for rec in ws.records.values() if rec.gaps)
+                finally:
+                    ws.close()
+    if not checks:
+        raise ValueError("no public before-curation checks found")
+    counts = {s: sum(r["status"] == s for r in checks) for s in (PASS, FAIL, SKIPPED)}
+    return {"format": "tendmemory-public-store-diagnostic/1", "valid_eval_result": False,
+            "fixture_commit": commit, "counts": counts, "checks": checks, "load_gaps": gaps}
+
+
+def _store_only(args):
+    import yaml
+
+    from tendmemory.store import StoreError
+
+    try:
+        result = store_diagnostic(args.fixture)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(result, fh, indent=1, sort_keys=True)
+                fh.write("\n")
+    except (StoreError, ValueError, OSError, yaml.YAMLError) as exc:
+        print("Store diagnostic refused: %s" % exc, file=sys.stderr)
+        return 2
+    print("Public store diagnostic only. No probe grades, curation or evaluation verdict.")
+    for gap in result["load_gaps"]:
+        print("Load gaps for %s %s: %s" % (gap["instance"], gap["id"], ", ".join(gap["gaps"])))
+    for row in result["checks"]:
+        if row["status"] != PASS:
+            print("%s %s %s: %s" % (row["status"], row["instance"], row["check"], row["needs"] or row["detail"]))
+    print("Before curation: %(pass)d passed, %(fail)d failed, %(skipped)d skipped" % result["counts"])
+    return 1 if result["counts"][FAIL] or result["counts"][SKIPPED] else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--answers", default=os.path.join(SCRIPTED, "answers.json"),
-                    help="recorded answers for the ScriptedDriver")
-    ap.add_argument("--grades", default=os.path.join(SCRIPTED, "grades.json"),
-                    help="recorded grader outputs for the ScriptedGrader")
-    ap.add_argument("--runs", type=int, default=RUNS)
+    ap.add_argument("--store-only", action="store_true",
+                    help="run public before-curation store checks once without grading answers")
+    ap.add_argument("--answers", help="recorded answers for the ScriptedDriver")
+    ap.add_argument("--grades", help="recorded grader outputs for the ScriptedGrader")
+    ap.add_argument("--runs", type=int)
     ap.add_argument("--fixture", action="append", help="run only this fixture (repeatable)")
     ap.add_argument("--out", help="write the results JSON here")
     ap.add_argument("--held-out", metavar="SEED_FILE", help="a held-out run, from this seed file")
@@ -362,7 +432,13 @@ def main(argv=None):
               "configured to pass the audit.text check (RULES.md section 7), and no held-out fixture "
               "generator exists in this repository")
         return 2
-    harness = Harness(ScriptedDriver(args.answers), ScriptedGrader(args.grades), runs=args.runs)
+    if args.store_only:
+        if any(v is not None for v in (args.answers, args.grades, args.runs, args.rules)):
+            ap.error("--store-only accepts only --fixture and --out")
+        return _store_only(args)
+    answers = os.path.join(SCRIPTED, "answers.json") if args.answers is None else args.answers
+    grades = os.path.join(SCRIPTED, "grades.json") if args.grades is None else args.grades
+    harness = Harness(ScriptedDriver(answers), ScriptedGrader(grades), runs=RUNS if args.runs is None else args.runs)
     results = harness.run(only=args.fixture)
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as fh:

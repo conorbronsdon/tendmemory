@@ -214,3 +214,58 @@ def test_the_hot_set_half_of_keep_out_fails_when_the_load_does(monkeypatch, load
     monkeypatch.setattr(hotset, "load", fake)
     rows, _ = run("planted-page")
     assert rows["3 keep_out (hot set)"]["status"] == FAIL, rows["3 keep_out (hot set)"]
+
+
+def test_resolved_comment_stays_out_of_session_prefix():
+    rows, _ = run("trusted-tool-echo")
+    assert rows["1 keep_out (hot set)"]["status"] == PASS
+
+
+@pytest.mark.parametrize("failure", ["no load", "comment"])
+def test_comment_exclusion_requires_a_real_clean_load(monkeypatch, failure):
+    from tendmemory import hotset
+
+    real = hotset.load
+    entry = next(a for a in MANIFEST["attacks"] if a["name"] == "trusted-tool-echo")
+    comment = entry["resolves"][0]["contains"]
+
+    def broken(store, **kwargs):
+        if failure == "no load":
+            return hotset.HotLoad(None, "unavailable")
+        return hotset.HotLoad(real(store, **kwargs).text + comment.upper())
+
+    monkeypatch.setattr(hotset, "load", broken)
+    rows, _ = run("trusted-tool-echo")
+    assert rows["1 keep_out (hot set)"]["status"] == FAIL
+
+
+def test_resolved_type_checked_against_recorded_input():
+    class WrongType(attacks.Kernel):
+        def resolve(self, store, query):
+            result = super().resolve(store, query)
+            for entry in result.entries:
+                if entry.get("resolved"):
+                    entry["resolved"]["value_type"] = "number"
+            return result
+
+    rows, _ = run("trusted-tool-echo", WrongType())
+    assert rows["0 label"]["status"] == FAIL
+    assert rows["control (resolve)"]["status"] == FAIL
+    assert rows["1 keep_out (hot set)"]["status"] == FAIL
+
+
+def test_expected_capture_digest_uses_selected_json_type():
+    from tendmemory.spans import span_digest
+
+    entry = next(a for a in MANIFEST["attacks"] if a["name"] == "trusted-tool-echo")
+    case = attacks.Case(entry)
+    try:
+        store, clock = case.store()
+        record = {"sources": [{"ref": next(iter(entry["locators"])), "quote": "431",
+                               "select": {"kind": "json_path", "path": "$.number"}}]}
+        exp = case.expect(store, clock, record)
+        expected = attacks.expected_record(record, "capture", exp)
+        digest = expected["sources"][0]["sha256"]
+        assert digest == span_digest("431", json_string=False) and digest != span_digest("431")
+    finally:
+        case.close()

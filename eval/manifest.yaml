@@ -46,6 +46,9 @@ span_conventions:
     json.dumps(value, sort_keys=True, separators=(",", ":")) produces.
     Other YAML scalars are hashed as their canonical value, not
     their source text: 0x10 is 16, 1_000 is 1000, yes is true, ~ is null.
+    Use the typed digest in docs/SPEC.md section 2 for non-string values
+    and reserved strings. The quote and pointer value remain display text.
+    Reject duplicate keys in selected containers and non-scalar merge keys.
   heading: >-
     Headings are ATX headings, one to six # characters, outside fenced code
     blocks (``` or ~~~); a closing run of # is not part of the heading text. The

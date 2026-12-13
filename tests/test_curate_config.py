@@ -52,10 +52,9 @@ def test_contradiction_is_toggled_apart_and_turns_on_extra_curators():
     assert cfg.loosening_reasons(new, off) == []
 
 
-@pytest.mark.parametrize("name", ["pattern", "lineage"])
-def test_pattern_and_lineage_are_not_built(name):
+def test_pattern_is_not_built():
     with pytest.raises(cfg.ConfigError, match="not provided"):
-        cfg.apply_change(cfg.default_config("standard"), "curators.%s" % name, "on")
+        cfg.apply_change(cfg.default_config("standard"), "curators.pattern", "on")
 
 
 def test_extra_curators_cannot_go_off_under_an_enabled_curator():

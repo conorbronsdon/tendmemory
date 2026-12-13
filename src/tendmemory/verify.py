@@ -35,7 +35,7 @@ from . import config as cfg
 from . import registry as reg
 from . import selectors
 from .reader import has_reader, is_remote_ref
-from .spans import span_digest
+from .spans import quote_matches, span_digest
 
 SESSION_PREFIX = "session:"
 ATTEST_KIND = "attest"
@@ -176,7 +176,7 @@ class Verifier:
 
     # ------------------------------------------------------------- verify
     def registry_check(self, subject, source):
-        """(entry, live span, file text) when the source is the registered
+        """(entry, live selection, file text) when the source is the registered
         span read now, or None."""
         if not self.registry_on or not isinstance(source, dict):
             return None
@@ -192,7 +192,7 @@ class Verifier:
         selection = selectors.select(read.text, select, ref)
         if not selection.ok:
             return None
-        return entry, selection.span, read.text
+        return entry, selection, read.text
 
     def remote_registered(self, subject, source) -> bool:
         """An approved entry covers this remote source for the subject, and
@@ -215,8 +215,8 @@ class Verifier:
         quote, sha = source.get("quote"), source.get("sha256")
         if not selection.ok or not isinstance(quote, str) or not isinstance(sha, str):
             return True
-        live = span_digest(selection.span)
-        return not (sha == live and span_digest(quote) == live)
+        live = selection.sha256
+        return not (sha == live and quote_matches(source))
 
     def _changed_since_witnessed(self, record, source):
         """The entry, when this source is a registered span the kernel
@@ -228,7 +228,7 @@ class Verifier:
         ref, select, quote, sha = source.get("ref"), source.get("select"), source.get("quote"), source.get("sha256")
         if not has_reader(ref) or not isinstance(select, dict) or not isinstance(quote, str) or not quote:
             return None
-        if sha != span_digest(quote):
+        if not quote_matches(source):
             return None
         bindings = self.attestations().witnessed(record, source)
         if not bindings:
@@ -253,7 +253,7 @@ class Verifier:
                 return entry
             return None
         selection = selectors.select(read.text, select, ref)
-        if selection.ok and span_digest(selection.span) == sha:
+        if selection.ok and selection.sha256 == sha:
             return None
         return entry
 
@@ -281,10 +281,10 @@ class Verifier:
             return auth.Verification(unregistered_field=True)
         found = self.registry_check(record.get("subject"), source)
         if found is not None:
-            entry, span, text = found
+            entry, selection, text = found
             quote, sha = source.get("quote"), source.get("sha256")
-            live = span_digest(span)
-            if isinstance(quote, str) and quote and sha == live and span_digest(quote) == live:
+            live = selection.sha256
+            if isinstance(quote, str) and quote and sha == live and quote_matches(source):
                 usable, scope = reg.claim_scope(entry, source["select"], text)
                 if usable:
                     return auth.Verification(registry_match=True, claim_confirmed=confirmed, claim_scope=scope)

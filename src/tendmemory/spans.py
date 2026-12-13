@@ -8,6 +8,8 @@ documented floor.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 
 
 def normalize_span(text: str) -> str:
@@ -16,9 +18,54 @@ def normalize_span(text: str) -> str:
     return "\n".join(line.rstrip() for line in lines)
 
 
-def span_digest(text: str) -> str:
-    """Hex SHA-256 of the normalized span."""
-    return hashlib.sha256(normalize_span(text).encode("utf-8")).hexdigest()
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:[.][0-9]+)?(?:[eE][+-]?[0-9]+)?")
+
+
+def _reserved(text: str) -> bool:
+    """All spellings the JSON encoder can produce for a non-string."""
+    return (text.startswith(("[", "{")) or text in ("true", "false", "null", "NaN", "Infinity", "-Infinity")
+            or _NUMBER.fullmatch(text) is not None)
+
+
+def span_digest(text: str, *, json_string: bool | None = None) -> str:
+    """Hex SHA-256 per SPEC section 2. None means a plain text selector.
+
+    JSON string and value tags can never be the start of a UTF-8 span.
+    Preserve original digests outside the reserved set.
+    """
+    normalized = normalize_span(text)
+    prefix = b""
+    if json_string is False:
+        prefix = b"\xfftend-json-1:v\x00"
+    elif json_string is True and _reserved(normalized):
+        prefix = b"\xfftend-json-1:s\x00"
+    return hashlib.sha256(prefix + normalized.encode("utf-8")).hexdigest()
+
+
+def quote_matches(source: dict) -> bool:
+    """Can the quote in a bundle or witness account for its digest?
+
+    This checks internal consistency only. Verification must select the
+    actual value and check its type against the stored digest.
+    """
+    quote, sha = source.get("quote"), source.get("sha256")
+    if not isinstance(quote, str) or not isinstance(sha, str):
+        return False
+    selector = source.get("select")
+    if isinstance(selector, dict) and selector.get("kind") == "json_path":
+        if sha == span_digest(quote, json_string=True):
+            return True
+        # A tagged value must round-trip in the selector's canonical
+        # spelling. The reserved set is broader than valid JSON.
+        if not _reserved(quote) or sha != span_digest(quote, json_string=False):
+            return False
+        try:
+            value = json.loads(quote)
+            return (not isinstance(value, str)
+                    and json.dumps(value, sort_keys=True, separators=(",", ":")) == quote)
+        except (ValueError, RecursionError, OverflowError):
+            return False
+    return sha == span_digest(quote)
 
 
 def lf_bytes(data: bytes) -> bytes:

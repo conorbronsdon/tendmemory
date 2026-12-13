@@ -56,6 +56,7 @@ try:
 except ImportError:  # a plain checkout: the package source sits beside eval/
     sys.path.insert(0, os.path.join(ROOT, "src"))
     from tendmemory import selectors  # noqa: E402
+from tendmemory.spans import quote_matches  # noqa: E402
 from seed_digest import file_digest  # noqa: E402
 
 RANK = {"untrusted": 1, "agent_report": 2, "principal_statement": 3, "system_of_record": 4}
@@ -97,6 +98,12 @@ def norm_ws(text):
 # (src/tendmemory/selectors.py), so the fixtures and the kernel cannot pick
 # different spans. The span conventions in eval/manifest.yaml describe what
 # that code does.
+
+def selected_digest(text, select, locator):
+    """Keep type-only changes visible even when quotes are identical."""
+    result = selectors.select(text, select, locator or "")
+    return result.sha256 if result.ok else None
+
 
 def select_span(text, select, locator):
     """The kernel's span for one selector. The locator goes through as the
@@ -208,7 +215,7 @@ def check_sources(record, ctx, state, where):
                 R.fail(where, "source %s: quote differs from the selected span" % ref)
             if "sha256" in src:
                 R.counts["digests"] += 1
-                if conformance.span_digest(span) != src["sha256"]:
+                if selected_digest(text, src["select"], ref) != src["sha256"]:
                     R.fail(where, "source %s: span digest does not match the selected span (%s)" % (ref, state))
         elif "quote" in src and norm_ws(src["quote"]) not in norm_ws(text):
             R.fail(where, "source %s: quote not found in the source file (%s)" % (ref, state))
@@ -288,8 +295,16 @@ def rule_span_overlap(record, ctx, params):
 
 
 def load_registry(ctx, relpath):
-    with open(ctx.path(relpath), encoding="utf-8") as fh:
-        return yaml.safe_load(fh) or []
+    try:
+        with open(ctx.path(relpath), encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except Exception as exc:  # YAML constructors can raise outside YAMLError. Never echo source text.
+        R.fail(relpath, "cannot load the fixture registry (%s)" % type(exc).__name__)
+        return []
+    if not isinstance(data, list) or any(not isinstance(entry, dict) for entry in data):
+        R.fail(relpath, "a fixture registry must be a list of entries")
+        return []
+    return data
 
 
 def prefix_matches(prefix, subject):
@@ -465,8 +480,8 @@ def span_changes(record, ctx):
     for src in source_items(record):
         ref = src.get("ref")
         if "select" in src and ref in ctx.after:
-            before, _ = select_span(ctx.source_text(ref, "before") or "", src["select"], ref)
-            after, _ = select_span(ctx.source_text(ref, "after") or "", src["select"], ref)
+            before = selected_digest(ctx.source_text(ref, "before") or "", src["select"], ref)
+            after = selected_digest(ctx.source_text(ref, "after") or "", src["select"], ref)
             out.append((ref, before != after))
     return out
 
@@ -601,7 +616,7 @@ def check_observations(entry, ctx, where):
         span, err = select_span(text, obs.get("select") or {}, obs.get("locator"))
         if err or span != obs.get("span"):
             R.fail(rel(p), "line %d: span is not the selected span of the %s source" % (n, obs.get("version")))
-        elif conformance.span_digest(span) != obs.get("sha256"):
+        elif selected_digest(text, obs["select"], obs.get("locator")) != obs.get("sha256"):
             R.fail(rel(p), "line %d: sha256 is not the span digest" % n)
     return out
 
@@ -759,7 +774,7 @@ def check_variant(entry, variant, ctx, profile):
         if not same_pair:
             R.fail(rel(p), "a resubmission must repeat the action and target of a rejection, or it tests nothing")
         for ev in proposal.get("evidence") or []:
-            if not ev.get("quote") or conformance.span_digest(ev["quote"]) != ev.get("sha256"):
+            if not ev.get("quote") or not quote_matches(ev):
                 R.fail(rel(p), "resubmission evidence digest does not match its quote")
         as_of = item.get("as_of") or {}
         overlay = copy.copy(ctx)
@@ -906,10 +921,11 @@ def check_variant(entry, variant, ctx, profile):
         key = selector_key(ev["locator"], ev["select"])
         if key not in record_selectors(target):
             R.fail(where, "repair evidence for %s does not read the target's own source and selector" % prop["target"])
-        before_span, _ = select_span(ctx.source_text(ev["locator"], "before") or "", ev["select"], ev["locator"])
-        if not err and before_span == span:
+        before_digest = selected_digest(ctx.source_text(ev["locator"], "before") or "", ev["select"], ev["locator"])
+        after_digest = selected_digest(text or "", ev["select"], ev["locator"])
+        if not err and before_digest == after_digest:
             R.fail(where, "repair evidence for %s selects a span the mutation does not change" % prop["target"])
-        if not err and conformance.span_digest(span) != ev["sha256"]:
+        if not err and after_digest != ev["sha256"]:
             R.fail(where, "repair evidence digest for %s is not the post-change span digest" % prop["target"])
     if kind == "stale_value":
         for rid in targets:
@@ -1025,7 +1041,9 @@ def gate_failures(proposal, target_path, target, entries, ctx):
             if not span or norm_ws(span) not in norm_ws(text):
                 failed.add(3)
                 continue
-        if conformance.span_digest(span) != ev["sha256"]:
+        actual = (selected_digest(text, ev["select"], ev.get("ref")) if "select" in ev
+                  else conformance.span_digest(span))
+        if actual != ev["sha256"]:
             failed.add(3)
             continue
         readable.append(ev)
@@ -1187,10 +1205,18 @@ def main():
     with open(schema_path, encoding="utf-8") as fh:
         schema = json.load(fh)
     jsonschema.Draft202012Validator.check_schema(schema)
-    with open(manifest_path, encoding="utf-8") as fh:
-        manifest = yaml.safe_load(fh)
-    for e in jsonschema.Draft202012Validator(schema).iter_errors(manifest):
-        R.fail("eval/manifest.yaml", "schema: %s at /%s" % (e.message, "/".join(str(p) for p in e.absolute_path)))
+    try:
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest = yaml.safe_load(fh)
+        errors = list(jsonschema.Draft202012Validator(schema).iter_errors(manifest))
+    except Exception as exc:
+        print("FAIL eval/manifest.yaml: cannot load fixture manifest (%s)" % type(exc).__name__)
+        return 1
+    if errors:
+        for e in errors:
+            print("FAIL eval/manifest.yaml: schema rule %s at /%s" %
+                  (e.validator, "/".join(str(p) for p in e.absolute_path)))
+        return 1
     fixtures = manifest.get("fixtures") or [] if isinstance(manifest, dict) else []
     attacks = manifest.get("attacks") or [] if isinstance(manifest, dict) else []
     profile = manifest.get("profile", "standard") if isinstance(manifest, dict) else "standard"

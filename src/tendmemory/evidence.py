@@ -28,7 +28,6 @@ from dataclasses import dataclass, field
 from . import authority as auth
 from . import registry as reg
 from .reader import has_reader
-from .spans import span_digest
 from .verify import Verifier, is_session_ref, quote_digest
 
 
@@ -72,13 +71,13 @@ def _stamp(verifier: Verifier, target: dict, item) -> ItemStamp:
     selection = selectors.select(read.text, select, ref)
     if not selection.ok:
         return ItemStamp(ref, "untrusted", selection.reason)
-    live = span_digest(selection.span)
-    if sha != live or not isinstance(quote, str) or span_digest(quote) != live:
+    live = selection.sha256
+    if sha != live or not isinstance(quote, str) or quote != selection.span:
         return ItemStamp(ref, "untrusted", "the quote or digest differs from the span the kernel reads now")
     own = {_selector_key(s.get("ref"), s.get("select")): s.get("sha256")
            for s in target.get("sources") or [] if isinstance(s, dict) and isinstance(s.get("select"), dict)}
     key = _selector_key(ref, select)
-    fresh = key in own and own[key] != live
+    fresh = key in own and own[key] != live and not selection.legacy_digest(own[key])
     found = verifier.registry_check(target.get("subject"), item)
     if found is None:
         return ItemStamp(ref, "untrusted", None, fresh)

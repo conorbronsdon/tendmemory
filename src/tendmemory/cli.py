@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import yaml
@@ -101,6 +100,7 @@ def cmd_init(args) -> int:
         runtime=args.runtime, source_root=args.source_root,
     )
     print("initialized %s store at %s" % (args.profile, store.root))
+    print("Next, run tendmem status from the store directory. Use tendmem capture --help to add a memory.")
     for warning in getattr(store, "init_warnings", []):
         print("warning: " + warning, file=sys.stderr)
     for rid in pending:
@@ -189,10 +189,10 @@ def _transcript(path, fmt=None):
 def cmd_capture(args) -> int:
     from .session import require_capture_on
 
-    _resolve_text_files(args)
     store = _store(args)
-    # Before the transcript is opened: with capture off nothing is read.
+    # Check before consuming stdin, body, quote or transcript files.
     require_capture_on(store)
+    _resolve_text_files(args)
     transcript = _transcript(args.transcript, args.transcript_format)
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
@@ -200,13 +200,17 @@ def cmd_capture(args) -> int:
         event_stage=args.event_stage, valid_from=args.valid_from,
         invalidated_if=[_invalidation(t) for t in args.invalidated_if or []],
         volatility=args.volatility, consequence=args.consequence,
-        readers=args.reader, entities=args.entity or [],
+        readers=args.reader, entities=args.entity or [], derived_from=args.derived_from or [],
         sensitive=args.sensitive,
         body=args.body or "", run_id=args.run_id, pointer=_pointer(args), transcript=transcript,
         hot=bool(getattr(args, "hot", False)),
     )
+    return _save_capture(store, inp)
+
+
+def _save_capture(store, inp, **kwargs):
     try:
-        result = store.capture(inp)
+        result = store.capture(inp, **kwargs)
     except SubjectHeld as exc:
         print(str(exc), file=sys.stderr)
         print(exc.existing_id)
@@ -242,13 +246,28 @@ def _json_out(data) -> None:
 
 
 def cmd_recall(args) -> int:
-    from .recall import recall, render_result
+    from .recall import recall, recall_many, render_result
 
     store = _store(args)
+    if args.batch:
+        if args.hot or args.query or not args.json:
+            raise StoreError("--batch needs --json and a list of queries on stdin. Omit --hot and positional words")
+        try:
+            queries = json.loads(_read_text_file(_TextFile("--batch", "-"), []))
+        except (ValueError, RecursionError, OSError):
+            raise StoreError("expected a UTF-8 JSON list of queries on stdin, up to 2 MiB") from None
+        results = recall_many(store, queries, resolve_pointers=args.resolve,
+                              token_budget=args.budget, read_budget=args.read_budget,
+                              subject=args.subject, match=args.match)
+        _json_out([r.as_json() for r in results])
+        return 0
     if args.hot:
+        if args.subject is not None or args.match != "any":
+            raise StoreError("--hot cannot be combined with subject or match filters")
         return _hot(store, args)
     result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
-                    token_budget=args.budget, read_budget=args.read_budget)
+                    token_budget=args.budget, read_budget=args.read_budget,
+                    subject=args.subject, match=args.match)
     if args.json:
         _json_out(result.as_json())
     else:
@@ -303,8 +322,13 @@ def cmd_check(args) -> int:
     if args.json:
         _json_out({rid: st.as_json() for rid, st in sorted(result.states.items())})
     else:
+        from . import checks, selectors
         for rid, st in sorted(result.states.items()):
             print("%s: %s" % (rid, st.state))
+            if any(source.reason == selectors.LEGACY_TYPE for source in st.sources):
+                print("  Legacy value type unknown. Inspect with tendmem bind-json %s" % rid)
+            elif st.state == checks.UNVERIFIABLE:
+                print("  Inspect the source details with tendmem check --json")
         print("check: %d records" % len(result.states))
     if not result.wrote_checks:
         print("note: the last-check results were not written, because this is not the "
@@ -545,6 +569,12 @@ def cmd_lint(args) -> int:
 
 
 def cmd_doctor(args) -> int:
+    if args.support:
+        from .support import report
+
+        summary = report(args.store)
+        print(json.dumps(summary, indent=2))
+        return int(summary["result"] != "basic_checks_passed")
     return _print_report(_store(args).doctor(), "doctor")
 
 
@@ -579,9 +609,8 @@ def cmd_ui(args) -> int:
     if args.demo:
         if args.store:
             raise ValueError("choose either --store or ui --demo")
-        with tempfile.TemporaryDirectory(prefix="tendmem-preview-") as root:
-            sample, _, _ = demo.run(Path(root) / "demo")
-            return ui.serve(sample.store, args.port)
+        with demo.preview() as store:
+            return ui.serve(store, args.port)
     store = Store(args.store or os.environ.get("TENDMEM_STORE") or os.getcwd(), runtime=args.runtime)
     if store.config_warning:
         print("warning: " + store.config_warning, file=sys.stderr)
@@ -593,6 +622,8 @@ def cmd_ui(args) -> int:
 def cmd_adapter(args) -> int:
     from . import adapters
 
+    if args.adapter_cmd == "session-start":
+        return adapters.session_start(_store(args))
     if args.adapter_cmd == "claude-code-start":
         return adapters.claude_code_start(_store, args)
     raise AssertionError(args.adapter_cmd)
@@ -767,7 +798,40 @@ def _resolutions(values) -> dict:
 def cmd_review(args) -> int:
     from . import review
 
+    if args.queue:
+        from . import review_queue
+        if (args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
+                or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
+                or args.confirm_as_person or args.format not in ("text", "json")):
+            raise StoreError("use review --queue without a run or decision options. Use text or json")
+        data = review_queue.overview(_store(args))
+        if args.format == "json":
+            _json_out(data)
+        else:
+            print(review_queue.render(data))
+        return EXIT_PARTIAL if data["partial"] else 0
+    if args.run is None:
+        raise StoreError("supply a review run ID or use tendmem review --queue")
     store = _store(args)
+    if args.outcomes or args.follow_up is not None:
+        from . import follow_up
+        if (args.accept or args.reject or args.acknowledge or args.resolve or args.statement or args.successor
+                or args.confirm_successor or args.format not in ("text", "json")
+                or args.outcomes and (args.follow_up is not None or args.confirm_as_person)):
+            raise StoreError("inspect --outcomes separately from decisions or follow-up. Use text or json")
+        if args.outcomes:
+            data = follow_up.outcomes(store, args.run)
+            if args.format == "json":
+                _json_out(data)
+            else:
+                print(follow_up.render(data))
+        else:
+            result = follow_up.request(store, args.run, args.follow_up, args.confirm_as_person)
+            if args.format == "json":
+                _json_out({"run": result.run, "item": result.items[0]["id"]})
+            else:
+                print("Created a fresh flag. Inspect it with tendmem review " + result.run)
+        return 0
     if args.format == "html":
         if (args.accept or args.reject or args.acknowledge or args.resolve or args.statement or
                 args.successor or args.confirm_successor or args.confirm_as_person):
@@ -836,20 +900,13 @@ def cmd_budget(args) -> int:
     store = _store(args)
     b = cfg.curation(store.config)
     if args.usage:
-        from .ledger import usage
+        from .ledger import render_usage, usage
 
         report = usage(store)
         if args.json:
             _json_out(report)
             return 0
-        print("Weekly maintenance · UTC · estimated selection tokens, excludes model output")
-        if not report["weeks"]:
-            print("No measured passes yet.")
-        for row in report["weeks"]:
-            print("{week}  {passes} passes  ~{estimated_input_tokens} tokens "
-                  "(value {by_mode[value]}, pointer {by_mode[pointer]}, other {by_mode[other]})"
-                  "  {selected} selected  {reads} reads  {kept} kept  {rejected} rejected".format(**row))
-        print("{unmeasured_passes} unmeasured passes, {uncounted_receipts} uncounted receipts".format(**report))
+        print(render_usage(report))
         return 0
     if args.json:
         _json_out({"budget": b, "curators": cfg.curators(store.config)})
@@ -894,9 +951,21 @@ def cmd_export(args) -> int:
 
 def cmd_restore(args) -> int:
     store = _store(args)
+    if args.preview:
+        if args.expect is not None or args.confirm_as_person:
+            raise StoreError("run --preview separately from --expect or --confirm-as-person")
+        from .restore import render_preview
+        report = store.preview_restore(args.bundle)
+        if args.json:
+            _json_out(report)
+        else:
+            print(render_preview(report))
+        return 0
+    if args.json:
+        raise StoreError("use --json with --preview")
     # Restore is tier 3 (DESIGN section 5): a person, shown the scopes
     # involved, types the confirmation.
-    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person)
+    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person, expect=args.expect)
     print("restored %d records in one commit %s" % (len(result.restored), result.commit[:12]))
     print("checked against the bundle's evidence (basis: export): %d" % len(result.checked))
     if result.not_checked:
@@ -973,11 +1042,63 @@ def _json_arg(text):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="tendmem", description="Agent memory that stays true.")
+    import shutil
+
+    examples = (
+        ("Try a temporary example", "tendmem ui --demo"),
+        ("See what needs attention", "tendmem --store PATH status"),
+        ("Get help with a command", "tendmem COMMAND --help"),
+    )
+    # Keep each example intact even when the terminal needs stacked rows.
+    width = shutil.get_terminal_size().columns
+    layout = "{:<27}{}" if width >= 56 else "{}\n  {}"
+    intro = "Store memories, check their sources and review changes."
+    if width < 56:
+        intro = "Store memories and check sources."
+    groups = (
+        ("Get started", ("init", "ui", "status", "doctor")),
+        ("Add memories", ("capture", "suggest", "import", "inbox")),
+        ("Find and inspect", ("recall", "get", "why", "history", "hot", "sample")),
+        ("Check sources", ("check", "impact", "renew", "registry", "context", "attest", "bind-json")),
+        ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
+        ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
+        ("Manage the store", ("config", "subjects", "lint", "remote", "migrate", "erase", "scrub")),
+        ("Export and restore", ("export", "restore", "restore-confirm", "restore-recover")),
+    )
+    summaries = {}
+
+    class CommandHelp(argparse.RawDescriptionHelpFormatter):
+        def add_argument(self, action):
+            if action.dest != "cmd":
+                return super().add_argument(action)
+            # Use argparse's own alignment and wrapping for the command list.
+            grouped = {name for _, names in groups for name in names}
+            other = sorted(summaries.keys() - grouped)
+            for title, names in (*groups, ("Other commands", other)):
+                self.start_section(title)
+                for name in names:
+                    if name in summaries:
+                        super().add_argument(argparse.Action([], name, help=summaries[name]))
+                self.end_section()
+
+    p = argparse.ArgumentParser(
+        prog="tendmem", formatter_class=CommandHelp,
+        description=intro + "\n\n" + "\n".join(layout.format(*row) for row in examples))
     p.add_argument("--version", action="version", version="tendmem " + __version__)
     p.add_argument("--store", help="store directory (default: $TENDMEM_STORE or the current directory)")
     p.add_argument("--runtime", help="runtime name for created_by and receipts (default: $TENDMEM_RUNTIME or cli)")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    commands = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="COMMAND")
+
+    class CommandList:
+        # Keep the summaries alongside the individual parser definitions.
+        def add_parser(self, name, **kwargs):
+            summaries[name] = kwargs.get("help")
+            return commands.add_parser(name, **kwargs)
+
+    sub = CommandList()
+
+    from . import status
+    status.add_parser(sub)
 
     s = sub.add_parser("init", help="create a store")
     s.add_argument("path", nargs="?", help="default: the current directory; with --demo, a new temporary directory")
@@ -1024,6 +1145,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--volatility", choices=cfg.VOLATILITY)
     s.add_argument("--consequence", choices=cfg.CONSEQUENCE)
     s.add_argument("--reader", action="append", help="access.readers entry (repeatable)")
+    s.add_argument("--derived-from", action="append", metavar="ID",
+                   help="eligible parent ID (repeatable, requires access-inheritance). A source is still required")
     s.add_argument("--entity", action="append")
     body = s.add_mutually_exclusive_group()
     body.add_argument("--body", help="markdown body for people")
@@ -1064,6 +1187,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")
     s.add_argument("query", nargs="*")
+    s.add_argument("--batch", action="store_true",
+                   help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
+    s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
+    s.add_argument("--match", choices=("any", "all"), default="any", help="match any or all query words")
     s.add_argument("--hot", action="store_true",
                    help="load the hot set through the kernel (session start); takes no query")
     s.add_argument("--resolve", action="store_true", help="read pointer targets now")
@@ -1144,13 +1271,22 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("lint", help="check every record against the schema and file rules")
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
+    s.add_argument("--support", action="store_true",
+                   help="print limited installation and layout checks as JSON, without sending data")
     s.set_defaults(func=cmd_doctor)
     _add_cli_surface(sub)
-    from . import inbox
+    from . import bind_json, context_store, dependencies, hot_budget, imports, inbox, subject_registry, suggest
+    bind_json.add_parser(sub)
+    hot_budget.add_parser(sub)
+    context_store.add_parser(sub)
+    dependencies.add_parser(sub)
+    imports.add_parser(sub)
     inbox.add_parser(sub)
+    suggest.add_parser(sub)
+    subject_registry.add_parser(sub)
 
     s = sub.add_parser("curate", help="run a curator pass; writes proposals, never records")
-    s.add_argument("curator", choices=("lint", "rot", "contradiction"))
+    s.add_argument("curator", choices=("lint", "rot", *cfg.CURATORS_BUILT))
     s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
     s.add_argument("--proposals", help="a JSON list of proposals (file or - for stdin), taken through the gate")
     s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
@@ -1161,8 +1297,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_curate)
 
     s = sub.add_parser("review", help="show a run's proposals, or record a person's decisions on them")
-    s.add_argument("run")
+    s.add_argument("run", nargs="?")
+    s.add_argument("--queue", action="store_true", help="show pending work and apply failures across runs")
     s.add_argument("--format", choices=("text", "diff", "json", "html"), default="text")
+    s.add_argument("--outcomes", action="store_true", help="show checked apply outcomes without changing any decision")
+    s.add_argument("--follow-up", metavar="ITEM", help="request a fresh flag for a stale or refused item")
     s.add_argument("--accept", action="append", default=[], metavar="ITEM")
     s.add_argument("--reject", action="append", default=[], metavar="ITEM")
     s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
@@ -1206,6 +1345,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_export)
     s = sub.add_parser("restore", help="restore a bundle into an empty store (a person confirms)")
     s.add_argument("bundle", metavar="BUNDLE")
+    s.add_argument("--preview", action="store_true", help="check the bundle and destination without restoring")
+    s.add_argument("--json", action="store_true", help="print preview counts and digests as JSON")
+    s.add_argument("--expect", metavar="SHA256", help="require a matching preview digest before confirmation")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_restore)
     s = sub.add_parser("restore-confirm", help="a person confirms a restored record's confirmation here")
@@ -1266,7 +1408,7 @@ def _add_cli_surface(sub) -> None:
     s.set_defaults(func=cmd_sample)
 
     s = sub.add_parser("adapter", help="entry points the runtime adapters in adapters/ call")
-    s.add_argument("adapter_cmd", choices=("claude-code-start",))
+    s.add_argument("adapter_cmd", choices=("claude-code-start", "session-start"))
     s.set_defaults(func=cmd_adapter)
 
     s = sub.add_parser("session", help="this session's capture switch: status, or capture-off")

@@ -5,7 +5,7 @@
 
 A pass writes `proposals/<run>/` and a pass receipt, and nothing else: no
 record changes (invariant 5). The kernel makes no model calls. A curator that
-needs a model (`rot`, `contradiction`) is run by the runtime: `plan()` gives it
+needs a model (`rot`, `contradiction`, `lineage`) is run by the runtime: `plan()` gives it
 the prompt and the kernel's selection, and `curate(..., proposals=...)` takes
 what it proposes through the same gate as the kernel's own proposals. The
 `lint` curator, and `rot`'s digest comparisons, are the kernel's own.
@@ -26,6 +26,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from . import config as cfg
+from . import dependencies
 from . import gate as gt
 from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
@@ -35,10 +36,9 @@ from .proposals import (
     needs_recheck, open_flags, plain_file, record_digest, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
-from .spans import span_digest
 from .store import refuses_unfinished_restore
 
-CURATORS = ("lint", "rot", "contradiction")
+CURATORS = ("lint", "rot", *cfg.CURATORS_BUILT)
 PROMPT_DIR = Path(__file__).resolve().parent / "curators"
 _CONS = {"high": 3, "medium": 2, "low": 1}
 _VOL = {"fast": 3, "slow": 2, "static": 1}
@@ -77,6 +77,8 @@ def _active(store):
     non-sensitive record."""
     from .store import ACTIVE_DIRS, unsafe_id, valid_id
 
+    access_memo = {}
+    lookup = store._lookup(store._new_read_memo())
     for _, p in store.iter_record_files(ACTIVE_DIRS):
         if not valid_id(p.stem) or unsafe_id(p.stem) or not plain_file(store, p):
             continue
@@ -87,6 +89,10 @@ def _active(store):
             continue
         if isinstance(record, dict) and record.get("status") == "active" and record.get("id") == p.stem \
                 and not record.get("sensitive"):
+            if store.config["modules"].get("access-inheritance"):
+                from .access import read_problem
+                if read_problem(store, record, lookup=lookup, memo=access_memo):
+                    continue
             # The digest of the text just read: what the plan shows is what it binds.
             yield p.stem, record, body, hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -100,7 +106,7 @@ def _d(value):
 
 def priority(record: dict, queued: bool, today: date) -> tuple:
     """Where a pass spends its budget first (DESIGN section 5, Select): a
-    changed span digest, then consequence, volatility, a review date that has
+    changed span or assumption, then consequence, volatility, a review date that has
     arrived, an invalidation date that has arrived, and time since the record
     was last verified. The record type is not an input."""
     review = record.get("review") if isinstance(record.get("review"), dict) else {}
@@ -133,8 +139,10 @@ def _read_sources(store, record):
                 entry.update(outcome="failed", reason="selector cannot run: %s" % selection.reason)
             elif not selection.ok:
                 entry.update(outcome="no_match", reason=selection.reason)
+            elif selection.legacy_digest(s["sha256"]):
+                entry.update(outcome="failed", reason=sel.LEGACY_TYPE)
             else:
-                now = span_digest(selection.span)
+                now = selection.sha256
                 entry.update(outcome="verified" if now == s["sha256"] else "changed", span=selection.span,
                              sha256=now)
         out.append(entry)
@@ -147,8 +155,11 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     sources for `rot`; writes nothing."""
     budget = cfg.curation(store.config)
     tokens = budget["tokens"] if budget_tokens is None else max(0, int(budget_tokens))
+    if curator == "lineage":
+        from .lineage import select_families
+        return select_families(store, dict(budget, tokens=tokens))
     today = store.today()
-    queue = ChecksFile(store.root).queue
+    queue = set(ChecksFile(store.root).queue)
     rechecks = []
     if curator == "contradiction":
         # Curators never select a sensitive record: its text would reach
@@ -157,6 +168,12 @@ def select(store, curator: str, budget_tokens=None) -> dict:
                 if "sensitive" not in found.labels and not found.record.get("sensitive")]
     else:
         pool = list(_active(store))
+    # A review hint has no weight as evidence. Recompute it for this pass
+    # instead of persisting it in the source comparison queue.
+    changed = set()
+    if store.config["modules"].get("dependencies") and any(row[1].get("depends_on") for row in pool):
+        changed = dependencies.changed_ids(store)
+        queue.update(changed)
     # A flag that needs a recheck puts its records into this pass ahead of
     # the budget, but within at most half the record cap (at least one), so
     # rechecks never crowd out ordinary curation (choice 87). After
@@ -191,6 +208,8 @@ def select(store, curator: str, budget_tokens=None) -> dict:
         if rid in forced:
             entry = {"id": rid, "base_sha256": sha, "material": material_of(record),
                      "record": record, "body": body, "recheck": True}
+            if rid in changed:
+                entry["dependency_changed"] = True
             if curator == "rot":
                 entry["reads"] = _read_sources(store, record)
                 reads += len(checkable_sources(record))
@@ -208,6 +227,8 @@ def select(store, curator: str, budget_tokens=None) -> dict:
             continue
         entry = {"id": rid, "base_sha256": sha, "material": material_of(record),
                  "record": record, "body": body}
+        if rid in changed:
+            entry["dependency_changed"] = True
         if curator == "rot":
             entry["reads"] = _read_sources(store, record)
         size = _tokens(entry) if curator != "lint" else 0

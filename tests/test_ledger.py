@@ -31,7 +31,9 @@ def test_missing_and_bad_usage(sstore, monkeypatch):
             "counts": dict.fromkeys(["selected", "reads", "kept", "rejected"], 0)}
     rows = [(None, data), (None, dict(data, estimated_input_tokens={"value": True, "other": 0, "pointer": 0}))]
     monkeypatch.setattr(sstore, "counted_receipts", lambda: (rows, {"ignored": "edited"}))
-    assert ledger.usage(sstore) == {"weeks": [], "unmeasured_passes": 2, "uncounted_receipts": 1}
+    report = ledger.usage(sstore)
+    assert report["weeks"] == [] and report["unmeasured_passes"] == 2 and report["uncounted_receipts"] == 1
+    assert report["corrections"]["estimated_tokens_per_correction"] is None
 
 
 def test_feature_off(minimal):

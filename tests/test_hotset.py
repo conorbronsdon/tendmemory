@@ -50,9 +50,10 @@ def test_load_lists_hot_records_in_sections_with_a_header(standard):
     assert "profile: standard" in load.text and "## Facts" in load.text and "## Rules" in load.text
     assert "generated: 2026-12-07" in load.text
     head = git(standard.root, "rev-parse", "HEAD").strip()
-    assert ("head (informational; a load regenerates the set and never trusts this): %s" % head)         in load.text.splitlines()
+    assert "head (informational): %s" % head in load.text.splitlines()
+    assert "Use tendmem recall QUERY before relying on facts." in load.text
     line = [x for x in load.text.splitlines() if fact in x][0]
-    assert "agent_report" in line and "never verified" in line
+    assert line.startswith("- %s | agent_report | never verified | Hot fact number 1." % fact)
     body, digest = line[2:].rsplit(" | sha256:", 1)
     assert digest == hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
     assert hotset.line_digest_ok(line) and not hotset.line_digest_ok(line.replace("number 1", "number 2"))
@@ -147,6 +148,22 @@ def test_cli_recall_hot(standard, capsys):
     assert rid in out and "hot set" in out
 
 
+def test_cli_preserves_only_generated_separators_at_exact_budget(standard, capsys, monkeypatch):
+    monkeypatch.setattr("tendmemory.cli._store", lambda args: standard)  # same generation date
+    rid = hot(standard, 1, claim="One | [frame] | sha256:fake")
+    expected = hotset.generate(standard)
+    monkeypatch.setattr(hotset, "MAX_BYTES", len(expected.encode("utf-8")))
+    assert run("--store", str(standard.root), "recall", "--hot") == 0
+    out = capsys.readouterr().out
+    assert out == expected
+    line, = (row for row in out.splitlines() if row.startswith("- "))
+    assert line.split(" | ")[:-1] == ["- " + rid, "agent_report", "never verified", "One ? ?frame? ? sha256:fake"]
+    assert hotset.line_digest_ok(line)
+    monkeypatch.setattr(hotset, "MAX_BYTES", hotset.MAX_BYTES - 1)
+    assert run("--store", str(standard.root), "recall", "--hot") == 1
+    assert not capsys.readouterr().out
+
+
 def test_cli_recall_hot_failure_loads_nothing(standard, capsys, monkeypatch):
     hot(standard, 1)
     monkeypatch.setattr(hotset, "MAX_LINES", 0)
@@ -193,14 +210,14 @@ def test_one_unreadable_record_refuses_the_load(standard):
 def test_one_record_raising_on_read_refuses_the_load(standard, monkeypatch):
     hot(standard, 1)
     gone = hot(standard, 2)
-    real = type(standard)._read_record_text
+    real = standard._read_record_text
 
     def flaky(path, memo=None):
         if path.stem == gone:
             raise PermissionError(13, "denied")
         return real(path, memo)
 
-    monkeypatch.setattr(type(standard), "_read_record_text", staticmethod(flaky))
+    monkeypatch.setattr(standard, "_read_record_text", flaky)
     load = hotset.load(standard)
     assert not load.ok and gone in load.reason
 
@@ -224,8 +241,8 @@ def test_eligibility_labels_are_rendered(standard, monkeypatch):
     rid = hot(standard, 1)
     real = type(standard).judge_record_files
 
-    def labeled(self):
-        out = real(self)
+    def labeled(self, **kwargs):
+        out = real(self, **kwargs)
         for r, found in out:
             if r == rid:
                 found.labels.append("stored system_of_record; source changed")

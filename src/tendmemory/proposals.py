@@ -25,6 +25,7 @@ import re
 import stat
 from pathlib import Path
 
+from . import audit_json
 from .recordfile import read_text, write_text_lf
 
 RUN_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}$")
@@ -38,7 +39,7 @@ ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 # The curators whose runs live here: the passes (curate.CURATORS) and a
 # person's or agent's direct request (`tendmem retract` or a client proposal). `migrate` keeps
 # its own batches in proposals/ and reads them itself.
-RUN_CURATORS = ("lint", "rot", "contradiction", "retract", "propose")
+RUN_CURATORS = ("lint", "rot", "contradiction", "lineage", "retract", "propose")
 # How a person may resolve a flag (review.decide --resolve).
 RESOLUTIONS = ("retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
@@ -97,7 +98,7 @@ def write_json(path: Path, data) -> None:
 
 
 def read_json(path: Path):
-    return json.loads(read_text(path))
+    return audit_json.loads(read_text(path))
 
 
 def run_dir(store, run: str) -> Path:
@@ -117,22 +118,43 @@ class RunRefused(ProposalError):
     (choice 72)."""
 
 
-def load_run(store, run: str) -> dict:
+def load_run(store, run: str, *, expected_digests=None) -> dict:
     """A run's proposals.json, with `decisions` ([(seq, path, record)] in
     order). Every stored document of the run is checked here, against the one
     shape table below, before any of it is used. Anything malformed, or any failure while
-    checking, refuses the run whole (RunRefused)."""
+    checking, refuses the run whole (RunRefused). A caller with counted
+    receipts may also pin run-relative files to the bytes those receipts
+    named. Verify and parse the very same bytes."""
     path = run_dir(store, run)
+    pins = dict(expected_digests or {})
+
+    def document(p):
+        if not store._is_plain_file(p):
+            raise ProposalError("not a plain run file")
+        name = p.relative_to(path).as_posix()
+        if name not in pins:
+            return read_json(p)
+        raw = p.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != pins.pop(name):
+            raise ProposalError("run file differs from its receipt")
+        return audit_json.loads(raw.decode("utf-8"))
+
     where = "its proposals.json"
     try:
-        data = read_json(path / "proposals.json")
+        data = document(path / "proposals.json")
         _proposals_shape(run, data)
         decisions = []
+        directory = path / "decisions"
+        if os.path.lexists(directory) and store._crosses_a_link(directory / "file"):
+            raise ProposalError("not a plain decisions directory")
         for seq, p in decision_files(store, run):
             where = "decision record %d" % seq
-            record = read_json(p)
+            record = document(p)
             _decision_shape(run, seq, record)
             decisions.append((seq, p, record))
+        if pins:
+            where = "a receipted file"
+            raise ProposalError("missing run file")
     except Exception:
         # Fail closed: a parse that recursed too deep, a key missing, a
         # type nobody expected. The reason is fixed text, never a stored value.
@@ -262,8 +284,38 @@ _EVIDENCE = _object({"ref": lambda v: isinstance(v, str) and bool(v)},
                      "observed_at": _text, "unverified": _text})
 _REVIEW_SOURCE = _object({"ref": _text, "observed_at": _text, "quote": _text, "authority": _text})
 
+def valid_dependencies(edges) -> bool:
+    """Validate both a proposed replacement and its persisted review copy."""
+    from jsonschema import Draft202012Validator
+    from .credentials import find_credentials
+    from .schema import RECORD_SCHEMA
+    from .sidecar import personal_data_shapes
+    from .store import _has_traversal, unsafe_id
+
+    if not isinstance(edges, list) or len(edges) > 32:
+        return False
+    for edge in edges:
+        if not isinstance(edge, dict) or len(edge) != 1:
+            return False
+        key, value = next(iter(edge.items()))
+        if (not isinstance(value, str) or not 1 <= len(value) <= 500 or value.strip() != value
+                or not value.isprintable() or _has_traversal(value)
+                or find_credentials(value) or personal_data_shapes(value)
+                or (key == "record" and unsafe_id(value))):
+            return False
+    schema = {"$defs": RECORD_SCHEMA["$defs"], **RECORD_SCHEMA["properties"]["depends_on"]}
+    return Draft202012Validator(schema).is_valid(edges)
+
+
+BIND_TYPES = ("string", "number", "boolean", "null", "array", "object")
+valid_binding = _object({"source": lambda i: _int(i) and i >= 0, "type": _one_of(*BIND_TYPES),
+                         "preview_sha256": lambda s: isinstance(s, str) and bool(_HEX64.fullmatch(s))})
+
 # Every field a stored item may carry, and its check.
 FIELDS = {
+    "demote_hot": lambda value: value is True,
+    "bind_json": valid_binding,
+    "depends_on": valid_dependencies,
     "id": _item_id, "action": _text, "target": _rid, "base_sha256": _hex, "reasoning": _text,
     "evidence": _list(_EVIDENCE), "confidence": _one_of("high", "medium", "low"),
     "review_tier": lambda v: _int(v) and 0 <= v <= 3, "origin": _one_of("kernel", "runtime", "request"),
@@ -282,7 +334,7 @@ FIELDS = {
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
     "confirm": ((), ()),
-    "amend": ((), ()),
+    "amend": ((), ("depends_on", "bind_json", "demote_hot")),
     "supersede": (("successor",), ("valid_to", "valid_from")),
     "repoint": (("successor",), ("valid_to", "valid_from")),
     "retract": (("kind", "reason"), ()),
@@ -319,6 +371,12 @@ def _item_shape(item, kind: str) -> None:
     required, optional = ITEM_KEYS[kind]
     more, maybe = ACTION_KEYS[action]
     _closed(item, required + more, optional + maybe)
+    if "demote_hot" in item:
+        _need(item.get("origin") == "request" and not item["evidence"] and item.get("held_for_person") is True
+              and item.get("review_tier") == 3 and "bind_json" not in item and "depends_on" not in item)
+    if "bind_json" in item:
+        _need(item["origin"] == "request" and "depends_on" not in item
+              and len(item["evidence"]) == 1 and "quote" not in item["evidence"][0])
     succ = item.get("successor")
     if succ is not None:
         _need(succ["mode"] == ("pointer" if action == "repoint" else "value") and ("pointer" in succ) == (
@@ -349,6 +407,12 @@ def _proposals_shape(run: str, data) -> None:
     _need("rechecks" not in data or _list(_RECHECK)(data["rechecks"]))
     for item in data["items"]:
         _item_shape(item, "run")
+        if "demote_hot" in item:
+            _need(data["curator"] == "propose")
+        if data["curator"] == "lineage":
+            _need(item["action"] == "flag" and not item.get("evidence"))
+            _need(len(item.get("cites", [])) == 2 and len(flag_record_ids(item)) == 2)
+            _need({"id": item["target"], "sha256": item["base_sha256"]} in item["cites"])
     ids = [i["id"] for i in data["items"]]
     _need(len(set(ids)) == len(ids))
 
@@ -387,10 +451,139 @@ def _decision_shape(run: str, seq: int, data) -> None:
             _need(iid in data["statements"] and data["statements"][iid]["text"] == item["review_source"]["quote"])
 
 
+# ----------------------------------------------------- counted apply outcomes
+
+
+def _positive(value):
+    return _int(value) and 0 < value < 2**63
+
+
+def _nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _sha(value):
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
+def _checked_stale(reads, item, original):
+    """Stale evidence can only refer to what this item or its flag bound."""
+    ids = set(flag_record_ids(original)) | {item["target"]}
+    if item.get("survivor"):
+        ids.add(item["survivor"])
+    refs = {e["ref"] for proposal in (original, item) for e in proposal.get("evidence", [])}
+    for read in reads:
+        _need(isinstance(read, dict))
+        if "id" in read:
+            _need(set(read) == {"id", "sha256"} and read["id"] in ids)
+            _need(read["sha256"] is None or _sha(read["sha256"]))
+        else:
+            _need(read["ref"] in refs)
+            if read["sha256"] is None:
+                _need(set(read) == {"ref", "sha256", "reason"} and _nonempty(read["reason"]))
+            else:
+                _need(set(read) == {"ref", "sha256"} and _sha(read["sha256"]))
+
+
+_APPLY = _object({
+    "kind": _one_of("apply"), "run": _nonempty, "seq": _positive, "at": _nonempty,
+    "review_seq": _positive, "review_sha256": _sha, "by": _nonempty, "approver": _nonempty,
+    "applied": _list(_item_id),
+    "stale": _list(_object({"id": _item_id, "new_read": lambda reads: isinstance(reads, list)})),
+    "refused": _list(_object({"id": _item_id, "count": _positive})),
+    "files": lambda files: isinstance(files, dict) and all(
+        _nonempty(name) and (sha is None or _sha(sha)) for name, sha in files.items()),
+})
+
+
+def _checked_run(store, run_receipt, applies, decision_pins):
+    from .review import _derivation_problem
+    from .store import _curation_scope
+
+    run = run_receipt["run"]
+    _need(RUN_RE.fullmatch(run) and run_receipt["curator"] == run.split("-")[1])
+    direct = run_receipt["curator"] in ("propose", "retract")
+    _need(run_receipt["kind"] == ("proposal" if direct else "pass"))
+    allowed = {"kind", "run", "curator", "runtime", "files", "at", "seq"}
+    if not direct:
+        allowed.update(("prompt", "prompt_sha256", "model", "counts", "estimated_input_tokens"))
+    files = run_receipt["files"]
+    _need(set(run_receipt) <= allowed and _positive(run_receipt["seq"]) and _nonempty(run_receipt["at"]))
+    _need(set(files) == _curation_scope(run_receipt["kind"], run_receipt) and all(map(_sha, files.values())))
+    pins = {"proposals.json": run_receipt["files"]["proposals/%s/proposals.json" % run]}
+    by_seq = {}
+    for receipt in applies:
+        _need(_APPLY(receipt) and receipt["run"] == run)
+        _need(set(receipt["files"]) == _curation_scope("apply", receipt))
+        seq = receipt["review_seq"]
+        _need(seq not in by_seq and bool(receipt["files"]) == bool(receipt["applied"]))
+        by_seq[seq] = receipt
+        pins["decisions/%d.json" % seq] = receipt["review_sha256"]
+    if decision_pins is not None:
+        for name, sha in decision_pins.items():
+            _need(name.startswith("decisions/") and pins.setdefault(name, sha) == sha)
+    data = load_run(store, run, expected_digests=pins)
+    if decision_pins is not None:
+        _need({"decisions/" + path.name for _, path, _ in data["decisions"]} == set(decision_pins))
+    decisions = {seq: review for seq, _, review in data["decisions"]}
+    _need(len(decisions) == len(data["decisions"]))
+    items = {item["id"]: item for item in data["items"]}
+    if not direct:
+        kept = run_receipt["counts"]["kept"]
+        _need(_int(kept) and kept == len(items))
+    rows, seen = [], set()
+    for seq, receipt in sorted(by_seq.items()):
+        decision = decisions[seq]
+        _need(decision["by"] == receipt["approver"])
+        for statement in decision["statements"].values():
+            _need(statement["by"] == decision["by"] and statement["at"] == decision["at"])
+        outcomes = [(iid, "applied") for iid in receipt["applied"]]
+        outcomes += [(e["id"], kind) for kind in ("stale", "refused") for e in receipt[kind]]
+        states = dict(outcomes)
+        _need(len(states) == len(outcomes) == len(decision["accepted"]))
+        stale = {e["id"]: e["new_read"] for e in receipt["stale"]}
+        for entry in decision["accepted"]:
+            iid, item = entry["id"], entry["item"]
+            _need(iid in states and iid not in seen and ITEM_RE.fullmatch(iid))
+            _need(iid not in decision["rejected"] and iid not in decision["acknowledged"])
+            _need(entry["digest"] == digest(item) and not _derivation_problem(data, item, iid))
+            _need(item["target"].isascii() and item["target"].isprintable())
+            if "review_source" in item:
+                _need(item["review_source"]["ref"] == "review:%s/%d#%s" % (run, seq, iid))
+            if iid in stale:
+                _checked_stale(stale[iid], item, items[iid])
+            seen.add(iid)
+            rows.append({"id": iid, "action": item["action"], "target": item["target"],
+                         "outcome": states[iid], "review_seq": seq})
+    return data, rows
+
+
+def checked_run(store, run_receipt, applies, *, decision_pins=None):
+    """A receipt-bound run and its apply outcomes from the same parsed files."""
+    try:
+        return _checked_run(store, run_receipt, applies, decision_pins)
+    except (_Bad, KeyError, TypeError, ValueError, OSError, AttributeError, RecursionError, OverflowError):
+        raise ProposalError("the apply receipts cannot be matched to a complete reviewed run") from None
+
+
+def checked_outcomes(store, run_receipt, applies):
+    """One action and outcome per reviewed item in a counted apply.
+
+    Supply a single counted pass or proposal receipt and that run's counted
+    apply receipts, inside a guarded store read. Never expose a partial run,
+    evidence, statement text, reviewer names or source locations.
+    """
+    return checked_run(store, run_receipt, applies)[1]
+
+
 # ------------------------------------------------------------ rejections
 
 
 def _digests(item: dict) -> list:
+    if item.get("demote_hot") is True:
+        # A demotion is a request about one exact startup record. It
+        # has no source evidence and never competes with source repairs.
+        return [item["base_sha256"]]
     out = []
     for e in item.get("evidence") or []:
         if isinstance(e, dict) and isinstance(e.get("sha256"), str):
@@ -402,6 +595,8 @@ def _digests(item: dict) -> list:
 
 
 def rejection_key(item: dict) -> tuple:
+    if item.get("demote_hot") is True:
+        return "demote_hot", item.get("target")
     action = item.get("downgraded_from") or item.get("action")
     return action, item.get("target")
 
@@ -433,7 +628,7 @@ def rejections(store) -> list:
         # A line that is not a rejection entry (closed shape) is not one:
         # skipped, never read further.
         try:
-            entry = json.loads(line)
+            entry = audit_json.loads(line)
             if _REJECTION(entry):
                 out.append(entry)
         except Exception:

@@ -15,7 +15,7 @@ import stat
 from . import session
 from .credentials import find_credentials
 from .recordfile import _write_fd
-from .store import StoreError, _git, unsafe_id
+from .store import StoreError, _git, unsafe_id, valid_id
 
 
 def _usable(sid):
@@ -76,51 +76,69 @@ def record_load(store, served, *, session_id=None):
         pass  # Optional local history. Do not print a path or session id.
 
 
-def _contains(path, rid):
+def rows(path, *, limit=None):
+    """One validated receipt per complete line, None for a damaged row."""
     with path.open("rb") as stream:
         # A complete receipt is under 256 bytes. Bound memory even for
         # a damaged file, skipping all of a long or interrupted row.
         partial = False
-        while line := stream.readline(256):
+        # The cost report snapshots a per-file byte limit. Appends from
+        # another session must not extend that scan.
+        while limit is None or limit > 0:
+            line = stream.readline(256 if limit is None else min(256, limit))
+            if not line:
+                break
+            if limit is not None:
+                limit -= len(line)
             skip = partial
             partial = not line.endswith(b"\n")
             if skip or partial:
+                if not skip:
+                    yield None
                 continue
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
-            if not isinstance(row, dict) or row.get("id") != rid:
-                continue
-            if set(row) == {"id"} or (set(row) == {"id", "digest"} and isinstance(row["digest"], str)
-                                      and re.fullmatch("[0-9a-f]{64}", row["digest"])):
-                return True
-    return False
+                row = None
+            if not isinstance(row, dict) or not valid_id(row.get("id")):
+                yield None
+            elif set(row) == {"id"} or (set(row) == {"id", "digest"} and isinstance(row["digest"], str)
+                                        and re.fullmatch("[0-9a-f]{64}", row["digest"])):
+                yield row
+            else:
+                yield None
 
 
-def sessions_for(store, rid):
-    """Local history only. An edited receipt is no proof of a read."""
+def local_logs(store):
+    """Only ignored untracked session files. Never follow links or junctions."""
     if not store.config["modules"].get("read-receipts"):
-        return []
+        return
     directory = _directory(store)
     if store._crosses_a_link(directory / "file"):
-        return []
-    sessions = []
-    try:
-        # One git call even with years of sessions. Restrict the lookup
-        # to ignored and untracked logs in this directory.
-        files = _git(store.root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
-                     "--", ".local/reads").stdout.split("\0")
-    except (OSError, StoreError, ValueError):
-        return []
+        return
+    files = _git(store.root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                 "--", ".local/reads").stdout.split("\0")
     for name in files:
         path = store.root / name
         if path.parent != directory or path.suffix != ".jsonl":
             continue
         try:
-            if (_usable(path.stem) and store._is_plain_file(path) and path.stat().st_nlink == 1
-                    and _contains(path, rid)):
-                sessions.append(path.stem)
-        except (OSError, StoreError, ValueError):
+            if _usable(path.stem) and store._is_plain_file(path) and path.stat().st_nlink == 1:
+                yield path
+        except OSError:
             continue
+
+
+def sessions_for(store, rid):
+    """Local history only. An edited receipt is no proof of a read."""
+    sessions = []
+    try:
+        for path in local_logs(store):
+            try:
+                if any(row and row["id"] == rid for row in rows(path)):
+                    sessions.append(path.stem)
+            except (OSError, ValueError):
+                continue
+    except (OSError, StoreError, ValueError):
+        return []
     return sorted(sessions)

@@ -8,9 +8,11 @@ from datetime import timedelta
 import pytest
 
 from tendmemory import mcp, sidecar
+from tendmemory.spans import file_digest
 from tendmemory.store import StoreError
 
 from conftest import ACME_ROW, REGISTER, basic_input, git, selected_input, write_files
+from test_apply import at_terminal
 
 
 def request(method, params=None, rid=1):
@@ -214,3 +216,74 @@ def test_direct_flag_rechecked_by_rot(sstore):
     hand_write(sstore, "records", dict(record, claim="A different claim."), body)
     recheck, = curate.plan(sstore, "rot")["rechecks"]
     assert result["run"] in recheck["flag"]
+
+
+def test_scoped_unicode_recall_over_stdio(standard):
+    standard.capture(basic_input(subject="ops/acme", entities=["Straße"],
+                                 claim="Meet at Cafe\u0301 in the morning."))
+    standard.capture(basic_input(subject="ops/acme/meet", claim="Visit the café tonight."))
+    standard.capture(basic_input(subject="ops/acme-hosting", claim="Visit the café on Straße elsewhere."))
+    head = git(standard.root, "rev-parse", "HEAD")
+    args = {"query": "CAFÉ STRASSE", "subject": "OPS/ACME/"}
+    sink = io.StringIO()
+    mcp.serve(standard, io.BytesIO(wire(
+        INIT, READY, request("tools/list"),
+        call("recall", **args), call("recall", **args, match="all"),
+        call("recall", query="", subject="ops/acme/meet"),
+        call("recall", query="cafe", subject="ops/acme"),
+    )), sink)
+    _, listed, *replies = [json.loads(line)["result"] for line in sink.getvalue().splitlines()]
+    schema = next(t["inputSchema"] for t in listed["tools"] if t["name"] == "recall")
+    assert schema["required"] == ["query"]
+    assert schema["properties"]["match"]["enum"] == ["any", "all"]
+    assert all(not r["isError"] for r in replies)
+    any_text, all_text, browse, absent = [r["content"][0]["text"] for r in replies]
+    assert "Cafe\u0301" in any_text and "tonight" in any_text
+    assert "Cafe\u0301" in all_text and "tonight" not in all_text
+    assert "tonight" in browse and "morning" not in browse
+    assert "elsewhere" not in any_text + all_text + browse
+    assert "no eligible record matched" in absent
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_recall_scope_never_falls_back_to_an_open_search(standard, monkeypatch):
+    session = connect(standard)
+    monkeypatch.setattr(mcp, "recall", lambda *a, **kw: pytest.fail("unexpected search"))
+    for args in ({"subject": "ops"}, {"query": ""}, {"query": "", "subject": ""},
+                 {"query": "x" * 1025, "subject": "ops"}, {"query": "x", "match": "some"},
+                 {"query": "x", "subject": None}, {"query": "x", "token_budget": 99999}):
+        assert session.respond(call("recall", **args))["error"]["code"] == -32602
+    for bad in ("ops//", "ops/*", "ops/..", "ops\n", "équipe", "a" * 161):
+        assert session.respond(call("recall", query="", subject=bad))["error"]["code"] == -32602
+    for query in (" ", "!!!"):
+        assert "word" in read(session, "recall", query=query, subject="ops", error=True)
+
+
+def test_browsing_obeys_sidecar_and_output_limits(standard, monkeypatch):
+    standard.capture(basic_input(subject="ops/private", claim="Private canary.", sensitive=True))
+    standard.capture(basic_input(subject="ops/public", claim="Public canary."))
+    monkeypatch.setattr(sidecar, "open_entry", lambda *a: pytest.fail("opened a sensitive entry"))
+    session = request_session(standard)
+    frame = read(session, "recall", query="", subject="ops")
+    assert "Public canary" in frame and "Private canary" not in frame
+    monkeypatch.setattr(mcp, "MAX_TEXT", 10)
+    assert "too large" in read(session, "recall", query="", subject="ops", error=True)
+
+
+def test_request_session_respects_local_subject_policy(sstore, at_terminal):
+    session = request_session(sstore)
+    sstore.config_change("modules.subject-registry", True)
+    rules = b"- prefix: hosting/**\n  types: [semantic]\n"
+    (sstore.root / "subjects.yaml").write_bytes(rules)
+    pending = sstore.config_change("subject_registry_sha256", file_digest(rules))
+    sstore.config_confirm(pending["request_id"], True)
+    assert set(json.loads(read(session, "config"))) == {"authority", "source-registry", "sensitive-sidecar"}
+    for module in ("subject-registry", "subject_registry_sha256"):
+        denied = session.respond(call("config", module=module, enabled=True))
+        assert denied["error"]["code"] == -32602
+    args = {"claim": "Acme Hosting is pending.", "ref": "ops/approvals.md", "select": ACME_ROW}
+    refused = read(session, "capture", subject="vendor/acme", error=True, **args)
+    assert "subject policy" in refused and "vendor/acme" not in refused
+    assert not list((sstore.root / "inbox").glob("*.json"))
+    accepted = read(session, "capture", subject="hosting/acme", **args)
+    assert json.loads(accepted)["status"] == "awaiting review"

@@ -30,6 +30,8 @@ from pathlib import Path
 
 import yaml
 
+from . import ancestry
+from . import audit_json
 from . import authority as auth
 from . import config as cfg
 from .credentials import credential_findings
@@ -38,7 +40,7 @@ from . import selectors
 from . import sidecar_capture
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
-    RecordFileError, create_file, file_errors, read_text, render_record_file, replace_file,
+    RecordFileError, create_file, parsed_file_errors, read_text, render_record_file, replace_file,
     split_record_file, write_text_lf,
 )
 from .schema import RECORD_SCHEMA, key_label
@@ -210,6 +212,10 @@ def git_env() -> dict:
     env = _without_redirects()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
+    # A missing object in a partial clone is an unavailable local read.
+    # Do not let Git silently reach a remote during a local-only operation.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
     # Paths handed to git are names, never patterns: `inbox/new[1].json`
     # cannot match `inbox/new1.json` in any kernel git call.
     for k in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
@@ -312,6 +318,39 @@ def _store_git_args(root) -> list:
             "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"]
 
 
+def _crosses_a_link(root, path) -> bool:
+    """True when a parent of path under the store is a symlink or a
+    junction. The leaf is not opened; the caller checks the leaf itself."""
+    root = Path(os.path.abspath(str(root)))
+    try:
+        rel = Path(os.path.abspath(str(path))).relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts[:-1]:
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return True
+        if stat.S_ISLNK(st.st_mode) or _is_junction(current) or not stat.S_ISDIR(st.st_mode):
+            return True
+    return False
+
+
+def plain_file_under(root, path) -> bool:
+    """True when path is a regular file reached through no link: the
+    leaf and each parent under the store are checked with lstat, and
+    neither a symlink nor a junction counts. The file is not opened."""
+    if _crosses_a_link(root, path):
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_junction(path)
+
+
 def derived_write_problem(root, path) -> str | None:
     """Why `path`, a file under the store's .derived/, must not be written,
     or None. .derived/ is an untracked cache: a link there (one committed
@@ -320,10 +359,18 @@ def derived_write_problem(root, path) -> str | None:
     .derived/, and git must not track the file. Check before any mkdir."""
     root = Path(root)
     rel = Path(path).relative_to(root)
-    if rel.parts[0] != ".derived" or Path(path).parent.resolve() != (root.resolve() / rel).parent:
-        return ".derived resolves outside the store's .derived directory"
     try:
-        tracked = _git(root, "ls-files", "--", rel.as_posix(), check=False).stdout.strip()
+        if rel.parts[0] != ".derived" or Path(path).parent.resolve() != (root.resolve() / rel).parent:
+            return ".derived resolves outside the store's .derived directory"
+        if os.path.lexists(path) and not plain_file_under(root, path):
+            return "the derived destination is not an ordinary file"
+    except (OSError, RuntimeError):
+        return "cannot resolve the derived destination"
+    try:
+        listing = _git(root, "ls-files", "--", rel.as_posix(), check=False)
+        if listing.returncode:
+            return "cannot verify that the derived file is untracked"
+        tracked = listing.stdout.strip()
     except StoreError as exc:
         return str(exc)
     if tracked:
@@ -361,6 +408,7 @@ class SourceInput:
     quote: str | None = None
     channel: str = auth.CHANNEL_AGENT
     select: dict | None = None
+    expected_sha256: str | None = None  # optional preview binding, never stored
 
 
 @dataclass
@@ -392,6 +440,8 @@ class CaptureInput:
     transcript: list | None = None
     # retrieval.hot: a line in the hot set, inside its budget (hotset.py).
     hot: bool = False
+    # Keyword-only so every earlier positional field keeps its meaning.
+    derived_from: list = field(default_factory=list, kw_only=True)
     # True: sensitive (the sensitive-sidecar module must be on). None: the
     # kernel decides, defaulting a personal-data shape to sensitive. False:
     # the caller keeps it in git. Last, so a positional caller written
@@ -445,7 +495,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
 
 # The subjects of the commits the kernel makes (choice 66).
 KERNEL_COMMIT = re.compile(
-    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|apply)\b")
+    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|propose|apply|decline)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -596,7 +646,9 @@ def erase_owned(rel: str) -> bool:
 RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
                  "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
                  # Slice C (choice 92).
-                 "curate": {"pass"}, "retract": {"proposal"}, "apply": {"apply", "witness"}}
+                 "curate": {"pass"}, "retract": {"proposal"}, "propose": {"proposal"},
+                 "apply": {"apply", "witness"},
+                 "decline": {"decline"}}
 
 
 # What parse_receipt returns for a payload that does not parse.
@@ -617,7 +669,7 @@ def parse_receipt(data):
     try:
         if isinstance(data, (bytes, bytearray)):
             data = bytes(data).decode("utf-8")
-        return json.loads(data)
+        return audit_json.loads(data)
     except (ValueError, RecursionError, TypeError):
         return UNPARSED
 
@@ -712,7 +764,7 @@ def _why_unverified(cls: str) -> str:
 
 
 def valid_id(rid) -> bool:
-    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid)) and 3 <= len(rid) <= 80
+    return isinstance(rid, str) and bool(RECORD_ID_RE.fullmatch(rid)) and 3 <= len(rid) <= 80
 
 
 def unsafe_id(rid: str):
@@ -1181,35 +1233,10 @@ class Store:
         return cfg.without_retired(last["config"]), warning
 
     def _crosses_a_link(self, path) -> bool:
-        """True when a parent of path under the store is a symlink or a
-        junction. The leaf is not opened; the caller checks the leaf itself."""
-        root = Path(os.path.abspath(str(self.root)))
-        try:
-            rel = Path(os.path.abspath(str(path))).relative_to(root)
-        except ValueError:
-            return True
-        current = root
-        for part in rel.parts[:-1]:
-            current = current / part
-            try:
-                st = os.lstat(current)
-            except OSError:
-                return True
-            if stat.S_ISLNK(st.st_mode) or _is_junction(current) or not stat.S_ISDIR(st.st_mode):
-                return True
-        return False
+        return _crosses_a_link(self.root, path)
 
     def _is_plain_file(self, path) -> bool:
-        """True when path is a regular file reached through no link: the
-        leaf and each parent under the store are checked with lstat, and
-        neither a symlink nor a junction counts. The file is not opened."""
-        if self._crosses_a_link(path):
-            return False
-        try:
-            st = os.lstat(path)
-        except OSError:
-            return False
-        return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_junction(path)
+        return plain_file_under(self.root, path)
 
     def _receipt_bytes(self, path):
         """A receipt file's bytes, or None when it is not a plain file
@@ -1329,6 +1356,9 @@ class Store:
                 raise StoreError(str(exc)) from None
             if new == cfg.effective(self.config):
                 return {"status": "unchanged", "notes": notes, "reasons": [], "request_id": None}
+            if key == cfg.SUBJECT_KEY:
+                from .subject_policy import approved
+                approved(self, new)
             reasons = cfg.loosening_reasons(self.config, new)
             change = {"key": key, "value": value}
             if reasons:
@@ -1365,7 +1395,17 @@ class Store:
                 # The person approving the registry sees this, not only the
                 # agent that filed the request (choice 67).
                 what += " (approves sources.yaml: %s)" % WRITABLE_WARNING
+            from .subject_policy import approved
+            if req["key"] == cfg.SUBJECT_KEY:
+                registry = approved(self, new)
+                what += (" (approve subjects.yaml %s, %d rules)" % (registry.sha256, len(registry.rules))
+                         if registry is not None else " (remove subject registry enforcement)")
+            before = self._config_digest()
             require_person(confirm_as_person, request_id, what)
+            if self._config_digest() != before:
+                raise StoreError("config.yaml changed during confirmation")
+            if req["key"] == cfg.SUBJECT_KEY:
+                approved(self, new)
             full = dict(new, pending=[r for r in pending if r["id"] != request_id])
             self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
                               change={"key": req["key"], "value": req["value"]},
@@ -1379,7 +1419,9 @@ class Store:
             if not self.config_warning:
                 raise StoreError("config.yaml matches the last receipt; nothing to accept")
             try:
-                on_disk = cfg.without_retired(yaml.safe_load(read_text(self.root / "config.yaml")))
+                raw = (self.root / "config.yaml").read_bytes()
+                reviewed_digest = file_digest(raw)
+                on_disk = cfg.without_retired(yaml.safe_load(raw.decode("utf-8")))
             except yaml.YAMLError:
                 on_disk = None
             problems = cfg.shape_problems(on_disk) or cfg.check_dependencies(on_disk["modules"])
@@ -1408,7 +1450,12 @@ class Store:
                 problem = hand_edit_problem(self, on_disk)
                 if problem:
                     raise StoreError("cannot accept this config.yaml: %s" % problem)
+            from .subject_policy import approved
+            approved(self, on_disk)
             require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
+            if self._config_digest() != reviewed_digest:
+                raise StoreError("config.yaml changed during confirmation")
+            approved(self, on_disk)
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],
                          "tendmem config: accept hand edit\n\nconfig-sha256: %s" % self._config_digest())
@@ -1485,6 +1532,8 @@ class Store:
         return self.clock().date()
 
     def _record_path(self, rid: str):
+        if not valid_id(rid) or unsafe_id(rid):
+            return None, None
         for d in RECORD_DIRS:
             p = self.root / d / (rid + ".md")
             if p.is_file():
@@ -1499,7 +1548,9 @@ class Store:
         if p is None:
             self._read_end(epoch)
             return None, None, None
-        record, body = split_record_file(read_text(p))
+        if not self._is_plain_file(p):
+            raise StoreError("record is not a plain file")
+        record, body = split_record_file(self._read_record_text(p))
         self._read_end(epoch)
         return d, record, body
 
@@ -1508,11 +1559,15 @@ class Store:
             for p in sorted((self.root / d).glob("*.md")):
                 yield d, p
 
-    def _inbox_records(self):
+    def _inbox_records(self, report=None):
         for p in sorted((self.root / "inbox").glob("*.json")):
+            if not self._is_plain_file(p):
+                if report is not None:
+                    report.errors.append("inbox/%s: not a plain file" % p.name)
+                continue
             try:
-                data = json.loads(read_text(p))
-            except ValueError:
+                data = audit_json.loads(read_text(p))
+            except (ValueError, RecursionError):
                 continue
             if isinstance(data, dict) and isinstance(data.get("record"), dict):
                 yield p, data["record"]
@@ -1534,7 +1589,7 @@ class Store:
         """Id of the active record holding subject in scope, or None."""
         for _, p in self.iter_record_files(ACTIVE_DIRS):
             try:
-                record, _ = split_record_file(read_text(p))
+                record, _ = split_record_file(self._read_record_text(p))
             except (OSError, UnicodeDecodeError, RecordFileError):
                 continue
             if not isinstance(record, dict) or record.get("status") != "active":
@@ -1561,7 +1616,7 @@ class Store:
             if not plain_file(self, p):
                 continue
             try:
-                record, _ = split_record_file(read_text(p))
+                record, _ = split_record_file(self._read_record_text(p))
             except (OSError, UnicodeDecodeError, RecordFileError):
                 continue
             if (isinstance(record, dict) and record.get("status") == "retracted"
@@ -1583,15 +1638,25 @@ class Store:
         skips the restore checks."""
         return {"text": {}, "parent": {}, "eligible": {}, "reasons": {}, "authority": {}, "verify": {}}
 
-    @staticmethod
-    def _read_record_text(path, memo=None) -> str:
-        """A record file's text, read once per read call."""
+    def _read_record_text(self, path, memo=None) -> str:
+        """Read a regular file under this store, never through a link.
+
+        Raise the same kind of error as an unreadable file so that callers
+        that need a complete scan can refuse instead of silently skipping it.
+        """
+        if not self._is_plain_file(path):
+            raise OSError("record path is linked or not a regular file")
         if memo is None:
             return read_text(path)
         key = str(path)
         if key not in memo["text"]:
             memo["text"][key] = read_text(path)
         return memo["text"][key]
+
+    def _read_record_parts(self, path, memo):
+        """Return the exact text used for eligibility alongside its parsed parts."""
+        text = self._read_record_text(path, memo)
+        return text, *split_record_file(text)
 
     def _lookup(self, memo):
         """The parent lookup for one read call."""
@@ -1722,16 +1787,20 @@ class Store:
                 raise CaptureRejected("unknown source channel: %s" % s.channel)
             src["observed_at"] = _ts(now)
             n = len(sources) + 1
+            if s.expected_sha256 is not None and s.select is None:
+                raise CaptureRejected("source %d: a preview digest requires a selector" % n)
             if s.select is not None:
                 # The kernel reads the span itself and digests it. A selector
                 # it cannot run against a local file now cannot be digested.
-                span = self._capture_span("source %d" % n, s.ref, s.select, root, inp.subject)
+                selection = self._capture_selection("source %d" % n, s.ref, s.select, root, inp.subject)
+                if s.expected_sha256 is not None and selection.sha256 != s.expected_sha256:
+                    raise CaptureRejected("source %d: the selected value changed since preview" % n)
                 src["select"] = s.select
-                if s.quote is not None and s.quote != span:
+                if s.quote is not None and s.quote != selection.span:
                     raise CaptureRejected("source %d: the quote differs from the selected span" % n)
                 if s.quote is not None:
                     src["quote"] = s.quote
-                src["sha256"] = span_digest(span)
+                src["sha256"] = selection.sha256
             elif s.quote is not None:
                 src["quote"] = s.quote
                 src["sha256"] = span_digest(s.quote)
@@ -1802,7 +1871,20 @@ class Store:
                     c["ref"] = sources[0]["ref"]
                 conds.append(c)
             record["invalidated_if"] = conds
+        if not isinstance(inp.derived_from, list):
+            raise CaptureRejected("derived_from must be a list of parent IDs")
+        if inp.derived_from:
+            if not self.config["modules"].get("access-inheritance"):
+                raise CaptureRejected("enable modules.access-inheritance before deriving a memory")
+            if (len(inp.derived_from) > 32 or any(not valid_id(pid) or unsafe_id(pid) for pid in inp.derived_from)
+                    or len(set(inp.derived_from)) != len(inp.derived_from)):
+                raise CaptureRejected("derived_from needs at most 32 distinct valid parent IDs")
+            record["derived_from"] = list(inp.derived_from)
         if inp.readers is not None:
+            from .access import valid_readers
+
+            if not valid_readers(inp.readers):
+                raise CaptureRejected("readers must be a list of distinct nonempty strings")
             record["access"] = {"readers": list(inp.readers)}
         if inp.entities:
             record["entities"] = list(inp.entities)
@@ -1847,7 +1929,36 @@ class Store:
                 path = self.root / path
         return SourceRoot(path, [self.root], **rmt.wiring(self, remote_sources))
 
-    def _capture_span(self, what: str, ref: str, selector, root: SourceRoot, subject=None) -> str:
+    def _derive(self, record: dict, *, default_stance=False) -> dict:
+        """Bind only to current ordinary parents, never their successors."""
+        from . import access
+
+        memo = self._new_read_memo()
+        memo["include_sensitive"] = False
+        untrusted = False
+        for pid in record["derived_from"]:
+            directory, path = self._record_path(pid)
+            if directory not in ACTIVE_DIRS or pid == record.get("id"):
+                raise CaptureRejected("derivation requires distinct active parents in this store")
+            found = self._eligible_memo(pid, path, memo)
+            if not found.eligible or found.record.get("sensitive"):
+                raise CaptureRejected("derivation requires eligible non-sensitive parents")
+            untrusted |= found.authority == "untrusted"
+        try:
+            record = access.inherit(self, record)
+        except access.AccessError as exc:
+            raise CaptureRejected(str(exc)) from None
+        # Inherited names were not necessarily present in the capture
+        # input whose text was checked before derivation.
+        from .sidecar import personal_data_shapes
+        if any(personal_data_shapes(name) for name in record["access"]["readers"]):
+            raise CaptureRejected("use non-personal reader aliases for derived captures")
+        self._reject_credentials(record, "")
+        if untrusted and default_stance:
+            record["stance"] = "reported"
+        return record
+
+    def _capture_selection(self, what: str, ref: str, selector, root: SourceRoot, subject=None) -> selectors.Selection:
         problem = selectors.validate(selector)
         if problem:
             raise CaptureRejected("%s: the selector cannot run: %s" % (what, problem))
@@ -1860,7 +1971,7 @@ class Store:
         selection = selectors.select(read.text, selector, ref)
         if not selection.ok:
             raise CaptureRejected("%s: the selector must match exactly once: %s" % (what, selection.reason))
-        return selection.span
+        return selection
 
     def _capture_pointer(self, given, root: SourceRoot, claim=None, subject=None):
         if not isinstance(given, dict):
@@ -1882,19 +1993,21 @@ class Store:
                 # recall reads it at read time, and says unreadable until then.
                 return pointer, POINTER_UNREADABLE_NOW % (redact_locator(ref), root.read(ref, subject).reason)
             return pointer, POINTER_NO_READER % redact_locator(ref)
-        self._capture_span("pointer", ref, selector, root, subject)
+        self._capture_selection("pointer", ref, selector, root, subject)
         read = root.read(ref, subject)
         if read.ok and selectors.restated_value(claim, selectors.value_tokens(read.text, selector, ref)):
             raise CaptureRejected(selectors.RESTATES)
         return pointer, None
 
-    def capture(self, inp: CaptureInput, *, proposal_only=False) -> CaptureResult:
+    def capture(self, inp: CaptureInput, *, proposal_only=False, expected_config=None) -> CaptureResult:
         """Six fields in, the rest by kernel default. Validates, stamps, writes, commits."""
         from .session import require_capture_on
 
         require_capture_on(self)
         with self._lock():
             self._require_receipted_config()
+            if expected_config is not None and self._config_digest() != expected_config:
+                raise CaptureRejected("configuration changed since preview")
             # Callers may require review even in a single-writer store.
             # No caller can bypass an inbox required by the store.
             inbox = proposal_only or self.config["writers"] == "several"
@@ -1904,10 +2017,12 @@ class Store:
 
                 external_texts(inp.transcript)  # validates the turns: a list of objects
 
-                # Every turn's classification counts, with or without text. A
+                # Every non-user turn's classification counts, with or without text. A
                 # recorded shell or local command can fetch anything, so for
                 # the hot set those channels count as external reads too.
                 def read_outside(t):
+                    if t.get("role") == "user":
+                        return False
                     ref = t.get("ref")
                     return (t.get("external") is True
                             or is_external_ref(ref if isinstance(ref, str) else "")
@@ -1952,6 +2067,15 @@ class Store:
                 raise CaptureRejected("id %s %s" % (record["id"], problem))
             if record["id"] in self._taken_ids():
                 raise CaptureRejected("id %s is already used in this store; ids are never reused" % record["id"])
+            if record.get("derived_from"):
+                if sensitive:
+                    raise CaptureRejected("derived captures currently support ordinary records only")
+                record = self._derive(record, default_stance=inp.stance is None)
+            if self.config["modules"].get("access-inheritance") and record.get("access", {}).get("readers") == []:
+                if inp.hot:
+                    raise CaptureRejected("a memory with no readers cannot be in the hot set")
+                warnings_text = "no shared readers: the record will be withheld from default reads"
+                build_warnings.append(warnings_text)
             record = self.stamp_authority(record)
             errors = ((sidecar_capture.profile_errors(self, record) if sensitive
                        else self._validate_for_profile(record)) + impossible_dates(record))
@@ -1960,6 +2084,11 @@ class Store:
             if errors or p_errors:
                 raise CaptureRejected("record fails the %s profile: %s"
                                       % (self.config["profile"], "; ".join(errors + p_errors)))
+            from .subject_policy import validate
+            try:
+                validate(self, record)
+            except StoreError as exc:
+                raise CaptureRejected(str(exc)) from None
             holder = self.active_holder(record["subject"], self.scope_key(record))
             if not holder and not proposal_only:
                 # The local integrator checks private holders at inbox apply.
@@ -2066,7 +2195,7 @@ class Store:
             _, path = self._record_path(current)
             if path is None:
                 return GetResult(rid, None, None, None, reasons + ["no record %s" % current])
-            found = self._eligible_memo(current, path, frozenset(), memo)
+            found = self._eligible_memo(current, path, memo)
             if found.record is None and found.unreadable:
                 return GetResult(rid, None, None, None, reasons + ["%s: %s" % (current, found.reasons[0])])
             if found.eligible:
@@ -2092,20 +2221,25 @@ class Store:
         memo; the reads that share one go through _eligible_memo.
         """
         epoch = self._read_begin()
-        found = self._eligible_memo(rid, path, frozenset(), self._new_read_memo())
+        found = self._eligible_memo(rid, path, self._new_read_memo())
         self._read_end(epoch)
         return found
 
-    def _eligible_memo(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
+    def _eligible_memo(self, rid: str, path, memo: dict) -> "Eligibility":
         """eligible() within one read call: a record's result is decided once
         (see _new_read_memo). That is sound under cycle detection: a record
         only reports a derived_from cycle when it lies on one, and then it is
         ineligible however it is reached. Only private callers that have
         already started a guarded read reach it."""
         key = (rid, str(path))
-        if key not in memo["eligible"]:
-            memo["eligible"][key] = self._eligible(rid, path, _seen, memo)
-        return memo["eligible"][key]
+        cache = memo["eligible"]
+        if key not in cache:
+            def visit(node, root):
+                return self._eligible(node[0], path if root else Path(node[1]), memo)
+
+            cycle = Eligibility(None, None, ["derived_from cycle"])
+            cache[key] = ancestry.fold(key, visit, memo=cache, cycle=cycle)
+        return cache[key]
 
     def _authority(self, memo=None):
         """The authority context for one call: truthy when the module is on,
@@ -2115,29 +2249,37 @@ class Store:
 
         return context(self, memo["verify"] if memo is not None and "verify" in memo else None)
 
-    def _eligible(self, rid: str, path, _seen, memo: dict) -> "Eligibility":
+    def _eligible(self, rid: str, path, memo: dict):
+        """Yield parent file keys to ancestry.fold before finalizing a read."""
         today = self.today()
         authority_on = self._authority(memo)
         try:
-            text = self._read_record_text(path, memo)
-            record, body = split_record_file(text)
+            text, record, body = self._read_record_parts(path, memo)
         except (OSError, UnicodeDecodeError, RecordFileError) as exc:
             return Eligibility(None, None, ["unreadable record file: %s" % type(exc).__name__], unreadable=True)
+        invalid_file = parsed_file_errors(record, body)
         lookup = self._lookup(memo)
         found = eligibility_reasons(record, today, lookup, authority_on,
                                     _memo=memo["reasons"], _auth_memo=memo["authority"])
         # Check 7: a sensitive stub is returned only with its sidecar entry.
         # Its class is recomputed from the stub, which capture stamped at the
         # class the stub alone supports (choice N+16).
-        opened = sidecar_capture.hydrate(self, record) if record.get("sensitive") else None
+        opened = (sidecar_capture.hydrate(self, record)
+                  if record.get("sensitive") and memo.get("include_sensitive", True) else None)
         if opened is not None:
             found = [r for r in found if r != sidecar_capture.sidecar.UNAVAILABLE]
-        if file_errors(text):
+        if not found and self.config["modules"].get("access-inheritance"):
+            from .access import read_problem
+            candidate = opened[0] if opened is not None and (record.get("access") or {}).get("readers") != [] else record
+            problem = read_problem(self, candidate, lookup=lookup, memo=memo.setdefault("access", {}))
+            if problem:
+                found.append(problem)
+        if invalid_file:
             found.append("fails the file rules")
         if record.get("id") != rid:
             found.append("filename stem does not equal id")
         if not found:
-            found += self._parent_file_reasons(record, _seen | {rid}, memo)
+            found += (yield from self._parent_file_reasons(record))
         if found:
             mismatch = self._registry_mismatch(memo) if any(r.startswith(STORED_ABOVE) for r in found) else None
             if mismatch:
@@ -2174,7 +2316,7 @@ class Store:
         return Eligibility(record, body, [], labels, authority,
                            sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
 
-    def _parent_file_reasons(self, record: dict, seen, memo: dict) -> list:
+    def _parent_file_reasons(self, record: dict):
         """Every derived_from parent must pass the same full check as the
         record itself, file rules and file name included, recursively."""
         reasons = []
@@ -2182,14 +2324,12 @@ class Store:
             if not valid_id(pid) or unsafe_id(pid):
                 reasons.append("parent %s is not eligible" % pid)
                 continue
-            if pid in seen:
-                reasons.append("derived_from cycle")
-                continue
             _, ppath = self._record_path(pid)
             if ppath is None:
                 reasons.append("parent %s not found" % pid)
                 continue
-            if not self._eligible_memo(pid, ppath, seen, memo).eligible:
+            parent = yield pid, str(ppath)
+            if not parent.eligible:
                 reasons.append("parent %s is not eligible" % pid)
         return reasons
 
@@ -2199,27 +2339,39 @@ class Store:
         Scans every directory that can hold an active record and lets the
         predicate decide, so a file put in the wrong directory by hand is
         still judged by its content, never by where it sits."""
+        from .schema import profile_scan
+
         epoch = self._read_begin()
         memo, judged = self._new_read_memo(), []
-        for d, p in self.iter_record_files(RECORD_DIRS):
-            rid = p.stem
-            if not valid_id(rid) or unsafe_id(rid):
-                continue
-            judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
+        with profile_scan(self.config["profile"], self.config["modules"].get("authority")):
+            for d, p in self.iter_record_files(RECORD_DIRS):
+                rid = p.stem
+                if not valid_id(rid) or unsafe_id(rid):
+                    continue
+                judged.append((rid, self._eligible_memo(rid, p, memo)))
         self._read_end(epoch)
         for rid, found in judged:
             if found.eligible:
                 yield rid, found
 
-    def judge_record_files(self) -> list:
+    def judge_record_files(self, *, include_sensitive=True) -> list:
         """Every record file a default read scans, as (id, Eligibility),
         eligible or not, with an unreadable file marked `unreadable` rather
         than folded into "not eligible". A directory that exists and cannot
         be listed raises, so a partial scan is never taken for a whole one.
         For callers that publish a set (the hot set) and must refuse on any
         read failure; default reads keep using iter_eligible."""
+        from .schema import profile_scan
+
+        with profile_scan(self.config["profile"], self.config["modules"].get("authority")):
+            return self._judge_record_files(include_sensitive)
+
+    def _judge_record_files(self, include_sensitive):
         epoch = self._read_begin()
         memo, judged = self._new_read_memo(), []
+        # Public surfaces such as the hot set never need a decrypted entry,
+        # even as an intermediate result while checking parents.
+        memo["include_sensitive"] = include_sensitive
         for d in RECORD_DIRS:
             base = self.root / d
             # Only a truly absent path is absent: a link (dangling or not)
@@ -2241,7 +2393,7 @@ class Store:
                 rid = p.stem
                 if not valid_id(rid) or unsafe_id(rid):
                     continue
-                judged.append((rid, self._eligible_memo(rid, p, frozenset(), memo)))
+                judged.append((rid, self._eligible_memo(rid, p, memo)))
         self._read_end(epoch)
         return judged
 
@@ -2263,7 +2415,7 @@ class Store:
             record, body = split_record_file(text)
         except (OSError, UnicodeDecodeError, RecordFileError):
             return None, None, "the record file cannot be read"
-        if record.get("id") != rid or file_errors(text):
+        if record.get("id") != rid or parsed_file_errors(record, body):
             return None, None, "the record file fails the file rules"
         if record.get("status") != "active":
             return None, None, "the record is not active"
@@ -2534,7 +2686,7 @@ class Store:
             if path is None:
                 continue
             try:
-                record, _ = split_record_file(read_text(path))
+                record, _ = split_record_file(self._read_record_text(path))
             except (OSError, UnicodeDecodeError, RecordFileError):
                 continue
             if isinstance(record, dict) and "confirmation" not in record:
@@ -2560,7 +2712,7 @@ class Store:
                 raise StoreError("%s: the record file is a link or not a regular file; nothing changed"
                                  % name)
             try:
-                record, body = split_record_file(read_text(path)) if path else (None, None)
+                record, body = split_record_file(self._read_record_text(path)) if path else (None, None)
             except (OSError, UnicodeDecodeError, RecordFileError):
                 record = None
             held = self._held_confirmations().get(name) if name else None
@@ -2678,14 +2830,20 @@ class Store:
 
         return scrub(self, ids, confirm_as_person=confirm_as_person, rewrite_history=rewrite_history)
 
-    def restore(self, bundle, confirm_as_person: bool = False):
+    def preview_restore(self, bundle):
+        """Run restore validation and report counts without writing records."""
+        from .restore import preview
+
+        return preview(self, bundle)
+
+    def restore(self, bundle, confirm_as_person: bool = False, *, expect=None):
         """Restore a bundle (bytes, a file path, or a parsed dict) into this
         store, which must be empty. Tier 3: a person confirms at an
         interactive terminal, as for `config confirm`. All or nothing, one
         commit (tendmemory.restore). Returns a RestoreResult."""
         from .restore import restore
 
-        return restore(self, bundle, confirm_as_person=confirm_as_person)
+        return restore(self, bundle, confirm_as_person=confirm_as_person, expect=expect)
 
     def restore_recover(self, confirm_as_person: bool = False) -> list:
         """A person clears a restore that did not finish and whose marker
@@ -2772,7 +2930,9 @@ class Store:
         d, path = self._record_path(rid) if valid_id(rid) and not unsafe_id(rid) else (None, None)
         if path is None or d not in ACTIVE_DIRS:
             raise StoreError("no active record %s" % rid)
-        record, _ = split_record_file(read_text(path))
+        if not self._is_plain_file(path):
+            raise StoreError("record is not a plain file")
+        record, _ = split_record_file(self._read_record_text(path))
         return {"id": rid, "claim": record.get("claim"),
                 "quotes": [{"ref": s.get("ref"), "quote": s.get("quote")}
                            for s in record.get("sources") or [] if isinstance(s, dict) and s.get("quote")]}
@@ -3049,6 +3209,10 @@ class Store:
         report.info.append("risk modules on: %s" % (", ".join(risk) or "none"))
         report.info.append(
             "modules on but not provided by this version: %s" % (", ".join(unprovided) or "none"))
+        if self.config["modules"].get("import-restore"):
+            report.info.append("import-restore: untrusted inbox drafts only, including active_labeled mode")
+        if self.config["modules"].get("cost-ledger"):
+            report.info.append("cost-ledger: local token estimates only. See tendmem budget --usage")
         for req in self.config.get("pending", []):
             report.info.append("pending request %s: %s=%s, needs a person" % (req["id"], req["key"], req["value"]))
 
@@ -3062,13 +3226,17 @@ class Store:
             report.errors.append(problem)
 
     def lint(self) -> Report:
+        from .recordfile import repeated_record_reads
+        from .schema import profile_scan
+
         # lint never fetches (choice 101): every read it makes, the record
         # checks and the hot set's included, goes through one root with no
         # remote reader, so a remote source reads as not requested.
         previous = self._shared_root
         self._shared_root = self.source_root(remote_sources=False)
         try:
-            return self._lint()
+            with repeated_record_reads(), profile_scan(self.config["profile"], self.config["modules"].get("authority")):
+                return self._lint()
         finally:
             self._shared_root = previous
 
@@ -3082,11 +3250,14 @@ class Store:
         if self.config_warning:
             report.errors.append(self.config_warning)
         self._version_lines(report)
+        from .subject_policy import report_status
+        policy = report_status(self, report)
         active_subjects = {}
+        memo = self._new_read_memo()
         for d, p in self.iter_record_files():
             rel = p.relative_to(self.root).as_posix()
             try:
-                self._lint_file(d, p, rel, report, active_subjects)
+                self._lint_file(d, p, rel, report, active_subjects, memo, policy)
             except Exception as exc:  # noqa: BLE001 - lint reports and continues
                 report.errors.append("%s: could not be checked (%s)" % (rel, type(exc).__name__))
         for (subject, scope), ids in sorted(active_subjects.items()):
@@ -3094,10 +3265,17 @@ class Store:
                 report.errors.append(
                     "%d active records share one subject in scope %s/%s: %s"
                     % (len(ids), scope[0], scope[1], ", ".join(sorted(ids))))
-        for p, record in self._inbox_records():
+        from . import dependencies, subjects
+        subjects.warn_near_duplicates(active_subjects, report)
+        if self.config["modules"]["dependencies"]:
+            dependencies.lint(self, report)
+        for p, record in self._inbox_records(report):
             rel = p.relative_to(self.root).as_posix()
             for e in self._validate_for_profile(record):
                 report.errors.append("%s: %s" % (rel, e))
+        if self.config["modules"].get("access-inheritance"):
+            from . import access
+            access.lint(self, report)
         sidecar_capture.lint(self, report)
         self._registry_lines(report, doctor=False)
         self._receipt_lines(report, doctor=False)
@@ -3111,29 +3289,30 @@ class Store:
             return Report(errors=[problem])
         return report
 
-    def _lint_file(self, d, p, rel, report, active_subjects) -> None:
+    def _lint_file(self, d, p, rel, report, active_subjects, memo, policy=None) -> None:
         profile = self.config["profile"]
-        authority_on = self._authority()
+        authority_on = self._authority(memo)
         if not valid_id(p.stem) or unsafe_id(p.stem):
             report.errors.append("%s: the file name is not a usable record id" % rel)
         try:
-            text = read_text(p)
+            text = self._read_record_text(p)
         except (OSError, UnicodeDecodeError) as exc:
             report.errors.append("%s: unreadable (%s)" % (rel, type(exc).__name__))
             return
-        for e in file_errors(text):
-            report.errors.append("%s: %s" % (rel, e))
         try:
             record, body = split_record_file(text)
-        except RecordFileError:
+        except RecordFileError as exc:
+            report.errors.append("%s: %s" % (rel, exc))
             return
+        for e in parsed_file_errors(record, body):
+            report.errors.append("%s: %s" % (rel, e))
         for e in self._validate_for_profile(record):
             report.errors.append("%s: %s" % (rel, e))
         for e in impossible_dates(record):
             report.errors.append("%s: %s" % (rel, e))
         for where, shape in credential_findings(record, body):
             report.errors.append("%s: credential-shaped content (%s) in %s" % (rel, shape, where))
-        core = core_reasons(record, self._parent, authority_on)
+        core = core_reasons(record, self._lookup(memo), authority_on, memo["authority"])
         report.errors += ["%s: %s" % (rel, e) for e in core]
         if "fails the core schema" in core:
             # The kernel checks below assume the core shape. Reported, skipped.
@@ -3155,13 +3334,19 @@ class Store:
                     "%s: source %d is stamped %s, which this read cannot verify (it reads as %s: "
                     "%s)" % (rel, i, cls, now[i], _why_unverified(cls)))
         for pid in record.get("derived_from") or []:
-            if self._parent(pid) is None:
+            if self._parent(pid, memo) is None:
                 report.errors.append("%s: derived_from parent %s not found" % (rel, pid))
         self._lint_selectors(record, rel, report)
         errs, warns = policy_findings(record, profile)
         report.errors += ["%s: %s" % (rel, e) for e in errs]
         report.warnings += ["%s: %s" % (rel, w) for w in warns]
         if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
+            if policy is not None:
+                from .subject_policy import check
+                try:
+                    check(policy, record)
+                except StoreError as exc:
+                    report.warnings.append("%s: %s" % (rel, exc))
             key = (record["subject"], self.scope_key(record))
             active_subjects.setdefault(key, []).append(record.get("id", p.stem))
 
@@ -3259,6 +3444,8 @@ class Store:
         from .remotes import doctor as remotes_doctor
 
         remotes_doctor(self, report)
+        from .subject_policy import report_status
+        report_status(self, report)
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)

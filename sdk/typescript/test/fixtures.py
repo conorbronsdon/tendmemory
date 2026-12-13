@@ -34,10 +34,14 @@ def fixtures(root):
     capture(memory, "removed-note")
     capture(memory, "withdrawn-note", hot=True)
     secret = capture(memory, "private-note", sensitive=True)
-    # Patch the terminal only inside this temporary fixture. The SDK never
+    inbox = sdk.Memory.create(root / "inbox", writers="several")
+    capture(inbox, "pending-note", sensitive=True)
+    draft = capture(inbox, "closed-note").path.stem
+    # Patch the terminal only inside this temporary fixture. The TS SDK never
     # offers a way to make a decision or apply it.
     with patch.object(person, "show"), patch.object(person, "is_interactive", return_value=True), patch.object(
             person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]):
+        inbox.decline_draft(draft, confirm=inbox.draft_status(draft)["decline_sha256"], confirm_as_person=True)
         memory.erase(secret.id, confirm_as_person=True)
         memory.scrub(["removed-note"], rewrite_history=True, confirm_as_person=True)
         run = memory.retract("withdrawn-note", kind="withdrawn").run
@@ -61,6 +65,19 @@ def fixtures(root):
             person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]):
         decision = current.decide(run.run, accept=[item["id"]], confirm_as_person=True)
     assert current.apply(run.run, confirm=decision["review_sha256"]).applied
+    graph = sdk.Memory.create(root / "assumptions", source_root=sample.src, profile="minimal")
+    graph.request_config("modules.dependencies", "on")
+    capture(graph, "release-dates")
+    saved = capture(graph, "delivery-note")
+    proposal = {"action": "amend", "target": saved.id, "base_sha256": graph.get(saved.id).sha256,
+                "evidence": [{"ref": "ops/approvals.md", "select": selected}],
+                "depends_on": [{"record": "release-dates"}]}
+    run = graph.curate("rot", proposals=[proposal])
+    [item] = run.items
+    with patch.object(person, "show"), patch.object(person, "is_interactive", return_value=True), patch.object(
+            person, "ask", lambda prompt: prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]):
+        decision = graph.decide(run.run, accept=[item["id"]], confirm_as_person=True)
+    assert graph.apply(run.run, confirm=decision["review_sha256"]).applied
     return secret.id
 
 

@@ -20,6 +20,45 @@ test("read, eligibility, hot set, historical labels and escaped frames", async (
   assert.equal((await writes.recall("quick", { tokenBudget: 0 })).omitted, 1);
 });
 
+test("search matches all words in a subject subtree and can browse without words", async () => {
+  const subject = "project/tests";
+  const hits = await writes.recall("quick suite", { subject, match: "all" });
+  assert.deepEqual(hits.results.map(r => r.id), ["quick-test"]);
+  assert.deepEqual((await writes.recall("", { subject })).results, hits.results);
+  assert.deepEqual((await writes.recall("quick", { subject: "project/test" })).results, []);
+  assert.deepEqual((await writes.recall("quick absent", { subject, match: "all" })).results, []);
+  assert.match(await writes.frames("", { subject }), /quick-test/);
+  await assert.rejects(writes.recall("", { subject: "--hot" }), MemoryError);
+});
+
+test("inbox reads return pending handles and decision metadata only", async () => {
+  const inbox = new Memory(join(root, "inbox"));
+  const handles = await inbox.pendingDrafts();
+  assert.equal(handles.length, 1);
+  const pending = await inbox.draftStatus(handles[0]);
+  assert.equal(pending.state, "pending");
+  assert.equal(pending.draft, handles[0]);
+  assert.match(pending.decline_sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(pending).sort(), ["decline_sha256", "draft", "state"]);
+  const decisions = await inbox.draftHistory();
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].state, "declined");
+  assert.deepEqual(await inbox.draftStatus(decisions[0].draft), decisions[0]);
+  assert.doesNotMatch(JSON.stringify({ pending, decisions }), /Notes for|pending-note/);
+  await assert.rejects(inbox.draftStatus("--help"), MemoryError);
+});
+
+test("retraction forecasts list affected IDs without changing eligibility", async () => {
+  const graph = new Memory(join(root, "assumptions"));
+  const forecast = await graph.whatif("release-dates");
+  assert.equal(forecast.evidence, false);
+  assert.deepEqual(forecast.stale, []);
+  assert.deepEqual(forecast.flagged, ["delivery-note"]);
+  assert.equal(await graph.eligible("release-dates"), true);
+  await assert.rejects(writes.whatif("quick-test"), MemoryError);
+  await assert.rejects(graph.whatif("--help"), MemoryError);
+});
+
 test("kernel erase, scrub, confirmed withdrawal and apply withhold content", async () => {
   for (const id of [process.env.SDK_ERASED, "removed-note", "withdrawn-note"]) {
     const hit = await writes.get(id);
@@ -104,4 +143,30 @@ test("an old ID follows supersession without making the old claim eligible", asy
   assert.equal((await memory.history({ id: "old-approval" })).records.length, 2);
   assert.equal((await memory.check())["new-approval"].state, "verified");
   assert.equal((await memory.impact("HEAD~1")).counts.affected, 1);
+});
+
+test("status gives maintenance counts without returning draft or record text", async () => {
+  const inbox = new Memory(join(root, "inbox"));
+  const report = await inbox.status(14);
+  assert.equal(report.days, 14);
+  assert.equal(report.deadline_details, undefined);
+  const detailed = await new Memory(join(root, "replacement")).status(365, { includeDeadlines:true });
+  assert.ok(Array.isArray(detailed.deadline_details.items));
+  assert.equal(detailed.deadline_details.withheld, 0);
+  assert.equal(report.pending.drafts, 1);
+  assert.ok(report.attention.some(row => row.command === "tendmem inbox list"));
+  for (const handle of await inbox.pendingDrafts()) assert.ok(!JSON.stringify(report).includes(handle));
+  for (const bad of [-1, 366, 0.1, NaN]) await assert.rejects(inbox.status(bad), RangeError);
+});
+
+test("batched searches share budgets and preserve order, including empty results", async () => {
+  const queries = ["quick", "unknownphrase", "--version", "quick"];
+  const rows = await writes.recallMany(queries, { subject: "project/tests" });
+  assert.deepEqual(rows.map(r => r.query), queries);
+  assert.deepEqual(rows.map(r => r.results.length), [1, 0, 0, 1]);
+  const [empty] = await writes.recallMany(["quick"], { tokenBudget: 0 });
+  assert.equal(empty.omitted, 1);
+  await assert.rejects(writes.recallMany(["one", ""]), MemoryError);
+  await assert.rejects(writes.recallMany([]), RangeError);
+  await assert.rejects(writes.recallMany(Array(33).fill("one")), RangeError);
 });

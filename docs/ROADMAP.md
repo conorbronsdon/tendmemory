@@ -25,14 +25,22 @@ Status: in progress, toward 0.1.
 The launcher and site (0.4), and export and restore (0.3), landed ahead of
 their releases. They ship as part of those releases.
 
-**Integrated on this branch:** the curators, the proposal gate, review, apply, retract, and
+**Merged in #58:** the curators, the proposal gate, review, apply, retract, and
 `open flag` (#21).
 - To converge, #21 dropped five features that let stored bookkeeping change
   review state: the `original` resolution, rechecks closing flags, apply
   receipts reopening items, flag-only mode, and the `conflict_gone` report.
 - They are tracked for 0.2 in #55.
 
-**Also available on this branch:**
+**Also available:**
+- [Batch recall](INDEX.md) shares one eligibility scan and budget across
+  up to 32 queries. The optional temporary index adds phrase, entity and
+  event ranking. Embeddings remain future work.
+- [Reader inheritance](ACCESS.md) validates derived records and enforces
+  empty audiences on default reads. File access remains the trust boundary.
+- [Delivery scenarios](DELIVERY_SCENARIOS.md) exercise real hot sets and
+  review decisions with fictional records. Review warns about startup
+  changes before a person approves retiring a hot record.
 - [MCP](MCP.md) serves four read tools and three opt-in request tools.
 - The [explorer](EXPLORER.md) shows pending reviews, evidence, history
   and configuration. [Static review](REVIEW.md) works offline.
@@ -42,11 +50,21 @@ their releases. They ship as part of those releases.
 - [Release evidence checks](RELEASE.md) and a [deprecation policy](DEPRECATION.md).
   The gates below still require verification.
 
-**Not built yet:**
-- importers and in-browser decisions;
-- session costs, correction costs and interval suggestions in `cost-ledger`.
-  Weekly maintenance estimates are available with `tendmem budget --usage`;
-- stage 7, the rest of stage 8, and the stages after it.
+**Current checkout:**
+- [Status](STATUS.md), [search](SEARCH.md), [selector suggestions](SELECTORS.md),
+  [subject policies](SUBJECT_POLICY.md) and [dependencies](DEPENDENCIES.md).
+- [Local import previews and inbox staging](IMPORT.md) with human approval.
+  The workflow holds instruction files and never activates imports automatically.
+- [Typed JSON and YAML checks](STRUCTURED_SOURCES.md), [reviewed binding](BIND_JSON.md)
+  and [migration replay checks](MIGRATE.md).
+- [Apply outcomes and manual follow-up](REVIEW.md#find-out-what-actually-changed).
+  #55 remains open. A fresh flag requires a person and leaves existing decisions intact.
+- [Session-start checks](ADAPTERS.md), [context-store drafts](CONTEXT_STORE.md),
+  [cost estimates](COSTS.md) and [file-store scale results](SCALE.md).
+
+**Still open** include in-browser decisions, automatic import curation,
+interval suggestions, the remaining stage 7 and 8 work, team stores,
+and release validation. The stage tables below describe target scope.
 
 **Open issues** are tracked in #23.
 

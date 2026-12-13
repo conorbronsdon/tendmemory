@@ -4,18 +4,17 @@ Every default read path calls eligibility_reasons(), through Store.eligible():
 `get`, `recall`, and pointer resolution. An empty list means the record may
 be returned.
 
-Not checked here yet, with the reason:
-- check 4, stale through lineage: lineage staleness marks arrive with
-  supersede and apply. Every parent must itself be eligible, so a record
-  derived from a superseded or retracted record is already excluded.
-- check 5, readers: on the file backend access is the store boundary
-  (decision 19), and slice A has no caller identity.
+Store also checks every parent file and, when access-inheritance is on,
+the reader declarations. File stores have no caller identity. A record
+derived from a superseded or retracted parent is excluded even when the
+parent has an eligible successor.
 """
 from __future__ import annotations
 
 import copy
 from datetime import date
 
+from . import ancestry
 from . import authority as auth
 from .schema import record_errors
 
@@ -37,15 +36,26 @@ def _d(value, field):
 def with_recomputed_authority(record: dict, lookup_parent, authority_module: bool, _auth_memo=None) -> tuple:
     """(copy of record with every source class and the record's authority as
     the kernel recomputes them now, recomputed record authority)."""
+    stamped, recomputed, _ = _restamp(record, lookup_parent, authority_module, _auth_memo)
+    return stamped, recomputed
+
+
+def _restamp(record, lookup_parent, authority_module, memo):
+    """Track edits at the point of assignment, including missing classes."""
     stamped = copy.deepcopy(record)
+    changed = False
     classes = auth.source_classes(record, authority_module)
     if isinstance(stamped.get("sources"), list):
         for source, cls in zip(stamped["sources"], classes):
             if isinstance(source, dict):
+                if type(source.get("authority")) is not str or source["authority"] != cls:
+                    changed = True
                 source["authority"] = cls
-    recomputed = auth.recompute(record, lookup_parent, authority_module, memo=_auth_memo)
+    recomputed = auth.recompute(record, lookup_parent, authority_module, memo=memo)
+    if type(stamped.get("authority")) is not str or stamped["authority"] != recomputed:
+        changed = True
     stamped["authority"] = recomputed
-    return stamped, recomputed
+    return stamped, recomputed, changed
 
 
 def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None, schema_errors=None) -> list:
@@ -68,8 +78,10 @@ def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None,
         if errors:
             return ["fails the core schema (%s)" % "; ".join(errors)]
     reasons = []
-    stamped, recomputed = with_recomputed_authority(record, lookup_parent, authority_module, _auth_memo)
-    if schema_errors(stamped):
+    stamped, recomputed, changed = _restamp(record, lookup_parent, authority_module, _auth_memo)
+    # An unchanged copy already passed this schema above. Recompute and
+    # check the authority on every read, including when its class is stable.
+    if changed and schema_errors(stamped):
         reasons.append("fails the core schema with authority recomputed as %s" % recomputed)
     try:
         auth.check_stored(record.get("authority"), recomputed)
@@ -105,36 +117,57 @@ def eligibility_reasons(record, today: date, lookup_parent, authority_module: bo
 
     _memo, when given, holds each parent's result by id for one read call,
     so a parent shared by many descendants is checked once."""
-    seen = set() if _seen is None else _seen
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
         return ["fails the core schema"]
-    reasons = core_reasons(record, lookup_parent, authority_module, _auth_memo)
-    if "fails the core schema" in reasons:
-        return reasons
-    rid = record.get("id")
-    if rid in seen:
+    if _seen and record["id"] in _seen:
         return ["derived_from cycle"]
-    seen = seen | {rid}
-    try:
-        reasons += _dated_reasons(record, today)
-    except _BadDate as exc:
-        reasons.append("names a date that does not exist: %s" % exc)
-    if record.get("sensitive"):
-        reasons.append("sensitive record, content not available here")
-    for pid in record.get("derived_from") or []:
-        parent = lookup_parent(pid)
-        if parent is None:
-            reasons.append("parent %s not found" % pid)
-            continue
-        if _memo is not None and isinstance(pid, str) and pid in _memo:
-            bad = _memo[pid]
-        else:
-            bad = bool(eligibility_reasons(parent, today, lookup_parent, authority_module, seen, _memo, _auth_memo))
-            if _memo is not None and isinstance(pid, str):
-                _memo[pid] = bad
-        if bad:
-            reasons.append("parent %s is not eligible" % pid)
-    return reasons
+    classes = {} if _auth_memo is None else _auth_memo
+
+    def visit(rid, root):
+        row = record if root else lookup_parent(rid)
+        if not isinstance(row, dict) or row.get("id") != rid:
+            return None  # Distinguish a missing parent from an ineligible one.
+        reasons = core_reasons(row, lookup_parent, authority_module, classes)
+        if "fails the core schema" not in reasons:
+            try:
+                reasons += _dated_reasons(row, today)
+            except _BadDate as exc:
+                reasons.append("names a date that does not exist: %s" % exc)
+            if row.get("sensitive"):
+                reasons.append("sensitive record, content not available here")
+            for pid in row.get("derived_from") or []:
+                bad = yield pid
+                if bad is None:
+                    reasons.append("parent %s not found" % pid)
+                elif bad:
+                    reasons.append("parent %s is not eligible" % pid)
+        return reasons if root else bool(reasons)
+
+    return ancestry.fold(record["id"], visit, memo=_memo, cycle=True, seen=_seen or ())
+
+
+def deadline(record, today):
+    """The first date boundary that will exclude this eligible record.
+
+    As in eligibility._dated_reasons, valid_to is inclusive. A review or
+    date_reached condition excludes the record on the day itself. Use the
+    store clock, so a browser in another time zone sees the same countdown.
+    """
+    boundaries = []
+
+    def add(kind, value):
+        if value:
+            days = (date.fromisoformat(value) - today).days
+            if kind == "valid_to":
+                days += 1
+            boundaries.append({"kind": kind, "date": value, "days_left": days})
+
+    add("valid_to", record.get("valid_to"))
+    for condition in record.get("invalidated_if", []):
+        if condition["kind"] == "date_reached":
+            add("date_reached", condition["date"])
+    add("review", (record.get("review") or {}).get("next_review"))
+    return min(boundaries, key=lambda b: b["days_left"], default=None)
 
 
 def _dated_reasons(record: dict, today: date) -> list:

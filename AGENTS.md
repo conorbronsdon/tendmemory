@@ -1,11 +1,10 @@
 # Instructions for coding agents
 
-This repository is a design (documents, two JSON Schemas, example records and
-a conformance suite), the kernel's foundation in `src/tendmemory/` (slice A:
-the record model, the file store, capture, `get`, `lint`, `doctor` and
-configuration), and the eval fixtures in `eval/`. Recall, curators, the eval
-harness and the adapters are not built yet. `docs/IMPLEMENTATION.md` says what
-the code covers.
+This repository contains the file-store kernel and CLI in `src/tendmemory/`,
+the record specification, schemas and conformance suite, eval fixtures and
+runners, runtime adapters, local explorer, TypeScript client and documentation
+site. See `docs/ROADMAP.md` for release scope and `docs/IMPLEMENTATION.md`
+for implementation choices.
 
 - The record format is defined by `docs/SPEC.md` together with
   `docs/record-schema.json` and `docs/sidecar-schema.json`. The schemas cover

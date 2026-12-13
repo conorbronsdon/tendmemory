@@ -30,7 +30,7 @@ A conforming writer must:
    is higher.
 2. Compute a source's `sha256` over the span its selector picks out, after
    normalizing line endings to LF and trimming trailing whitespace on each
-   line.
+   line. Use the typed digest below for a structured selection.
 3. Treat a selector that matches zero times, or more than once, as
    unreadable.
 4. Keep exactly one active record per `subject` per scope.
@@ -65,6 +65,36 @@ A conforming reader must:
 3. Never fall back to a remembered value when a pointer cannot be read.
 4. Never accept a record, or anything derived from records, as evidence for
    changing another record.
+
+### Structured selections and type changes
+
+For `json_path`, select one JSON or YAML value. The display span stays
+the decoded string, or compact sorted JSON for any other value. A quote is
+always display text. A selected container with a duplicate mapping key
+has no unique span. YAML merge keys must be scalar. The
+[selection conventions](../eval/manifest.yaml) define parsing.
+
+Hash the normalized display span as UTF-8. For the following selections,
+prepend these bytes **before** hashing. Here FF and 00 each denote one
+byte in hexadecimal. The middle column is literal ASCII.
+
+| Selected value | Bytes after FF and before 00 | Example |
+| --- | --- | --- |
+| Any non-string | `tend-json-1:v` | Boolean true |
+| A string in the reserved set | `tend-json-1:s` | The string "true" |
+
+The reserved set includes any normalized string beginning with `[` or
+`{`, any exact spelling of `true`, `false`, `null`, `NaN`, `Infinity` or
+`-Infinity`, and every JSON number matching the full ASCII grammar
+`-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?`. No other span gets
+a prefix. FF cannot start a UTF-8 span. This preserves ordinary text
+digests while distinguishing every non-string from its text rendering.
+
+The earlier draft hashed ambiguous values as plain text. That digest cannot
+establish the previous type. A matching old text digest is **unverifiable**
+and cannot authorize renewal or establish a change by itself. Do not rewrite
+it from the live file. Review the source and replace the record with fresh
+evidence. [Upgrade guidance](STRUCTURED_SOURCES.md) covers existing stores.
 
 ## 3. Conformance
 
