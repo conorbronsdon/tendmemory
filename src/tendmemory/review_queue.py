@@ -195,6 +195,7 @@ def overview(store):
         except (ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError):
             skipped += 1
 
+    attempts.uncertain = bool(bad)
     attempts.include({run: data for run, data, _ in valid if not data.uncertain}, origins)
     work, totals = [], Counter(dict.fromkeys(_LABELS, 0))
     for run, data, counts in valid:

@@ -4,6 +4,14 @@ This development build still reports `0.1.0.dev0`. Record the Git revision
 or wheel checksum as well as the package version. The record spec remains
 `1.0`. That number is independent of the software release.
 
+## Curator settings
+
+Older stores may have a retired `curation.accept_floor` value. Tend
+ignores it, even if it looks valid. To opt in after upgrading, run
+`tendmem config set curation.accept_floor 0.25` and check `tendmem budget`.
+Tend stores this new choice as `curation.flag_only_floor`. See
+[review and reset](REVIEW.md#slow-down-an-overactive-curator).
+
 ## Before upgrading
 
 1. Keep a private backup of your store including its Git history,

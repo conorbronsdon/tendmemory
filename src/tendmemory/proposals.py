@@ -769,6 +769,7 @@ class Rechecks(dict):
     def __init__(self):
         super().__init__()
         self.closed = {}
+        self.uncertain = False
 
     def include(self, runs, origins):
         for run, data in runs.items():
@@ -809,16 +810,24 @@ def recheck_attempts(store) -> dict:
 
     out = Rechecks()
     needed = set()
+    has_flags = False
     for run in iter_runs(store):
         try:
-            rows = load_run(store, run).get("rechecks", [])
+            data = load_run(store, run)
+            has_flags = has_flags or any(i["action"] == "flag" for i in data["items"])
+            rows = data.get("rechecks", [])
         except ProposalError:
             continue
         if rows:
             needed.add(run)
             needed.update(r["flag"].partition("#")[0] for r in rows)
-    if needed:
+    if needed or has_flags:
         audit = audit_history(store)
+        if audit.bad:
+            # Missing receipts cannot authorize a closure or restart a
+            # forced-pass budget. Leave stale flags visible to a person.
+            out.uncertain = True
+            return out
         runs = {run: data for run in needed if (data := verified(store, run, audit)) is not None}
         out.include(runs, audit.origins)
     return out
@@ -920,7 +929,7 @@ def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
     states = [_record(store, rid, snapshot) for rid in ids]
     if ids and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
-        if attempts.get(flag_ref(run, flag), 0) >= MAX_FORCED_ATTEMPTS:
+        if getattr(attempts, "uncertain", False) or attempts.get(flag_ref(run, flag), 0) >= MAX_FORCED_ATTEMPTS:
             return "recheck_escalated", why
         return "needs_recheck", why
     return "closed", why

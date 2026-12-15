@@ -297,12 +297,14 @@ def flag_only(store, curator):
     for _, receipt in receipts:
         if not isinstance(receipt, dict) or receipt.get("kind") != "pass" or receipt.get("curator") != curator:
             continue
+        # A counted person reset starts a new window. Receipt integrity
+        # above still applies to the whole ledger.
+        if receipt["seq"] <= reset:
+            continue
         run = receipt["run"]
         data = verified(store, run, audit)
         if data is None:
             raise _store_error("cannot verify pass history. Run tendmem doctor")
-        if receipt["seq"] <= reset:
-            continue
         if receipt.get("flag_only") is True:
             return True
         changes = [item["id"] for item in data["items"] if item["action"] != "flag"]

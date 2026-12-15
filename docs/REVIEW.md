@@ -130,8 +130,11 @@ a fresh proposal or supply a resolution of your own.
 A forced pass can replace a stale flag by raising another flag covering
 the same records or proposing a change to one of them. Review checks both
 runs and the complete list of matching items against counted receipts.
-An empty pass leaves the flag visible. After two unresolved attempts a
-person takes over.
+A checked proposal replaces the stale flag immediately. Rejecting that
+proposal leaves the record unchanged and does not revive the old flag.
+Changing the record takes a separate decision and apply. An empty pass
+leaves the flag visible. After two unresolved attempts or if the receipt
+ledger is damaged, a person takes over.
 
 If both records now agree, use a current contradiction plan. Substitute
 its `plan_id` and a `flag` reference from `rechecks`. Both records must
@@ -164,7 +167,9 @@ tendmem budget
 tendmem budget --reset-flag-only --confirm-as-person
 ```
 
-Resetting starts a new window and keeps the configured floor. Lowering
+Resetting starts a new window and keeps the configured floor. A reset
+can leave an unverifiable old pass behind, but cannot repair a damaged
+receipt ledger. Lowering
 the floor or setting it to zero requires a person to confirm the config
 change.
 

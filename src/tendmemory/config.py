@@ -72,16 +72,15 @@ DEFAULT_CURATORS = {name: False for name in CURATORS}
 # proposals per pass, and a token cap on what a pass hands a runtime's model.
 DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
 _CAPS = tuple(DEFAULT_CURATION)
-# Legacy files can contain an arbitrary retired floor. Keep only usable
-# fractions. The optional rate never changes the four required integer caps.
-_OPTIONAL_CURATION = {"accept_floor"}
+# The old accept_floor setting became inert. Keep the CLI spelling but
+# persist new opt-ins under a distinct key so an upgrade cannot activate it.
+_OPTIONAL_CURATION = {"flag_only_floor"}
 
 
 def without_retired(config):
     """The configuration as loaded, without unusable legacy curation values."""
     if isinstance(config, dict) and isinstance(config.get("curation"), dict):
-        curation_map = {k: v for k, v in config["curation"].items() if k not in _OPTIONAL_CURATION
-                        or (type(v) in (float, int) and 0 < v <= 1)}
+        curation_map = {k: v for k, v in config["curation"].items() if k != "accept_floor"}
         config = dict(config, curation=curation_map)
     return config
 
@@ -187,7 +186,8 @@ def _curation_problems(config: dict) -> list:
     if "curation" in config:
         c = config["curation"]
         if not (isinstance(c, dict) and set(c) - _OPTIONAL_CURATION == set(DEFAULT_CURATION)
-                and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)):
+                and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)
+                and ("flag_only_floor" not in c or accept_floor(config) > 0)):
             problems.append("curation must give whole-number records, source_reads, proposals and tokens "
                             "of at least 1")
     if "curators" in config:
@@ -198,7 +198,7 @@ def _curation_problems(config: dict) -> list:
 
 
 def accept_floor(config):
-    value = config.get("curation", {}).get("accept_floor")
+    value = config.get("curation", {}).get("flag_only_floor")
     return value if type(value) in (float, int) and 0 < value <= 1 else 0
 
 
@@ -383,9 +383,9 @@ def apply_change(config: dict, key: str, value) -> tuple:
             raise ConfigError("curation.accept_floor is a fraction from 0 to 1")
         new.setdefault("curation", dict(DEFAULT_CURATION))
         if floor:
-            new["curation"]["accept_floor"] = floor
+            new["curation"]["flag_only_floor"] = floor
         else:
-            new["curation"].pop("accept_floor", None)
+            new["curation"].pop("flag_only_floor", None)
     elif key.startswith("curation."):
         name = key[len("curation."):]
         if name not in DEFAULT_CURATION:

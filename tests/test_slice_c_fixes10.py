@@ -188,6 +188,8 @@ def test_r21_a_receipted_config_with_the_retired_floor_keeps_its_caps(mstore):
                         message="tendmem config: set curation.records\n")
     assert mstore.config_warning is None
     assert mstore.config["curation"]["records"] == 1
+    from tendmemory.config import accept_floor
+    assert accept_floor(mstore.config) == 0
     assert len(curate.plan(mstore, "rot")["selection"]) == 1
 
 

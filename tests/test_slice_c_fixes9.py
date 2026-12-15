@@ -95,7 +95,7 @@ def test_r19_a_stored_proposed_recheck_with_no_items_closes_nothing(mstore):
     assert props.flag_state(mstore, run, flag)[0] == "needs_recheck" and labelled(mstore, flag["id"])
 
 
-def test_r19_a_checked_proposal_settles_the_old_flag(mstore):
+def test_r19_a_checked_proposal_settles_the_old_flag(mstore, at_terminal):
     a = mstore.capture(selected_input()).id
     flag = {"action": "flag", "target": a, "base_sha256": props.record_digest(mstore, a), "reasoning": "Looks rare.",
             "evidence": [{"ref": "ops/approvals.md", "select": {"kind": "whole"}}]}
@@ -106,6 +106,11 @@ def test_r19_a_checked_proposal_settles_the_old_flag(mstore):
     assert [r["outcome"] for r in result.rechecks] == ["proposed"]
     assert props.flag_state(mstore, first.run, item)[0] == "closed"
     assert not labelled(mstore, item["id"]) and curate.plan(mstore, "rot")["rechecks"] == []
+    [change] = [i for i in result.items if i["action"] != "flag"]
+    before = props.record_digest(mstore, a)
+    review.decide(mstore, result.run, reject=[change["id"]], confirm_as_person=True)
+    assert props.record_digest(mstore, a) == before
+    assert props.flag_state(mstore, first.run, item)[0] == "closed"
 
 
 # ------------------------------------------------ cut 3: receipts that reopen items

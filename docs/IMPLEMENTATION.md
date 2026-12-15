@@ -1,7 +1,8 @@
 # Implementation notes
 
 **Review recovery (#55).** The [current review guide](REVIEW.md) supersedes
-the historic scope cuts in choices 78, 85, N+1 and N+2 below. New flags
+the historic scope cuts in choices 78 and 85 and the slice C entries
+labelled N+1 and N+2 below. New flags
 can preserve the normalized change. Rechecks and failed applies affect
 the queue only through counted receipts and checked run documents.
 Conflict reports and acceptance rates additionally require the digest of

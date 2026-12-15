@@ -132,6 +132,24 @@ def test_acceptance_window_refuses_changed_pass(mstore, at_terminal):
     with pytest.raises(StoreError, match="verify"):
         curate.curate(mstore, "rot")
 
+    curate.reset_flag_only(mstore, confirm_as_person=True)
+    assert not curate.plan(mstore, "rot")["flag_only"]
+
+
+@pytest.mark.parametrize("attempts", [0, 2])
+def test_bad_receipt_cannot_restart_forced_attempts(mstore, monkeypatch, attempts):
+    a, b = two_rules(mstore)
+    run, old = contradiction(mstore, a, b)
+    change_validity(mstore, a)
+    for _ in range(attempts):
+        curate.curate(mstore, "contradiction", proposals=[])
+    audit = review_queue.audit_history(mstore)
+    monkeypatch.setattr(review_queue, "audit_history", lambda store: audit._replace(bad=1))
+    assert not proposals.needs_recheck(mstore, "contradiction")
+    assert proposals.flag_state(mstore, run, old)[0] == "recheck_escalated"
+    queue = review_queue.overview(mstore)
+    assert queue["partial"] and queue["counts"]["recheck_escalated"] == 1
+
 
 def test_unusable_config_receipt_never_raises_caps(mstore, monkeypatch):
     mstore.config_change("curation.records", "1")
