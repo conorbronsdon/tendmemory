@@ -353,6 +353,11 @@ Record pilot outcomes and unresolved failures for the 1.0 review.
 
 ### 0.5: teams
 
+The [SQLite snapshot experiment](SQLITE_SNAPSHOT.md) compares local read
+semantics. The [proposal experiment](SQLITE_PROPOSALS.md) exercises
+concurrent changes and atomic receipts on synthetic records. The team
+backend and its write policy are still open.
+
 Stage 11: `db-backend` (branch-and-merge proposals, a write policy with
 server-resolved identity, an enforced schema, an open format, the same
 conformance suite) and `shared-scope` with attributable approvals, then
