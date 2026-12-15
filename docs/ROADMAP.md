@@ -1,6 +1,10 @@
 # Roadmap
 
-Status: in progress, toward 0.1.
+The current build is a file-store preview working toward 0.1.
+**0.5 is the feature-complete target.** It includes the earlier releases,
+team storage and a candidate contract that people can test. **1.0 is the
+compatibility commitment** after outside use, fixes and migration tests.
+See [what moves forward](#preparing-for-10-during-05).
 
 **Merged:**
 - slice A: the record model, the file store, capture, and configuration;
@@ -318,8 +322,9 @@ residual: on a file store, an agent with file access can forge a receipt
 ([SECURITY.md](../SECURITY.md)). A shared git store stays possible before
 0.5, with `doctor` saying approvals are not attributable.
 
-This is last among the 0.x releases on purpose, so that solo feedback from
-0.1 to 0.4 shapes the team backend.
+Build on solo feedback from 0.1 through 0.4. Start the file-store pilot
+as soon as the workflow is usable. Start the database pilot once server
+identity, approvals and portable recovery work together.
 
 **Done means:**
 
@@ -334,6 +339,29 @@ This is last among the 0.x releases on purpose, so that solo feedback from
 - On `shared-scope`, every approval names the identity the server resolved;
   on a shared git store, `doctor` says approvals are not attributable.
 - Open question 13 settled.
+- Verify signed exports against the intended signing identity and refuse
+  altered bundles. Exercise a portable restore with the resulting files.
+- Complete the candidate work below and record its evidence in the
+  [release checklist](RELEASE.md#05-candidate-review).
+
+### Preparing for 1.0 during 0.5
+
+Use the 0.5 cycle to exercise everything we expect to support. Subsequent
+0.x updates can still change those choices in response to feedback.
+
+| Area | Deliver by 0.5 | Decide at 1.0 |
+| --- | --- | --- |
+| Formats and storage | Identify candidate record and sidecar schemas. Run the same contract tests on both backends, including export and recovery. | Freeze the revised formats and storage guarantees. |
+| CLI and clients | Inventory documented commands, flags, exit codes, machine output, SDK calls, MCP tools and adapter behavior. Mark experiments explicitly. Test the same changed, missing and restored source through supported clients. | Designate the interfaces that will stay compatible. |
+| Upgrades | Rehearse upgrade and recovery against an earlier store. Include pending reviews and changed evidence. Ship migrations with breaking changes as they land. | Recheck migrations after the last feedback-driven change. |
+| Feedback | Give pilots setup, rollback and private reporting instructions. Triage reports from the first week and retest fixes with affected users. | Confirm the outside-use criteria and resolve remaining format and CLI feedback. |
+| Policy and security | Publish the proposed compatibility rules and review the implemented file and shared-store boundaries. Document known limits and test failures. | Activate the policy and review the security claims against observed usage. |
+
+Review the paired correction results before adding automatic curation.
+Report what searchable history adds with and without fresh sources, and
+what maintaining records adds over both. Distinguish scripted rehearsal
+from measured model results. The later experiments in stages 9 and 10
+still depend on real-store evidence.
 
 ### 1.0: freeze and feedback
 

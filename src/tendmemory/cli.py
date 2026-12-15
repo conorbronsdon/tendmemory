@@ -393,10 +393,10 @@ def cmd_renew(args) -> int:
 
 def cmd_get(args) -> int:
     store = _store(args)
-    if args.frame or args.resolve:
+    if args.frame or args.resolve or args.fresh:
         from .sdk import lookup
 
-        checked = lookup(store, args.id, resolve=args.resolve)
+        checked = lookup(store, args.id, resolve=args.resolve, fresh=args.fresh)
         if args.json:
             _json_out({"requested": checked.requested, "entry": checked.entry,
                        "reasons": checked.reasons, "frame": checked.render()})
@@ -1183,6 +1183,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--frame", action="store_true", help="check sources and render a recall frame")
     s.add_argument("--resolve", action="store_true", help="read a pointer target now (implies --frame)")
+    s.add_argument("--fresh", action="store_true",
+                   help="withhold unless sources verify now and any pointer resolves (implies --frame)")
     s.set_defaults(func=cmd_get)
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")

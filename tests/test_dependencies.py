@@ -101,6 +101,17 @@ def test_30_superseded_id_and_names_in_scope(graph):
     assert all(graph.get(rid).record is not None for rid in dependencies.changed_ids(graph))
 
 
+def test_fresh_lookup_withholds_a_verified_value_with_a_changed_assumption(graph):
+    retired(graph)
+    saved = graph.capture(selected_input())
+    record = graph.get(saved.id).record
+    record["depends_on"] = [{"record": "base-old"}]
+    hand_write(graph, "records", record)
+    assert sdk.lookup(graph, saved.id).entry["read_state"] == "verified"
+    result = sdk.lookup(graph, saved.id, fresh=True)
+    assert result.entry is None and result.reasons == [dependencies.LABEL]
+
+
 def test_30_derivations_cascade_but_warnings_stop_at_one_edge(graph):
     write(graph, "root-value")
     write(graph, "child-one", derived_from=["root-value"])

@@ -6,6 +6,30 @@ collect evidence on the candidate commit and check the packet before a
 maintainer reviews it. The checker never publishes, changes a version, reads
 a store or contacts a service.
 
+## 0.5 candidate review
+
+Prepare the [candidate contract](ROADMAP.md#preparing-for-10-during-05)
+before asking users to depend on it. Keep one evidence packet and use the
+same revision for every comparison. For a 0.5 review, inspect the 33
+report references through 0.5 plus these items in the underlying reports.
+
+- In the database portability report, include a signed export, a rejected
+  altered bundle and a successful recovery to a file store.
+- In the client reports, list the proposed public interfaces and the
+  behaviors that remain experimental. Exercise a value and a pointer
+  before a source edit, after the edit, during an outage and after recovery.
+  Record the returned content, exit or error status, and whether the
+  caller withheld an action based on the old value.
+- In the migration report, record the previous revision, rollback method
+  and the outcome for open reviews and source checks.
+- Review the [deprecation policy](DEPRECATION.md), [pilot guide](PILOT.md)
+  and [security boundaries](../SECURITY.md) alongside those reports.
+  Triage issues as they arrive. Schedule a second pass after fixes.
+
+The checker evaluates **1.0**. It does not separately grade this candidate
+review. Leave final stability reports empty until the commitment is made.
+A missing four-week cohort keeps 1.0 open while the 0.5 pilot proceeds.
+
 ## Start a private packet
 
 From a clean Git checkout, point `PRIVATE` at a private directory outside

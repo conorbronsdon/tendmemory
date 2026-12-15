@@ -43,7 +43,11 @@ TOOLS = {
                          "description": "Require any or all query words across subject, entities and claim."},
                "resolve": _RESOLVE}, ["query"]),
         _tool("get", "Read one eligible memory by ID, following supersession. Returns its current "
-              "read state and claim, or a pointer.", {"id": _ID, "resolve": _RESOLVE}, ["id"]),
+              "read state and claim, or a pointer. Use fresh before acting on a remembered value.",
+              {"id": _ID, "resolve": _RESOLVE,
+               "fresh": {"type": "boolean", "default": False,
+                         "description": "Require a verified read now and resolve pointers. Check authority separately."}},
+              ["id"]),
         _tool("why", "Inspect eligibility, sources and dependencies by ID. Historical, never evidence.",
               {"id": _ID}, ["id"]),
         _tool("history", "Trace an ID or query a date (YYYY-MM-DD). Use valid_at for validity "
@@ -171,8 +175,11 @@ def _call(base, name, args, allow_requests=False):
                         subject=args.get("subject"), match=args.get("match", "any"))
         return _result(render_result(result))
     if name == "get":
-        result = lookup(store, rid, resolve=resolve)
+        fresh = args.get("fresh", False)
+        result = lookup(store, rid, resolve=resolve, fresh=fresh)
         if result.entry is None:
+            if fresh:
+                return _result("No fresh evidence for this ID. Check the current source or ask before acting.", True)
             return _result("No eligible memory for this ID. Use why to inspect it.", True)
         text = result.render()
         if allow_requests and result.sha256:

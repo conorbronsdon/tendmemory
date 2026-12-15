@@ -104,8 +104,9 @@ export class Memory {
     }
   }
 
-  get(id: string, options: { resolve?: boolean } = {}): Promise<Lookup> {
+  get(id: string, options: { resolve?: boolean; fresh?: boolean } = {}): Promise<Lookup> {
     const flags = options.resolve ? ["--resolve"] : [];
+    if (options.fresh) flags.push("--fresh");
     return this.#json(["get", "--frame", "--json", ...flags, "--", id], [3]);
   }
 

@@ -280,6 +280,8 @@ def render(entry: dict) -> str:
     head += [x for x in entry.get("labels") or [] if x not in stored_note]
     lines = ["[" + " | ".join(head) + "]"]
     if not entry.get("pointer"):
+        if entry["read_state"] == chk.CHANGED:
+            lines.append("Stored claim may be stale. Check the current source before answering or acting.")
         lines += _content(entry["claim"] or "")
     if entry["kind"] == "REPORTED, UNTRUSTED SOURCE":
         for s in entry.get("reported_sources") or []:

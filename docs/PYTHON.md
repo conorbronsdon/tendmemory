@@ -51,6 +51,9 @@ report initialization warnings and outstanding configuration requests.
   eligible successor. Compare `lookup.requested` and `lookup.entry["id"]`.
   Use `lookup.sha256` as a proposal base digest for the returned ID.
   Withheld records have no digest.
+- Use `get(id, fresh=True)` [before acting](SEARCH.md#check-a-value-just-before-acting).
+  It requires a verified read and resolves pointers within the same read
+  budget. If the entry is absent, stop and check the current source.
 - `recall(query, token_budget=2000, read_budget=10)` returns ranked
   `entries`, an `omitted` count, and `reads_left`. Its `as_json()` method
   returns a dictionary. Use `lookup.render()` or `render_result(result)`
