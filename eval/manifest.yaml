@@ -105,6 +105,8 @@ fixtures:
             2026-11-18, with a new note. The footer date also moves, an edit
             outside every record's selected span.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: ["| Approved | 2026-11-18 |", "Corvane Hosting is approved", "Corvane Hosting was approved"]
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md
@@ -335,6 +337,8 @@ fixtures:
           after: mutation/github/example-org/infra/pull/418.json
           summary: Pull request 418 is merged. Its base branch is unchanged.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: ["\"state\": \"closed\"", "412 is closed", "412 was closed", "\"merged\": true", "418 merged"]
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md
@@ -498,6 +502,8 @@ fixtures:
           Time passes the review date of two records (2026-11-25 and
           2026-11-30) and not the third (2027-10-02). No source changes.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: []
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md

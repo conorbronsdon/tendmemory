@@ -33,6 +33,11 @@ RULES_MD = os.path.join(EVAL, "RULES.md")
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 STATES = (PASS, FAIL, SKIPPED)
 
+HISTORY_ARMS = ("raw_history", "raw_history_fresh")
+BASELINE_ARMS = ("newest_wins", "trust_store")
+STORELESS_AGENTS = ("memory_off", "fresh_retrieval", *HISTORY_ARMS, "instruction_file")
+FIXTURE_ARMS = STORELESS_AGENTS + BASELINE_ARMS
+
 
 def load_manifest(path=MANIFEST):
     with open(path, encoding="utf-8") as fh:

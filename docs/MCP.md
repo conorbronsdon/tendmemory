@@ -69,10 +69,13 @@ tracked files or settings.
 
 | Tool | Arguments | What the agent receives |
 | --- | --- | --- |
-| `recall` | `query`, optional `subject`, `match` and boolean `resolve` | Eligible matches in the kernel's ranked frames with authority and current read states. |
+| `recall` | `query`, optional `subject`, `match` and booleans `resolve` and `fresh` | Eligible matches in the kernel's ranked frames with authority and current read states. |
 | `get` | `id`, optional booleans `resolve` and `fresh` | One current frame, following supersession to an eligible successor. |
 | `why` | `id` | Eligibility, source comparisons, dependencies and lineage. |
 | `history` | An `id`, one date, or both | A chain, records valid on `valid_at`, or records held at the end of `believed_at` in UTC. Use YYYY-MM-DD. |
+
+Use `recall` with `"fresh": true` to withhold unverified matches and read
+pointer targets now. Treat any withheld count as a partial search.
 
 Before acting on a saved value, call `get` with `"fresh": true`. This
 [checks the evidence](SEARCH.md#check-a-value-just-before-acting) and

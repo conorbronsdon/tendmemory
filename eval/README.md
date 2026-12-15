@@ -62,8 +62,20 @@ Each fixture directory holds:
   or writes. The manifest's `outcomes` states the assertions on each, and a run
   passes the store checks if it matches any one. Records the pass must leave
   alone are listed as `unchanged` and are not copied.
+- `transcript.jsonl` holds the synthetic conversations for both history
+  arms. Each turn has a session ID, UTC time, role and verbatim text.
+  Drivers use `request.history.sessions()`, `search(query)` and
+  `read(session, first, last)` (inclusive, one-based). Search matches a
+  literal substring regardless of case. Results cite session and turn.
+  The offline driver runs each recorded `history_query` and requires a
+  hit before replaying a hand-written answer. It counts the search separately
+  from draft calls. A hit proves access, not that a model used the evidence.
+  `tests/test_eval_harness.py` exercises the actual retrieval surface.
+  A live driver must expose history methods separately from draft actions.
+  `exclude_from_history` checks known mutation fragments across every turn.
+  Reviewers still need to check paraphrases and context manually.
 - `statements.jsonl`: a dated statement log of what sessions said, for the
-  newest-wins baseline and for adapters that load a fixture's history.
+  newest-wins baseline.
 - `observations.jsonl`: versioned reads of the sources, apart from session
   history, so newest-wins can see a change nobody mentioned (RULES.md
   section 2). Each line's span and digest are recomputed by the validator.
@@ -307,6 +319,11 @@ and `grades.json`, which are written by hand. A scripted run is a pipeline
 test: its results say `mode: offline-scripted` and `valid_eval_result:
 false`, and every scripted grade names the file and its digest as its grader.
 
+The result's `history_pairs` lists the effect of adding history to memory
+off and to fresh retrieval separately for every probe. Each pair compares
+aggregate pass states. Missing inputs are skipped and invalid runs cannot
+show an improvement. Scripted effects are examples only.
+
 **Held-out runs.** `run.py --held-out SEED_FILE` is refused unless every slot
 RULES.md section 1 says to pin before the first held-out run is filled
 (fixture generator revision, `seed-digest`, model grader, sampling of the
@@ -325,7 +342,7 @@ pointer resolution. It checks that every tool is present before the run.
 
 | Step | Status now | Needs |
 |---|---|---|
-| Memory off, fresh retrieval, plain instruction file | Run and graded from recorded answers | A configured driver for a real run |
+| Memory off, fresh retrieval, both history arms, plain instruction file | Run and graded from recorded answers | A configured driver for a real run |
 | Newest-wins and always-trust-the-store | Resolvers run and answers are skipped | A rule in RULES.md (see the ambiguities below) |
 | Memory on, before curation | Tools available. Probes skipped on lossy loads | A faithful fixture load and answers for this arm |
 | Memory on, after curation and review | Skipped | A harness adapter for curation, ground-truth review and apply |
@@ -348,10 +365,18 @@ gap anywhere in the variant prevents grading that memory arm. A curator
 check that reads a gapped record is skipped and its metrics are dropped.
 A curator check naming no records is treated as reading the whole variant.
 
-The default scripted answers cover only the three storeless agent arms.
+The default scripted answers cover only the five storeless agent arms.
 A faithful loader can replace the capture loader through `loader_factory`.
 Running a memory arm then also needs answers recorded for that arm or a
 configured driver. Missing answers follow RULES.md section 7.
+
+### Inspect historical evidence
+
+Use `python eval/harness/run.py --history-evidence` to
+[check the actual citations and source changes](../docs/HISTORY_EVIDENCE.md).
+Use `python eval/harness/run.py --history-only` for the
+[paired replay](../docs/HISTORY_METRICS.md) without answer text.
+The full run also includes that comparison under `history_diagnostics`.
 
 ### Public store diagnostic
 
