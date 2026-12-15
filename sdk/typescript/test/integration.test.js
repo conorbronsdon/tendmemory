@@ -7,6 +7,18 @@ import { Memory, MemoryError } from "tendmemory-sdk";
 const root = process.env.SDK_FIXTURES;
 const writes = new Memory(join(root, "writes"));
 
+test("explicit transcript search returns only cited turns", async () => {
+  const memory = new Memory(join(root, "cited"));
+  const file = join(root, "trial.jsonl");
+  await writeFile(file, ["Maple-17", "Maple-18"].map(text => JSON.stringify({ role: "user", text })).join("\n"));
+  const result = await memory.turns("trial", file, { query: "maple", role: "user" });
+  assert.deepEqual(result.results.map(r => r.text), ["Maple-17"]);
+  assert.equal(result.results[0].ref, "session:trial/turn-1");
+  assert.equal((await memory.turns("trial", file, { list: true })).results[0].text, undefined);
+  assert.deepEqual((await memory.turns("trial", file, { first: 2 })).results, []);
+  assert.deepEqual((await memory.turns("trial", file, { query: "--list" })).results, []);
+});
+
 test("read, eligibility, hot set, historical labels and escaped frames", async () => {
   const hit = await writes.get("quick-test");
   assert.equal(hit.entry.id, "quick-test");

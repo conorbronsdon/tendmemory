@@ -365,10 +365,18 @@ gap anywhere in the variant prevents grading that memory arm. A curator
 check that reads a gapped record is skipped and its metrics are dropped.
 A curator check naming no records is treated as reading the whole variant.
 
-The default scripted answers cover only the three storeless agent arms.
+The default scripted answers cover only the five storeless agent arms.
 A faithful loader can replace the capture loader through `loader_factory`.
 Running a memory arm then also needs answers recorded for that arm or a
 configured driver. Missing answers follow RULES.md section 7.
+
+### Inspect historical evidence
+
+Use `python eval/harness/run.py --history-evidence` to
+[check the actual citations and source changes](../docs/HISTORY_EVIDENCE.md).
+Use `python eval/harness/run.py --history-only` for the
+[paired replay](../docs/HISTORY_METRICS.md) without answer text.
+The full run also includes that comparison under `history_diagnostics`.
 
 ### Public store diagnostic
 

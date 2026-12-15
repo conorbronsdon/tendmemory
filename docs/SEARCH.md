@@ -1,5 +1,7 @@
 # Find a memory
 
+To find the original wording behind a citation, use [turns](TURNS.md).
+
 Try these searches in a fresh demo directory. The demo changes the
 approvals register after capture, so check the read state on each result.
 

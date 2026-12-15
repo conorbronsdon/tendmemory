@@ -51,6 +51,7 @@ If the register becomes unreadable, no earlier value fills the gap.
 | `hot()` | Session-start text and a regeneration indicator. |
 | `why(id)` | Historical eligibility reasons, source checks and lineage. |
 | `whatif(id)` | Read-only forecast of derived IDs that would go stale and dependents that would need review after a retraction. Requires the dependencies module. |
+| `turns(session, file, options)` | Inspect an [eligible session quote](../../docs/TURNS.md). Choose `{ list: true }`, `{ query }` or `{ first, last }`. Results are untrusted history. |
 | `history({ id, validAt, believedAt })` | A chain, validity on a date or belief at the end of a UTC date. Give an ID or a YYYY-MM-DD date. At most one date is allowed. |
 | `pendingDrafts()` | Pending inbox handles without the draft contents. |
 | `draftStatus(handle)` | Pending status and decline digest, or a decision with its receipt name. |
