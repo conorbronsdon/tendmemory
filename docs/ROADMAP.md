@@ -312,6 +312,26 @@ notes will say.
 Not in 0.4: comparison against other memory systems, any risk module other
 than `abstain-notices`, `db-backend`, `shared-scope`.
 
+### 0.4.x public beta
+
+Once 0.4 clears its gates, ship small updates as they pass the same checks.
+Use 0.4.1 for the first fixes or compatible additions that help individual
+developers complete a real task. Choose subsequent patches from pilot
+feedback. Keep breaking changes for a minor release.
+
+- Start with installation, first recall and recovery when evidence changes.
+  Rehearse the [vendor example](SEARCH.md) from a clean install. Verify
+  that a search by name withholds the stale reminder premise and that a
+  pointer reads the new decision.
+- Compare historical retrieval with raw transcripts and with transcripts
+  plus current sources. Track wrong answers, abstentions and read costs
+  before expanding access to history.
+- Turn repeated pilot mistakes into regression cases. Check that proposed
+  corrections still require review and that unaffected records stay usable.
+
+Keep developing the shared store and team workflows for 0.5 in parallel.
+Record pilot outcomes and unresolved failures for the 1.0 review.
+
 ### 0.5: teams
 
 Stage 11: `db-backend` (branch-and-merge proposals, a write policy with

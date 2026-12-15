@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import (checking, checks, config, curate, dependencies, history, hotset, imports, inbox,
+from . import (checking, checks, config, curate, history, hotset, imports, inbox,
                proposals, recall, review, session)
 from .person import PersonRequired
 from .recall import RecallResult, render_result
@@ -53,20 +53,10 @@ def lookup(store: Store, rid: str, *, resolve: bool = False, fresh: bool = False
         state = checks.read_state(found.record, store.source_root(), budget, cache, at)
         # A withheld change still belongs in the rot curator's queue.
         cache.save()
-        if fresh:
-            if state.state != checks.VERIFIED:
-                return Lookup(rid, None, [state.state + ": check the current source before acting"])
-            if found.record.get("mode") != "pointer":
-                matched = {s.index for s in state.sources if s.outcome == checks.VERIFIED}
-                if matched != set(range(len(found.record["sources"]))):
-                    return Lookup(rid, None, ["incomplete evidence: not every source could be checked"])
-        entry = recall.build_entry(store, found.id, found, state, resolve or fresh,
-                                   recall.DEFAULT_TOKEN_BUDGET, at, budget)
-        if fresh:
-            if dependencies.LABEL in entry["labels"]:
-                return Lookup(rid, None, [dependencies.LABEL])
-            if entry["mode"] == "pointer" and (entry.get("resolved") or {}).get("status") != "read":
-                return Lookup(rid, None, ["pointer unreadable: verify directly or ask before acting"])
+        entry, refusal = recall.checked_entry(store, found.id, found, state, resolve,
+                                               recall.DEFAULT_TOKEN_BUDGET, at, budget, fresh=fresh)
+        if refusal:
+            return Lookup(rid, None, [refusal])
         # A flag is visible only if the caller can still read all its citations.
         # Following a supersession link does not make its predecessor eligible.
         flags = proposals.open_flags(store).get(found.id, [])
@@ -171,17 +161,17 @@ class Memory:
         return lookup(self._open(), rid, resolve=resolve, fresh=fresh, read_budget=read_budget)
 
     def recall_many(self, queries: list[str], *, subject: str | None = None, match: str = "any",
-                    resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+                    resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
                     read_budget: int = checks.DEFAULT_READ_BUDGET) -> list[RecallResult]:
         """Search multiple queries in order with shared read and token budgets."""
-        return recall.recall_many(self._open(), queries, resolve_pointers=resolve, subject=subject,
+        return recall.recall_many(self._open(), queries, resolve_pointers=resolve, fresh=fresh, subject=subject,
                                   match=match, token_budget=token_budget, read_budget=read_budget)
 
     def recall(self, query: str = "", *, subject: str | None = None, match: str = "any",
-               resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+               resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
                read_budget: int = checks.DEFAULT_READ_BUDGET) -> RecallResult:
         """Search any or all words, optionally within a subject subtree."""
-        return recall.recall(self._open(), query, resolve_pointers=resolve, subject=subject,
+        return recall.recall(self._open(), query, resolve_pointers=resolve, fresh=fresh, subject=subject,
                              match=match, token_budget=token_budget, read_budget=read_budget)
 
     def hot(self) -> hotset.HotLoad:

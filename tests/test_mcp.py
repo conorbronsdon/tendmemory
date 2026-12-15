@@ -182,6 +182,9 @@ def test_fresh_lookup_never_returns_stale_content_or_proposal_digest(sstore, src
     text = read(session, "get", id=rid, fresh=True, error=True)
     assert "before acting" in text and "pending" not in text and "base_sha256" not in text
     assert "source changed" in read(session, "get", id=rid)
+    assert session.respond(call("recall", query="Acme", fresh="true"))["error"]["code"] == -32602
+    search = read(session, "recall", query="Acme", fresh=True)
+    assert "1 withheld" in search and "pending" not in search and rid not in search
 
 
 def test_proposal_is_bound_to_get_and_reviewable(sstore, src):
