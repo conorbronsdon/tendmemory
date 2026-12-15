@@ -208,10 +208,34 @@ class RecallResult:
     omitted: int = 0
     token_budget: int = DEFAULT_TOKEN_BUDGET
     reads_left: int = 0
+    withheld: int | None = None
 
     def as_json(self) -> dict:
-        return {"query": self.query, "results": self.entries, "omitted": self.omitted,
+        data = {"query": self.query, "results": self.entries, "omitted": self.omitted,
                 "token_budget": self.token_budget, "reads_left": self.reads_left}
+        if self.withheld is not None:
+            data["withheld"] = self.withheld
+        return data
+
+
+def checked_entry(store, rid, found, state, resolve_pointers, token_room, at, budget, *,
+                  fresh: bool, changed_dependencies=None) -> tuple[dict | None, str | None]:
+    """Share the evidence requirements of direct lookup and ranked recall."""
+    if fresh:
+        if state.state != chk.VERIFIED:
+            return None, state.state + ": check the current source before acting"
+        if found.record.get("mode") != "pointer":
+            matched = {s.index for s in state.sources if s.outcome == chk.VERIFIED}
+            if matched != set(range(len(found.record["sources"]))):
+                return None, "incomplete evidence: not every source could be checked"
+    entry = build_entry(store, rid, found, state, resolve_pointers or fresh, token_room,
+                        at, budget, changed_dependencies=changed_dependencies)
+    if fresh:
+        if dependencies.LABEL in entry["labels"]:
+            return None, dependencies.LABEL
+        if entry["mode"] == "pointer" and (entry.get("resolved") or {}).get("status") != "read":
+            return None, "pointer unreadable: verify directly or ask before acting"
+    return entry, None
 
 
 def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_pointers: bool,
@@ -280,6 +304,8 @@ def render(entry: dict) -> str:
     head += [x for x in entry.get("labels") or [] if x not in stored_note]
     lines = ["[" + " | ".join(head) + "]"]
     if not entry.get("pointer"):
+        if entry["read_state"] == chk.CHANGED:
+            lines.append("Stored claim may be stale. Check the current source before answering or acting.")
         lines += _content(entry["claim"] or "")
     if entry["kind"] == "REPORTED, UNTRUSTED SOURCE":
         for s in entry.get("reported_sources") or []:
@@ -314,10 +340,10 @@ def render(entry: dict) -> str:
 
 def recall(store: Store, query: str = "", resolve_pointers: bool = False,
            token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET,
-           *, subject: str | None = None, match: str = "any") -> RecallResult:
+           *, subject: str | None = None, match: str = "any", fresh: bool = False) -> RecallResult:
     """Search eligible memories or browse a subject subtree with an empty query."""
     search = _compile(query, subject, match)
-    return _run_searches(store, [search], resolve_pointers, token_budget, read_budget)[0]
+    return _run_searches(store, [search], resolve_pointers, token_budget, read_budget, fresh)[0]
 
 
 def _compile(query, subject, match):
@@ -331,7 +357,7 @@ def _compile(query, subject, match):
 
 def recall_many(store: Store, queries: list[str], resolve_pointers: bool = False,
                 token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET,
-                *, subject: str | None = None, match: str = "any") -> list[RecallResult]:
+                *, subject: str | None = None, match: str = "any", fresh: bool = False) -> list[RecallResult]:
     """Read up to 32 queries against one eligibility scan. Budgets cover the whole batch."""
     if not isinstance(queries, list) or not 1 <= len(queries) <= 32:
         raise ValueError("provide a JSON list of 1 to 32 queries")
@@ -342,19 +368,19 @@ def recall_many(store: Store, queries: list[str], resolve_pointers: bool = False
     for query in queries:
         query.encode("utf-8")
     searches = [_compile(q, subject, match) for q in queries]
-    return _run_searches(store, searches, resolve_pointers, token_budget, read_budget)
+    return _run_searches(store, searches, resolve_pointers, token_budget, read_budget, fresh)
 
 
-def _run_searches(store, searches, resolve_pointers, token_budget, read_budget):
+def _run_searches(store, searches, resolve_pointers, token_budget, read_budget, fresh):
     with store.shared_reads():
-        results, served = _recall(store, searches, resolve_pointers, token_budget, read_budget)
+        results, served = _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
     # Log only after the final restore epoch check.
     record_load(store, served)
     return results
 
 
 @refuses_unfinished_restore
-def _recall(store, searches, resolve_pointers, token_budget, read_budget) -> tuple:
+def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh) -> tuple:
     eligible = list(store.iter_eligible())
     # A flag may cite eligible records outside the requested subtree.
     readable = {rid: found.authority for rid, found in eligible}
@@ -368,7 +394,7 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget) -> tup
     if store.config["modules"].get("dependencies") and any(found.record.get("depends_on") for _, found in eligible):
         changed = dependencies.changed_ids(store)
     batch = _Batch(store, chk.Budget(max(0, read_budget)), chk.ChecksFile(store.root), store.source_root(),
-                   _ts(store.clock()), flags, changed, resolve_pointers)
+                   _ts(store.clock()), flags, changed, resolve_pointers, fresh)
     results = []
     for position, search in enumerate(searches):
         matches = (index.matches(search, eligible) if index is not None else
@@ -385,6 +411,15 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget) -> tup
         result, used = batch.serve(search, candidates, allocation)
         results.append(result)
         token_budget -= used
+    # A later query can disprove an earlier hit's assumption. Remove it
+    # before exposing any results or receipts, without spending more reads.
+    if batch.changes and store.config["modules"].get("dependencies"):
+        affected = dependencies.affected_by_reads(store, eligible, batch.changes)
+        for result in results:
+            kept = [entry for entry in result.entries if entry["id"] not in affected]
+            result.withheld += len(result.entries) - len(kept)
+            result.entries = kept
+        batch.served = [pair for pair in batch.served if pair[0] not in affected]
     batch.checks.save()
     return results, batch.served
 
@@ -400,15 +435,26 @@ class _Batch:
     flags: dict
     changed: set
     resolve_pointers: bool
+    fresh: bool
     served: list = field(default_factory=list)
+    changes: list = field(default_factory=list)
 
     def serve(self, search, candidates, token_budget):
-        result = RecallResult(search.query, token_budget=token_budget)
+        result = RecallResult(search.query, token_budget=token_budget, withheld=0 if self.fresh else None)
         used = 0
         for n, (_, _, _, _, rid, found) in enumerate(candidates):
+            if self.fresh and not self.budget.remaining:
+                result.withheld += len(candidates) - n
+                break
             state = chk.read_state(found.record, self.root, self.budget, self.checks, self.at)
-            entry = build_entry(self.store, rid, found, state, self.resolve_pointers, token_budget - used,
-                                self.at, self.budget, changed_dependencies=self.changed)
+            if self.fresh and state.state == chk.CHANGED:
+                self.changes.append((found.record, state.sources))
+            entry, refusal = checked_entry(self.store, rid, found, state, self.resolve_pointers,
+                                           token_budget - used, self.at, self.budget,
+                                           fresh=self.fresh, changed_dependencies=self.changed)
+            if refusal:
+                result.withheld += 1
+                continue
             entry["labels"] += self.flags.get(rid, [])
             frame = render(entry)
             cost = _tokens(frame)
@@ -430,12 +476,15 @@ class _Batch:
 
 def render_result(result: RecallResult) -> str:
     out, section = [], "main"
+    if result.withheld:
+        out.append(f"[recall | {result.withheld} withheld for lack of fresh evidence | "
+                   "Check the current source or ask before acting.]\n")
     for entry in result.entries:
         if entry["section"] == "untrusted" and section == "main":
             out.append("[section | untrusted records | listed after the others]\n")
             section = "untrusted"
         out.append(render(entry))
-    if not result.entries and not result.omitted:
+    if not result.entries and not result.omitted and not result.withheld:
         out.append("[recall | no eligible record matched]\n")
     if result.omitted:
         more = "more " if result.entries else ""

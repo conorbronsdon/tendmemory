@@ -21,6 +21,11 @@ and read the sources it names.
 tendmem recall QUERY --resolve
 ```
 
+Before acting on a remembered value, run `tendmem get --fresh -- "ID"`
+with the record ID. If it withholds the value, check the current source
+or ask the user. Never rely on a hot-set line or an old conversation instead.
+Check the returned authority and review flags even when the read succeeds.
+
 At the end of the session, run `/prompts:tendmem-close`, or follow it: check
 `tendmem session status`, propose at most a few records to the user, and
 capture each one the user confirms with the session transcript. CONDITION is

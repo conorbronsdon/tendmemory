@@ -26,6 +26,14 @@ and check its current evidence.
 tendmem --runtime RUNTIME_NAME recall "QUERY" --resolve
 ```
 
+Before acting on a remembered value, replace ID with its record ID.
+
+```sh
+tendmem --runtime RUNTIME_NAME get --fresh -- "ID"
+```
+
+If the lookup withholds the value, stop and check the current source or
+ask the user. Never fall back to a hot-set line or an old conversation.
 A pointer label cannot answer a question. Use the current source and its
 authority. Report changed or missing evidence and uncertainty explicitly.
 Keep the loaded set stable until the user requests a refresh.

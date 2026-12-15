@@ -256,16 +256,18 @@ def cmd_recall(args) -> int:
             queries = json.loads(_read_text_file(_TextFile("--batch", "-"), []))
         except (ValueError, RecursionError, OSError):
             raise StoreError("expected a UTF-8 JSON list of queries on stdin, up to 2 MiB") from None
-        results = recall_many(store, queries, resolve_pointers=args.resolve,
+        results = recall_many(store, queries, resolve_pointers=args.resolve, fresh=args.fresh,
                               token_budget=args.budget, read_budget=args.read_budget,
                               subject=args.subject, match=args.match)
         _json_out([r.as_json() for r in results])
         return 0
     if args.hot:
+        if args.fresh:
+            raise StoreError("--fresh cannot be combined with --hot")
         if args.subject is not None or args.match != "any":
             raise StoreError("--hot cannot be combined with subject or match filters")
         return _hot(store, args)
-    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
+    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve, fresh=args.fresh,
                     token_budget=args.budget, read_budget=args.read_budget,
                     subject=args.subject, match=args.match)
     if args.json:
@@ -406,10 +408,10 @@ def cmd_renew(args) -> int:
 
 def cmd_get(args) -> int:
     store = _store(args)
-    if args.frame or args.resolve:
+    if args.frame or args.resolve or args.fresh:
         from .sdk import lookup
 
-        checked = lookup(store, args.id, resolve=args.resolve)
+        checked = lookup(store, args.id, resolve=args.resolve, fresh=args.fresh)
         if args.json:
             _json_out({"requested": checked.requested, "entry": checked.entry,
                        "reasons": checked.reasons, "frame": checked.render()})
@@ -1196,6 +1198,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--frame", action="store_true", help="check sources and render a recall frame")
     s.add_argument("--resolve", action="store_true", help="read a pointer target now (implies --frame)")
+    s.add_argument("--fresh", action="store_true",
+                   help="withhold unless sources verify now and any pointer resolves (implies --frame)")
     s.set_defaults(func=cmd_get)
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")
@@ -1207,6 +1211,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hot", action="store_true",
                    help="load the hot set through the kernel (session start); takes no query")
     s.add_argument("--resolve", action="store_true", help="read pointer targets now")
+    s.add_argument("--fresh", action="store_true", help="withhold unverified matches and read pointer targets now")
     s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
     s.add_argument("--read-budget", type=int, default=10, metavar="READS",
                    help="source reads for read-time checks (default 10)")

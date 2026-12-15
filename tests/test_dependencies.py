@@ -101,6 +101,36 @@ def test_30_superseded_id_and_names_in_scope(graph):
     assert all(graph.get(rid).record is not None for rid in dependencies.changed_ids(graph))
 
 
+@pytest.mark.parametrize("queries", [["release", "Acme"], ["Acme", "release"]])
+def test_fresh_batch_withholds_newly_disproved_assumptions(graph, src, monkeypatch, queries):
+    parent = graph.capture(selected_input())
+    write_files(src, {"ops/plan.txt": "release"})
+    child = graph.capture(selected_input(subject="project/release", claim="Schedule the release.",
+                          sources=[SourceInput(ref="ops/plan.txt", select={"kind": "whole"})]))
+    record = graph.get(child.id).record
+    record["depends_on"] = [{"record": parent.id}]
+    hand_write(graph, "records", record)
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    receipts = []
+    monkeypatch.setattr(sdk.recall, "record_load", lambda store, rows: receipts.extend(rows))
+    results = sdk.recall.recall_many(graph, queries, fresh=True)
+    assert all(r.withheld == 1 and not r.entries for r in results)
+    assert not receipts
+
+
+def test_fresh_lookup_withholds_a_verified_value_with_a_changed_assumption(graph):
+    retired(graph)
+    saved = graph.capture(selected_input())
+    record = graph.get(saved.id).record
+    record["depends_on"] = [{"record": "base-old"}]
+    hand_write(graph, "records", record)
+    assert sdk.lookup(graph, saved.id).entry["read_state"] == "verified"
+    result = sdk.lookup(graph, saved.id, fresh=True)
+    assert result.entry is None and result.reasons == [dependencies.LABEL]
+    search = recall(graph, subject=record["subject"], fresh=True)
+    assert search.withheld == 1 and not search.entries
+
+
 def test_30_derivations_cascade_but_warnings_stop_at_one_edge(graph):
     write(graph, "root-value")
     write(graph, "child-one", derived_from=["root-value"])
