@@ -714,7 +714,8 @@ stay unknown and the figures cannot establish provider charges. See
 
 With this module off, new passes omit the token breakdown and the report
 is unavailable. `tendmem budget` still shows limits. Suggestions for
-review intervals and pointer conversions remain planned.
+review intervals and pointer conversions are available through
+[`tendmem budget --intervals`](INTERVALS.md).
 
 ## 15. mcp-server and ui
 

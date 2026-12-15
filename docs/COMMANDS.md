@@ -41,7 +41,7 @@ can be saved before the memory changes.
 
 | Command | Use it to | Effect |
 | --- | --- | --- |
-| `suggest` | Find supporting text or start a [guided capture](SELECTORS.md). | Read by default. Guided save writes. |
+| `suggest` | Find supporting text in [one project](SELECTOR_HINTS.md) or start a [guided capture](SELECTORS.md). | Read by default. Guided save writes. |
 | `capture` | Save a claim or a pointer to a fact that changes often. | Write a record or inbox draft |
 | `import` | Preview [local notes](IMPORT.md) and select items to keep. | Staging commits drafts |
 | `inbox` | Inspect [proposed captures](INBOX.md) before they enter recall. | Read. A person applies or declines. |
@@ -81,7 +81,7 @@ Use the inbox for new captures.
 | `apply` | Recheck and carry out accepted changes. | Write using the reviewed decision digest |
 | `whatif` | Forecast [which memories a retraction affects](DEPENDENCIES.md). | Read |
 | `retract` | Propose withdrawing a claim or marking it never true. | Write a proposal |
-| `budget` | Inspect curation limits and [estimated usage](COSTS.md). | Read |
+| `budget` | Inspect limits, [usage](COSTS.md) and [review intervals](INTERVALS.md). | Read |
 
 ## Connect tools
 

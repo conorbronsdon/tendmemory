@@ -899,6 +899,17 @@ def cmd_retract(args) -> int:
 def cmd_budget(args) -> int:
     store = _store(args)
     b = cfg.curation(store.config)
+    if args.intervals:
+        from .intervals import render, suggest
+
+        if args.usage:
+            raise StoreError("run --intervals separately from --usage")
+        report = suggest(store)
+        if args.json:
+            _json_out(report)
+        else:
+            print(render(report))
+        return 0
     if args.usage:
         from .ledger import render_usage, usage
 
@@ -1340,6 +1351,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("budget", help="the curation budget")
     s.add_argument("--json", action="store_true")
     s.add_argument("--usage", action="store_true", help="weekly maintenance estimates from pass receipts")
+    s.add_argument("--intervals", action="store_true", help="suggest review intervals from current local evidence")
     s.set_defaults(func=cmd_budget)
 
     s = sub.add_parser("export", help="write the store as one bundle")

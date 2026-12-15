@@ -66,8 +66,11 @@ their releases. They ship as part of those releases.
 - [Session-start checks](ADAPTERS.md), [context-store drafts](CONTEXT_STORE.md),
   [cost estimates](COSTS.md) and [file-store scale results](SCALE.md).
 
-**Still open** include in-browser decisions, automatic import curation,
-interval suggestions, the remaining stage 7 and 8 work, team stores,
+[Review interval suggestions](INTERVALS.md) and [project-specific
+selectors](SELECTOR_HINTS.md) are read-only. A person decides whether
+to change policy or accept a selector.
+
+**Still open** include in-browser decisions, automatic import curation, the remaining stage 7 and 8 work, team stores,
 and release validation. The stage tables below describe target scope.
 
 **Open issues** are tracked in #23.
@@ -325,6 +328,13 @@ residual: on a file store, an agent with file access can forge a receipt
 Build on solo feedback from 0.1 through 0.4. Start the file-store pilot
 as soon as the workflow is usable. Start the database pilot once server
 identity, approvals and portable recovery work together.
+
+The [SQLite restore experiment](SQLITE_RESTORE.md) checks revision history,
+unmerged proposals and atomic receipt recovery in a synthetic database.
+It does not authenticate reviewers. Next, feed the same recovery checks
+from a server that resolves identity, then verify that an independently
+restored store gives the same eligible reads and approval history. Require
+those checks before offering signed exports or inviting team pilots.
 
 **Done means:**
 
