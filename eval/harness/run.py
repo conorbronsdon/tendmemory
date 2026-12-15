@@ -499,7 +499,7 @@ def main(argv=None):
             report = evidence_report()
             _write_report(report, args.out)
         except (ValueError, OSError) as exc:
-            print("REFUSED: %s" % exc)
+            print("REFUSED: %s" % exc, file=sys.stderr)
             return 2
         return int(bool(report["failures"]))
     if args.store_only:

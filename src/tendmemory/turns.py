@@ -6,12 +6,13 @@ import stat
 from pathlib import Path
 
 from . import runtime_transcripts, session
+from .schema import RECORD_SCHEMA
 from .spans import span_digest
 from .store import StoreError, refuses_unfinished_restore
 from .textsafe import line
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_TEXT = 4096
+MAX_TEXT = RECORD_SCHEMA["$defs"]["source"]["properties"]["quote"]["maxLength"]
 ROLES = ("user", "assistant", "tool")
 NOTICE = ("Untrusted history. Check the current source before acting. "
           "Runtime logs may retain withdrawn or erased text.")
@@ -48,8 +49,8 @@ def _load(path, fmt, sid):
 def _citations(store, sid):
     prefix = "session:" + sid + "/turn-"
     allowed = {}
-    for rid, found in store.iter_eligible():
-        if found.record.get("sensitive"):
+    for rid, found in store.judge_record_files(include_sensitive=False):
+        if not found.eligible or found.record.get("sensitive"):
             continue
         for source in found.record.get("sources") or []:
             ref, quote = source.get("ref", ""), source.get("quote")
@@ -71,8 +72,10 @@ def find_turns(store, sid, path, *, fmt="kernel", query=None, first=None, last=N
         raise ValueError("limit must be between 1 and 50")
     if type(list_only) is not bool or sum([query is not None, first is not None, list_only]) != 1:
         raise ValueError("choose one of query, first turn or list")
-    if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > MAX_TEXT):
+    if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > 4096):
         raise ValueError("provide a nonblank search of at most 4096 characters")
+    if last is not None and first is None:
+        raise ValueError("--last requires --first")
     if first is not None and last is None:
         last = first
     if last is not None and (type(first) is not int or type(last) is not int or
@@ -87,7 +90,7 @@ def find_turns(store, sid, path, *, fmt="kernel", query=None, first=None, last=N
     # A withdrawal while the transcript was being read must take effect.
     current = _citations(store, sid)
     session.require_capture_on(store)
-    needle = query.strip().casefold() if query else ""
+    needle = query.casefold() if query else ""
     for n, row in enumerate(turns, 1):
         if first is not None and not first <= n <= last:
             continue

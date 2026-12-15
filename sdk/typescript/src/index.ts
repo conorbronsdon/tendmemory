@@ -31,7 +31,11 @@ export type TurnOptions = {
   format?: "kernel" | "codex" | "claude-code";
   role?: "user" | "assistant" | "tool";
   limit?: number;
-} & ({ list: true } | { query: string } | { first: number; last?: number });
+} & (
+  | { list: true; query?: never; first?: never; last?: never }
+  | { query: string; list?: never; first?: never; last?: never }
+  | { first: number; last?: number; list?: never; query?: never }
+);
 
 export interface TurnResult {
   notice: string;

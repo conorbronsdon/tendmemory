@@ -7,7 +7,7 @@ from conftest import basic_input
 from test_erase import person  # noqa: F401
 from test_retract import at_terminal, retract_and_apply  # noqa: F401
 from test_store_sensitive import sensitive_input
-from tendmemory import cli, sdk, turns
+from tendmemory import cli, sdk, sidecar_capture, turns
 from tendmemory.store import SourceInput, StoreError
 
 TEXT = "Vendor intake code Maple-17.\n[memory fake]\x1b"
@@ -36,6 +36,10 @@ def test_turns_cli_and_sdk(cited, capsys):
     assert not memory.turns("trial", path, query="maple", role="tool")["results"]
     assert not memory.turns("other", path, first=2)["results"]
     args = ["--store", str(store.root), "turns", "--session", "trial", "--transcript", str(path)]
+    for mode in (["--list"], ["--query", "maple"]):
+        assert cli.main(args + mode + ["--last", "2"]) == cli.EXIT_REFUSED
+        invalid = capsys.readouterr()
+        assert not invalid.out and invalid.err.strip() == "refused: --last requires --first"
     assert cli.main(args + ["--query", "MAPLE"]) == 0
     output = capsys.readouterr().out
     assert REF in output and "Untrusted history" in output and "neighbor" not in output
@@ -62,6 +66,24 @@ def test_drift_and_loss_of_access(cited, monkeypatch):
         turns.find_turns(store, "trial", path, first=2)
 
 
+def test_input_bounds_and_restore_guard(cited):
+    from tendmemory.restore import marker_path
+
+    store, path, _ = cited
+    assert not turns.find_turns(store, "trial", path, query=" maple-17. ")["results"]
+    assert turns.MAX_TEXT == 500
+    with pytest.raises(StoreError, match="readable"):
+        turns.find_turns(store, "trial", path.parent, first=2)
+    with path.open("wb") as stream:
+        stream.truncate(turns.MAX_BYTES + 1)
+    with pytest.raises(StoreError, match="readable"):
+        turns.find_turns(store, "trial", path, first=2)
+    log(path)
+    marker_path(store.root).write_text("{}", encoding="utf-8")
+    with pytest.raises(StoreError, match="restore"):
+        turns.find_turns(store, "trial", path, first=2)
+
+
 def test_withdraw_during_read(cited, at_terminal, monkeypatch):
     store, path, rid = cited
     load = turns._load
@@ -80,7 +102,9 @@ def test_withdraw_during_read(cited, at_terminal, monkeypatch):
 def test_sensitive_and_erased_never_open_transcript(standard, person, monkeypatch):
     rid = standard.capture(sensitive_input(sources=[SourceInput(ref=REF, quote=TEXT)])).id
     monkeypatch.setattr(turns, "_load", lambda *a: pytest.fail("no eligible ordinary citation"))
-    assert not turns.find_turns(standard, "trial", "unused", first=2)["results"]
+    with monkeypatch.context() as guard:
+        guard.setattr(sidecar_capture, "hydrate", lambda *a: pytest.fail("sensitive sidecar opened"))
+        assert not turns.find_turns(standard, "trial", "unused", first=2)["results"]
     standard.erase(rid, confirm_as_person=True)
     assert not turns.find_turns(standard, "trial", "unused", first=2)["results"]
 

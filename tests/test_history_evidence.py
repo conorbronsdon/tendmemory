@@ -13,6 +13,7 @@ from harness import evidence  # noqa: E402
 def test_evidence_checks_and_citations():
     report = evidence.evidence_report()
     assert report["valid_eval_result"] is False and report["failures"] == 0
+    assert all(set(row["history"]) == {"session", "turn", "role", "at"} for row in report["checks"])
     assert "Maple-17" not in json.dumps(report)
     rows = {row["case"]: row for row in report["checks"]}
     assert {name: row["relation"] for name, row in rows.items()} == {
@@ -74,3 +75,7 @@ def test_cli_distinguishes_success_and_retrieval_failure(monkeypatch, capsys):
     monkeypatch.setattr(evidence.HistorySurface, "search", lambda *_: [])
     assert main(["--history-evidence"]) == 1
     assert json.loads(capsys.readouterr().out)["failures"] == 7
+    monkeypatch.setattr(evidence, "load_manifest", lambda: {"fixtures": []})
+    assert main(["--history-evidence"]) == 2
+    refused = capsys.readouterr()
+    assert not refused.out and "REFUSED" in refused.err

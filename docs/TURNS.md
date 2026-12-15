@@ -42,10 +42,11 @@ synthetic data in the example.
   quotes appropriate for a plain record. Sensitive records never grant
   access, even when unlocked.
 - Choose one of citation listing, literal case-insensitive search, or
-  an inclusive window of at most 50 turns. Filter by user, assistant or
-  tool. The default limit is 10. Raise it to 50 or narrow the request
-  when `more` is true. Files over 8 MiB are refused. Quotes over 4,096
-  characters are excluded. Uncited neighbors and partial quotes stay out.
+  an inclusive window of at most 50 turns. `--last` requires `--first`.
+  Filter by user, assistant or tool. The default limit is 10.
+  Raise it to 50 or narrow the request
+  when `more` is true. Files over 8 MiB are refused. Only full turns within the
+  record schema's 500-character quote limit qualify. Uncited neighbors and partial quotes stay out.
 - The reader checks eligibility before and after reading the file and
   respects capture-off and restore guards. It builds the citation lookup
   in memory for this call. It writes no index, receipt or transcript.

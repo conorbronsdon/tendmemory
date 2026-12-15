@@ -14,7 +14,8 @@ python eval/harness/run.py --history-only
 
 Exit 0 means playback completed, even if a recorded answer failed.
 An invalid replay, missing answer or skipped comparison returns 1.
-The report counts missing answers after retries and names the run count.
+Invalid options or an unreadable file return 2. The report counts missing
+answers after retries and names the run count.
 
 Read `history_diagnostics` in the harness results. Check `mode`,
 `valid_eval_result` and `invalid` first. An offline replay exercises the
