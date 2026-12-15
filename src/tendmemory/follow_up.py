@@ -1,6 +1,6 @@
 """Trace applied reviews and explicitly request another look at a failed item.
 
-This is a projection of counted receipts. No receipt can change a decision.
+This is a projection of counted receipts. The history preserves each decision.
 A fresh flag carries the current record digest, never a previous acceptance.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ def render(data):
     for row in data["items"]:
         lines.append("  review {review_seq}  {id}  {action}  {target}  {outcome}".format(**row))
     if any(row["outcome"] != "applied" for row in data["items"]):
-        lines.extend(["Earlier decisions stay closed. Check the latest evidence before proposing a correction.",
+        lines.extend(["A retry needs a new decision. Check the latest evidence before proposing a correction.",
                       "To request a fresh flag, run tendmem review %s --follow-up ITEM --confirm-as-person"
                       % data["run"]])
     return "\n".join(lines)
@@ -50,10 +50,12 @@ def render(data):
 
 def _plan(store, run, iid):
     rows, audit = _checked(store, run)
-    matches = [r for r in rows if r["id"] == iid and r["outcome"] in ("refused", "stale")]
-    if len(matches) != 1:
-        raise StoreError("follow-up requires a single stale or refused item from --outcomes")
-    row = matches[0]
+    from .review_queue import verified
+
+    data = verified(store, run)
+    if data is None or iid not in data.failures:
+        raise StoreError("follow-up requires a current stale or refused item from --outcomes")
+    row = next(r for r in reversed(rows) if r["id"] == iid)
     rid = row["target"]
     if proposals.open_flags(store).get(rid):
         raise StoreError("this target already has an open flag. Inspect its existing review first")

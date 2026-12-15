@@ -187,7 +187,7 @@ def test_check4_equal_rank_evidence_becomes_a_flag_with_authority_on(setup):
     store, _, rid = setup
     res = run(store, supersede(store, rid))
     assert res.outcome == FLAG
-    assert res.item["downgraded_from"] == "supersede" and "original" not in res.item
+    assert res.item["downgraded_from"] == "supersede" and res.item["original"]["action"] == "supersede"
     assert res.item["target"] == rid
 
 

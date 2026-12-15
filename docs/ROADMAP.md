@@ -32,10 +32,9 @@ their releases. They ship as part of those releases.
 
 **Merged in #58:** the curators, the proposal gate, review, apply, retract, and
 `open flag` (#21).
-- To converge, #21 dropped five features that let stored bookkeeping change
-  review state: the `original` resolution, rechecks closing flags, apply
-  receipts reopening items, flag-only mode, and the `conflict_gone` report.
-- They are tracked for 0.2 in #55.
+- [Review recovery](REVIEW.md#review-a-saved-proposal) adds saved
+  proposals, checked rechecks, retries after failed applies, an optional
+  acceptance floor and human review of conflict reports (#55).
 
 **Also available:**
 - [Batch recall](INDEX.md) shares one eligibility scan and budget across
@@ -67,7 +66,7 @@ their releases. They ship as part of those releases.
 - [Typed JSON and YAML checks](STRUCTURED_SOURCES.md), [reviewed binding](BIND_JSON.md)
   and [migration replay checks](MIGRATE.md).
 - [Apply outcomes and manual follow-up](REVIEW.md#find-out-what-actually-changed).
-  #55 remains open. A fresh flag requires a person and leaves existing decisions intact.
+  New attempts preserve the prior decision history.
 - [Session-start checks](ADAPTERS.md), [context-store drafts](CONTEXT_STORE.md),
   [cost estimates](COSTS.md) and [file-store scale results](SCALE.md).
 

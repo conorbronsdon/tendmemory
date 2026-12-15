@@ -495,7 +495,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
 
 # The subjects of the commits the kernel makes (choice 66).
 KERNEL_COMMIT = re.compile(
-    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|propose|apply|decline)\b")
+    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|propose|apply|decline|review|budget)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -590,6 +590,10 @@ def _curation_scope(kind, data) -> set:
     if kind in ("pass", "proposal"):
         names = ("inputs.json", "proposals.json") if kind == "pass" else ("proposals.json",)
         return {k for k in files if k in {"proposals/%s/%s" % (run, n) for n in names}}
+    if kind == "review":
+        seq = data.get("review_seq")
+        if type(seq) is int and 0 < seq < 2**63:
+            return {"proposals/%s/decisions/%d.json" % (run, seq), "rejections.jsonl"}
     if kind == "apply":
         return {k for k in files if isinstance(k, str) and _RECORD_FILE.fullmatch(k)
                 and valid_id(_RECORD_FILE.fullmatch(k).group(2))}
@@ -648,6 +652,7 @@ RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"
                  # Slice C (choice 92).
                  "curate": {"pass"}, "retract": {"proposal"}, "propose": {"proposal"},
                  "apply": {"apply", "witness"},
+                 "review": {"review"}, "budget": {"flag-only-reset"},
                  "decline": {"decline"}}
 
 
@@ -1117,7 +1122,7 @@ class Store:
                 if path.startswith("receipts/") and path.endswith(".json"):
                     touched.setdefault(path, []).append((sha, subject, st, changes, blob))
         blobs = self._blob_contents({c[2] for h in touched.values() for _, _, _, changes, _ in h
-                                     for c in changes if c[1].startswith("receipts/") and c[0] == "A"})
+                                     for c in changes if c[1].startswith("receipts/") and c[0] == "A" and c[3] in _REGULAR_MODES})
         audit = {}
         for rel, history in touched.items():
             blob = history[-1][4]

@@ -745,6 +745,8 @@ def cmd_curate(args) -> int:
     from . import curate as cur
 
     store = _store(args)
+    if args.plan and (args.conflict_gone or args.plan_id):
+        raise StoreError("request a plan separately from reporting a conflict")
     if args.plan:
         _json_out(cur.plan(store, args.curator, budget_tokens=args.budget, confirm_as_person=args.confirm_as_person))
         return 0
@@ -758,7 +760,8 @@ def cmd_curate(args) -> int:
         except (OSError, ValueError, RecursionError):
             raise StoreError("--proposals needs a readable UTF-8 JSON list of proposals") from None
     result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
-                        confirm_as_person=args.confirm_as_person)
+                        confirm_as_person=args.confirm_as_person, conflict_gone=args.conflict_gone,
+                        plan_id=args.plan_id)
     pending = [r for r in result.rechecks if r["outcome"] == "pending"]
     counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
               "rechecks_pending": len(pending)}
@@ -804,7 +807,7 @@ def _resolutions(values) -> dict:
     for v in values or []:
         iid, sep, how = v.partition("=")
         if not sep:
-            raise ValueError("--resolve is ITEM=HOW, HOW one of retract:never_true, retract:withdrawn, "
+            raise ValueError("--resolve is ITEM=HOW, HOW one of original, retract:never_true, retract:withdrawn, "
                              "confirm or supersede, optionally @ID")
         out[iid.strip()] = how.strip()
     return out
@@ -862,7 +865,10 @@ def cmd_review(args) -> int:
                             confirm_successors=args.confirm_successor)
         print("recorded review %d of run %s" % (out["seq"], args.run))
         print("review-sha256 %s" % out["review_sha256"])
-        print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
+        if out.get("report"):
+            print("Accepted the conflict report. No record changes to apply.")
+        else:
+            print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
         return 0
     if args.statement or args.successor or args.confirm_successor:
         print("refused: --statement, --successor and --confirm-successor go with --accept or --resolve",
@@ -890,7 +896,7 @@ def cmd_apply(args) -> int:
     for iid in result.applied:
         print("applied %s" % iid)
     for s in result.stale:
-        print("stale %s: a record or span changed since review; it stays decided, so propose it again" % s["id"])
+        print("stale %s: a record or span changed since review; inspect review --queue for the next decision" % s["id"])
     for r in result.refused:
         print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
     print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
@@ -912,8 +918,18 @@ def cmd_retract(args) -> int:
 
 
 def cmd_budget(args) -> int:
+    from .curate import flag_only, reset_flag_only
+
     store = _store(args)
     b = cfg.curation(store.config)
+    if args.reset_flag_only:
+        if args.usage or args.json:
+            raise StoreError("reset flag-only mode separately from budget reports")
+        reset_flag_only(store, args.confirm_as_person)
+        print("Reset flag-only mode and the acceptance window.")
+        return 0
+    if args.confirm_as_person:
+        raise StoreError("--confirm-as-person requires --reset-flag-only")
     if args.usage:
         from .ledger import render_usage, usage
 
@@ -924,8 +940,12 @@ def cmd_budget(args) -> int:
         print(render_usage(report))
         return 0
     if args.json:
-        _json_out({"budget": b, "curators": cfg.curators(store.config)})
+        _json_out({"budget": b, "curators": cfg.curators(store.config),
+                   "accept_floor": cfg.accept_floor(store.config), "flag_only": flag_only(store, "rot")})
         return 0
+    if cfg.accept_floor(store.config):
+        print("rot acceptance floor %g, flag-only mode %s" %
+              (cfg.accept_floor(store.config), "on" if flag_only(store, "rot") else "off"))
     print("per pass: records %d, source reads %d, proposals %d, tokens %d"
           % (b["records"], b["source_reads"], b["proposals"], b["tokens"]))
     return 0
@@ -1320,6 +1340,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("curate", help="run a curator pass; writes proposals, never records")
     s.add_argument("curator", choices=("lint", "rot", *cfg.CURATORS_BUILT))
     s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
+    s.add_argument("--conflict-gone", metavar="RUN#ITEM", help="report a due contradiction for human review")
+    s.add_argument("--plan-id", help="current plan digest required with --conflict-gone")
     s.add_argument("--proposals", help="a JSON list of proposals (file or - for stdin), taken through the gate")
     s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
     s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
@@ -1338,7 +1360,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reject", action="append", default=[], metavar="ITEM")
     s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
     s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
-                   help="resolve a flag: retract:never_true, retract:withdrawn, confirm or supersede, "
+                   help="resolve a flag: original (no override), retract:never_true, retract:withdrawn, confirm or supersede, "
                    "optionally @ID of the flag's target or a record it cites")
     s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
                    help="the successor's claim for a supersede resolution")
@@ -1369,6 +1391,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("budget", help="the curation budget")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--reset-flag-only", action="store_true", help="restart the acceptance window as a person")
+    s.add_argument("--confirm-as-person", action="store_true")
     s.add_argument("--usage", action="store_true", help="weekly maintenance estimates from pass receipts")
     s.set_defaults(func=cmd_budget)
 
