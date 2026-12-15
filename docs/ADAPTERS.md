@@ -65,6 +65,8 @@ uninstall. Keep other project skills and runtime settings intact.
 
 ## Session-start source check
 
+Run `python -m tendmemory.rehearse` to [test the cue and pointer recovery](STARTUP_PAIR.md) on a disposable example.
+
 The Claude Code hook, Codex start prompt and all three skills load the
 hot set through the kernel. They also check for changes to committed
 local evidence. Run `tendmem --store PATH adapter session-start` from a
