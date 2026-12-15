@@ -1,6 +1,10 @@
 # Roadmap
 
-Status: in progress, toward 0.1.
+The current build is a file-store preview working toward 0.1.
+**0.5 is the feature-complete target.** It includes the earlier releases,
+team storage and a candidate contract that people can test. **1.0 is the
+compatibility commitment** after outside use, fixes and migration tests.
+See [what moves forward](#preparing-for-10-during-05).
 
 **Merged:**
 - slice A: the record model, the file store, capture, and configuration;
@@ -321,6 +325,26 @@ notes will say.
 Not in 0.4: comparison against other memory systems, any risk module other
 than `abstain-notices`, `db-backend`, `shared-scope`.
 
+### 0.4.x public beta
+
+Once 0.4 clears its gates, ship small updates as they pass the same checks.
+Use 0.4.1 for the first fixes or compatible additions that help individual
+developers complete a real task. Choose subsequent patches from pilot
+feedback. Keep breaking changes for a minor release.
+
+- Start with installation, first recall and recovery when evidence changes.
+  Rehearse the [vendor example](SEARCH.md) from a clean install. Verify
+  that a search by name withholds the stale reminder premise and that a
+  pointer reads the new decision.
+- Compare historical retrieval with raw transcripts and with transcripts
+  plus current sources. Track wrong answers, abstentions and read costs
+  before expanding access to history.
+- Turn repeated pilot mistakes into regression cases. Check that proposed
+  corrections still require review and that unaffected records stay usable.
+
+Keep developing the shared store and team workflows for 0.5 in parallel.
+Record pilot outcomes and unresolved failures for the 1.0 review.
+
 ### 0.5: teams
 
 Stage 11: `db-backend` (branch-and-merge proposals, a write policy with
@@ -331,8 +355,9 @@ residual: on a file store, an agent with file access can forge a receipt
 ([SECURITY.md](../SECURITY.md)). A shared git store stays possible before
 0.5, with `doctor` saying approvals are not attributable.
 
-This is last among the 0.x releases on purpose, so that solo feedback from
-0.1 to 0.4 shapes the team backend.
+Build on solo feedback from 0.1 through 0.4. Start the file-store pilot
+as soon as the workflow is usable. Start the database pilot once server
+identity, approvals and portable recovery work together.
 
 **Done means:**
 
@@ -347,6 +372,29 @@ This is last among the 0.x releases on purpose, so that solo feedback from
 - On `shared-scope`, every approval names the identity the server resolved;
   on a shared git store, `doctor` says approvals are not attributable.
 - Open question 13 settled.
+- Verify signed exports against the intended signing identity and refuse
+  altered bundles. Exercise a portable restore with the resulting files.
+- Record the [candidate review](RELEASE.md#05-candidate-review) on the
+  tested revision. A maintainer checks the artifacts listed there.
+
+### Preparing for 1.0 during 0.5
+
+Use the 0.5 cycle to exercise everything we expect to support. Subsequent
+0.x updates can still change those choices in response to feedback.
+
+| Area | Deliver by 0.5 | Decide at 1.0 |
+| --- | --- | --- |
+| Formats and storage | Identify candidate record and sidecar schemas. Run the same contract tests on both backends, including export and recovery. | Freeze the revised formats and storage guarantees. |
+| CLI and clients | Inventory documented commands, flags, exit codes, machine output, SDK calls, MCP tools and adapter behavior. Mark experiments explicitly. Test the same changed, missing and restored source through supported clients. | Designate the interfaces that will stay compatible. |
+| Upgrades | Rehearse upgrade and recovery against an earlier store. Include pending reviews and changed evidence. Ship migrations with breaking changes as they land. | Recheck migrations after the last feedback-driven change. |
+| Feedback | Give pilots setup, rollback and private reporting instructions. Log received issues and retest any fixes. Record when no feedback has arrived. | Confirm the outside-use criteria and resolve remaining format and CLI feedback. |
+| Policy and security | Publish the proposed compatibility rules and review the implemented file and shared-store boundaries. Document known limits and test failures. | Activate the policy and review the security claims against observed usage. |
+
+Review the paired correction results before adding automatic curation.
+Report what searchable history adds with and without fresh sources, and
+what maintaining records adds over both. Distinguish scripted rehearsal
+from measured model results. The later experiments in stages 9 and 10
+still depend on real-store evidence.
 
 ### 1.0: freeze and feedback
 

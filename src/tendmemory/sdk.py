@@ -8,7 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import checking, checks, config, curate, history, hotset, imports, inbox, proposals, recall, review, session
+from . import (checking, checks, config, curate, history, hotset, imports, inbox,
+               proposals, recall, review, session)
 from .person import PersonRequired
 from .recall import RecallResult, render_result
 from .recordfile import file_errors, split_record_file
@@ -39,7 +40,7 @@ class Lookup:
 
 
 @refuses_unfinished_restore
-def lookup(store: Store, rid: str, *, resolve: bool = False,
+def lookup(store: Store, rid: str, *, resolve: bool = False, fresh: bool = False,
            read_budget: int = checks.DEFAULT_READ_BUDGET) -> Lookup:
     """Resolve a supersession chain first, then check the eligible successor."""
     with store.shared_reads():
@@ -50,8 +51,12 @@ def lookup(store: Store, rid: str, *, resolve: bool = False,
         cache = checks.ChecksFile(store.root)
         at = _ts(store.clock())
         state = checks.read_state(found.record, store.source_root(), budget, cache, at)
-        entry = recall.build_entry(store, found.id, found, state, resolve,
-                                   recall.DEFAULT_TOKEN_BUDGET, at, budget)
+        # A withheld change still belongs in the rot curator's queue.
+        cache.save()
+        entry, refusal = recall.checked_entry(store, found.id, found, state, resolve,
+                                               recall.DEFAULT_TOKEN_BUDGET, at, budget, fresh=fresh)
+        if refusal:
+            return Lookup(rid, None, [refusal])
         # A flag is visible only if the caller can still read all its citations.
         # Following a supersession link does not make its predecessor eligible.
         flags = proposals.open_flags(store).get(found.id, [])
@@ -64,7 +69,6 @@ def lookup(store: Store, rid: str, *, resolve: bool = False,
                     classes[key] = other.authority
             labels = proposals.open_flag_labels(store, store.config["modules"]["authority"], classes)
             entry["labels"].extend(labels.get(found.id, []))
-        cache.save()
         return Lookup(rid, entry, [], sha256=found.sha256)
 
 
@@ -151,22 +155,23 @@ class Memory:
     def capture_off(self) -> dict:
         return session.turn_off(self._open())
 
-    def get(self, rid: str, *, resolve: bool = False,
+    def get(self, rid: str, *, resolve: bool = False, fresh: bool = False,
             read_budget: int = checks.DEFAULT_READ_BUDGET) -> Lookup:
-        return lookup(self._open(), rid, resolve=resolve, read_budget=read_budget)
+        """With fresh=True require current evidence and resolve pointers."""
+        return lookup(self._open(), rid, resolve=resolve, fresh=fresh, read_budget=read_budget)
 
     def recall_many(self, queries: list[str], *, subject: str | None = None, match: str = "any",
-                    resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+                    resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
                     read_budget: int = checks.DEFAULT_READ_BUDGET) -> list[RecallResult]:
         """Search multiple queries in order with shared read and token budgets."""
-        return recall.recall_many(self._open(), queries, resolve_pointers=resolve, subject=subject,
+        return recall.recall_many(self._open(), queries, resolve_pointers=resolve, fresh=fresh, subject=subject,
                                   match=match, token_budget=token_budget, read_budget=read_budget)
 
     def recall(self, query: str = "", *, subject: str | None = None, match: str = "any",
-               resolve: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
+               resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
                read_budget: int = checks.DEFAULT_READ_BUDGET) -> RecallResult:
         """Search any or all words, optionally within a subject subtree."""
-        return recall.recall(self._open(), query, resolve_pointers=resolve, subject=subject,
+        return recall.recall(self._open(), query, resolve_pointers=resolve, fresh=fresh, subject=subject,
                              match=match, token_budget=token_budget, read_budget=read_budget)
 
     def hot(self) -> hotset.HotLoad:

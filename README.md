@@ -23,6 +23,17 @@ Run these commands in a virtual environment from a checkout of this repository.
 
 ```sh
 python -m pip install .
+python -m tendmemory.demo
+```
+
+Should the agent send an approval reminder? The short demo checks a
+saved claim and reads the updated vendor register through a pointer.
+It uses synthetic data and removes the temporary stores on exit.
+See [how to check a value before acting](docs/SEARCH.md#check-a-value-just-before-acting).
+
+To inspect the same scenario in a browser, run
+
+```sh
 tendmem ui --demo
 ```
 
@@ -49,6 +60,11 @@ tendmem --store search-demo/store recall --subject vendor corvane
 tendmem --store search-demo/pointer-store recall corvane --resolve
 tendmem --store search-demo/store status
 ```
+
+Before drafting a reminder, try `tendmem --store search-demo/store recall --fresh corvane`.
+Tend withholds the outdated claim. Run the same search against
+`search-demo/pointer-store` to read the updated row. See the
+[search guide](docs/SEARCH.md) for partial results and source checks.
 
 [Status](docs/STATUS.md) is a local inventory. Run `tendmem check` from
 the store directory when you need a fresh comparison.

@@ -18,6 +18,8 @@ MAX_LINE = 128 * 1024
 MAX_TEXT = 64 * 1024
 _ID = {"type": "string", "minLength": 3, "maxLength": 80, "pattern": RECORD_ID_RE.pattern}
 _DAY = {"type": "string", "format": "date"}
+_FRESH = {"type": "boolean", "default": False,
+          "description": "Require a verified read now and resolve pointers. Check authority separately."}
 _RESOLVE = {"type": "boolean", "default": False, "description": "Read pointer targets now."}
 
 
@@ -33,7 +35,8 @@ def _tool(name, description, properties, required, *, read_only=True):
 TOOLS = {
     t["name"]: t for t in (
         _tool("recall", "Search eligible memories by words or subject path. Check the read state "
-              "and authority before relying on a result.",
+              "and authority before relying on a result. Use fresh to withhold unverified matches. "
+              "Any withheld or omitted count means the search is partial.",
               {"query": {"type": "string", "maxLength": 1024,
                          "description": "Unicode words to find. Use an empty string only to browse a subject."},
                "subject": {"type": "string", "minLength": 1,
@@ -41,9 +44,12 @@ TOOLS = {
                            "description": "Limit to an ASCII subject path and its descendants, e.g. vendor/acme."},
                "match": {"type": "string", "enum": ["any", "all"], "default": "any",
                          "description": "Require any or all query words across subject, entities and claim."},
-               "resolve": _RESOLVE}, ["query"]),
+               "resolve": _RESOLVE, "fresh": _FRESH}, ["query"]),
         _tool("get", "Read one eligible memory by ID, following supersession. Returns its current "
-              "read state and claim, or a pointer.", {"id": _ID, "resolve": _RESOLVE}, ["id"]),
+              "read state and claim, or a pointer. Use fresh before acting on a remembered value.",
+              {"id": _ID, "resolve": _RESOLVE,
+               "fresh": _FRESH},
+              ["id"]),
         _tool("why", "Inspect eligibility, sources and dependencies by ID. Historical, never evidence.",
               {"id": _ID}, ["id"]),
         _tool("history", "Trace an ID or query a date (YYYY-MM-DD). Use valid_at for validity "
@@ -167,12 +173,15 @@ def _call(base, name, args, allow_requests=False):
         query = args["query"]
         if query and not words(query):
             return _result("Include at least one word or use an empty query with a subject.", True)
-        result = recall(store, query, resolve_pointers=resolve,
+        result = recall(store, query, resolve_pointers=resolve, fresh=args.get("fresh", False),
                         subject=args.get("subject"), match=args.get("match", "any"))
         return _result(render_result(result))
     if name == "get":
-        result = lookup(store, rid, resolve=resolve)
+        fresh = args.get("fresh", False)
+        result = lookup(store, rid, resolve=resolve, fresh=fresh)
         if result.entry is None:
+            if fresh:
+                return _result("No fresh evidence for this ID. Check the current source or ask before acting.", True)
             return _result("No eligible memory for this ID. Use why to inspect it.", True)
         text = result.render()
         if allow_requests and result.sha256:

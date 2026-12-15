@@ -56,6 +56,7 @@ export interface RecallResult {
   query: string;
   results: Entry[];
   omitted: number;
+  withheld?: number;
   token_budget: number;
   reads_left: number;
 }

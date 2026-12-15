@@ -100,6 +100,78 @@ def test_pointer_uses_current_span_or_no_value(client, src):
     assert client.get(rid, resolve=True).entry["resolved"]["status"] == "unreadable"
 
 
+def test_fresh_search_shares_read_budget_and_preserves_normal_output(client, src):
+    saved = client.capture(selected_input())
+    first, second = client.recall_many(["Acme", "Acme"], fresh=True, read_budget=1)
+    assert first.entries[0]["id"] == saved.id and first.withheld == 0
+    assert second.entries == [] and second.withheld == 1 and second.reads_left == 0
+    limited = client.recall("Acme", fresh=True, token_budget=1)
+    assert limited.omitted == 1 and limited.withheld == 0
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    blocked = client.recall(subject="vendor", fresh=True)
+    assert blocked.entries == [] and blocked.withheld == 1
+    assert saved.id in sdk.checks.ChecksFile(client.root).queue
+    ordinary = client.recall("Acme").as_json()
+    assert "withheld" not in ordinary and ordinary["results"][0]["id"] == saved.id
+
+
+def test_fresh_value_requires_all_direct_sources_on_this_read(client, src):
+    saved = client.capture(selected_input())
+    original = saved.path.read_bytes()
+    assert client.get(saved.id, fresh=True, read_budget=0).entry is None
+    assert client.get(saved.id, fresh=True).entry["class"] == "agent_report"
+    assert client.get(saved.id, fresh=True, read_budget=0).entry is None
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Nimbrel", "Other")})
+    assert client.get(saved.id, fresh=True).entry["read_state"] == "verified"
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    stale = client.get(saved.id, fresh=True)
+    assert stale.entry is stale.sha256 is None and stale.render() == ""
+    assert "source changed" in stale.reasons[0]
+    assert saved.id in sdk.checks.ChecksFile(client.root).queue
+    (src / "ops/approvals.md").unlink()
+    assert "unverifiable" in client.get(saved.id, fresh=True).reasons[0]
+    assert saved.path.read_bytes() == original
+
+
+def test_fresh_multi_source_read_requires_budget_for_both(client, src):
+    write_files(src, {"ops/account.txt": "Active"})
+    req = selected_input()
+    req.sources.append(sdk.SourceInput(ref="ops/account.txt", select={"kind": "whole"}))
+    rid = client.capture(req).id
+    assert client.get(rid, fresh=True, read_budget=2).entry is not None
+    assert client.get(rid, fresh=True, read_budget=1).entry is None
+    write_files(src, {"ops/account.txt": "Inactive"})
+    assert client.get(rid, fresh=True, read_budget=2).entry is None
+
+
+def test_fresh_does_not_treat_partial_evidence_as_complete(client):
+    note = client.capture(basic_input())
+    assert not client.get(note.id, fresh=True).entry
+    req = selected_input()
+    req.sources.append(sdk.SourceInput(ref="session:example/turn-1"))
+    rid = client.capture(req).id
+    assert client.get(rid).entry["read_state"] == "verified"
+    assert "incomplete evidence" in client.get(rid, fresh=True).reasons[0]
+    assert client.recall("Acme", fresh=True).withheld == 1
+
+
+def test_fresh_pointer_needs_a_live_target_even_when_its_evidence_matches(client, src):
+    rid = client.capture(selected_input(mode="pointer", claim="Read the Acme approval.",
+        sources=[sdk.SourceInput(ref="ops/approvals.md", select={"kind": "lines", "from": 1, "to": 1})],
+        pointer={"ref": "ops/approvals.md", "select": dict(ACME_ROW, columns=["Status"])})).id
+    assert client.get(rid, fresh=True, read_budget=1).entry is None
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    current = client.get(rid, fresh=True)
+    assert current.entry["resolved"]["class"] == "untrusted"
+    assert "Status: Approved" in current.render() and "Pending" not in current.render()
+    assert client.recall("Acme", fresh=True, read_budget=1).withheld == 1
+    live = client.recall("Acme", fresh=True).entries[0]["resolved"]
+    assert live["class"] == "untrusted" and "Status: Approved" in live["text"]
+    write_files(src, {"ops/approvals.md": REGISTER.splitlines()[0] + "\n"})
+    assert client.get(rid).entry["read_state"] == "verified"
+    assert client.get(rid, fresh=True).entry is None
+
+
 def test_capture_switch_precedes_reading_transcript(client, monkeypatch):
     client.capture_off()
     monkeypatch.setenv("TENDMEM_TRANSCRIPT", "not-a-file")
@@ -229,6 +301,7 @@ def test_supersession_follows_reviewed_evidence(tmp_path, src, clock, terminal, 
     else:
         assert result.applied == [sid]
         assert current.entry["id"] != rid
+        assert client.get(rid, fresh=True).entry == current.entry
         assert current.entry == client.recall("acme").entries[0]
         assert "pending" not in current.render().lower()
         assert len(client.history(rid)["records"]) == 2

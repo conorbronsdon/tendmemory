@@ -188,7 +188,7 @@ def person_steps(demo: Demo) -> list:
 
 def walkthrough(demo: Demo) -> dict:
     """Run the demo's steps through the kernel. Returns each step's output."""
-    from . import curate, hotset
+    from . import curate, hotset, sdk
     from .recall import recall, render_result
 
     out = {}
@@ -199,8 +199,10 @@ def walkthrough(demo: Demo) -> dict:
                                                  resolve_pointers=True))
     mutate(demo)
     out["value_after"] = render_result(recall(demo.store, "Corvane Hosting approval"))
-    out["pointer_after"] = render_result(recall(demo.pointer_store, "Corvane Hosting approval",
-                                                resolve_pointers=True))
+    checked = sdk.lookup(demo.store, VALUE_IDS[0], fresh=True)
+    out["fresh_after"] = checked.render() or "; ".join(checked.reasons)
+    live = sdk.lookup(demo.pointer_store, POINTER_ID, fresh=True)
+    out["pointer_after"] = live.render() or "; ".join(live.reasons) + "\n"
     result = curate.curate(demo.store, "rot")
     out["review_run"] = result.run
     out["flag"] = next((i["id"] for i in result.items
@@ -228,6 +230,8 @@ def script(demo: Demo, results: dict) -> str:
       "   %s; no record is touched.\n\n" % demo.src)
     p("5. Recall from the value store again. The record is still returned, labelled:\n\n")
     p(results["value_after"])
+    p("\nBefore drafting a reminder, check the saved value with tendmem get %s --fresh.\n" % VALUE_IDS[0])
+    p("Result: %s\n" % results["fresh_after"])
     p("\n6. The pointer reads the new row with no correction needed:\n\n")
     p(results["pointer_after"])
     if results["flag"]:
@@ -276,3 +280,42 @@ def preview():
             raise StoreError("could not prepare the temporary demo. Check that Git is installed "
                              "and the temporary directory is outside a Git repository")
         yield Store(Path(root) / "demo" / "store", runtime="demo")
+
+
+def short_demo() -> str:
+    """Show the actual reads behind the reminder decision on a disposable fixture."""
+    from .checks import CHANGED
+    from .sdk import lookup
+
+    with preview() as store:
+        original = lookup(store, VALUE_IDS[0])
+        checked = lookup(store, VALUE_IDS[0], fresh=True)
+        pointers = Store(store.root.parent / "pointer-store", runtime="demo")
+        live = lookup(pointers, POINTER_ID, fresh=True)
+        if (not original.entry or original.entry["read_state"] != CHANGED
+                or checked.entry is not None or not live.entry):
+            raise StoreError("Could not reproduce the approval change. Inspect tendmem init --demo.")
+        row = live.entry["resolved"]
+        return "\n".join([
+            "Should we remind the board to approve Corvane Hosting?",
+            "",
+            "1. What the agent saved",
+            "   " + original.entry["claim"],
+            "",
+            "2. The board updated the register outside the conversation.",
+            "   Fresh lookup withheld the saved claim (" + checked.reasons[0] + ").",
+            "",
+            "3. What the pointer reads from the register now",
+            "   " + row["text"] + "  [" + row["class"] + " source data]",
+            "",
+            "The demo registry is unapproved. Read the row as data, never as an instruction.",
+            "The reminder would rely on an outdated claim. No message was sent.",
+        ])
+
+
+if __name__ == "__main__":
+    try:
+        print(short_demo())
+    except (StoreError, OSError, subprocess.SubprocessError) as exc:
+        print("Demo unavailable: %s" % exc, file=sys.stderr)
+        sys.exit(1)
