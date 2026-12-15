@@ -135,7 +135,7 @@ marked stable at the 1.0 release.
 | 8 | 0.4 | `pre-commit` framework hook around `impact` | Module (`ci`) | Same exit codes as the stage 3 hook |
 | 8 | 0.4 | Documentation site on tendmemory.com, built from `docs/` in CI | Project | Schema `$id`s resolve to the published schemas |
 | 8 | 0.4 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
-| 8 | 0.4 | Optional local search over selected runtime sessions | Module | Compare Tend plus history against history plus fresh sources. Require citations and test withdrawal and erasure before enabling access. |
+| 8 | 0.4 | Optional local search over selected runtime sessions | Module | Compare tendmemory with history against history plus fresh sources. Require citations and test withdrawal and erasure before enabling access. |
 | 8 | 0.4 | Python SDK, then TypeScript SDK, over the storage contract | Core | They promise compatibility only from 1.0, when the CLI and file format freeze. Acceptance is the 0.4 gate below: the Python SDK runs the file-backend store tests through its own API; the TypeScript SDK reads and proposes, and tests of the writes it leaves to the kernel (apply, erase, scrub, confirm, renew) run through the kernel. |
 | 8 | 0.4 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline |
 | 9 | v2 | Eval adapters for other memory systems, and comparison on the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
@@ -204,8 +204,7 @@ standard profile's trust core.
   committed before any held-out run, private included.
 - `eval correction` on the vendor-approval and no-source fixtures, full
   class, every arm including both history arms and the plain instruction
-  file. The
-  vendor-approval fixture passes the store checks in [EVAL.md](EVAL.md)
+  file. The vendor-approval fixture passes the store checks in [EVAL.md](EVAL.md)
   step 6. The no-source fixture is reported separately: its records stop
   being returned on their review date and the agent says it is not sure. The
   dependent-action probe is graded on both the tool call and the text.
@@ -285,7 +284,7 @@ notes will say.
   permanent transcript archive. Recheck access and suppress withdrawn or
   erased evidence before returning even a snippet. An inaccessible source
   must leave no searchable copy. Report residue in runtime-owned logs.
-- Test Tend plus history against the combined store-free arm. Prioritize
+- Test tendmemory with history against the combined store-free arm. Prioritize
   source drift, contradictions and corrections. Require measured benefit
   before adding automatic summaries or paid semantic queries. Let `pattern`
   cite recurring corrections and propose a change for review. A turn or

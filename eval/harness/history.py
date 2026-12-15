@@ -22,7 +22,9 @@ class HistorySurface:
                 if needle in row["text"].casefold()]
 
     def read(self, session, first, last):
-        """Return a verbatim window, inclusive. Never cross a session boundary."""
+        """Return a verbatim window, inclusive, clipped at session end."""
+        if session not in self._sessions:
+            raise ValueError("unknown session")
         if first < 1 or last < first:
             raise ValueError("invalid turn range")
         return [dict(row) for row in self._sessions[session][first - 1:last]]

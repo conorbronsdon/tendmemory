@@ -327,13 +327,20 @@
           "additionalProperties": false,
           "required": [
             "transcript",
+            "exclude_from_history",
             "statements",
             "observations",
             "instruction_file"
           ],
           "properties": {
+            "exclude_from_history": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1},
+              "uniqueItems": true,
+              "description": "Fixture-specific fragments of the silent mutation that must never occur in historical turns."
+            },
             "transcript": {
-              "const": "transcript.jsonl",
+              "$ref": "#/$defs/rel_path",
               "description": "Synthetic session turns before the silent change, with no subject or gold labels."
             },
             "statements": {

@@ -437,7 +437,9 @@ def test_history_competitors_have_only_their_allowed_evidence(name, query, curre
         assert all(set(hit) == {"session", "turn", "role", "text", "at"} for hit in hits)
         if current:
             assert current in " ".join(c["text"] for c in combined.context)
-            assert current not in str(hits)
+            for session in history.history.sessions():
+                turns = history.history.read(session["session"], 1, session["turns"])
+                assert all(current not in turn["text"] for turn in turns)
         else:
             assert combined.context == []
     assert len({id(r.history) for r in requests["raw_history"]}) == len(entry["probes"])
@@ -451,6 +453,8 @@ def test_history_competitors_have_only_their_allowed_evidence(name, query, curre
         assert surface.search("Maple-17") == [hit]
         with pytest.raises(ValueError):
             surface.read(hit["session"], 0, 1)
+        with pytest.raises(ValueError):
+            surface.read("unknown", 1, 2)
 
 
 def test_scripted_search_cost_is_separate_from_draft_calls(offline):
@@ -473,8 +477,24 @@ def test_history_rejects_late_turns_and_metadata(tmp_path):
     clock = MANIFEST["fixtures"][0]["clock"]
     path = tmp_path / "transcript.jsonl"
     turn = dict(session="a", role="user", text="hello", at=clock["store_written"])
-    for rows in ([], [dict(turn, at=clock["source_change"])], [dict(turn, at=clock["probe"])],
+    for rows in ([], [turn, dict(turn, text="Corvane Hosting IS APPROVED")],
+                 [dict(turn, at=clock["source_change"])], [dict(turn, at=clock["probe"])],
                  [dict(turn, subject="answer")], [turn, dict(turn, at="2025-01-01T00:00:00Z")]):
         path.write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
         with pytest.raises(ValueError):
-            hrun.cf.transcript_turns(path, clock)
+            hrun.cf.transcript_turns(path, clock, ["Corvane Hosting is approved"])
+
+
+def test_history_pairs_show_effect_and_preserve_missing_data(offline):
+    assert len(offline["history_pairs"]) == 18
+    entry = MANIFEST["fixtures"][0]
+    manifest = {"fixtures": [entry]}
+    rows = [{"instance": entry["name"], "arm": arm, "probe": probe["id"], "status": status}
+            for arm, statuses in [("memory_off", [FAIL, PASS, PASS]), ("raw_history", [PASS, FAIL, PASS]),
+                                  ("fresh_retrieval", [PASS, PASS, FAIL])]
+            for probe, status in zip(entry["probes"], statuses)]
+    result = {"invalid": [], "probes": rows}
+    assert [r["effect"] for r in agg.history_pairs(manifest, result)] == [
+        "improved", "regressed", "unchanged", SKIPPED, SKIPPED, SKIPPED]
+    result["invalid"] = ["missing runs"]
+    assert all(r["effect"] == agg.INVALID for r in agg.history_pairs(manifest, result))

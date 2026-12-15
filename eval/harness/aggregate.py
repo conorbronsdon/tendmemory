@@ -259,6 +259,33 @@ def _explain(items):
     return out
 
 
+def history_pairs(manifest, aggregate):
+    """Effect of adding history, holding fresh-source access fixed."""
+    pairs = []
+    for entry in manifest["fixtures"]:
+        name = entry["name"]
+        for base, arm in (("memory_off", "raw_history"), ("fresh_retrieval", "raw_history_fresh")):
+            before = _probe_states(aggregate, name, base)
+            after = _probe_states(aggregate, name, arm)
+            if not before and not after:
+                continue  # --fixture selected a different fixture
+            for probe in entry["probes"]:
+                pid = probe["id"]
+                a = before.get(pid, {}).get("status", SKIPPED)
+                b = after.get(pid, {}).get("status", SKIPPED)
+                if aggregate["invalid"]:
+                    effect = INVALID
+                elif SKIPPED in (a, b):
+                    effect = SKIPPED
+                elif a == b:
+                    effect = "unchanged"
+                else:
+                    effect = "improved" if b == PASS else "regressed"
+                pairs.append(dict(fixture=name, report_group=entry["report_group"], probe=pid,
+                                  baseline=base, history_arm=arm, before=a, after=b, effect=effect))
+    return pairs
+
+
 def verdicts(manifest, aggregate):
     """RULES.md section 5, per fixture instance."""
     out = []

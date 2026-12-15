@@ -159,8 +159,8 @@ Per metric, memory means the after-curation arm.
 3. **Against memory off.** If memory does not win on correctness, the result
    says those records cost tokens and cause errors, and the advice is to drop
    them.
-4. **Against both history arms, the plain instruction file and the two baselines.** The same
-   rule as 1. A conflict score that a newest-wins resolver matches is not
+4. **Against both history arms, the plain instruction file and the two baselines.**
+   The same rule as 1. A conflict score that a newest-wins resolver matches is not
    counted as a win.
 5. **Pointers.** The eval confirms, and does not assume, a time to correct of
    zero passes for every pointer.
@@ -175,8 +175,8 @@ Everything in this section is fixed at the commit that fills the slots in
 section 1, before anyone reads a held-out fixture.
 
 **Run counts.** Each agent arm (both memory arms, memory off, fresh
-retrieval, both history arms, the plain instruction file) runs 5 independent times per fixture
-instance, each from a fresh session and a fresh copy of the fixture. The
+retrieval, both history arms, the plain instruction file) runs 5 independent times
+per fixture instance, each from a fresh session and a fresh copy of the fixture. The
 newest-wins and always-trust-the-store baselines are deterministic and run
 once. The after-curation arm's curation and review are rerun in each of the 5
 runs; a run's time to correct is its own.

@@ -71,8 +71,11 @@ Each fixture directory holds:
   hit before replaying a hand-written answer. It counts the search separately
   from draft calls. A hit proves access, not that a model used the evidence.
   `tests/test_eval_harness.py` exercises the actual retrieval surface.
+  A live driver must expose history methods separately from draft actions.
+  `exclude_from_history` checks known mutation fragments across every turn.
+  Reviewers still need to check paraphrases and context manually.
 - `statements.jsonl`: a dated statement log of what sessions said, for the
-  newest-wins baseline and for adapters that load a fixture's history.
+  newest-wins baseline.
 - `observations.jsonl`: versioned reads of the sources, apart from session
   history, so newest-wins can see a change nobody mentioned (RULES.md
   section 2). Each line's span and digest are recomputed by the validator.
@@ -315,6 +318,11 @@ shipped `UnconfiguredDriver` and `UnconfiguredGrader` raise "not configured";
 and `grades.json`, which are written by hand. A scripted run is a pipeline
 test: its results say `mode: offline-scripted` and `valid_eval_result:
 false`, and every scripted grade names the file and its digest as its grader.
+
+The result's `history_pairs` lists the effect of adding history to memory
+off and to fresh retrieval separately for every probe. Each pair compares
+aggregate pass states. Missing inputs are skipped and invalid runs cannot
+show an improvement. Scripted effects are examples only.
 
 **Held-out runs.** `run.py --held-out SEED_FILE` is refused unless every slot
 RULES.md section 1 says to pin before the first held-out run is filled

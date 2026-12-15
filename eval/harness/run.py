@@ -206,7 +206,7 @@ class Harness:
         history = None
         if arm in HISTORY_ARMS:
             path = os.path.join(ws.fixture_dir, entry["baselines"]["transcript"])
-            history = cf.transcript_turns(path, clock)
+            history = cf.transcript_turns(path, clock, entry["baselines"]["exclude_from_history"])
         rows = []
         for probe in entry["probes"]:
             key = "%s|%s|%s|%d" % (arm, instance, probe["id"], run)
@@ -302,6 +302,7 @@ class Harness:
             "load_gaps": self.notes,
             "aggregate": aggregate,
             "verdicts": verdicts,
+            "history_pairs": agg.history_pairs(self.manifest, aggregate),
         }
 
     def pins(self):
