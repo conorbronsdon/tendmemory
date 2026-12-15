@@ -37,7 +37,7 @@ def test_stale_item_can_start_fresh_review(mstore, src, at_terminal, capsys):
     assert "successor" not in flag and "review_source" not in flag
     assert fresh != run and run in flag["reasoning"] and sid in flag["reasoning"]
     assert cli.main(args + ["--follow-up", sid, "--confirm-as-person"]) == 1
-    assert review.show(mstore, run, fmt="json")["decided"][sid] == "accepted"
+    assert sid not in review.show(mstore, run, fmt="json")["decided"]
     with pytest.raises(StoreError, match="already applied"):
         review.apply(mstore, run, out["review_sha256"])
 

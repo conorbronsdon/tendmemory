@@ -114,3 +114,10 @@ def test_project_mode_requires_a_separate_capture(sstore, extra, capsys):
     args = ["--store", str(sstore.root), "suggest", "--directory", "app", "--claim", "make fast"]
     assert main(args + extra) != 0
     assert "--directory" in capsys.readouterr().err
+
+
+def test_missing_explicit_template_is_reported(sstore):
+    assert "File not found" in " ".join(suggest(sstore, "See config/.env.sample")["notes"])
+    notes = suggest(sstore, "make check", directory="apps/web")["notes"]
+    assert "drop --directory" in " ".join(notes)
+    assert "File not found" in " ".join(notes)

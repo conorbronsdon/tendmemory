@@ -1,5 +1,14 @@
 # Implementation notes
 
+**Review recovery (#55).** The [current review guide](REVIEW.md) supersedes
+the historic scope cuts in choices 78 and 85 and the slice C entries
+labelled N+1 and N+2 below. New flags
+can preserve the normalized change. Rechecks and failed applies affect
+the queue only through counted receipts and checked run documents.
+Conflict reports and acceptance rates additionally require the digest of
+a committed decision in a counted review receipt. The history retains
+each attempt. These checks cannot authenticate a file-store writer.
+
 Status: slices A, B and C of the kernel, and stage 2 (the `authority` and
 `source-registry` modules on local sources). Slice A is the foundation: the record
 model, the store contract's first operations on the file backend, authority

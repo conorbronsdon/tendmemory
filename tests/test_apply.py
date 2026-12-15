@@ -371,19 +371,16 @@ def test_04_a_changed_statement_source_is_refused_by_the_item_digest(sstore, at_
     assert sstore.get(rid).id == rid
 
 
-def test_04_a_stale_item_stays_decided_and_writes_nothing(mstore, src, at_terminal):
+def test_04_a_stale_item_reopens_and_writes_nothing(mstore, src, at_terminal):
     rid, run, sid, out = accepted_supersede(mstore, src)
     write_files(src, {"ops/approvals.md": APPROVED.replace("2026-11-30", "2026-12-01")})
     assert review.apply(mstore, run, out["review_sha256"]).stale[0]["id"] == sid
-    # Nothing an apply writes reopens an item (the scope cut after choice
-    # 93): the way forward is a new proposal quoting the new span.
-    assert review.show(mstore, run, fmt="json")["decided"][sid] == "accepted"
-    with pytest.raises(StoreError, match="already decided"):
-        review.decide(mstore, run, accept=[sid], confirm_as_person=True)
+    assert sid not in review.show(mstore, run, fmt="json")["decided"]
+    review.decide(mstore, run, reject=[sid], confirm_as_person=True)
     assert mstore.get(rid).id == rid
 
 
-def test_a_review_date_change_after_review_refuses_the_resolution_and_it_stays_decided(sstore, src, at_terminal):
+def test_a_review_date_change_after_review_refuses_the_resolution_and_it_reopens(sstore, src, at_terminal):
     from tendmemory.proposals import open_flags
 
     rid = sstore.capture(selected_input()).id
@@ -395,7 +392,6 @@ def test_a_review_date_change_after_review_refuses_the_resolution_and_it_stays_d
     sstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)    # the target changes under it
     result = review.apply(sstore, run, out["review_sha256"])
     # next_review is not material (choice 87): the flag is not stale, the
-    # gate refuses the item on its base digest. Nothing an apply writes
-    # reopens it: the flag stays decided (the scope cut after choice 93).
+    # gate refuses the item on its base digest.
     assert result.refused and result.refused[0]["id"] == fid and not result.applied
-    assert fid not in [item["id"] for _, item in open_flags(sstore).get(rid, [])]
+    assert fid in [item["id"] for _, item in open_flags(sstore).get(rid, [])]

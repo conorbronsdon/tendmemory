@@ -247,6 +247,10 @@ def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None,
         make, scripts, env = (_names(pattern, claim) for pattern in (_MAKE, _SCRIPT, _ENV))
         refs = [source] if source is not None else _files(claim, make, scripts, env)
     notes, suggestions, seen = [], [], set()
+    prefix = directory + "/" if directory is not None else ""
+    defaults = {prefix + name for name in _ENV_EXAMPLES if name not in claim}
+    if directory is not None:
+        notes.append("To check a single file, drop --directory and pass its source-root-relative path with --source.")
     if not refs:
         notes.append("Name a path, make target, package script or environment variable, or pass --source PATH.")
     if len(refs) > _MAX_FILES:
@@ -255,7 +259,7 @@ def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None,
         read = _read(store, root, ref)
         if not read.ok:
             if read.reason == "file not found":
-                if source is None and ref.rsplit("/", 1)[-1] in _ENV_EXAMPLES:
+                if source is None and ref in defaults:
                     continue
                 notes.append("File not found under source_root. Give the defining file with --source.")
             else:

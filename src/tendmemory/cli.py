@@ -256,16 +256,18 @@ def cmd_recall(args) -> int:
             queries = json.loads(_read_text_file(_TextFile("--batch", "-"), []))
         except (ValueError, RecursionError, OSError):
             raise StoreError("expected a UTF-8 JSON list of queries on stdin, up to 2 MiB") from None
-        results = recall_many(store, queries, resolve_pointers=args.resolve,
+        results = recall_many(store, queries, resolve_pointers=args.resolve, fresh=args.fresh,
                               token_budget=args.budget, read_budget=args.read_budget,
                               subject=args.subject, match=args.match)
         _json_out([r.as_json() for r in results])
         return 0
     if args.hot:
+        if args.fresh:
+            raise StoreError("--fresh cannot be combined with --hot")
         if args.subject is not None or args.match != "any":
             raise StoreError("--hot cannot be combined with subject or match filters")
         return _hot(store, args)
-    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
+    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve, fresh=args.fresh,
                     token_budget=args.budget, read_budget=args.read_budget,
                     subject=args.subject, match=args.match)
     if args.json:
@@ -284,6 +286,19 @@ def cmd_why(args) -> int:
         _json_out(result)
     else:
         sys.stdout.write(render_why(result))
+    return 0
+
+
+def cmd_turns(args) -> int:
+    from .turns import find_turns, render_turns
+
+    result = find_turns(_store(args), args.session, args.transcript, fmt=args.transcript_format,
+                        query=args.query, first=args.first, last=args.last, role=args.role,
+                        limit=args.limit, list_only=args.list)
+    if args.json:
+        _json_out(result)
+    else:
+        sys.stdout.write(render_turns(result))
     return 0
 
 
@@ -730,6 +745,8 @@ def cmd_curate(args) -> int:
     from . import curate as cur
 
     store = _store(args)
+    if args.plan and (args.conflict_gone or args.plan_id):
+        raise StoreError("request a plan separately from reporting a conflict")
     if args.plan:
         _json_out(cur.plan(store, args.curator, budget_tokens=args.budget, confirm_as_person=args.confirm_as_person))
         return 0
@@ -743,7 +760,8 @@ def cmd_curate(args) -> int:
         except (OSError, ValueError, RecursionError):
             raise StoreError("--proposals needs a readable UTF-8 JSON list of proposals") from None
     result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
-                        confirm_as_person=args.confirm_as_person)
+                        confirm_as_person=args.confirm_as_person, conflict_gone=args.conflict_gone,
+                        plan_id=args.plan_id)
     pending = [r for r in result.rechecks if r["outcome"] == "pending"]
     counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
               "rechecks_pending": len(pending)}
@@ -789,7 +807,7 @@ def _resolutions(values) -> dict:
     for v in values or []:
         iid, sep, how = v.partition("=")
         if not sep:
-            raise ValueError("--resolve is ITEM=HOW, HOW one of retract:never_true, retract:withdrawn, "
+            raise ValueError("--resolve is ITEM=HOW, HOW one of original, retract:never_true, retract:withdrawn, "
                              "confirm or supersede, optionally @ID")
         out[iid.strip()] = how.strip()
     return out
@@ -847,7 +865,10 @@ def cmd_review(args) -> int:
                             confirm_successors=args.confirm_successor)
         print("recorded review %d of run %s" % (out["seq"], args.run))
         print("review-sha256 %s" % out["review_sha256"])
-        print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
+        if out.get("report"):
+            print("Accepted the conflict report. No record changes to apply.")
+        else:
+            print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
         return 0
     if args.statement or args.successor or args.confirm_successor:
         print("refused: --statement, --successor and --confirm-successor go with --accept or --resolve",
@@ -875,7 +896,7 @@ def cmd_apply(args) -> int:
     for iid in result.applied:
         print("applied %s" % iid)
     for s in result.stale:
-        print("stale %s: a record or span changed since review; it stays decided, so propose it again" % s["id"])
+        print("stale %s: a record or span changed since review; inspect review --queue for the next decision" % s["id"])
     for r in result.refused:
         print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
     print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
@@ -897,8 +918,18 @@ def cmd_retract(args) -> int:
 
 
 def cmd_budget(args) -> int:
+    from .curate import flag_only, reset_flag_only
+
     store = _store(args)
     b = cfg.curation(store.config)
+    if args.reset_flag_only:
+        if args.usage or args.json or args.intervals:
+            raise StoreError("reset flag-only mode separately from budget reports")
+        reset_flag_only(store, args.confirm_as_person)
+        print("Reset flag-only mode and the acceptance window.")
+        return 0
+    if args.confirm_as_person:
+        raise StoreError("--confirm-as-person requires --reset-flag-only")
     if args.intervals:
         from .intervals import render, suggest
 
@@ -920,8 +951,12 @@ def cmd_budget(args) -> int:
         print(render_usage(report))
         return 0
     if args.json:
-        _json_out({"budget": b, "curators": cfg.curators(store.config)})
+        _json_out({"budget": b, "curators": cfg.curators(store.config),
+                   "accept_floor": cfg.accept_floor(store.config), "flag_only": flag_only(store, "rot")})
         return 0
+    if cfg.accept_floor(store.config):
+        print("rot acceptance floor %g, flag-only mode %s" %
+              (cfg.accept_floor(store.config), "on" if flag_only(store, "rot") else "off"))
     print("per pass: records %d, source reads %d, proposals %d, tokens %d"
           % (b["records"], b["source_reads"], b["proposals"], b["tokens"]))
     return 0
@@ -1069,7 +1104,7 @@ def build_parser() -> argparse.ArgumentParser:
     groups = (
         ("Get started", ("init", "ui", "status", "doctor")),
         ("Add memories", ("capture", "suggest", "import", "inbox")),
-        ("Find and inspect", ("recall", "get", "why", "history", "hot", "sample")),
+        ("Find and inspect", ("recall", "get", "why", "history", "turns", "hot", "sample")),
         ("Check sources", ("check", "impact", "renew", "registry", "context", "attest", "bind-json")),
         ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
         ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
@@ -1207,6 +1242,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hot", action="store_true",
                    help="load the hot set through the kernel (session start); takes no query")
     s.add_argument("--resolve", action="store_true", help="read pointer targets now")
+    s.add_argument("--fresh", action="store_true", help="withhold unverified matches and read pointer targets now")
     s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
     s.add_argument("--read-budget", type=int, default=10, metavar="READS",
                    help="source reads for read-time checks (default 10)")
@@ -1225,6 +1261,20 @@ def build_parser() -> argparse.ArgumentParser:
     when.add_argument("--believed-at", metavar="DATE", help="what the store held on DATE, across the store")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_history)
+
+    s = sub.add_parser("turns", help="inspect eligible cited turns in one explicit local transcript")
+    s.add_argument("--session", required=True, help="session ID used in the source locator")
+    s.add_argument("--transcript", required=True, metavar="FILE")
+    s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"), default="kernel")
+    mode = s.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--query", help="literal case-insensitive text")
+    mode.add_argument("--list", action="store_true", help="show citations without turn text")
+    mode.add_argument("--first", type=int, help="one-based turn number")
+    s.add_argument("--last", type=int, help="inclusive end of a window, up to 50 turns")
+    s.add_argument("--role", choices=("user", "assistant", "tool"))
+    s.add_argument("--limit", type=int, default=10, help="maximum results, 1 to 50")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_turns)
 
     s = sub.add_parser("check", help="re-read sources and record the last check; changes no record")
     s.add_argument("--since", metavar="REF", help="only records whose span changed since REF")
@@ -1301,6 +1351,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("curate", help="run a curator pass; writes proposals, never records")
     s.add_argument("curator", choices=("lint", "rot", *cfg.CURATORS_BUILT))
     s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
+    s.add_argument("--conflict-gone", metavar="RUN#ITEM", help="report a due contradiction for human review")
+    s.add_argument("--plan-id", help="current plan digest required with --conflict-gone")
     s.add_argument("--proposals", help="a JSON list of proposals (file or - for stdin), taken through the gate")
     s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
     s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
@@ -1319,7 +1371,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reject", action="append", default=[], metavar="ITEM")
     s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
     s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
-                   help="resolve a flag: retract:never_true, retract:withdrawn, confirm or supersede, "
+                   help="resolve a flag: original (no override), retract:never_true, retract:withdrawn, confirm or supersede, "
                    "optionally @ID of the flag's target or a record it cites")
     s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
                    help="the successor's claim for a supersede resolution")
@@ -1350,6 +1402,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("budget", help="the curation budget")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--reset-flag-only", action="store_true", help="restart the acceptance window as a person")
+    s.add_argument("--confirm-as-person", action="store_true")
     s.add_argument("--usage", action="store_true", help="weekly maintenance estimates from pass receipts")
     s.add_argument("--intervals", action="store_true", help="suggest review intervals from current local evidence")
     s.set_defaults(func=cmd_budget)

@@ -79,11 +79,12 @@ def test_separate_rechecks_and_escalation_without_source_or_sidecar_reads(mstore
     assert not review_queue.overview(mstore)["runs"]
 
 
-def test_stale_outcome_stays_closed(mstore, src, at_terminal):
+def test_stale_outcome_returns_to_review(mstore, src, at_terminal):
     rid, run, iid, decision = stale(mstore, src)
     data = review_queue.overview(mstore)
-    assert data["runs"] == [{"run": run, "counts": {"stale": 1}, "commands": ["tendmem review " + run + " --outcomes"]}]
-    assert not data["partial"] and not status.overview(mstore)["pending"]["reviews"]
+    assert data["runs"] == [{"run": run, "counts": {"proposals": 1, "stale": 1},
+                             "commands": ["tendmem review " + run, "tendmem review " + run + " --outcomes"]}]
+    assert not data["partial"] and status.overview(mstore)["pending"]["reviews"] == 1
     summary = status.overview(mstore)
     assert any(row["reason"] == "stale or refused at apply" for row in summary["attention"])
     for content in (rid, iid, "Acme", "approvals.md", decision["review_sha256"]):
@@ -95,7 +96,7 @@ def test_refused_apply_and_open_flag_do_not_merge(mstore, src, at_terminal):
     mstore.renew_by_person(rid, "2027-06-01", confirm_as_person=True)
     assert review.apply(mstore, run, out["review_sha256"]).refused
     data = review_queue.overview(mstore)
-    assert data["runs"][0]["counts"] == {"open_flags": 1, "refused": 1}
+    assert data["runs"][0]["counts"] == {"proposals": 1, "open_flags": 1, "refused": 1}
     assert data["runs"][0]["commands"] == ["tendmem review " + run, "tendmem review " + run + " --outcomes"]
     assert not data["partial"]
 

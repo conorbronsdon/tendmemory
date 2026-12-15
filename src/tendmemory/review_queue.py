@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections import Counter, defaultdict
+from typing import NamedTuple
 
 from . import proposals, review
 from .store import StoreError, _git, _is_blob, refuses_unfinished_restore
@@ -34,11 +35,11 @@ def undecided(counts):
 def pending(store, run, data, attempts):
     """Undecided actions only."""
     counts = Counter()
-    done = proposals.decided(store, run, data)
+    done = data.decisions if isinstance(data, proposals.CheckedRun) else proposals.decided(store, run, data)
     for item in data["items"]:
         if item["id"] in done:
             continue
-        if item["action"] != "flag":
+        if item["action"] != "flag" or "report_for" in item:
             counts["proposals"] += 1
             continue
         state, _ = proposals.flag_state(store, run, item, attempts=attempts)
@@ -83,39 +84,57 @@ def _pins(store, run, tracked):
     return pins
 
 
-def _receipts(store):
+class ReviewAudit(NamedTuple):
+    origins: dict
+    applies: dict
+    bad: int
+    reviews: dict
+    tracked: dict
+    counted: list
+
+
+def audit_history(store):
     counted, problems = store.counted_receipts()
     present = {path.relative_to(store.root).as_posix() for path, _ in counted}
     present.update("receipts/" + name for name in problems)
     # counted_receipts audits present files. A deleted receipt matters too.
     bad = len(problems) + len(store._receipt_audit().keys() - present)
-    origins, applies = defaultdict(list), defaultdict(list)
+    origins, applies, reviews = defaultdict(list), defaultdict(list), defaultdict(list)
     for _, data in counted:
-        if not isinstance(data, dict) or data.get("kind") not in ("pass", "proposal", "apply"):
+        if not isinstance(data, dict) or data.get("kind") not in ("pass", "proposal", "apply", "review"):
             continue
         if not safe_run(data.get("run")):
             bad += 1
             continue
-        bucket = applies if data["kind"] == "apply" else origins
+        bucket = {"apply": applies, "review": reviews}.get(data["kind"], origins)
         bucket[data["run"]].append(data)
-    return origins, applies, bad
+    return ReviewAudit(origins, applies, bad, reviews, _decisions_at_head(store), counted)
 
 
-def _accepted(data):
-    ids = {item["id"] for item in data["items"]}
-    flags = {item["id"] for item in data["items"] if item["action"] == "flag"}
-    accepted = set()
-    for _, _, decision in data["decisions"]:
-        if not set(decision["acknowledged"]) <= flags:
+def _bind_reviews(data, pins, receipts):
+    data.reviewed = set()
+    for receipt in receipts:
+        seq = receipt.get("review_seq")
+        if (set(receipt) != {"kind", "seq", "at", "run", "review_seq", "review_sha256"}
+                or type(seq) is not int or not 0 < seq < 2**63 or seq in data.reviewed
+                or pins.get(f"decisions/{seq}.json") != receipt["review_sha256"]
+                or not receipt["review_sha256"]):
             raise ValueError
-        for entry in decision["accepted"]:
-            iid, item = entry["id"], entry["item"]
-            if entry["digest"] != proposals.digest(item) or review._derivation_problem(data, item, iid):
-                raise ValueError
-            accepted.add(iid)
-        for iid in decision["rejected"] + decision["acknowledged"] + [e["id"] for e in decision["accepted"]]:
-            ids.remove(iid)  # Unknown or twice-decided items invalidate the run.
-    return accepted
+        data.reviewed.add(seq)
+    return data
+
+
+def verified(store, run, audit=None):
+    """Return only complete, receipt-bound history matching the committed decisions."""
+    try:
+        audit = audit or audit_history(store)
+        if audit.bad or len(audit.origins[run]) != 1:
+            return None
+        pins = _pins(store, run, audit.tracked[run])
+        data = proposals.checked_run(store, audit.origins[run][0], audit.applies[run], decision_pins=pins)[0]
+        return _bind_reviews(data, pins, audit.reviews[run])
+    except (StoreError, ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError):
+        return None
 
 
 def _commands(run, counts):
@@ -135,8 +154,7 @@ def overview(store):
         if store._crosses_a_link(folder / ".gitkeep") or not folder.is_dir():
             raise StoreError(_ERROR)
     try:
-        origins, applies, bad = _receipts(store)
-        tracked = _decisions_at_head(store)
+        origins, applies, bad, reviews, tracked, _ = audit_history(store)
         runs, skipped = set(), 0
         for path in (store.root / "proposals").iterdir():
             if safe_run(path.name):
@@ -148,9 +166,9 @@ def overview(store):
     except (OSError, ValueError, StoreError):
         raise StoreError(_ERROR) from None
 
-    attempts, valid = Counter(), []
+    attempts, valid = proposals.Rechecks(), []
     uncertain = 0
-    for run in sorted(runs | origins.keys() | applies.keys() | tracked.keys()):
+    for run in sorted(runs | origins.keys() | applies.keys() | tracked.keys() | reviews.keys()):
         try:
             if len(origins[run]) != 1:
                 raise ValueError
@@ -165,16 +183,20 @@ def overview(store):
                 # back to the person as pending decisions or safe to replay.
                 data, rows = proposals.checked_run(store, origins[run][0], [], decision_pins=pins)
                 unknown = True
-            accepted = _accepted(data)
-            counts = Counter(row["outcome"] for row in rows if row["outcome"] != "applied")
-            remaining = len(accepted.difference(row["id"] for row in rows))
+            _bind_reviews(data, pins, reviews[run])
+            counts = Counter(data.failures.values())
+            remaining = len(data.awaiting)
             counts["unknown_outcome" if unknown or bad else "awaiting_apply"] = remaining
             uncertain += int(unknown)
-            attempts.update(row["flag"] for row in data.get("rechecks", []))
+            data.uncertain = bool(unknown or bad)
+            if data.uncertain:
+                data.decisions.update(dict.fromkeys(data.failures, "accepted"))
             valid.append((run, data, counts))
         except (ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError):
             skipped += 1
 
+    attempts.uncertain = bool(bad)
+    attempts.include({run: data for run, data, _ in valid if not data.uncertain}, origins)
     work, totals = [], Counter(dict.fromkeys(_LABELS, 0))
     for run, data, counts in valid:
         try:
@@ -202,5 +224,5 @@ def render(data):
         lines.append(row["run"] + "  " + summary)
         lines.extend("  " + cmd for cmd in row["commands"])
     if data["counts"]["stale"] or data["counts"]["refused"]:
-        lines.append("Stale and refused decisions stay closed. Check outcomes before requesting a fresh review.")
+        lines.append("Check outcomes and current evidence before making a new decision.")
     return "\n".join(lines)

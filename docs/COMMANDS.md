@@ -54,6 +54,7 @@ can be saved before the memory changes.
 | `get` | Open one record by ID. Use `--resolve` to read a pointer’s target. | Read |
 | `why` | Explain eligibility, authority, sources and review dates. | Read |
 | `history` | Trace replacements or reconstruct what the store held on a date. | Historical read |
+| `turns` | Inspect [eligible cited turns](TURNS.md) in one explicitly selected local transcript. | Historical read |
 | `hot` | Measure the [session startup budget](HOT.md) or preview dropping a reminder. | Read or write a proposal |
 | `sample` | Spot-check memories, favoring recent and lower-authority records. | Read |
 
@@ -81,7 +82,7 @@ Use the inbox for new captures.
 | `apply` | Recheck and carry out accepted changes. | Write using the reviewed decision digest |
 | `whatif` | Forecast [which memories a retraction affects](DEPENDENCIES.md). | Read |
 | `retract` | Propose withdrawing a claim or marking it never true. | Write a proposal |
-| `budget` | Inspect limits, [usage](COSTS.md) and [review intervals](INTERVALS.md). | Read |
+| `budget` | Inspect limits, [usage](COSTS.md) and [review intervals](INTERVALS.md). | Read by default. A [confirmed reset](REVIEW.md#slow-down-an-overactive-curator) writes. |
 
 ## Connect tools
 

@@ -33,14 +33,15 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids,
-    flag_state, load_run, record_digest, record_file, run_dir, write_json,
+    flag_ref, flag_state, load_run, matches_saved_change, original_change, recheck_attempts, record_digest,
+    record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
 from .textsafe import visible
 
-RESOLUTION_HELP = ("retract:never_true, retract:withdrawn, confirm or supersede, each optionally @ID of the "
-                   "flag's target or a record it cites")
+RESOLUTION_HELP = ("original (unchanged target), or retract:never_true, retract:withdrawn, confirm or "
+                   "supersede, each optionally @ID of the flag's target or a record it cites")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 # Fields the kernel adds to an item that are not part of a proposal's own
 # shape; stripped before an item goes back through the gate.
@@ -73,7 +74,7 @@ def parse_resolution(how) -> tuple:
     if not isinstance(how, str):
         raise _err("a resolution is one of " + RESOLUTION_HELP)
     head, at, target = how.partition("@")
-    if head not in RESOLUTIONS or (at and not target):
+    if head not in RESOLUTIONS or (at and (not target or head == "original")):
         raise _err("a resolution is one of " + RESOLUTION_HELP)
     action, _, kind = head.partition(":")
     return action, kind or None, target or None
@@ -87,6 +88,12 @@ def _resolution(store, flag: dict, how: str, text, successor=None) -> dict:
     inherits a flag's citations of records: those are memory content and
     are never evidence for a change (invariant 6)."""
     action, kind, target = parse_resolution(how)
+    if action == "original":
+        if "original" not in flag:
+            raise _err("no saved original here; a resolution is one of " + RESOLUTION_HELP)
+        if successor is not None or any("unverified" in e for e in flag["evidence"]):
+            raise _err("original requires unchanged wording and verified evidence; submit a fresh proposal")
+        return original_change(flag)
     target = target or flag["target"]
     if target not in flag_records(flag):
         raise _err("a resolution names the flag's target or a record it cites, not %s" % target)
@@ -107,6 +114,27 @@ def _resolution(store, flag: dict, how: str, text, successor=None) -> dict:
     return item
 
 
+def _require_verified(store, run, data):
+    from .review_queue import verified
+
+    checked = verified(store, run)
+    if checked != data:
+        raise _err("cannot verify the proposal and decision history. Run tendmem doctor")
+
+
+def _verify_report(store, report):
+    from .review_queue import verified
+
+    prior, _, iid = report["report_for"].partition("#")
+    before = verified(store, prior)
+    flag = next((i for i in before["items"] if i["id"] == iid), None) if before else None
+    if (not flag or iid in before.decisions or digest(flag) != report["report_digest"]
+            or flag_record_ids(flag) != flag_record_ids(report)
+            or flag_state(store, prior, flag)[0] not in ("needs_recheck", "recheck_escalated")
+            or any(record_digest(store, c["id"]) != c["sha256"] for c in report["cites"])):
+        raise _err("the conflict or its records changed. Reject this report and inspect the current flags")
+
+
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
            confirm_as_person=False, successors=None, confirm_successors=()) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
@@ -119,6 +147,8 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         store._require_receipted_config()
         epoch = store._read_begin()
         data = load_run(store, run)
+        if "original" in resolve.values():
+            _require_verified(store, run, data)
         items = {i["id"]: i for i in data["items"]}
         named = accept + reject + acknowledge + list(resolve)
         if not named:
@@ -131,6 +161,15 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 raise _err("run %s has no item %s" % (run, iid))
             if iid in done:
                 raise _err("%s was already decided (%s)" % (iid, done[iid]))
+        reports = [iid for iid in accept if "report_for" in items[iid]]
+        if any("report_for" in items[i] for i in acknowledge + list(resolve)):
+            raise _err("accept or reject a conflict report")
+        if reports:
+            _require_verified(store, run, data)
+            for iid in reports:
+                _verify_report(store, items[iid])
+                accept.remove(iid)
+                acknowledge.append(iid)
         for iid in accept:
             if items[iid]["action"] == "flag":
                 raise _err("%s is a flag, which writes nothing: resolve it (%s) or acknowledge it"
@@ -181,9 +220,14 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         accepted_items = [resolved.get(iid) or items[iid] for iid in accept + list(resolve)]
         ancestors = startup_ancestors(store, accepted_items)
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
+        notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
         detail = "\n".join(filter(None, notices))
         require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
                        detail or None)
+        if reports or "original" in resolve.values():
+            _require_verified(store, run, data)
+        for iid in reports:
+            _verify_report(store, items[iid])
         for iid in accept:
             if "bind_json" in items[iid]:
                 from .bind_json import confirm
@@ -219,7 +263,13 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         write_json(path, record)
         paths = [path]
         sha = file_digest(path)
+        receipts = []
         try:
+            from .config import accept_floor
+            if reports or accept_floor(store.config):
+                store._write_receipt({"kind": "review", "run": run, "review_seq": seq, "review_sha256": sha},
+                                     created=receipts)
+                paths.extend(receipts)
             for iid in reject:
                 paths.append(append_rejection(store, run, items[iid]))
             store._commit(sorted(set(paths), key=str),
@@ -228,10 +278,12 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         except BaseException:
             store._unstage(paths)
             os.remove(path)
+            for receipt in receipts:
+                receipt.unlink(missing_ok=True)
             from .store import _git
             _git(store.root, "checkout", "--", "rejections.jsonl", check=False)
             raise
-        return {"seq": seq, "review_sha256": sha, "path": path}
+        return {"seq": seq, "review_sha256": sha, "path": path, **({"report": True} if reports else {})}
 
 
 # ------------------------------------------------------------ planning writes
@@ -532,6 +584,8 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         return None if mine == base else "the payload differs from the proposal in the run"
     if item["resolved_from"] != iid or base.get("action") != "flag":
         return "the resolution does not name its flag"
+    if matches_saved_change(base, item):
+        return None
     # A person's own change: retract, supersede or confirm on a record the
     # flag is about, resting on their statement and nothing else.
     keys = {"id", "action", "target", "base_sha256", "evidence", "resolved_from", "held_for_person",
@@ -563,13 +617,25 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
     with store._lock():
         store._require_receipted_config()
         epoch = store._read_begin()
-        data = load_run(store, run)
-        match = [(seq, path, d) for seq, path, d in data["decisions"] if file_digest(path) == confirm]
+        observed = {}
+        data = load_run(store, run, observed=observed)
+        match = [(seq, path, d) for seq, path, d in data["decisions"] if observed[path] == confirm]
         if not match:
             raise _err("no review of run %s has that digest; nothing was applied" % run)
         seq, dpath, decision = match[0]
         if confirm in _applied(store, run):
             raise _err("review %d of run %s was already applied" % (seq, run))
+        ids = {entry["id"] for entry in decision["accepted"]}
+        for other_seq, _, other in data["decisions"]:
+            if other_seq == seq:
+                continue
+            others = set(other["acknowledged"] + other["rejected"]) | {e["id"] for e in other["accepted"]}
+            if ids & others:
+                if other_seq > seq:
+                    raise _err("a later decision superseded this review")
+                _require_verified(store, run, data)
+        if any(e.get("resolution") == "original" for e in decision["accepted"]):
+            _require_verified(store, run, data)
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
         result = ApplyResult(run)
@@ -631,8 +697,10 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
             receipt = store._write_receipt({
                 "kind": "apply", "run": run, "review_seq": seq, "review_sha256": confirm, "by": store.runtime,
                 "approver": decision.get("by"), "applied": result.applied,
-                "stale": [{"id": s["id"], "new_read": s["new_read"]} for s in result.stale],
-                "refused": [{"id": r["id"], "count": len(r["reasons"])} for r in result.refused],
+                "stale": [{"id": s["id"], "new_read": s["new_read"], "reasons": ["evidence_changed"]}
+                          for s in result.stale],
+                "refused": [{"id": r["id"], "count": len(r["reasons"]), "reasons": ["change_refused"]}
+                            for r in result.refused],
                 "files": {p.relative_to(store.root).as_posix(): (file_digest(p) if p.exists() else None)
                           for p in paths},
             }, created=created)
@@ -673,12 +741,17 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 def show(store, run: str, fmt: str = "text"):
     data = load_run(store, run)
     done = decided(store, run, data)
+    if any(i["action"] == "flag" for i in data["items"]):
+        attempts = recheck_attempts(store)
+        for item in data["items"]:
+            if attempts.closed.get(flag_ref(run, item)) == digest(item):
+                done.setdefault(item["id"], "settled by recheck")
     if fmt == "json":
         return {"run": run, "curator": data["curator"], "items": data["items"], "rejected": data["rejected"],
                 "decided": done}
     out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
-    ancestors = startup_ancestors(store, data["items"])
+    ancestors = startup_ancestors(store, [i.get("original", i) for i in data["items"]])
     for item in data["items"]:
         out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run, ancestors)
     for r in data.get("rejected") or []:
@@ -793,7 +866,7 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         head.append("confidence %s (the curator's own estimate)" % item["confidence"])
     head.append("decided: %s" % decision if decision else "open")
     lines = ["", "[" + " | ".join(str(h).replace("|", "/") for h in head) + "]"]
-    warning = delivery_warning(store, item, ancestors=ancestors)
+    warning = delivery_warning(store, item.get("original", item), ancestors=ancestors)
     if warning:
         lines.append("  " + warning)
     if item.get("reasoning"):
@@ -809,6 +882,13 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
             lines += ["    > " + line for line in span.split("\n")]
     for c in item.get("cites") or []:
         lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
+    if "original" in item:
+        item = original_change(item)
+        if any("unverified" in e for e in item["evidence"]):
+            lines.append("  Saved proposal for inspection only. Request fresh evidence before resolving.")
+            as_diff = False
+        else:
+            lines.append("  Saved proposal: use --resolve %s=original with your own statement." % item["id"])
     succ = item.get("successor")
     if "bind_json" in item:
         from .bind_json import summary

@@ -100,6 +100,21 @@ def test_pointer_uses_current_span_or_no_value(client, src):
     assert client.get(rid, resolve=True).entry["resolved"]["status"] == "unreadable"
 
 
+def test_fresh_search_shares_read_budget_and_preserves_normal_output(client, src):
+    saved = client.capture(selected_input())
+    first, second = client.recall_many(["Acme", "Acme"], fresh=True, read_budget=1)
+    assert first.entries[0]["id"] == saved.id and first.withheld == 0
+    assert second.entries == [] and second.withheld == 1 and second.reads_left == 0
+    limited = client.recall("Acme", fresh=True, token_budget=1)
+    assert limited.omitted == 1 and limited.withheld == 0
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    blocked = client.recall(subject="vendor", fresh=True)
+    assert blocked.entries == [] and blocked.withheld == 1
+    assert saved.id in sdk.checks.ChecksFile(client.root).queue
+    ordinary = client.recall("Acme").as_json()
+    assert "withheld" not in ordinary and ordinary["results"][0]["id"] == saved.id
+
+
 def test_fresh_value_requires_all_direct_sources_on_this_read(client, src):
     saved = client.capture(selected_input())
     original = saved.path.read_bytes()
@@ -137,6 +152,7 @@ def test_fresh_does_not_treat_partial_evidence_as_complete(client):
     rid = client.capture(req).id
     assert client.get(rid).entry["read_state"] == "verified"
     assert "incomplete evidence" in client.get(rid, fresh=True).reasons[0]
+    assert client.recall("Acme", fresh=True).withheld == 1
 
 
 def test_fresh_pointer_needs_a_live_target_even_when_its_evidence_matches(client, src):
@@ -148,6 +164,9 @@ def test_fresh_pointer_needs_a_live_target_even_when_its_evidence_matches(client
     current = client.get(rid, fresh=True)
     assert current.entry["resolved"]["class"] == "untrusted"
     assert "Status: Approved" in current.render() and "Pending" not in current.render()
+    assert client.recall("Acme", fresh=True, read_budget=1).withheld == 1
+    live = client.recall("Acme", fresh=True).entries[0]["resolved"]
+    assert live["class"] == "untrusted" and "Status: Approved" in live["text"]
     write_files(src, {"ops/approvals.md": REGISTER.splitlines()[0] + "\n"})
     assert client.get(rid).entry["read_state"] == "verified"
     assert client.get(rid, fresh=True).entry is None

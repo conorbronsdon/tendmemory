@@ -4,6 +4,7 @@ import json
 import pytest
 
 from conftest import ACME_ROW, REGISTER, basic_input, hand_write, selected_input, write_files
+from test_apply import at_terminal
 from tendmemory import intervals
 from tendmemory.reader import SourceRoot
 from tendmemory.store import SourceInput, StoreError
@@ -86,7 +87,7 @@ def test_linked_source_never_counts_as_evidence(sstore, monkeypatch):
     assert report["unknown"] == 1 and not report["groups"] and not report["source_reads"]
 
 
-def test_cli_advice_is_read_only(sstore, src, capsys):
+def test_cli_advice_is_read_only(sstore, src, capsys, at_terminal):
     from tendmemory.cli import main
 
     sstore.capture(selected_input(consequence="high"))
@@ -99,4 +100,7 @@ def test_cli_advice_is_read_only(sstore, src, capsys):
     assert main(args + ["--json"]) == 0
     assert json.loads(capsys.readouterr().out) == intervals.suggest(sstore)
     assert main(args + ["--usage"]) != 0
+    assert main(args + ["--confirm-as-person"]) != 0
+    assert main(args + ["--reset-flag-only", "--confirm-as-person"]) != 0
+    assert "separately" in capsys.readouterr().err
     assert before == _snapshot(sstore)

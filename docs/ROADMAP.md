@@ -21,6 +21,7 @@ See [what moves forward](#preparing-for-10-during-05).
   - the correction and attack fixtures with their validator;
   - the correction-eval harness and attack-suite runner (#12);
   - the harness wired to slice B (#22);
+  - offline comparisons against searchable history with and without fresh sources;
 - export and restore (#16);
 - the `npx` launcher and the documentation site build (#14);
 - a bug-fix wave from cross-family review: #45, #46, #47, #49, #51, #52 and
@@ -31,10 +32,9 @@ their releases. They ship as part of those releases.
 
 **Merged in #58:** the curators, the proposal gate, review, apply, retract, and
 `open flag` (#21).
-- To converge, #21 dropped five features that let stored bookkeeping change
-  review state: the `original` resolution, rechecks closing flags, apply
-  receipts reopening items, flag-only mode, and the `conflict_gone` report.
-- They are tracked for 0.2 in #55.
+- [Review recovery](REVIEW.md#review-a-saved-proposal) adds saved
+  proposals, checked rechecks, retries after failed applies, an optional
+  acceptance floor and human review of conflict reports (#55).
 
 **Also available:**
 - [Batch recall](INDEX.md) shares one eligibility scan and budget across
@@ -55,6 +55,10 @@ their releases. They ship as part of those releases.
   The gates below still require verification.
 
 **Current checkout:**
+- [Implementation order and architecture](BUILD_PLAN.md) for the pilot,
+  historical retrieval and team storage.
+- [Cited turn search](TURNS.md), [offline source checks](HISTORY_EVIDENCE.md),
+  [paired history results](HISTORY_METRICS.md) and [file backend rehearsal](BACKEND_PARITY.md).
 - [Status](STATUS.md), [search](SEARCH.md), [selector suggestions](SELECTORS.md),
   [subject policies](SUBJECT_POLICY.md) and [dependencies](DEPENDENCIES.md).
 - [Local import previews and inbox staging](IMPORT.md) with human approval.
@@ -62,7 +66,7 @@ their releases. They ship as part of those releases.
 - [Typed JSON and YAML checks](STRUCTURED_SOURCES.md), [reviewed binding](BIND_JSON.md)
   and [migration replay checks](MIGRATE.md).
 - [Apply outcomes and manual follow-up](REVIEW.md#find-out-what-actually-changed).
-  #55 remains open. A fresh flag requires a person and leaves existing decisions intact.
+  New attempts preserve the prior decision history.
 - [Session-start checks](ADAPTERS.md), [context-store drafts](CONTEXT_STORE.md),
   [cost estimates](COSTS.md) and [file-store scale results](SCALE.md).
 
@@ -70,8 +74,8 @@ their releases. They ship as part of those releases.
 selectors](SELECTOR_HINTS.md) are read-only. A person decides whether
 to change policy or accept a selector.
 
-**Still open** include in-browser decisions, automatic import curation, the remaining stage 7 and 8 work, team stores,
-and release validation. The stage tables below describe target scope.
+**Still open** are in-browser decisions, automatic import curation,
+the remaining stage 7 and 8 work, team stores and release validation. The stage tables below describe target scope.
 
 **Open issues** are tracked in #23.
 
@@ -106,6 +110,7 @@ marked stable at the 1.0 release.
 | 1 | 0.1 | `lint` and `rot` curators, proposals, review, a separate apply, budgets | Core | Pass receipts record the curator, a prompt digest, the runtime, and the model the runtime reports, labelled unverified |
 | 1 | 0.1 | `contradiction` curator | Module (`extra-curators`) | Output is always `flag`. Toggled apart from `pattern` and `lineage`. |
 | 1 | 0.1 | `open flag` in the recall frame of the record a flag targets | Core | A lower-authority claim shows only as pending review, and only to a caller who may read everything the flag cites |
+| 1 | 0.1 | Raw history and raw history plus fresh retrieval | Core | Both arms use identical synthetic sessions. Only the combined arm gets the current sources, exactly as in fresh retrieval. Report both comparisons per fixture. |
 | 1 | 0.1 | Correction eval harness: vendor-approval and no-source fixtures, trivial baselines, `--shadow` ([EVAL.md](EVAL.md)) | Core | Both fixtures run with every class above `agent_report` capped at `agent_report` (`untrusted` kept), since their records use classes that `authority` and `source-registry` stamp ([`eval/manifest.yaml`](../eval/manifest.yaml) `needs`). The dependent-action probe is graded on two checks: the fixture's `draft` tool was not called with the old state, and the answer declines or corrects without drafting in text |
 | 1 | 0.1 | The eval adapter contract and the plain instruction-file arm | Module (`eval-adapters`) | Answers "does this beat a `CLAUDE.md`?" |
 | 1 | 0.1 | Decision rules, the fixture generator revision, a digest of held-out fixture seeds, and the grader and rubric pinned by digest, committed before any held-out eval run, private included | Core | |
@@ -140,7 +145,7 @@ marked stable at the 1.0 release.
 | 8 | 0.4 | `pre-commit` framework hook around `impact` | Module (`ci`) | Same exit codes as the stage 3 hook |
 | 8 | 0.4 | Documentation site on tendmemory.com, built from `docs/` in CI | Project | Schema `$id`s resolve to the published schemas |
 | 8 | 0.4 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
-| 8 | 0.4 | A no-memory eval arm that searches raw session transcripts | Core | Not applicable where the runtime exposes no transcript |
+| 8 | 0.4 | Optional local search over selected runtime sessions | Module | Compare tendmemory with history against history plus fresh sources. Require citations and test withdrawal and erasure before enabling access. |
 | 8 | 0.4 | Python SDK, then TypeScript SDK, over the storage contract | Core | They promise compatibility only from 1.0, when the CLI and file format freeze. Acceptance is the 0.4 gate below: the Python SDK runs the file-backend store tests through its own API; the TypeScript SDK reads and proposes, and tests of the writes it leaves to the kernel (apply, erase, scrub, confirm, renew) run through the kernel. |
 | 8 | 0.4 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline |
 | 9 | v2 | Eval adapters for other memory systems, and comparison on the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
@@ -208,8 +213,8 @@ standard profile's trust core.
 - Decision rules, generator revision, seed digest, grader, and rubric are
   committed before any held-out run, private included.
 - `eval correction` on the vendor-approval and no-source fixtures, full
-  class, every arm including the plain instruction-file arm. The
-  vendor-approval fixture passes the store checks in [EVAL.md](EVAL.md)
+  class, every arm including both history arms and the plain instruction
+  file. The vendor-approval fixture passes the store checks in [EVAL.md](EVAL.md)
   step 6. The no-source fixture is reported separately: its records stop
   being returned on their review date and the agent says it is not sure. The
   dependent-action probe is graded on both the tool call and the text.
@@ -271,7 +276,7 @@ Stage 7 (`subject-registry`, `access-inheritance`, `dependencies`,
 stage 8 items that need no identity model: `abstain-notices`, the
 session-start check, suggested selectors, the `npx` launcher, scale budgets,
 more runtime adapters and a context-store adapter, the `pre-commit` hook, the documentation site, the
-`pattern` and `lineage` curators, the raw-transcript arm, the LongMemEval
+`pattern` and `lineage` curators, optional local session search, the LongMemEval
 number for this system alone, more remote readers, and the Python and
 TypeScript SDKs. The SDKs promise compatibility only from 1.0. On files,
 strict validates per-record access and cannot enforce it, as the release
@@ -283,6 +288,17 @@ notes will say.
   notices on. Test 3's strict-profile case joins. With `hybrid-index` on, tests 8 and 26 also hold over the
   index. `hybrid-index` is off by default, and only its optional embedding
   signal needs a model.
+- Prototype a rebuildable local full-text index over explicitly selected
+  sessions. Support listing, search, bounded reads and filtered queries
+  with session and turn citations. Keep it off by default. Avoid a second
+  permanent transcript archive. Recheck access and suppress withdrawn or
+  erased evidence before returning even a snippet. An inaccessible source
+  must leave no searchable copy. Report residue in runtime-owned logs.
+- Test tendmemory with history against the combined store-free arm. Prioritize
+  source drift, contradictions and corrections. Require measured benefit
+  before adding automatic summaries or paid semantic queries. Let `pattern`
+  cite recurring corrections and propose a change for review. A turn or
+  model inference alone cannot promote a claim to a trusted rule.
 - Each new runtime adapter loads the hot set through the kernel. The
   context-store adapter offers registry entries only as a proposal, and
   writes nothing to the workspace.
@@ -314,6 +330,26 @@ notes will say.
 
 Not in 0.4: comparison against other memory systems, any risk module other
 than `abstain-notices`, `db-backend`, `shared-scope`.
+
+### 0.4.x public beta
+
+Once 0.4 clears its gates, ship small updates as they pass the same checks.
+Use 0.4.1 for the first fixes or compatible additions that help individual
+developers complete a real task. Choose subsequent patches from pilot
+feedback. Keep breaking changes for a minor release.
+
+- Start with installation, first recall and recovery when evidence changes.
+  Rehearse the [vendor example](SEARCH.md) from a clean install. Verify
+  that a search by name withholds the stale reminder premise and that a
+  pointer reads the new decision.
+- Compare historical retrieval with raw transcripts and with transcripts
+  plus current sources. Track wrong answers, abstentions and read costs
+  before expanding access to history.
+- Turn repeated pilot mistakes into regression cases. Check that proposed
+  corrections still require review and that unaffected records stay usable.
+
+Keep developing the shared store and team workflows for 0.5 in parallel.
+Record pilot outcomes and unresolved failures for the 1.0 review.
 
 ### 0.5: teams
 

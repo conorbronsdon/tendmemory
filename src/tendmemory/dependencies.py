@@ -23,6 +23,22 @@ def _key(kind, value, scope) -> _Key:
     return kind, value, () if kind == "record" else scope
 
 
+def affected_by_reads(store, eligible, changes) -> set[str]:
+    """Match fresh in-call changes against direct assumptions, in either query order."""
+    keys = set()
+    for record, outcomes in changes:
+        if record.get("sensitive"):
+            continue
+        scope = store.scope_key(record)
+        keys.add(_key("record", record["id"], scope))
+        if record.get("subject"):
+            keys.add(_key("subject", record["subject"], scope))
+        keys.update(_key("ref", s.ref, scope) for s in outcomes if s.outcome == checks.CHANGED)
+    return {rid for rid, found in eligible
+            if any(_key(kind, value, store.scope_key(found.record)) in keys
+                   for edge in found.record.get("depends_on") or [] for kind, value in edge.items())}
+
+
 @dataclass(frozen=True)
 class _Node:
     path: str
