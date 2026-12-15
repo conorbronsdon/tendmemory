@@ -56,6 +56,10 @@ their releases. They ship as part of those releases.
   The gates below still require verification.
 
 **Current checkout:**
+- [Implementation order and architecture](BUILD_PLAN.md) for the pilot,
+  historical retrieval and team storage.
+- [Cited turn search](TURNS.md), [offline source checks](HISTORY_EVIDENCE.md),
+  [paired history results](HISTORY_METRICS.md) and [file backend rehearsal](BACKEND_PARITY.md).
 - [Status](STATUS.md), [search](SEARCH.md), [selector suggestions](SELECTORS.md),
   [subject policies](SUBJECT_POLICY.md) and [dependencies](DEPENDENCIES.md).
 - [Local import previews and inbox staging](IMPORT.md) with human approval.

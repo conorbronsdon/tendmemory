@@ -54,6 +54,7 @@ can be saved before the memory changes.
 | `get` | Open one record by ID. Use `--resolve` to read a pointer’s target. | Read |
 | `why` | Explain eligibility, authority, sources and review dates. | Read |
 | `history` | Trace replacements or reconstruct what the store held on a date. | Historical read |
+| `turns` | Inspect [eligible cited turns](TURNS.md) in one explicitly selected local transcript. | Historical read |
 | `hot` | Measure the [session startup budget](HOT.md) or preview dropping a reminder. | Read or write a proposal |
 | `sample` | Spot-check memories, favoring recent and lower-authority records. | Read |
 

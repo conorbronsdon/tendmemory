@@ -174,6 +174,14 @@ class Memory:
         return recall.recall(self._open(), query, resolve_pointers=resolve, fresh=fresh, subject=subject,
                              match=match, token_budget=token_budget, read_budget=read_budget)
 
+    def turns(self, session_id: str, path, *, fmt="kernel", query=None, first=None, last=None,
+              role=None, limit=10, list_only=False) -> dict:
+        """Inspect only exact, eligible quotes in an explicitly selected session."""
+        from .turns import find_turns
+
+        return find_turns(self._open(), session_id, path, fmt=fmt, query=query, first=first,
+                          last=last, role=role, limit=limit, list_only=list_only)
+
     def hot(self) -> hotset.HotLoad:
         return hotset.load(self._open())
 

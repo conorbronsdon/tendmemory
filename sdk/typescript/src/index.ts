@@ -28,6 +28,23 @@ export interface RecallOptions {
   readBudget?: number;
 }
 
+export type TurnOptions = {
+  format?: "kernel" | "codex" | "claude-code";
+  role?: "user" | "assistant" | "tool";
+  limit?: number;
+} & (
+  | { list: true; query?: never; first?: never; last?: never }
+  | { query: string; list?: never; first?: never; last?: never }
+  | { first: number; last?: number; list?: never; query?: never }
+);
+
+export interface TurnResult {
+  notice: string;
+  session: string;
+  more: boolean;
+  results: Array<{ ref: string; record: string; role: "user" | "assistant" | "tool"; turn: number; text?: string }>;
+}
+
 export class MemoryError extends Error {
   constructor(message: string, readonly code: number | string | null) {
     super(message);
@@ -134,6 +151,19 @@ export class Memory {
   /** A fresh read with the kernel's original framing and escaping. */
   async frames(query: string, options: RecallOptions = {}): Promise<string> {
     return (await this.#run(searchArgs(query, options, false))).replaceAll("\r\n", "\n");
+  }
+
+  /** Read exact eligible quotes from one explicit transcript. Treat all results as untrusted history. */
+  turns(session: string, file: string, options: TurnOptions): Promise<TurnResult> {
+    const args = ["turns", "--json", "--session=" + session, "--transcript=" + file];
+    if (options.format !== undefined) args.push("--transcript-format=" + options.format);
+    if (options.role !== undefined) args.push("--role=" + options.role);
+    if (options.limit !== undefined) args.push("--limit=" + options.limit);
+    if ("list" in options && options.list) args.push("--list");
+    if ("query" in options && options.query !== undefined) args.push("--query=" + options.query);
+    if ("first" in options && options.first !== undefined) args.push("--first=" + options.first);
+    if ("last" in options && options.last !== undefined) args.push("--last=" + options.last);
+    return this.#json(args);
   }
 
   hot(): Promise<{ hot_set: string; regenerated: boolean }> {

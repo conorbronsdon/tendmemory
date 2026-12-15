@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from harness.common import BASELINE_ARMS, FIXTURE_ARMS, FAIL, PASS, SKIPPED, combine
+from harness.common import BASELINE_ARMS, FIXTURE_ARMS, HISTORY_ARMS, FAIL, PASS, SKIPPED, STATES, combine
 from harness.storechecks import AFTER_CHECKS, before_names
 
 PROTOCOL_RUNS = 5
@@ -284,6 +284,84 @@ def history_pairs(manifest, aggregate):
                 pairs.append(dict(fixture=name, report_group=entry["report_group"], probe=pid,
                                   baseline=base, history_arm=arm, before=a, after=b, effect=effect))
     return pairs
+
+
+def _history_effect(before, after, invalid):
+    if invalid:
+        return INVALID
+    if SKIPPED in (before, after):
+        return SKIPPED
+    if before == after:
+        return "tie"
+    return "win" if after == PASS else "loss"
+
+
+def _history_cost(arms, runs):
+    """Compare complete observations only. Grader usage is outside the agent's cost."""
+    costs = {}
+    for arm in HISTORY_ARMS:
+        if len(arms[arm]) != runs:
+            return None
+        tokens = calls = 0
+        for row in arms[arm].values():
+            usage = row.get("cost") or {}
+            if row["status"] == SKIPPED or row["missing"] or any(
+                    type(usage.get(k)) is not int or usage[k] < 0
+                    for k in ("input_tokens", "output_tokens", "tool_calls")):
+                return None
+            # AgentAnswer defaults to zero when a driver omits usage.
+            if not (usage["input_tokens"] or usage["output_tokens"]):
+                return None
+            tokens += usage["input_tokens"] + usage["output_tokens"]
+            calls += usage["tool_calls"]
+        costs[arm] = {"tokens": tokens, "tool_calls": calls}
+    before, after = HISTORY_ARMS
+    costs["delta"] = {k: costs[after][k] - costs[before][k] for k in costs[before]}
+    return costs
+
+
+def history_diagnostics(results):
+    """Effect of adding fresh sources to the same history, by probe and run.
+
+    Use the manifest-backed pairs for coverage, including absent arm rows.
+    Only numeric usage, public identifiers and status labels leave this view.
+    """
+    pins = results["pins"]
+    runs = pins["runs_per_agent_arm"]
+    invalid = bool(results["aggregate"]["invalid"])
+    grouped = defaultdict(lambda: {arm: {} for arm in HISTORY_ARMS})
+    groups = {(p["fixture"], p["probe"]): p["report_group"] for p in results["history_pairs"]}
+    for row in results["runs"]:
+        if row["arm"] not in HISTORY_ARMS:
+            continue
+        key = (row["fixture"], row["probe"])
+        groups.setdefault(key, row["report_group"])
+        arm = grouped[key][row["arm"]]
+        run = row["run"]
+        if row["instance"] != row["fixture"] or row["status"] not in STATES or not 1 <= run <= runs:
+            raise ValueError("invalid history run")
+        if run in arm:
+            raise ValueError("duplicate history run")
+        arm[run] = row
+
+    labels = {"win": "wins", "loss": "losses", "tie": "ties", SKIPPED: SKIPPED, INVALID: INVALID}
+    totals = dict.fromkeys(labels.values(), 0)
+    probes = []
+    for key, group in sorted(groups.items()):
+        arms = grouped[key]
+        statuses = {arm: [rows.get(i, {}).get("status", SKIPPED) for i in range(1, runs + 1)]
+                    for arm, rows in arms.items()}
+        before, after = (probe_status(statuses[arm], runs) for arm in HISTORY_ARMS)
+        effect = _history_effect(before, after, invalid)
+        totals[labels[effect]] += 1
+        counts = dict.fromkeys(labels.values(), 0)
+        for a, b in zip(*(statuses[arm] for arm in HISTORY_ARMS)):
+            counts[labels[_history_effect(a, b, invalid)]] += 1
+        cost = _history_cost(arms, runs) if not invalid and pins["mode"] == "live" else None
+        probes.append(dict(fixture=key[0], report_group=group, probe=key[1], raw_history=before,
+                           raw_history_fresh=after, effect=effect, run_counts=counts, cost=cost))
+    return dict(mode=pins["mode"], valid_eval_result=pins["valid_eval_result"] and not invalid,
+                invalid=invalid, totals=totals, probes=probes)
 
 
 def verdicts(manifest, aggregate):

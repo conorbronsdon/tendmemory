@@ -289,6 +289,19 @@ def cmd_why(args) -> int:
     return 0
 
 
+def cmd_turns(args) -> int:
+    from .turns import find_turns, render_turns
+
+    result = find_turns(_store(args), args.session, args.transcript, fmt=args.transcript_format,
+                        query=args.query, first=args.first, last=args.last, role=args.role,
+                        limit=args.limit, list_only=args.list)
+    if args.json:
+        _json_out(result)
+    else:
+        sys.stdout.write(render_turns(result))
+    return 0
+
+
 def cmd_history(args) -> int:
     from .history import history, render_history
 
@@ -1060,7 +1073,7 @@ def build_parser() -> argparse.ArgumentParser:
     groups = (
         ("Get started", ("init", "ui", "status", "doctor")),
         ("Add memories", ("capture", "suggest", "import", "inbox")),
-        ("Find and inspect", ("recall", "get", "why", "history", "hot", "sample")),
+        ("Find and inspect", ("recall", "get", "why", "history", "turns", "hot", "sample")),
         ("Check sources", ("check", "impact", "renew", "registry", "context", "attest", "bind-json")),
         ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
         ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
@@ -1217,6 +1230,20 @@ def build_parser() -> argparse.ArgumentParser:
     when.add_argument("--believed-at", metavar="DATE", help="what the store held on DATE, across the store")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_history)
+
+    s = sub.add_parser("turns", help="inspect eligible cited turns in one explicit local transcript")
+    s.add_argument("--session", required=True, help="session ID used in the source locator")
+    s.add_argument("--transcript", required=True, metavar="FILE")
+    s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"), default="kernel")
+    mode = s.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--query", help="literal case-insensitive text")
+    mode.add_argument("--list", action="store_true", help="show citations without turn text")
+    mode.add_argument("--first", type=int, help="one-based turn number")
+    s.add_argument("--last", type=int, help="inclusive end of a window, up to 50 turns")
+    s.add_argument("--role", choices=("user", "assistant", "tool"))
+    s.add_argument("--limit", type=int, default=10, help="maximum results, 1 to 50")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_turns)
 
     s = sub.add_parser("check", help="re-read sources and record the last check; changes no record")
     s.add_argument("--since", metavar="REF", help="only records whose span changed since REF")
