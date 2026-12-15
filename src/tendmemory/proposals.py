@@ -41,7 +41,7 @@ ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 # its own batches in proposals/ and reads them itself.
 RUN_CURATORS = ("lint", "rot", "contradiction", "lineage", "retract", "propose")
 # How a person may resolve a flag (review.decide --resolve).
-RESOLUTIONS = ("retract:never_true", "retract:withdrawn", "confirm", "supersede")
+RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
 
 class ProposalError(ValueError):
@@ -118,7 +118,7 @@ class RunRefused(ProposalError):
     (choice 72)."""
 
 
-def load_run(store, run: str, *, expected_digests=None) -> dict:
+def load_run(store, run: str, *, expected_digests=None, observed=None) -> dict:
     """A run's proposals.json, with `decisions` ([(seq, path, record)] in
     order). Every stored document of the run is checked here, against the one
     shape table below, before any of it is used. Anything malformed, or any failure while
@@ -132,10 +132,13 @@ def load_run(store, run: str, *, expected_digests=None) -> dict:
         if not store._is_plain_file(p):
             raise ProposalError("not a plain run file")
         name = p.relative_to(path).as_posix()
-        if name not in pins:
+        if name not in pins and observed is None:
             return read_json(p)
         raw = p.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != pins.pop(name):
+        sha = hashlib.sha256(raw).hexdigest()
+        if observed is not None:
+            observed[p] = sha
+        if name in pins and sha != pins.pop(name):
             raise ProposalError("run file differs from its receipt")
         return audit_json.loads(raw.decode("utf-8"))
 
@@ -151,6 +154,10 @@ def load_run(store, run: str, *, expected_digests=None) -> dict:
             where = "decision record %d" % seq
             record = document(p)
             _decision_shape(run, seq, record)
+            for entry in record["accepted"]:
+                if entry.get("resolution") == "original":
+                    flag = next(i for i in data["items"] if i["id"] == entry["id"])
+                    _need(matches_original(flag, entry["item"]))
             decisions.append((seq, p, record))
         if pins:
             where = "a receipted file"
@@ -196,11 +203,15 @@ def load_decisions(store, run: str, data=None) -> list:
     return (data if data is not None else load_run(store, run))["decisions"]
 
 
-def decided(store, run: str, data=None) -> dict:
-    """item id -> how a review decided it (accepted, rejected, acknowledged).
-    Only a person's decision records count: nothing an apply wrote changes
-    it. `data` is the run as load_run returned it, when the caller has it."""
+def decided(store, run: str, data=None, *, audit=None) -> dict:
+    """Latest human decisions, excluding failures verified against their receipts."""
+    from .review_queue import verified
+
     data = data if data is not None else load_run(store, run)
+    if any(d["accepted"] for _, _, d in data["decisions"]):
+        checked = verified(store, run, audit)
+        if checked is not None and checked == data:
+            return checked.decisions
     out = {}
     for _, _, record in data["decisions"]:
         for entry in record["accepted"]:
@@ -329,6 +340,9 @@ FIELDS = {
     "cites": _list(_object({"id": _rid, "sha256": _hex}), nonempty=True),
     "bound": _list(_object({"id": _rid, "material": _hex}), nonempty=True),
     "downgraded_from": _one_of(*CHANGES),
+    "report_for": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.fullmatch(v)),
+    "report_digest": _hex,
+    "original": lambda v: isinstance(v, dict),
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
 }
 # Per action: (required, optional) beyond what every item of its kind has.
@@ -340,10 +354,11 @@ ACTION_KEYS = {
     "retract": (("kind", "reason"), ()),
     "merge": (("survivor", "survivor_sha256"), ()),
     "down_weight": (("factor", "reason"), ()),
-    "flag": (("reasoning",), ("cites", "bound", "downgraded_from")),
+    "flag": (("reasoning",), ("cites", "bound", "downgraded_from", "original", "report_for", "report_digest")),
 }
 # What every item of a kind has (required) and may have (optional).
 ITEM_KEYS = {
+    "original": (("action", "target", "base_sha256", "evidence"), ("reasoning", "confidence")),
     # an item in a run's proposals.json
     "run": (("id", "action", "target", "base_sha256", "evidence", "review_tier", "origin"),
             ("reasoning", "confidence", "gate", "held_for_person")),
@@ -387,6 +402,17 @@ def _item_shape(item, kind: str) -> None:
     if kind == "resolution":
         _need(item["resolved_from"] == item["id"] and item["held_for_person"] is True)
     if action == "flag":
+        _need(("report_for" in item) == ("report_digest" in item))
+        if "report_for" in item:
+            _need("downgraded_from" not in item and item["origin"] == "kernel" and not item["evidence"])
+            _need(len(item["cites"]) == 2 and len(flag_record_ids(item)) == 2)
+            _need(item["cites"][0] == {"id": item["target"], "sha256": item["base_sha256"]})
+        if "original" in item:
+            original = item["original"]
+            _item_shape(original, "original")
+            _need(original["action"] == item.get("downgraded_from") and "cites" not in item)
+            for key in ("target", "base_sha256", "evidence"):
+                _need(canonical(original[key]) == canonical(item[key]))
         if "bound" in item:
             _need([b["id"] for b in item["bound"]] == flag_record_ids(item))
 
@@ -395,7 +421,7 @@ _REJECTED = _object({"origin": _one_of("kernel", "runtime"), "index": _int,
                      "action": lambda v: v is None or _text(v), "target": lambda v: v is None or _text(v),
                      "reasons": _list(_text)})
 _RECHECK = _object({"flag": lambda v: isinstance(v, str) and bool(FLAG_REF_RE.match(v)),
-                    "outcome": _one_of("re-raised", "proposed", "pending"),
+                    "outcome": _one_of("re-raised", "proposed", "pending", "reported"),
                     "items": _list(_item_id)})
 
 
@@ -413,11 +439,24 @@ def _proposals_shape(run: str, data) -> None:
             _need(item["action"] == "flag" and not item.get("evidence"))
             _need(len(item.get("cites", [])) == 2 and len(flag_record_ids(item)) == 2)
             _need({"id": item["target"], "sha256": item["base_sha256"]} in item["cites"])
+    for report in (i for i in data["items"] if "report_for" in i):
+        _need(data["curator"] == "contradiction" and len(data["items"]) == 1)
+        _need(any(r == {"flag": report["report_for"], "outcome": "reported", "items": [report["id"]]}
+                  for r in data.get("rechecks", [])))
     ids = [i["id"] for i in data["items"]]
     _need(len(set(ids)) == len(ids))
 
 
 _STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True})
+
+
+def original_change(flag):
+    return dict(flag["original"], id=flag["id"], resolved_from=flag["id"], held_for_person=True)
+
+
+def matches_original(flag, item):
+    return "original" in flag and canonical(original_change(flag)) == canonical(
+        {k: v for k, v in item.items() if k != "review_source"})
 
 
 def _decision_shape(run: str, seq: int, data) -> None:
@@ -429,10 +468,12 @@ def _decision_shape(run: str, seq: int, data) -> None:
         _need(_object({"id": _item_id, "digest": _hex, "item": lambda v: isinstance(v, dict)},
                       {"resolution": _text})(entry))
         _need(entry["item"].get("id") == entry["id"])
-        if "resolution" in entry:
+        if entry.get("resolution") == "original":
+            _item_shape(entry["item"], "resolution")
+        elif "resolution" in entry:
             head, at, target = entry["resolution"].partition("@")
             action, _, how = head.partition(":")
-            _need(head in RESOLUTIONS and (not at or record_id_ok(target)))
+            _need(head != "original" and head in RESOLUTIONS and (not at or record_id_ok(target)))
             _need(entry["item"].get("action") == action)
             own = {"retract": ("kind", "reason"), "supersede": ("successor",), "confirm": ()}[action]
             _closed(entry["item"], ITEM_KEYS["resolution"][0] + own, ())
@@ -489,11 +530,49 @@ _APPLY = _object({
     "kind": _one_of("apply"), "run": _nonempty, "seq": _positive, "at": _nonempty,
     "review_seq": _positive, "review_sha256": _sha, "by": _nonempty, "approver": _nonempty,
     "applied": _list(_item_id),
-    "stale": _list(_object({"id": _item_id, "new_read": lambda reads: isinstance(reads, list)})),
-    "refused": _list(_object({"id": _item_id, "count": _positive})),
+    "stale": _list(_object({"id": _item_id, "new_read": lambda reads: isinstance(reads, list)},
+                           {"reasons": lambda v: v == ["evidence_changed"]})),
+    "refused": _list(_object({"id": _item_id, "count": _positive},
+                             {"reasons": lambda v: v == ["change_refused"]})),
     "files": lambda files: isinstance(files, dict) and all(
         _nonempty(name) and (sha is None or _sha(sha)) for name, sha in files.items()),
 })
+
+
+class CheckedRun(dict):
+    """Derived state never comes from a JSON field or gets serialized into a run."""
+
+    def project(self, rows, retries):
+        self.decisions = {}
+        self.failures = {}
+        self.awaiting = set()
+        outcomes = {(r["review_seq"], r["id"]): r["outcome"] for r in rows}
+        items = {item["id"]: item for item in self["items"]}
+        from .review import _derivation_problem
+
+        for seq, _, decision in self["decisions"]:
+            seen = set()
+            for key in ("acknowledged", "rejected", "accepted"):
+                for value in decision[key]:
+                    iid = value["id"] if key == "accepted" else value
+                    _need(iid in items and iid not in seen and iid not in self.decisions)
+                    seen.add(iid)
+                    self.failures.pop(iid, None)
+                    self.decisions[iid] = key
+                    if key == "acknowledged":
+                        _need(items[iid]["action"] == "flag")
+                    if key != "accepted":
+                        continue
+                    item = value["item"]
+                    _need(item["action"] != "flag" and value["digest"] == digest(item))
+                    _need(not _derivation_problem(self, item, iid))
+                    outcome = outcomes.get((seq, iid))
+                    if outcome is None:
+                        self.awaiting.add(iid)
+                    elif outcome != "applied":
+                        self.failures[iid] = outcome
+                        if (seq, iid) in retries:
+                            del self.decisions[iid]
 
 
 def _checked_run(store, run_receipt, applies, decision_pins):
@@ -506,7 +585,8 @@ def _checked_run(store, run_receipt, applies, decision_pins):
     _need(run_receipt["kind"] == ("proposal" if direct else "pass"))
     allowed = {"kind", "run", "curator", "runtime", "files", "at", "seq"}
     if not direct:
-        allowed.update(("prompt", "prompt_sha256", "model", "counts", "estimated_input_tokens"))
+        allowed.update(("prompt", "prompt_sha256", "model", "counts", "estimated_input_tokens", "flag_only"))
+        _need("flag_only" not in run_receipt or run_receipt["flag_only"] is True)
     files = run_receipt["files"]
     _need(set(run_receipt) <= allowed and _positive(run_receipt["seq"]) and _nonempty(run_receipt["at"]))
     _need(set(files) == _curation_scope(run_receipt["kind"], run_receipt) and all(map(_sha, files.values())))
@@ -531,7 +611,8 @@ def _checked_run(store, run_receipt, applies, decision_pins):
     if not direct:
         kept = run_receipt["counts"]["kept"]
         _need(_int(kept) and kept == len(items))
-    rows, seen = [], set()
+        _need(not run_receipt.get("flag_only") or all(i["action"] == "flag" for i in items.values()))
+    rows, retries = [], set()
     for seq, receipt in sorted(by_seq.items()):
         decision = decisions[seq]
         _need(decision["by"] == receipt["approver"])
@@ -539,12 +620,20 @@ def _checked_run(store, run_receipt, applies, decision_pins):
             _need(statement["by"] == decision["by"] and statement["at"] == decision["at"])
         outcomes = [(iid, "applied") for iid in receipt["applied"]]
         outcomes += [(e["id"], kind) for kind in ("stale", "refused") for e in receipt[kind]]
+        for kind in ("stale", "refused"):
+            for failure in receipt[kind]:
+                # Earlier versions logged only counts/reads. Preserve those
+                # outcomes for inspection without changing historic decisions.
+                if "reasons" in failure:
+                    _need(kind != "stale" or failure["new_read"])
+                    retries.add((seq, failure["id"]))
         states = dict(outcomes)
         _need(len(states) == len(outcomes) == len(decision["accepted"]))
+        _need(set(states) == {entry["id"] for entry in decision["accepted"]})
         stale = {e["id"]: e["new_read"] for e in receipt["stale"]}
         for entry in decision["accepted"]:
             iid, item = entry["id"], entry["item"]
-            _need(iid in states and iid not in seen and ITEM_RE.fullmatch(iid))
+            _need(iid in states and ITEM_RE.fullmatch(iid))
             _need(iid not in decision["rejected"] and iid not in decision["acknowledged"])
             _need(entry["digest"] == digest(item) and not _derivation_problem(data, item, iid))
             _need(item["target"].isascii() and item["target"].isprintable())
@@ -552,10 +641,11 @@ def _checked_run(store, run_receipt, applies, decision_pins):
                 _need(item["review_source"]["ref"] == "review:%s/%d#%s" % (run, seq, iid))
             if iid in stale:
                 _checked_stale(stale[iid], item, items[iid])
-            seen.add(iid)
             rows.append({"id": iid, "action": item["action"], "target": item["target"],
                          "outcome": states[iid], "review_seq": seq})
-    return data, rows
+    checked = CheckedRun(data)
+    checked.project(rows, retries)
+    return checked, rows
 
 
 def checked_run(store, run_receipt, applies, *, decision_pins=None):
@@ -665,19 +755,72 @@ MATERIAL_KEYS = ("claim", "status", "valid_from", "valid_to", "superseded_by", "
 MAX_FORCED_ATTEMPTS = 2
 
 
+def replacement(items, ids, ref):
+    """Compute the complete ordered set of replacements, for both writer and reader."""
+    if len(items) == 1 and items[0].get("report_for") == ref:
+        return "reported", [items[0]["id"]]
+    raised = [i["id"] for i in items if i["action"] == "flag" and "report_for" not in i
+              and set(flag_record_ids(i)) >= set(ids)]
+    proposed = [i["id"] for i in items if i["action"] != "flag" and i["target"] in ids]
+    return ("re-raised", raised) if raised else ("proposed", proposed) if proposed else ("pending", [])
+
+
+class Rechecks(dict):
+    def __init__(self):
+        super().__init__()
+        self.closed = {}
+
+    def include(self, runs, origins):
+        for run, data in runs.items():
+            refs = [r["flag"] for r in data.get("rechecks", [])]
+            if len(set(refs)) != len(refs):
+                continue
+            for row in data.get("rechecks", []):
+                ref = row["flag"]
+                prior, _, iid = ref.partition("#")
+                if prior not in runs or data["curator"] in ("propose", "retract"):
+                    continue
+                before = runs[prior]
+                owner = before["curator"]
+                if (data["curator"] != ("rot" if owner in ("propose", "retract") else owner)
+                        or origins[prior][0]["seq"] >= origins[run][0]["seq"]):
+                    continue
+                flag = next((i for i in before["items"] if i["id"] == iid and i["action"] == "flag"), None)
+                if not flag:
+                    continue
+                outcome, ids = replacement(data["items"], flag_record_ids(flag), ref)
+                if (outcome, ids) != (row["outcome"], row["items"]):
+                    continue
+                self[ref] = self.get(ref, 0) + 1
+                if outcome in ("re-raised", "proposed"):
+                    self.closed[ref] = digest(flag)
+                if outcome == "reported":
+                    report = data["items"][0]
+                    if (report.get("report_for") == ref and report["report_digest"] == digest(flag)
+                            and flag_record_ids(report) == flag_record_ids(flag)
+                            and any(seq in data.reviewed and report["id"] in d["acknowledged"]
+                                    for seq, _, d in data["decisions"])):
+                        self.closed[ref] = digest(flag)
+
+
 def recheck_attempts(store) -> dict:
-    """flag ref -> passes that were forced to recheck it. A pass that
-    re-raised the flag or proposed a change settles nothing: the old flag
-    stays for a person, and the pass counts toward escalation like a pass
-    that did neither."""
-    out = {}
+    """Only counted passes can force escalation or replace a stale flag."""
+    from .review_queue import audit_history, verified
+
+    out = Rechecks()
+    needed = set()
     for run in iter_runs(store):
         try:
-            data = load_run(store, run)
+            rows = load_run(store, run).get("rechecks", [])
         except ProposalError:
             continue
-        for r in data.get("rechecks", []):
-            out[r["flag"]] = out.get(r["flag"], 0) + 1
+        if rows:
+            needed.add(run)
+            needed.update(r["flag"].partition("#")[0] for r in rows)
+    if needed:
+        audit = audit_history(store)
+        runs = {run: data for run in needed if (data := verified(store, run, audit)) is not None}
+        out.include(runs, audit.origins)
     return out
 
 
@@ -760,13 +903,16 @@ def flag_ref(run: str, flag: dict) -> str:
 def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
     """(state, reason). `open`: it still describes the store. `needs_recheck`:
     a record it binds changed in substance and every one is still active;
-    the label stays until a person decides it, and the curator's next pass
+    the label stays until a person or checked replacement settles it. The next pass
     is forced to select its records.
     `recheck_escalated`: the same, after MAX_FORCED_ATTEMPTS forced passes
     (recheck_attempts); the label stays, a person decides it, and no pass is
     forced to select it any more. `closed`: otherwise."""
     from .store import ACTIVE_DIRS
 
+    attempts = recheck_attempts(store) if attempts is None else attempts
+    if getattr(attempts, "closed", {}).get(flag_ref(run, flag)) == digest(flag):
+        return "closed", "a checked pass settled this flag"
     why = flag_stale(store, flag, snapshot)
     if why is None:
         return "open", None
@@ -774,7 +920,6 @@ def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
     states = [_record(store, rid, snapshot) for rid in ids]
     if ids and all(
             d in ACTIVE_DIRS and r is not None and r.get("status") == "active" for d, r in states):
-        attempts = recheck_attempts(store) if attempts is None else attempts
         if attempts.get(flag_ref(run, flag), 0) >= MAX_FORCED_ATTEMPTS:
             return "recheck_escalated", why
         return "needs_recheck", why
@@ -782,14 +927,21 @@ def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
 
 
 def _undecided_flags(store):
+    from .review_queue import audit_history
+
+    audit = None
     for run in iter_runs(store):
         try:
             data = load_run(store, run)
         except ProposalError:
             continue
-        done = decided(store, run, data)
+        if not any(i["action"] == "flag" and "report_for" not in i for i in data["items"]):
+            continue
+        if audit is None and any(d["accepted"] for _, _, d in data["decisions"]):
+            audit = audit_history(store)
+        done = decided(store, run, data, audit=audit)
         for item in data["items"]:
-            if item["action"] == "flag" and item["id"] not in done:
+            if item["action"] == "flag" and "report_for" not in item and item["id"] not in done:
                 yield run, data["curator"], item
 
 

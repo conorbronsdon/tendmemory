@@ -39,7 +39,7 @@ tendmem hot
 | `legacy digest has no value type` | Read [the type review guide](BIND_JSON.md). A matching display value can hide a change between types. Leave uncertain records unverified. |
 | Missing or unexpected reader declarations | Check [derived audiences](ACCESS.md) and each parent. An empty intersection withholds the memory. A file store still relies on repository and filesystem permissions. |
 | A subject registry warning | Check the [approved rules](SUBJECT_POLICY.md). The module switch alone does not approve a policy. |
-| An accepted proposal with no known outcome | Check the [review queue](REVIEW.md) and the original run. A stale or refused change stays closed until someone starts a separate follow-up. |
+| An accepted proposal with no known outcome | Check the [review queue](REVIEW.md) and the original run. Older receipts without reason codes leave decisions closed. New verified failures return to review. |
 | A startup budget warning | Inspect [the startup list](HOT.md) and compare it with the required steps. A redirect may preserve lookup while a reminder disappears. |
 
 For example, an older store can have four verified JSON fields with values

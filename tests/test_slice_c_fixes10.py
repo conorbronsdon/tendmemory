@@ -1,5 +1,4 @@
-"""Round 20: a second scope cut. No flag-only mode and no curator report
-that settles a flag: review state changes only when a person acts.
+"""Default curation and report binding regressions.
 `retracted_claim` checks each history file itself, and apply counts only
 apply receipts the kernel audit counts."""
 
@@ -33,12 +32,11 @@ def test_r20_rejected_passes_never_turn_changes_into_flags(mstore, at_terminal):
     assert not any(r.get("kind", "").startswith("flag-only") for _, r in mstore.counted_receipts()[0])
 
 
-def test_r20_no_flag_only_switch_in_the_config_or_the_cli(mstore, capsys):
+@pytest.mark.parametrize("value", ["nan", "-0.1", "1.1", True])
+def test_invalid_floor_leaves_budget_unchanged(mstore, value):
     with pytest.raises((ConfigError, StoreError)):
-        mstore.config_change("curation.accept_floor", "0.1")
+        mstore.config_change("curation.accept_floor", value)
     assert "accept_floor" not in mstore.config.get("curation", {})
-    with pytest.raises(SystemExit):
-        main(["--store", str(mstore.root), "budget", "--reset-flag-only", "--confirm-as-person"])
 
 
 # ------------------------------------------------ cut 2: conflict_gone
@@ -112,9 +110,10 @@ def test_r20_a_stored_gone_item_refuses_the_run(mstore):
         load_run(mstore, later)
 
 
-def test_r20_no_gone_report_from_the_cli(mstore):
-    with pytest.raises(SystemExit):
-        main(["--store", str(mstore.root), "curate", "contradiction", "--conflict-gone", "x#contradiction-001"])
+def test_report_requires_current_plan_from_cli(mstore):
+    two_rules(mstore)
+    assert main(["--store", str(mstore.root), "curate", "contradiction",
+                 "--conflict-gone", "x#contradiction-001"]) == 1
 
 
 def test_r20_a_stale_flag_is_settled_by_a_person_acknowledging_it(mstore, at_terminal):
@@ -192,11 +191,11 @@ def test_r21_a_receipted_config_with_the_retired_floor_keeps_its_caps(mstore):
     assert len(curate.plan(mstore, "rot")["selection"]) == 1
 
 
-def test_r21_each_valid_cap_is_kept_and_only_a_bad_one_defaults():
+def test_r21_each_valid_cap_is_kept_and_invalid_ones_take_the_minimum():
     from tendmemory import config as cfg
 
     c = cfg.curation({"curation": {"records": 1, "proposals": 0, "tokens": True, "unknown": 3}})
-    assert c == dict(cfg.DEFAULT_CURATION, records=1)
+    assert c == dict(cfg.DEFAULT_CURATION, records=1, proposals=1, tokens=1)
 
 
 def test_r21_a_retired_floor_holding_a_date_never_reaches_a_receipt(mstore, at_terminal):

@@ -25,7 +25,7 @@ item IDs or digests. Keep the output private. Run IDs include timestamps.
 | Flag needing recheck | A bound record changed. Inspect the current records before deciding. |
 | Flag escalated to a person | The forced rechecks ran out. A person still needs to decide. |
 | Accepted, no apply recorded | Check the original decision and its recorded apply command before proceeding. |
-| Stale or refused at apply | Use `tendmem review RUN --outcomes` to inspect the failure. These decisions remain closed. |
+| Stale or refused at apply | Use `tendmem review RUN --outcomes` to inspect the failure. Check the queue for a new decision. |
 | Accepted, outcome unknown | Run `tendmem doctor` and inspect the store history. Never infer that a retry is safe. |
 
 A run can have several states across different items. The queue excludes
@@ -107,6 +107,67 @@ step. It includes the digest of the decision record. Apply checks the
 records and evidence again. If a change is stale, run the curator again
 and review the new proposal.
 
+## Review a saved proposal
+
+When the gate turns a proposed change into a flag, review shows the
+original change alongside the gate's objection. Use `--format diff` for
+a file preview. A person can keep the original wording and target.
+
+```sh
+tendmem review RUN --format diff
+tendmem review RUN --resolve ITEM=original --statement 'ITEM=Your own statement' --confirm-as-person
+```
+
+Replace the placeholders with the run, item and your actual statement.
+Quote a successor claim verbatim or explicitly confirm its wording with
+`--confirm-successor ITEM`. Apply separately with the printed digest.
+The original evidence and base digest still have to pass the gate. If the
+source could not be verified or the flag predates saved proposals, request
+a fresh proposal or supply a resolution of your own.
+
+## Recheck a conflict
+
+A forced pass can replace a stale flag by raising another flag covering
+the same records or proposing a change to one of them. Review checks both
+runs and the complete list of matching items against counted receipts.
+An empty pass leaves the flag visible. After two unresolved attempts a
+person takes over.
+
+If both records now agree, use a current contradiction plan. Substitute
+its `plan_id` and a `flag` reference from `rechecks`. Both records must
+be in the selection. Keep the same budget for both commands.
+
+```sh
+tendmem curate contradiction --plan
+tendmem curate contradiction --conflict-gone 'RUN#ITEM' --plan-id DIGEST
+tendmem review REPORT_RUN
+tendmem review REPORT_RUN --accept REPORT_ITEM --confirm-as-person
+```
+
+The report alone leaves the old flag in place. Acceptance closes it
+without writing either record. Reject the report to keep the flag.
+A changed record requires another look. The file store cannot authenticate
+a person's identity against another process with write access.
+
+## Slow down an overactive curator
+
+The optional acceptance floor defaults to off. A floor of 0.25 means one
+accepted change in four. The rot curator counts proposals across three
+fully reviewed passes with changes and verified review receipts. Flags
+and incomplete reviews do not count. Other built-in curators already
+only flag. Below the floor, rot produces flags until a person resets the
+window. Check the budget or look for `flag_only` in the plan.
+
+```sh
+tendmem config set curation.accept_floor 0.25
+tendmem budget
+tendmem budget --reset-flag-only --confirm-as-person
+```
+
+Resetting starts a new window and keeps the configured floor. Lowering
+the floor or setting it to zero requires a person to confirm the config
+change.
+
 ## Find out what actually changed
 
 Accepting an item records a decision. A separate apply checks that the
@@ -132,6 +193,13 @@ the store history. File access remains the [trust boundary](../SECURITY.md).
 | `stale` | Inspect the current record and source. A new proposal needs current evidence. |
 | `refused` | Review the original apply diagnostics and the current configuration before trying again. |
 
+New stale or refused applies with a verified receipt return the item to
+review. A resolved flag can therefore regain its label. The old decision
+remains in history. Use a fresh decision and its new digest, or reject
+the item and request a corrected proposal. An unchanged proposal still
+has to match its original evidence. Earlier receipts without reason codes
+are available for inspection and do not reopen decisions.
+
 For a stale or refused item, first check for an existing open flag. When
 the target still exists and has no open flag, a person can request a new
 review from the terminal.
@@ -144,5 +212,5 @@ The prompt names the action and current target. Confirmation creates a
 **new flag** that cites the current record. Inspect it with the printed
 review command. The new flag carries no prior successor, statement or
 approval. It cannot apply a correction on its own. The original decision
-stays closed and its apply digest cannot be replayed. For a new change
+remains in history. Never reuse an earlier apply command. For a new change
 that requires evidence, run a fresh curator pass with that evidence.

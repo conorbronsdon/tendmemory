@@ -1,8 +1,4 @@
-"""Round 19: a scope cut. Review state changes only when a person acts:
-no `original` resolution, no recheck that closes an old flag, no apply
-receipt that reopens an accepted item. Apply reads receipt facts only from
-the checked loader, `retracted_claim` reads history through no link, and
-an item id takes the width the pass cap needs."""
+"""Regression checks for reviewed changes and receipt-bound recovery."""
 
 import json
 
@@ -43,10 +39,10 @@ def _rewrite_decision(store, run, seq, change):
 # ------------------------------------------------ cut 1: the `original` resolution
 
 
-def test_r19_a_downgraded_flag_carries_no_original_and_original_is_no_resolution(mstore, at_terminal):
+def test_r19_unverified_original_cannot_be_used(mstore, at_terminal):
     rid, run, flag = _downgraded(mstore)
-    assert "original" not in flag
-    with pytest.raises(StoreError, match="resolution is one of"):
+    assert flag["original"]["action"] == "down_weight"
+    with pytest.raises(StoreError, match="verified evidence"):
         review.decide(mstore, run, resolve={flag["id"]: "original"}, statements={flag["id"]: "Rarely used."},
                       confirm_as_person=True)
     # A person still resolves it with a change of their own.
@@ -55,7 +51,7 @@ def test_r19_a_downgraded_flag_carries_no_original_and_original_is_no_resolution
     assert review.apply(mstore, run, out["review_sha256"]).applied == [flag["id"]]
 
 
-def test_r19_a_stored_original_on_a_flag_refuses_the_run(mstore):
+def test_r19_a_malformed_original_on_a_flag_refuses_the_run(mstore):
     rid, run, flag = _downgraded(mstore)
     original = {"action": "down_weight", "target": rid, "base_sha256": flag["base_sha256"],
                 "evidence": flag["evidence"], "review_tier": 2, "factor": 0.5, "reason": "Rarely used 0."}
@@ -78,16 +74,13 @@ def labels(store):
     return {(r, i["id"]) for flags in props.open_flags(store).values() for r, i in flags}
 
 
-def test_r19_a_reraised_flag_leaves_the_old_flag_for_a_person(mstore, at_terminal):
+def test_r19_a_reraised_flag_replaces_the_old_flag(mstore, at_terminal):
     a, b = two_rules(mstore)
     run, flag = contradiction(mstore, a, b)
     change_validity(mstore, a)
     run2, new = contradiction(mstore, a, b)
     assert [r["outcome"] for r in load_run(mstore, run2)["rechecks"]] == ["re-raised"]
-    assert props.flag_state(mstore, run, flag)[0] == "needs_recheck"
-    assert {(run, flag["id"]), (run2, new["id"])} <= labels(mstore)
-    # A person acknowledging it is what takes it off the list.
-    review.decide(mstore, run, acknowledge=[flag["id"]], confirm_as_person=True)
+    assert props.flag_state(mstore, run, flag)[0] == "closed"
     assert (run, flag["id"]) not in labels(mstore) and (run2, new["id"]) in labels(mstore)
 
 
@@ -102,26 +95,23 @@ def test_r19_a_stored_proposed_recheck_with_no_items_closes_nothing(mstore):
     assert props.flag_state(mstore, run, flag)[0] == "needs_recheck" and labelled(mstore, flag["id"])
 
 
-def test_r19_forced_passes_that_propose_escalate_to_a_person(mstore):
+def test_r19_a_checked_proposal_settles_the_old_flag(mstore):
     a = mstore.capture(selected_input()).id
     flag = {"action": "flag", "target": a, "base_sha256": props.record_digest(mstore, a), "reasoning": "Looks rare.",
             "evidence": [{"ref": "ops/approvals.md", "select": {"kind": "whole"}}]}
     first = curate.curate(mstore, "rot", proposals=[flag])
     [item] = [i for i in first.items if i["origin"] == "runtime"]
     change_validity(mstore, a)
-    for n in (1, 2):
-        assert props.flag_state(mstore, first.run, item)[0] == "needs_recheck"
-        result = curate.curate(mstore, "rot", proposals=[down(mstore, a, n)])
-        assert [r["outcome"] for r in result.rechecks] == ["proposed"]
-    # Two forced passes, then a person decides it and no pass is forced again.
-    assert props.flag_state(mstore, first.run, item)[0] == "recheck_escalated"
-    assert labelled(mstore, item["id"]) and curate.plan(mstore, "rot")["rechecks"] == []
+    result = curate.curate(mstore, "rot", proposals=[down(mstore, a, 1)])
+    assert [r["outcome"] for r in result.rechecks] == ["proposed"]
+    assert props.flag_state(mstore, first.run, item)[0] == "closed"
+    assert not labelled(mstore, item["id"]) and curate.plan(mstore, "rot")["rechecks"] == []
 
 
 # ------------------------------------------------ cut 3: receipts that reopen items
 
 
-def test_r19_a_stale_apply_leaves_the_item_decided(mstore, at_terminal):
+def test_r19_a_stale_apply_returns_the_item_for_review(mstore, at_terminal):
     a = mstore.capture(basic_input(id="ordinary-rule")).id
     run = curate.curate(mstore, "rot", proposals=[down(mstore, a)]).run
     [iid] = [i["id"] for i in load_run(mstore, run)["items"]]
@@ -129,7 +119,7 @@ def test_r19_a_stale_apply_leaves_the_item_decided(mstore, at_terminal):
     change_validity(mstore, a)
     result = review.apply(mstore, run, out["review_sha256"])
     assert [e["id"] for e in result.stale + result.refused] == [iid]
-    assert props.decided(mstore, run) == {iid: "accepted"}
+    assert props.decided(mstore, run) == {}
 
 
 def test_r19_a_receipt_naming_refused_ids_reopens_nothing(mstore, at_terminal):

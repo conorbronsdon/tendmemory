@@ -9,7 +9,8 @@ three outcomes:
   nothing the curator wrote about authority, digests or tiers is kept).
 - flag: the proposal cannot change what the store believes and becomes a
   flag for a person, naming the action it was (`downgraded_from`); a person
-  resolves it with a change of their own (review.py). This happens when evidence is at a location the kernel cannot read
+  can resolve it with the saved proposal or their own change. This happens
+  when evidence is at a location the kernel cannot read
   (check 3), when the evidence does not outrank the record or does not come
   from its authority holder (checks 4 and 5, `authority` module).
 - reject: the proposal is malformed, cites memory content (check 2), quotes
@@ -569,6 +570,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         flag = {"action": "flag", "target": rid, "base_sha256": base, "evidence": evidence,
                 "reasoning": reasoning or "The gate turned a %s into a flag." % action,
                 "downgraded_from": action,
+                "original": {k: v for k, v in item.items() if k not in ("id", "held_for_person")},
                 "review_tier": review_tier(store, "flag", target, classes, confidence)}
         if "id" in item:
             flag["id"] = item["id"]

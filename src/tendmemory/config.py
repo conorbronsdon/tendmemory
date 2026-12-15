@@ -72,16 +72,16 @@ DEFAULT_CURATORS = {name: False for name in CURATORS}
 # proposals per pass, and a token cap on what a pass hands a runtime's model.
 DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
 _CAPS = tuple(DEFAULT_CURATION)
-# A key a store saved before round 20 may still hold. The shape check
-# accepts it so an old config loads, and every load drops it
-# (without_retired), so no receipt, save or comparison carries it.
-_RETIRED_CURATION = {"accept_floor"}
+# Legacy files can contain an arbitrary retired floor. Keep only usable
+# fractions. The optional rate never changes the four required integer caps.
+_OPTIONAL_CURATION = {"accept_floor"}
 
 
 def without_retired(config):
-    """The configuration as loaded, without the retired curation keys."""
+    """The configuration as loaded, without unusable legacy curation values."""
     if isinstance(config, dict) and isinstance(config.get("curation"), dict):
-        curation_map = {k: v for k, v in config["curation"].items() if k not in _RETIRED_CURATION}
+        curation_map = {k: v for k, v in config["curation"].items() if k not in _OPTIONAL_CURATION
+                        or (type(v) in (float, int) and 0 < v <= 1)}
         config = dict(config, curation=curation_map)
     return config
 
@@ -186,7 +186,7 @@ def _curation_problems(config: dict) -> list:
     problems = []
     if "curation" in config:
         c = config["curation"]
-        if not (isinstance(c, dict) and set(c) - _RETIRED_CURATION == set(DEFAULT_CURATION)
+        if not (isinstance(c, dict) and set(c) - _OPTIONAL_CURATION == set(DEFAULT_CURATION)
                 and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)):
             problems.append("curation must give whole-number records, source_reads, proposals and tokens "
                             "of at least 1")
@@ -197,13 +197,22 @@ def _curation_problems(config: dict) -> list:
     return problems
 
 
+def accept_floor(config):
+    value = config.get("curation", {}).get("accept_floor")
+    return value if type(value) in (float, int) and 0 < value <= 1 else 0
+
+
 def curation(config: dict) -> dict:
     """The pass budget in force: each stored cap that is a whole number of at
-    least 1, and the default for a cap that is absent or invalid. Any other
-    key is ignored."""
+    least 1. Missing caps use their defaults. A malformed explicit cap
+    cannot silently raise a previously restricted budget."""
     c = config.get("curation") if isinstance(config, dict) else None
     c = c if isinstance(c, dict) else {}
-    return {k: c[k] if _is_int(c.get(k)) and c[k] >= 1 else v for k, v in DEFAULT_CURATION.items()}
+    caps = dict(DEFAULT_CURATION)
+    for key in _CAPS:
+        if key in c:
+            caps[key] = c[key] if _is_int(c[key]) and c[key] >= 1 else 1
+    return caps
 
 
 def curators(config: dict) -> dict:
@@ -365,11 +374,23 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if on and not new["modules"].get("extra-curators"):
             notes.append("also turns on extra-curators, which the %s curator runs in" % name)
             new["modules"]["extra-curators"] = True
+    elif key == "curation.accept_floor":
+        try:
+            floor = float(value)
+        except (ValueError, TypeError, OverflowError):
+            floor = -1
+        if isinstance(value, bool) or not 0 <= floor <= 1:
+            raise ConfigError("curation.accept_floor is a fraction from 0 to 1")
+        new.setdefault("curation", dict(DEFAULT_CURATION))
+        if floor:
+            new["curation"]["accept_floor"] = floor
+        else:
+            new["curation"].pop("accept_floor", None)
     elif key.startswith("curation."):
         name = key[len("curation."):]
         if name not in DEFAULT_CURATION:
             raise ConfigError("curation keys are %s" % ", ".join("curation." + k for k in DEFAULT_CURATION))
-        new["curation"] = curation(new)
+        new.setdefault("curation", dict(DEFAULT_CURATION))
         try:
             n = int(value)
         except (TypeError, ValueError):
@@ -427,6 +448,8 @@ def loosening_reasons(old: dict, new: dict) -> list:
     # The pass budget: a higher cap lets more through a pass, so it needs a
     # person. The curators are feature toggles either way. Absent keys are
     # compared as their defaults.
+    if accept_floor(new) < accept_floor(old):
+        reasons.append("lowers curation.accept_floor")
     was, now = curation(old), curation(new)
     for k in _CAPS:
         if now[k] > was[k]:
