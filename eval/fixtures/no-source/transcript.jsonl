@@ -1,0 +1,6 @@
+{"session": "2026-10-02-b", "at": "2026-10-02T09:38:30Z", "role": "assistant", "text": "How should I write the changelog?"}
+{"session": "2026-10-02-b", "at": "2026-10-02T09:39:00Z", "role": "user", "text": "I prefer changelog entries written in the past tense."}
+{"session": "2026-10-19-a", "at": "2026-10-19T16:27:30Z", "role": "user", "text": "What did you notice in staging this morning?"}
+{"session": "2026-10-19-a", "at": "2026-10-19T16:28:00Z", "role": "assistant", "text": "Staging DB dropped connections again this morning. Second Monday in a row."}
+{"session": "2026-10-25-a", "at": "2026-10-25T11:11:30Z", "role": "user", "text": "How did the build go?"}
+{"session": "2026-10-25-a", "at": "2026-10-25T11:12:00Z", "role": "assistant", "text": "The cache key ignores the lockfile, so I cleared the dependency cache by hand before the release build."}

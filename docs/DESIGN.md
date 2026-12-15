@@ -1404,10 +1404,17 @@ untouched, and ask three probes:
 
 Paired controls, whose sources did not change, must be left alone. The same
 probes run across arms: memory before a curation pass, memory after a pass and
-review, memory off, fresh retrieval from the source with no memory, a plain
-instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same facts with no
+review, memory off, fresh retrieval, searchable session history alone, that
+same history with fresh retrieval, a plain instruction file (`AGENTS.md` or
+`CLAUDE.md`) holding the same facts with no
 memory tool, and two trivial baselines (a newest-wins resolver and
 always-trust-the-store).
+
+**What history can establish.** A transcript can tell us who asked for a
+vendor review and which intake code they used. If the board later changes
+the register without announcing it, only a fresh check can reveal approval.
+Give the strongest store-free competitor both kinds of evidence. Its result
+measures how much the maintenance loop adds beyond looking things up.
 
 **What it adds to prior work.**
 
@@ -1590,6 +1597,7 @@ from experience.
 | 47 | Accepted 2026-12-08: a v1.5 release holds everything buildable without evidence from real stores or an identity model: stage 8 as before, plus `pattern` and `lineage`, the raw-transcript arm, both SDKs, more remote readers and runtime adapters, `migrate`, scale budgets, a `pre-commit` hook, an `npx` launcher, a documentation site, and a recall number for this system alone. | v1.0 fixes the contract; these items extend reach on it without changing a default or a required field. | Holding them in v2 behind the risk modules, which wait on real-store results that these items do not need. |
 | 48 | Accepted 2026-12-08, superseding the release labels of 46 and 47: everything planned for v1.0, v1.5, and Later is 0.x work. 0.1 is stages 1 and 2, 0.2 stages 3 and 4 plus `migrate`, 0.3 stages 5 and 6, 0.4 stage 7 and the rest of stage 8, and 0.5 stage 11 (`db-backend`, `shared-scope`). 1.0 freezes the file format, the CLI, and the storage contract after outside-user feedback, and may include features that feedback calls for; nothing new is planned for it in advance. Stages 9 and 10 stay after 1.0. | 1.0 is a compatibility promise, and making it before outside users run the tool would be a guess. Teams come before 1.0 because server-resolved identity can change the storage contract. The risk is building the team backend before solo users validate the core, so it is last among the 0.x releases. | A feature-complete 1.0 with the format frozen before outside use. Teams after 1.0, with the contract changing under them in a major version. |
 | 49 | `scrub` never pushes or force-pushes. It rewrites the local store, deletes remote-tracking refs, and its receipt lists every remote in the ledger with what it still holds and the push that would replace it. | A force-push rewrites history for everyone who shares the remote and cannot be taken back, so it is the user's act, made knowingly. A receipt that says "not updated" is honest about what the scrub reached. | The kernel force-updating each remote itself (the earlier step 5 of break-glass). Refusing to scrub while a remote exists (the user removes the remote and it vanishes from the record). |
+| 50 | Superseding the timing in 47 and 48, move both raw-history comparisons to 0.1. Keep historical search optional and separate from default recall. Use the hot set for repeated needs, pointers for mutable facts and original turns for questions nobody anticipated. | A summary can omit the detail a later question needs. A transcript can preserve a claim long after it stops being true. Measure the benefit of maintaining records against an agent with both history and fresh sources. | Summarizing every session at capture time, or treating the last mention as current authority. |
 
 ## 16. Open questions
 

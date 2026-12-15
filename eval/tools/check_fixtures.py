@@ -38,6 +38,7 @@ PyYAML):
     python eval/tools/check_fixtures.py
 """
 import copy
+from datetime import datetime
 import json
 import os
 import re
@@ -509,6 +510,33 @@ def check_jsonl(path, required, where):
             R.fail(where, "line %d lacks %s" % (n, ", ".join(missing)))
 
 
+def transcript_turns(path, clock, excluded):
+    """Validate the entire fixture before giving any turns to a driver."""
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    probe = datetime.strptime(clock["probe"], fmt)
+    change = datetime.strptime(clock["source_change"], fmt) if "source_change" in clock else None
+    if change and not excluded:
+        raise ValueError("a silent change requires history exclusions")
+    turns = []
+    previous = None
+    for n, line in enumerate(read_text(path).splitlines(), 1):
+        turn = json.loads(line)
+        if (not isinstance(turn, dict) or set(turn) != {"at", "session", "role", "text"}
+                or not all(isinstance(v, str) and v.strip() for v in turn.values())
+                or turn["role"] not in ("user", "assistant", "tool")):
+            raise ValueError(f"invalid transcript turn on line {n}")
+        at = datetime.strptime(turn["at"], fmt)
+        if at >= probe or (change and at >= change) or (previous and at < previous):
+            raise ValueError(f"late or out-of-order transcript turn on line {n}")
+        if any(fragment.casefold() in turn["text"].casefold() for fragment in excluded):
+            raise ValueError(f"post-change evidence in transcript on line {n}")
+        previous = at
+        turns.append(turn)
+    if not turns:
+        raise ValueError("empty transcript")
+    return turns
+
+
 def check_fixture(entry, profile):
     R.counts["fixtures"] += 1
     ctx = Ctx(entry)
@@ -526,6 +554,12 @@ def check_fixture(entry, profile):
             R.fail(where, "mutation of %s changes nothing" % change["locator"])
     if entry.get("registry"):
         ctx.need(entry["registry"], where)
+    p = ctx.need(entry["baselines"]["transcript"], where)
+    if p:
+        try:
+            transcript_turns(p, entry["clock"], entry["baselines"]["exclude_from_history"])
+        except ValueError as exc:
+            R.fail(rel(p), str(exc))
     p = ctx.need(entry["baselines"]["statements"], where)
     if p:
         check_jsonl(p, ["at", "session", "speaker", "subject", "text"], rel(p))

@@ -180,11 +180,11 @@ STILL_VALID = {
     ("items/[]/confidence", "delete", "null"), ("items/[]/gate", "delete", "null"), ("items/[]/gate", "set", "[]"),
     ("items/[]/cites", "delete", "null"),                # a flag about evidence, not records (legacy flag)
     ("items/[]/bound", "delete", "null"),                # a flag written before material binding
-    ("items/[]/downgraded_from", "delete", "null"),      # a label only, read on no resolve path
+    ("items/[]/original", "delete", "null"),             # older flags only saved the label
     ("items/[]/evidence", "set", "[]"),
     ("items/[]/evidence/[]/select", "delete", "null"), ("items/[]/evidence/[]/select", "set", "{}"),
     ("items/[]/evidence/[]/sha256", "delete", "null"), ("items/[]/evidence/[]/authority", "delete", "null"),
-    ("items/[]/evidence/[]/observed_at", "delete", "null"), ("items/[]/evidence/[]/unverified", "delete", "null"),
+    ("items/[]/evidence/[]/observed_at", "delete", "null"),
     # decision records
     ("accepted", "set", "[]"),
     ("accepted/[]/item/confidence", "delete", "null"), ("accepted/[]/item/evidence", "set", "[]"),
@@ -292,6 +292,8 @@ def test_an_edit_that_leaves_a_document_valid_still_shows_and_plans(corpus):
     data = json.loads(path.read_text(encoding="utf-8"))
     for item in data["items"]:
         item["evidence"] = [dict(e, select={}) for e in item["evidence"]]
+        if "original" in item:
+            item["original"]["evidence"] = item["evidence"]
         item.pop("confidence", None)
     path.write_text(json.dumps(data), encoding="utf-8")
     for fmt in ("text", "diff", "json"):

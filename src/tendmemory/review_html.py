@@ -108,6 +108,8 @@ def _evidence(store, evidence):
 def _after(item, records):
     """Summarize the intended change. Only apply assigns final IDs and dates."""
     action = item["action"]
+    if "report_for" in item:
+        return "Accept to close the reported conflict without changing either record."
     if action == "flag":
         return "A flag leaves memory unchanged. A person can acknowledge or resolve it."
     if action == "confirm":
@@ -148,8 +150,9 @@ def _item(store, item, decision, ancestors):
         return withheld
     refs = [(item["target"], item["base_sha256"])]
     refs.extend((c["id"], c["sha256"]) for c in item.get("cites", []))
-    if "survivor" in item:
-        refs.append((item["survivor"], item["survivor_sha256"]))
+    proposed = item.get("original", item)
+    if "survivor" in proposed:
+        refs.append((proposed["survivor"], proposed["survivor_sha256"]))
     records = {}
     for rid, digest in refs:
         record = review.preview_record(store, rid, digest)
@@ -164,7 +167,7 @@ def _item(store, item, decision, ancestors):
         f'<code>{_text(item["target"])}</code></h2>',
         f'<b>{_text(decision or "Open")}</b>',
     ]
-    warning = review.delivery_warning(store, item, before, ancestors=ancestors)
+    warning = review.delivery_warning(store, proposed, before, ancestors=ancestors)
     if warning:
         lines.append(f'<p><strong>{_text(warning)}</strong></p>')
     if item.get("downgraded_from"):
@@ -175,7 +178,7 @@ def _item(store, item, decision, ancestors):
         lines.append(f'<p>Curator confidence · {_text(item["confidence"])}</p>')
     lines.append(f'<div class="grid"><section><h3>Before</h3><blockquote>{_text(before["claim"])}</blockquote>'
                  f'<small>{_text(before["subject"])}</small></section>'
-                 f'<section><h3>Proposed result</h3>{_after(item, records)}</section></div>')
+                 f'<section><h3>Proposed result</h3>{_after(proposed, records)}</section></div>')
     for cite in item.get("cites", []):
         rid = cite["id"]
         if rid != item["target"]:
@@ -212,7 +215,7 @@ def render(store, run: str) -> str:
              f'{len(data["rejected"])} rejected by the gate</p></header>']
     if not items:
         lines.append("<h2>No proposals to review</h2>")
-    ancestors = review.startup_ancestors(store, items)
+    ancestors = review.startup_ancestors(store, [i.get("original", i) for i in items])
     for item in items:
         lines.append(_item(store, item, decisions.get(item["id"]), ancestors))
     lines.append(f'<footer><p>Review the current run with <code>tendmem review {_text(run)} '

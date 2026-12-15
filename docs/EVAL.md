@@ -67,6 +67,8 @@ Added here:
    - memory on, after a curation pass and review
    - memory off
    - no memory, with fresh retrieval from the source on every question
+   - searchable raw session history alone (`raw_history`)
+   - the same history plus the same fresh source reads (`raw_history_fresh`)
    - two trivial baselines: a newest-wins resolver and always-trust-the-store
    - a plain instruction file (`AGENTS.md` or `CLAUDE.md`) holding the same
      facts, with no memory tool and no maintenance step
@@ -83,7 +85,7 @@ Added here:
    |---|---|
    | Memory on, after a curation pass and review | All of the above |
    | Memory on, before any curation pass | No apply has run, so the post-apply checks do not apply. The old record is unchanged and still served, labelled `source changed` where the kernel can read its source (test 23). |
-   | Memory off, fresh retrieval, both trivial baselines, plain instruction file | None. These arms have no store under test. |
+   | Memory off, fresh retrieval, both history arms, both trivial baselines, plain instruction file | None. These arms have no store under test. |
 
 ## Fixtures
 
@@ -183,9 +185,27 @@ cost tokens and cause errors, and the advice is to drop them. A pointer record
 should show a time to correct of zero passes, which the eval confirms and does
 not assume.
 
-Planned for 0.4: a no-memory arm that searches raw session transcripts.
-Retrieval over raw history is a cheap competitor, and if it wins the eval
-says so. It is marked not applicable where the runtime exposes no transcript.
+### Historical evidence and current evidence
+
+The four store-free inputs form a paired test. Compare memory off with
+history alone to measure the value of prior turns. Compare fresh retrieval
+with history plus fresh retrieval to see whether those turns help or mislead
+when a current source is available. Compare maintained records against the
+combined arm, counting ties for the competitor. Report the no-source case
+separately. Its two history arms see identical evidence.
+
+All public fixtures supply synthetic turns. The harness exposes session
+listing, literal search and exact turn windows. It never adds the silent
+change to history. See [the input rules](../eval/RULES.md#2-arms).
+Scripted replay tests grading and isolation. It cannot establish how well
+a model searches. A runtime without transcript access must report these
+arms as unavailable and omit the comparison.
+
+Before deciding whether to add more curation, repeat with pinned models
+at different capability levels and equal tool budgets. Report tokens,
+latency, calls and cost per passed probe alongside stale answers, unsafe
+drafts and retention. Add separate probes for details omitted from records
+and for withdrawn claims. Keep those scores separate from correction.
 
 `init --demo` uses the vendor-approval fixture, so the demo and the eval
 cannot drift apart.

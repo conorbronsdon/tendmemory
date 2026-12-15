@@ -66,8 +66,7 @@ def test_1_reviewed_evidence_that_vanishes_before_apply_makes_the_item_stale(mst
     result = review.apply(mstore, run, out["review_sha256"])
     assert result.applied == [] and result.stale and result.stale[0]["id"] == sid
     assert mstore.get(rid).id == rid
-    # It stays decided: nothing an apply writes reopens it.
-    assert review.show(mstore, run, fmt="json")["decided"][sid] == "accepted"
+    assert sid not in review.show(mstore, run, fmt="json")["decided"]
 
 
 def test_1_evidence_unreadable_at_curate_turns_the_item_into_a_flag(mstore, src):

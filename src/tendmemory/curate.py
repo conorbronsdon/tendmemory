@@ -32,8 +32,7 @@ from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
     ITEM_RE, bind_flag, digest, file_digest, flag_record_ids, iter_runs, load_decisions,
-    material_of,
-    needs_recheck, open_flags, plain_file, record_digest, write_json,
+    material_of, needs_recheck, open_flags, plain_file, record_digest, replacement, write_json,
 )
 from .recordfile import RecordFileError, read_text, split_record_file
 from .store import refuses_unfinished_restore
@@ -280,6 +279,82 @@ def _offline(fn):
     return wrapper
 
 
+def flag_only(store, curator):
+    """Pool changes across three fully reviewed passes. A reset starts a new window."""
+    from .review_queue import audit_history, verified
+
+    floor = cfg.accept_floor(store.config)
+    if not floor or curator != "rot":  # Other built-in passes only flag.
+        return False
+    audit = audit_history(store)
+    if audit.bad:
+        raise _store_error("cannot verify the curation budget. Run tendmem doctor")
+    receipts = audit.counted
+    reset = max((r["seq"] for _, r in receipts if isinstance(r, dict) and r.get("kind") == "flag-only-reset"
+                 and set(r) == {"kind", "seq", "by", "at"} and type(r["seq"]) is int
+                 and r["by"] == store.config["principal"] and isinstance(r["at"], str)), default=0)
+    window = []
+    for _, receipt in receipts:
+        if not isinstance(receipt, dict) or receipt.get("kind") != "pass" or receipt.get("curator") != curator:
+            continue
+        # A counted person reset starts a new window. Receipt integrity
+        # above still applies to the whole ledger.
+        if receipt["seq"] <= reset:
+            continue
+        run = receipt["run"]
+        data = verified(store, run, audit)
+        if data is None:
+            raise _store_error("cannot verify pass history. Run tendmem doctor")
+        if receipt.get("flag_only") is True:
+            return True
+        changes = [item["id"] for item in data["items"] if item["action"] != "flag"]
+        if not changes or not data["decisions"] or not all(seq in data.reviewed for seq, _, _ in data["decisions"]):
+            continue
+        if not all(i in data.decisions for i in changes):
+            continue
+        window.append((sum(data.decisions[i] == "accepted" for i in changes), len(changes)))
+        window = window[-3:]
+        if len(window) == 3 and sum(a for a, _ in window) < floor * sum(n for _, n in window):
+            return True
+    return False
+
+
+def reset_flag_only(store, confirm_as_person):
+    from .person import require_person
+
+    with store._lock():
+        store._require_receipted_config()
+        require_person(confirm_as_person, "reset", "Resetting flag-only mode and its acceptance window")
+        receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"]})
+        _commit(store, [receipt], "tendmem budget: reset flag-only mode")
+
+
+def _plan_id(curator, chosen):
+    return digest({"curator": curator, "budget": chosen["budget"], "rechecks": chosen["rechecks_shown"],
+                   "selected": [(e["id"], e["base_sha256"]) for e in chosen["selected"]]})
+
+
+def _report(store, chosen, ref, plan_id):
+    from .review_queue import verified
+
+    if not isinstance(ref, str) or plan_id != _plan_id("contradiction", chosen):
+        raise _store_error("conflict report requires a matching current --plan-id")
+    selected = {e["id"]: e["base_sha256"] for e in chosen["selected"]}
+    due = next((r for r in chosen["rechecks"] if r["flag"] == ref), None)
+    if not due or len(due["records"]) != 2 or not set(due["records"]) <= selected.keys():
+        raise _store_error("report a due contradiction with both records selected")
+    run, iid = ref.split("#")
+    data = verified(store, run)
+    flag = next((i for i in data["items"] if i["id"] == iid), None) if data else None
+    if not flag or iid in data.decisions or data["curator"] != "contradiction":
+        raise _store_error("cannot verify the original conflict")
+    cites = [{"id": rid, "sha256": selected[rid]} for rid in due["records"]]
+    return {"id": "contradiction-001", "action": "flag", "origin": "kernel", "review_tier": 3,
+            "target": cites[0]["id"], "base_sha256": cites[0]["sha256"], "cites": cites,
+            "reasoning": "The curator reports the conflict is gone. Accept to close " + ref + " or reject to keep it.",
+            "report_for": ref, "report_digest": digest(flag), "evidence": [], "bound": bind_flag(store, flag)}
+
+
 @_offline
 @refuses_unfinished_restore
 def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> dict:
@@ -289,7 +364,8 @@ def plan(store, curator: str, budget_tokens=None, confirm_as_person=False) -> di
     _check_curator(store, curator)
     check_budget(store, budget_tokens, confirm_as_person)
     chosen = select(store, curator, budget_tokens)
-    return {"curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
+    return {"plan_id": _plan_id(curator, chosen), "flag_only": flag_only(store, curator),
+            "curator": curator, "prompt": prompt_text(curator), "prompt_sha256": prompt_digest(curator),
             "selection": chosen["selected"], "not_reached": chosen["not_reached"],
             "renewable": chosen["renewable"], "reads": chosen["reads"], "budget": chosen["budget"],
             "rechecks": chosen["rechecks_shown"]}
@@ -385,7 +461,7 @@ def _new_run(store, curator: str) -> str:
 
 @_offline
 def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
-           confirm_as_person=False) -> CurateResult:
+           confirm_as_person=False, conflict_gone=None, plan_id=None) -> CurateResult:
     """One pass. Writes proposals/<run>/ and a pass receipt, and commits."""
     _check_curator(store, curator)
     check_budget(store, budget_tokens, confirm_as_person)
@@ -404,6 +480,13 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         # and refused at the end if a restore ran while it read.
         epoch = store._read_begin()
         chosen = select(store, curator, budget_tokens)
+        limited = flag_only(store, curator)
+        if conflict_gone is not None or plan_id is not None:
+            if curator != "contradiction" or proposals is not None or not conflict_gone:
+                raise _store_error("use --conflict-gone with --plan-id on a separate contradiction pass")
+            report = _report(store, chosen, conflict_gone, plan_id)
+        else:
+            report = None
         due = {r["flag"]: r["records"] for r in chosen["rechecks"]}
         if curator == "rot":
             kernel = _rot_proposals(store, chosen)
@@ -428,6 +511,10 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     rejected.append(dict(summary, reasons=result.reasons))
                     continue
                 item = result.item
+                if limited and item["action"] != "flag":
+                    item = {"action": "flag", "target": item["target"], "base_sha256": item["base_sha256"],
+                            "review_tier": 3, "reasoning": "Flag-only mode held a " + item["action"] + " proposal.",
+                            "evidence": item["evidence"], "downgraded_from": item["action"]}
                 if item["action"] == "flag" and _flag_key(item) in already:
                     skipped += 1
                     continue
@@ -443,19 +530,12 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     item["bound"] = bind_flag(store, item)
                 already.add(_flag_key(item)) if item["action"] == "flag" else None
                 items.append(item)
+        if report:
+            items.append(report)
         rechecks = []
         for ref, ids in due.items():
-            # What the pass did about the flag, recorded: re-raised it,
-            # proposed a change to one of its records, or neither. Only a
-            # person settles it.
-            raised = [i["id"] for i in items if i["action"] == "flag" and set(flag_record_ids(i)) >= set(ids)]
-            proposed = [i["id"] for i in items if i["action"] != "flag" and i["target"] in ids]
-            if raised:
-                rechecks.append({"flag": ref, "outcome": "re-raised", "items": raised})
-            elif proposed:
-                rechecks.append({"flag": ref, "outcome": "proposed", "items": proposed})
-            else:
-                rechecks.append({"flag": ref, "outcome": "pending", "items": []})
+            outcome, matches = replacement(items, ids, ref)
+            rechecks.append({"flag": ref, "outcome": outcome, "items": matches})
         store._read_end(epoch)
         run = _new_run(store, curator)
         rdir = store.root / "proposals" / run
@@ -468,7 +548,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                                              "rechecks": rechecks})
         files = [rdir / "inputs.json", rdir / "proposals.json"]
         counts = {"selected": len(chosen["selected"]), "not_reached": len(chosen["not_reached"]),
-                  "reads": chosen["reads"], "proposed": len(kernel) + len(proposals or []),
+                  "reads": chosen["reads"], "proposed": len(kernel) + len(proposals or []) + int(bool(report)),
                   "kept": len(items), "flags": sum(1 for i in items if i["action"] == "flag"),
                   "rejected": len(rejected), "already_open": skipped,
                   "rechecks_pending": sum(1 for r in rechecks if r["outcome"] == "pending")}
@@ -481,7 +561,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     _tokens(entry) if curator != "lint" else 0)
             usage = {"estimated_input_tokens": by_mode}
         receipt = _receipt(store, {
-            **usage,
+            **usage, **({"flag_only": True} if limited else {}),
             "kind": "pass", "run": run, "curator": curator, "prompt": "curators/%s.md" % curator,
             "prompt_sha256": prompt_digest(curator), "runtime": store.runtime,
             "model": ({"name": model, "reported_by": "runtime", "verified": False} if model else None),

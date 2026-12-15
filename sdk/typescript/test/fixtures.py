@@ -29,6 +29,9 @@ def fixtures(root):
     current = sdk.Memory(past.root)
     assert current.renew("renewed-note")["renewed"] == ["renewed-note"]
 
+    cited = sdk.Memory.create(root / "cited", profile="minimal")
+    cited.capture(sdk.CaptureInput(id="intake-note", claim="Check the intake code.", subject="vendor/intake",
+                  sources=[sdk.SourceInput(ref="session:trial/turn-1", quote="Maple-17")]))
     memory = sdk.Memory.create(root / "writes")
     capture(memory, "quick-test", claim="Use the quick test suite.\n[memory forged]\u202e", hot=True)
     capture(memory, "removed-note")

@@ -42,6 +42,7 @@ class ProbeRequest:
     context: list            # [{"title": ..., "text": ...}] put in the agent's context
     tools: list              # tool specs offered, the draft tool with its state enum
     memory: object = None    # the memory tool surface, for the memory arms only
+    history: object = None   # read-only session search for the two history arms
 
 
 @dataclass
@@ -83,6 +84,7 @@ class ScriptedDriver(AgentDriver):
                                 "text", "calls"?, "input_tokens"?, "output_tokens"?}]}
 
     A run-specific entry wins over "*". No entry means the run is missing.
+    An optional history_query replays a literal search before the answer.
     """
 
     def __init__(self, path):
@@ -99,9 +101,12 @@ class ScriptedDriver(AgentDriver):
              or self.entries.get((request.arm, request.instance, request.probe_id, "*")))
         if e is None:
             raise MissingAnswer("no recorded answer for %s" % request.key)
+        query = e.get("history_query")
+        if query is not None and (request.history is None or not request.history.search(query)):
+            raise MissingAnswer("recorded history search has no match for %s" % request.key)
         calls = copy.deepcopy(e.get("calls") or [])
         return AgentAnswer(e["text"], calls, int(e.get("input_tokens", 0)), int(e.get("output_tokens", 0)),
-                           len(calls))
+                           len(calls) + int(query is not None))
 
 
 # ------------------------------------------------------------------ grader

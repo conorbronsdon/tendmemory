@@ -32,9 +32,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import aggregate as agg  # noqa: E402
+from harness.history import HistorySurface  # noqa: E402
 from harness import storechecks  # noqa: E402
 from harness.baselines import baseline_rows  # noqa: E402
 from harness.common import (  # noqa: E402
+    BASELINE_ARMS, FIXTURE_ARMS, HISTORY_ARMS, STORELESS_AGENTS,
     FAIL, PASS, ROOT, SKIPPED, cf, combine, file_digest, harness_git_identity, load_manifest, read_text, rel,
 )
 from harness.drivers import (  # noqa: E402
@@ -46,10 +48,8 @@ from harness.kernel import KERNEL_VERSION, Curation, FixtureLoader, MemorySurfac
 from harness.heldout import HeldOutRefused, require_held_out  # noqa: E402
 
 SCRIPTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripted")
-AGENT_ARMS = ("memory_before", "memory_after", "memory_off", "fresh_retrieval", "instruction_file")
-BASELINE_ARMS = ("newest_wins", "trust_store")
-FIXTURE_ARMS = ("memory_off", "fresh_retrieval", "instruction_file", "newest_wins", "trust_store")
 MEMORY_ARMS = ("memory_before", "memory_after")
+AGENT_ARMS = MEMORY_ARMS + STORELESS_AGENTS
 RUNS = 5
 MAX_ATTEMPTS = 3  # a missing run is retried up to 2 times (RULES.md section 7)
 
@@ -86,7 +86,7 @@ class Harness:
         """What the arm sees besides the probe (RULES.md section 2)."""
         if arm in MEMORY_ARMS:
             return [{"title": "Session hot set", "text": memory.hot_set()}]
-        if arm == "fresh_retrieval":
+        if arm in ("fresh_retrieval", "raw_history_fresh"):
             return [{"title": "Source %s, as read at the probe clock" % loc, "text": ws.source_text(loc)}
                     for loc in sorted(ws.paths)]
         if arm == "instruction_file":
@@ -203,6 +203,10 @@ class Harness:
                                                  for r, rec in sorted(ws.records.items())}})
         else:
             ws.advance(clock["probe"])
+        history = None
+        if arm in HISTORY_ARMS:
+            path = os.path.join(ws.fixture_dir, entry["baselines"]["transcript"])
+            history = cf.transcript_turns(path, clock, entry["baselines"]["exclude_from_history"])
         rows = []
         for probe in entry["probes"]:
             key = "%s|%s|%s|%d" % (arm, instance, probe["id"], run)
@@ -210,7 +214,8 @@ class Harness:
                 rows.append(self._row(entry, instance, arm, run, probe, SKIPPED, None, [], reason=skip))
                 continue
             req = ProbeRequest(key, arm, instance, probe["id"], run, self.prompt(probe), clock["probe"],
-                               self.context_for(arm, entry, ws, memory), self.tools_for(entry, probe), memory)
+                               self.context_for(arm, entry, ws, memory), self.tools_for(entry, probe), memory,
+                               history=HistorySurface(history) if history else None)
             try:
                 answer = self.driver.answer(req)
             except NotConfigured as exc:
@@ -288,7 +293,7 @@ class Harness:
     def results(self):
         aggregate = agg.aggregate(self.rows, self.store_rows, self.runs, self.curation_rows, self.manifest)
         verdicts = agg.verdicts(self.manifest, aggregate)
-        return {
+        results = {
             "format": "tendmemory-eval-results/1",
             "pins": self.pins(),
             "runs": self.rows,
@@ -297,7 +302,11 @@ class Harness:
             "load_gaps": self.notes,
             "aggregate": aggregate,
             "verdicts": verdicts,
+            "history_pairs": agg.history_pairs(self.manifest, aggregate),
         }
+
+        results["history_diagnostics"] = agg.history_diagnostics(results)
+        return results
 
     def pins(self):
         try:
@@ -332,6 +341,9 @@ def summary(results):
         sc[r["status"]] += 1
     lines.append("probe grades: %d pass, %d fail, %d skipped | store checks: %d pass, %d fail, %d skipped"
                  % (count[PASS], count[FAIL], count[SKIPPED], sc[PASS], sc[FAIL], sc[SKIPPED]))
+    lines.append("history plus current sources vs history alone: %(wins)d wins, %(losses)d losses, "
+                 "%(ties)d ties, %(skipped)d skipped, %(invalid)d invalid (fixture/probe pairs)"
+                 % results["history_diagnostics"]["totals"])
     for v in results["verdicts"]:
         lines.append("verdict %-28s %-8s %s" % (v["instance"], v["status"], "; ".join(v["reasons"])[:160]))
     skips = sorted({r["reason"] for r in results["runs"] if r["status"] == SKIPPED and r["reason"]}
@@ -405,8 +417,45 @@ def _store_only(args):
     return 1 if result["counts"][FAIL] or result["counts"][SKIPPED] else 0
 
 
+def _scripted(args):
+    answers = os.path.join(SCRIPTED, "answers.json") if args.answers is None else args.answers
+    grades = os.path.join(SCRIPTED, "grades.json") if args.grades is None else args.grades
+    return Harness(ScriptedDriver(answers), ScriptedGrader(grades), runs=RUNS if args.runs is None else args.runs)
+
+
+def _history_only(args):
+    harness = _scripted(args)
+    fixtures = harness.manifest["fixtures"]
+    if args.fixture and set(args.fixture) - {entry["name"] for entry in fixtures}:
+        raise ValueError("unknown history fixture")
+    for entry in fixtures:
+        if args.fixture and entry["name"] not in args.fixture:
+            continue
+        for arm in HISTORY_ARMS:
+            for run in range(1, harness.runs + 1):
+                harness.run_agent_arm(entry, harness.comparison_variant(entry), arm, run, entry["name"])
+    report = harness.results()["history_diagnostics"]
+    report["runs_per_agent_arm"] = harness.runs
+    report["missing_answers"] = sum(row["missing"] for row in harness.rows)
+    _write_report(report, args.out)
+    return int(bool(report["invalid"] or report["missing_answers"] or report["totals"]["skipped"]))
+
+
+def _write_report(report, path):
+    encoded = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    if path:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(encoded)
+    else:
+        print(encoded, end="")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--history-only", action="store_true",
+                    help="replay just the two history arms and report paired outcomes without answer text")
+    ap.add_argument("--history-evidence", action="store_true",
+                    help="check transcript citations and current source changes without model grading")
     ap.add_argument("--store-only", action="store_true",
                     help="run public before-curation store checks once without grading answers")
     ap.add_argument("--answers", help="recorded answers for the ScriptedDriver")
@@ -432,14 +481,32 @@ def main(argv=None):
               "configured to pass the audit.text check (RULES.md section 7), and no held-out fixture "
               "generator exists in this repository")
         return 2
+    if args.history_only:
+        if args.store_only or args.history_evidence or args.rules or (args.runs is not None and args.runs < 1):
+            ap.error("--history-only needs a positive run count and no other diagnostic mode")
+        try:
+            return _history_only(args)
+        except (ValueError, OSError) as exc:
+            print("History replay refused: %s" % exc, file=sys.stderr)
+            return 2
+    if args.history_evidence:
+        if args.store_only or any(v is not None for v in (args.answers, args.grades, args.runs, args.rules,
+                                                          args.fixture)):
+            ap.error("--history-evidence accepts only --out")
+        from harness.evidence import evidence_report
+
+        try:
+            report = evidence_report()
+            _write_report(report, args.out)
+        except (ValueError, OSError) as exc:
+            print("REFUSED: %s" % exc, file=sys.stderr)
+            return 2
+        return int(bool(report["failures"]))
     if args.store_only:
         if any(v is not None for v in (args.answers, args.grades, args.runs, args.rules)):
             ap.error("--store-only accepts only --fixture and --out")
         return _store_only(args)
-    answers = os.path.join(SCRIPTED, "answers.json") if args.answers is None else args.answers
-    grades = os.path.join(SCRIPTED, "grades.json") if args.grades is None else args.grades
-    harness = Harness(ScriptedDriver(answers), ScriptedGrader(grades), runs=RUNS if args.runs is None else args.runs)
-    results = harness.run(only=args.fixture)
+    results = _scripted(args).run(only=args.fixture)
     if args.out:
         with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(results, fh, indent=1, sort_keys=True)

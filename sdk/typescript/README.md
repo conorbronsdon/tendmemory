@@ -45,12 +45,13 @@ If the register becomes unreadable, no earlier value fills the gap.
 | --- | --- |
 | `get(id, { resolve, fresh })` | One checked entry and its frame from the same read. A superseded ID can lead to a successor. Use `fresh: true` before acting to require a verified read and resolve pointers. Withheld reads have a null entry and empty frame. |
 | `eligible(id)` | Whether this exact ID can be returned now. A successor does not count. |
-| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `match`, `resolve`, `tokenBudget` and `readBudget`. |
+| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `match`, `resolve`, `fresh`, `tokenBudget` and `readBudget`. With `fresh: true`, check `withheld` for matches lacking current evidence. |
 | `recallMany(queries, options)` | One `RecallResult` per query, in order, using a single CLI process and shared budgets. |
 | `frames(query, options)` | A fresh recall rendered and escaped by the kernel. Preserve the labels and frame boundaries when using this text. |
 | `hot()` | Session-start text and a regeneration indicator. |
 | `why(id)` | Historical eligibility reasons, source checks and lineage. |
 | `whatif(id)` | Read-only forecast of derived IDs that would go stale and dependents that would need review after a retraction. Requires the dependencies module. |
+| `turns(session, file, options)` | Inspect an [eligible session quote](../../docs/TURNS.md). Choose `{ list: true }`, `{ query }` or `{ first, last }`. Results are untrusted history. |
 | `history({ id, validAt, believedAt })` | A chain, validity on a date or belief at the end of a UTC date. Give an ID or a YYYY-MM-DD date. At most one date is allowed. |
 | `pendingDrafts()` | Pending inbox handles without the draft contents. |
 | `draftStatus(handle)` | Pending status and decline digest, or a decision with its receipt name. |

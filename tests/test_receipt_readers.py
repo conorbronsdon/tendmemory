@@ -292,3 +292,31 @@ def test_attest_refuses_a_record_lstat_says_is_a_link(sstore, monkeypatch):
     with pytest.raises(StoreError, match="link or not a regular file"):
         sstore.attest(rid, confirm_as_person=True)
     assert path.read_bytes() == before
+
+
+def test_a_link_cannot_widen_a_sibling_receipts_scope(sstore, monkeypatch):
+    rid = "0000000000000000000000000a"
+    valid = "receipts/000090-20261001T000000Z-renew.json"
+    (sstore.root / valid).write_text('{"kind":"renew","files":{}}', encoding="utf-8")
+    outside = "records/" + rid + ".md"
+    (sstore.root / outside).write_text("outside", encoding="utf-8")
+    git(sstore.root, "add", valid, outside)
+    link = _commit_as_link(sstore, "receipts/000091-20261001T000000Z-renew.json",
+                           '{"kind":"renew","files":{"%s":"anything"}}' % outside, "tendmem renew: 0 records")
+    oid = subprocess.check_output(["git", "hash-object", "--", str(link)], cwd=sstore.root, text=True).strip()
+    original = sstore._blob_contents
+
+    def regular_only(oids):
+        assert oid not in oids
+        return original(oids)
+
+    monkeypatch.setattr(sstore, "_blob_contents", regular_only)
+    audit = sstore._audit_receipts()
+    assert "outside" in audit[valid][1]
+
+
+def test_scrub_skips_a_link_receipt_in_history(sstore):
+    rid = "0000000000000000000000000a"
+    _commit_as_link(sstore, "receipts/000090-20261001T000000Z-attest.json",
+                    '{"kind":"attest","id":"%s"}' % rid, "hand edit: linked receipt")
+    assert scrub_mod._record_receipts(sstore, [_head(sstore)], rid) == set()

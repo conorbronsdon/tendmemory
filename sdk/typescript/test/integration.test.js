@@ -7,6 +7,20 @@ import { Memory, MemoryError } from "tendmemory-sdk";
 const root = process.env.SDK_FIXTURES;
 const writes = new Memory(join(root, "writes"));
 
+test("explicit transcript search returns only cited turns", async () => {
+  const memory = new Memory(join(root, "cited"));
+  const file = join(root, "trial.jsonl");
+  await writeFile(file, ["Maple-17", "Maple-18"].map(text => JSON.stringify({ role: "user", text })).join("\n"));
+  const result = await memory.turns("trial", file, { query: "maple", role: "user" });
+  assert.deepEqual(result.results.map(r => r.text), ["Maple-17"]);
+  assert.equal(result.results[0].ref, "session:trial/turn-1");
+  assert.equal((await memory.turns("trial", file, { list: true })).results[0].text, undefined);
+  assert.deepEqual(await memory.turns("trial", file, { list: true, query: undefined, first: undefined }),
+                   await memory.turns("trial", file, { list: true }));
+  assert.deepEqual((await memory.turns("trial", file, { first: 2 })).results, []);
+  assert.deepEqual((await memory.turns("trial", file, { query: "--list" })).results, []);
+});
+
 test("read, eligibility, hot set, historical labels and escaped frames", async () => {
   const hit = await writes.get("quick-test");
   assert.equal(hit.entry.id, "quick-test");
@@ -87,6 +101,15 @@ test("pointer reads carry independent authority and never reuse an unavailable v
   const file = await readFile(path);
   assert.equal((await memory.get(id)).entry.resolved, undefined);
   const stale = await new Memory(join(root, "demo", "store")).get("corvane-approval-pending", { fresh: true });
+  const values = new Memory(join(root, "demo", "store"));
+  const matches = await values.recall("approval", { fresh: true });
+  assert.equal(matches.withheld, 1);
+  assert.equal(matches.results.length, 2);
+  assert.doesNotMatch(JSON.stringify(matches), /corvane/i);
+  const [blocked] = await values.recallMany(["corvane"], { fresh: true });
+  assert.equal(blocked.withheld, 1);
+  assert.deepEqual(blocked.results, []);
+  assert.match(await memory.frames("corvane", { fresh: true }), /> Status: Approved/);
   assert.equal(stale.entry, null);
   assert.equal(stale.frame, "");
   assert.match(stale.reasons[0], /source changed/);
