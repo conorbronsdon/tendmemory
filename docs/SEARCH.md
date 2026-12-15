@@ -33,8 +33,8 @@ trust label. Freshness alone grants no authority to act.
 Use `fresh=True` in Python or `fresh: true` in TypeScript and MCP.
 The checks below apply to each eligible match in rank order.
 Search still succeeds with zero results. With `--fresh`, JSON adds
-`withheld` for matches that failed verification, including exhausted
-source reads. Text warns before showing any remaining matches.
+`withheld` for unverified matches, including unreadable pointers,
+changed assumptions and matches left unchecked when source reads run out. Text warns before showing any remaining matches.
 `omitted` counts the remaining candidates when a frame exceeds the
 token budget. If either count is positive, treat the search as partial.
 Check the exact subject or ask before acting. The session hot set
@@ -60,9 +60,7 @@ source must be checkable and every checkable source must match. These
 sources can differ from the target, which must also resolve on this call.
 The pointer may also cite the session that identified the register.
 When dependency tracking is on, a known changed assumption withholds the
-result. Fresh search also checks for direct assumptions disproved by
-other matches anywhere in the batch. It does not recursively fetch every
-dependency. A removed frame's budget is not redistributed.
+result.
 
 On failure, `--json` returns a null entry, an empty frame and reasons.
 Stop and consult the source or ask the user. Never substitute a previous
@@ -124,7 +122,14 @@ The kernel checks eligibility once. Each query uses the same `--subject`,
 `--match`, `--fresh` and `--resolve` options. The JSON array preserves order, duplicate
 queries and empty results. Each element contains the original `query`,
 its `results` array, an `omitted` count, its allocated `token_budget` and
-the `reads_left` after that query.
+the `reads_left` after that query. With `--fresh`, each element also
+includes `withheld`, even when zero.
+
+With dependency tracking enabled, fresh search checks direct assumptions
+against changes it observes in non-sensitive records read during the call,
+even in later queries. It does not recursively fetch dependencies. A source
+skipped for lack of budget can still have changed. Removing a dependent
+frame at the end of the batch does not redistribute its budget.
 
 **Both budgets cover the full batch.** Each query gets an equal share of
 the remaining tokens, rounded down. If the first query uses only 200 of

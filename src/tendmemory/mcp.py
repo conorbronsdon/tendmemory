@@ -35,7 +35,8 @@ def _tool(name, description, properties, required, *, read_only=True):
 TOOLS = {
     t["name"]: t for t in (
         _tool("recall", "Search eligible memories by words or subject path. Check the read state "
-              "and authority before relying on a result.",
+              "and authority before relying on a result. Use fresh to withhold unverified matches. "
+              "Any withheld or omitted count means the search is partial.",
               {"query": {"type": "string", "maxLength": 1024,
                          "description": "Unicode words to find. Use an empty string only to browse a subject."},
                "subject": {"type": "string", "minLength": 1,
