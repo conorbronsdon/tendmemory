@@ -43,7 +43,7 @@ If the register becomes unreadable, no earlier value fills the gap.
 
 | Method | Result |
 | --- | --- |
-| `get(id, { resolve })` | One checked entry and its frame from the same read. A superseded ID can lead to a successor. Withheld reads have a null entry and empty frame. |
+| `get(id, { resolve, fresh })` | One checked entry and its frame from the same read. A superseded ID can lead to a successor. Use `fresh: true` before acting to require a verified read and resolve pointers. Withheld reads have a null entry and empty frame. |
 | `eligible(id)` | Whether this exact ID can be returned now. A successor does not count. |
 | `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `match`, `resolve`, `tokenBudget` and `readBudget`. |
 | `recallMany(queries, options)` | One `RecallResult` per query, in order, using a single CLI process and shared budgets. |

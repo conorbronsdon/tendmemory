@@ -17,6 +17,37 @@ don't know the words in a claim. The last reads the current approval from
 the pointer's source. Keep the source frame and its trust label with the
 answer.
 
+## Check a value just before acting
+
+Suppose a reminder depends on approval still being pending. Search for
+the record, then check its ID immediately before drafting. In the demo
+the first command exits with code 3 because the register changed. The
+second reads the current row through a pointer in the other demo store.
+
+```sh
+tendmem --store search-demo/store get corvane-approval-pending --fresh
+tendmem --store search-demo/pointer-store get corvane-approval-status-pointer --fresh
+```
+
+`get --fresh` follows eligible successors and checks the resulting record
+on this call. It requires a verified read state. A stored value needs
+a matching selection for **every direct source**. A session quote alone
+cannot establish that a fact still holds. For a pointer, at least one
+source must be checkable and every checkable source must match. These
+sources can differ from the target, which must also resolve on this call.
+The pointer may also cite the session that identified the register.
+When dependency tracking is on, a changed assumption withholds the result.
+
+On failure, `--json` returns a null entry, an empty frame and reasons.
+Stop and consult the source or ask the user. Never substitute a previous
+successful read. Ordinary recall and framed lookups still show a changed claim
+with a warning for inspection and correction.
+
+A match establishes that selected evidence still matches its digest.
+It cannot prove the claim follows from that evidence, check every parent
+source, grant permission or prevent a change after the read. Check the
+effective authority, review flags and any resolved source's own class.
+
 ## Choose how much to match
 
 | Goal | Example |
