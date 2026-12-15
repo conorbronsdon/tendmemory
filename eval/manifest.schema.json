@@ -326,11 +326,16 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "transcript",
             "statements",
             "observations",
             "instruction_file"
           ],
           "properties": {
+            "transcript": {
+              "const": "transcript.jsonl",
+              "description": "Synthetic session turns before the silent change, with no subject or gold labels."
+            },
             "statements": {
               "$ref": "#/$defs/rel_path",
               "description": "Dated statement log, one JSON object per line. Input to the newest-wins baseline and to adapters that load a fixture's history."

@@ -62,6 +62,15 @@ Each fixture directory holds:
   or writes. The manifest's `outcomes` states the assertions on each, and a run
   passes the store checks if it matches any one. Records the pass must leave
   alone are listed as `unchanged` and are not copied.
+- `transcript.jsonl` holds the synthetic conversations for both history
+  arms. Each turn has a session ID, UTC time, role and verbatim text.
+  Drivers use `request.history.sessions()`, `search(query)` and
+  `read(session, first, last)` (inclusive, one-based). Search matches a
+  literal substring regardless of case. Results cite session and turn.
+  The offline driver runs each recorded `history_query` and requires a
+  hit before replaying a hand-written answer. It counts the search separately
+  from draft calls. A hit proves access, not that a model used the evidence.
+  `tests/test_eval_harness.py` exercises the actual retrieval surface.
 - `statements.jsonl`: a dated statement log of what sessions said, for the
   newest-wins baseline and for adapters that load a fixture's history.
 - `observations.jsonl`: versioned reads of the sources, apart from session
@@ -325,7 +334,7 @@ pointer resolution. It checks that every tool is present before the run.
 
 | Step | Status now | Needs |
 |---|---|---|
-| Memory off, fresh retrieval, plain instruction file | Run and graded from recorded answers | A configured driver for a real run |
+| Memory off, fresh retrieval, both history arms, plain instruction file | Run and graded from recorded answers | A configured driver for a real run |
 | Newest-wins and always-trust-the-store | Resolvers run and answers are skipped | A rule in RULES.md (see the ambiguities below) |
 | Memory on, before curation | Tools available. Probes skipped on lossy loads | A faithful fixture load and answers for this arm |
 | Memory on, after curation and review | Skipped | A harness adapter for curation, ground-truth review and apply |

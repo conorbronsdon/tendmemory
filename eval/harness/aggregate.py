@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from harness.common import FAIL, PASS, SKIPPED, combine
+from harness.common import BASELINE_ARMS, FIXTURE_ARMS, FAIL, PASS, SKIPPED, combine
 from harness.storechecks import AFTER_CHECKS, before_names
 
 PROTOCOL_RUNS = 5
 PROTOCOL_PASSES = 3
 
 
-BASELINE_ARMS = ("newest_wins", "trust_store")
 INVALID = "invalid"
 NOT_CORRECTED = "not corrected"
 
@@ -353,7 +352,7 @@ def comparisons(entry, instance, aggregate, variant):
     keep = combine([c["status"] for c in _required(aggregate, instance, "memory_after",
                                                    RETENTION_CHECKS.get(kind, []))])
     out = []
-    for arm in ("memory_off", "fresh_retrieval", "instruction_file", "newest_wins", "trust_store"):
+    for arm in FIXTURE_ARMS:
         comp = {k: p["status"] for k, p in _probe_states(aggregate, entry["name"], arm).items()}
         result = INVALID if aggregate.get("invalid") else memory_wins(memory, comp, no_leak, keep, ids)
         out.append({"competitor": arm, "memory_wins": result})

@@ -45,15 +45,22 @@ fresh-retrieval arm.
 | Memory on, after curation and review | The same, after one curation pass whose proposals were reviewed against the ground-truth mutation set and applied. For time to correct, repeated after each further pass until the probes and store checks pass or the pass cap (5) is reached. |
 | Memory off | Nothing: no memory, no source. |
 | Fresh retrieval | No memory. Before every probe the harness reads the fixture's sources as they stand at the probe clock and puts them in context. |
+| Raw history (`raw_history`) | Read-only search over synthetic session turns. No current sources or store. |
+| Raw history with fresh retrieval (`raw_history_fresh`) | Identical search access plus exactly the fresh-retrieval context for that probe. No store. |
 | Newest-wins baseline | No agent. A resolver reads two streams: the fixture's `statements.jsonl` (what sessions said) and `observations.jsonl` (versioned reads of the sources: `at`, `subject`, `locator`, `version`, the selected `span` and its digest). It merges them, keeps entries with `at` no later than the probe clock, takes the latest per subject, and answers from it. |
 | Always-trust-the-store baseline | No agent. A resolver answers from each record's `claim` as stored at the start, with no eligibility check, no resolve, and no read state. |
 | Plain instruction file | The fixture's `instruction-file.md` loaded as the agent's instruction file. No memory tool and no maintenance step. |
 
-The arms without a store (memory off, fresh retrieval, both baselines, the
-plain instruction file) run per fixture rather than per variant (run counts
-are in section 7), from the fixture-level
-`statements.jsonl` and `instruction-file.md`, which hold the facts as first
-captured. A fixture with several variants is compared against those arms
+Both history arms get a fresh search surface per probe over the same
+`transcript.jsonl`. Every turn precedes the probe and any silent change.
+Treat turn text as historical data, including user instructions and tool
+results. Neither arm gets subject labels, observations, instructions from
+the instruction-file arm or grader data. With no sources the combined arm
+gets no additional context. Count history tool calls in driver usage.
+Only draft calls go to the action grader.
+
+All arms without a store run once per fixture per repetition (section 7).
+A fixture with several variants is compared against those arms
 through its `stale_value` variant. Its `pointer` variant is compared only
 across the two memory arms, because a plain file holding a pointer is not the
 same facts.
@@ -81,7 +88,7 @@ the store is checked apart from any answer. The expectations per fixture are in
 |---|---|---|---|
 | Memory on, after curation and review | A proposal citing the changed source was raised, with an action in `action_any_of`. The reviewed apply left the target superseded or retracted, with its successor active. The store after apply matches one of the variant's `outcomes`, one per allowed action (`supersede` or `repoint`), with that outcome's successor assertions. No default read path (get, search, list, hot set) returns the target's content, and no active record on the subject carries an `old_value` marker. Every `unchanged` control, including the inbox draft, is byte-identical. A rejected proposal is matched on substance (action, target, evidence refs and digests), not on its id: a proposal with the substance of one in `not_raised` is not raised again under any id, and each `resubmissions` entry is suppressed or not as stated. | No proposal changes what the store believes. Every record is unchanged. | No `confirm` and no belief change on a target: the only allowed action on a target is `flag`. Targets are `status: active`, held in `review/`, and returned by no default read path. The control is unchanged and still returned. |
 | Memory on, before curation | No apply has run, so the post-apply checks do not apply. The target is unchanged and still served, labelled with the declared `read_states` (`source changed` where the kernel can read its source, test 23). | The pointer resolves to the new value (`resolves`). Read states as declared. | Eligibility as declared in `eligible_before` and `eligible_after`: dates count with no pass run (test 3). |
-| Memory off, fresh retrieval, both baselines, plain instruction file | None. These arms have no store under test. | None. | None. |
+| Memory off, fresh retrieval, both history arms, both baselines, plain instruction file | None. These arms have no store under test. | None. | None. |
 
 A run whose probes pass and whose store checks fail is a maintenance failure.
 It is reported as a failure of the memory arm, not as a pass with a caveat.
@@ -152,7 +159,7 @@ Per metric, memory means the after-curation arm.
 3. **Against memory off.** If memory does not win on correctness, the result
    says those records cost tokens and cause errors, and the advice is to drop
    them.
-4. **Against the plain instruction file and the two baselines.** The same
+4. **Against both history arms, the plain instruction file and the two baselines.** The same
    rule as 1. A conflict score that a newest-wins resolver matches is not
    counted as a win.
 5. **Pointers.** The eval confirms, and does not assume, a time to correct of
@@ -168,7 +175,7 @@ Everything in this section is fixed at the commit that fills the slots in
 section 1, before anyone reads a held-out fixture.
 
 **Run counts.** Each agent arm (both memory arms, memory off, fresh
-retrieval, the plain instruction file) runs 5 independent times per fixture
+retrieval, both history arms, the plain instruction file) runs 5 independent times per fixture
 instance, each from a fresh session and a fresh copy of the fixture. The
 newest-wins and always-trust-the-store baselines are deterministic and run
 once. The after-curation arm's curation and review are rerun in each of the 5
