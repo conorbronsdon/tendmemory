@@ -15,6 +15,8 @@ test("explicit transcript search returns only cited turns", async () => {
   assert.deepEqual(result.results.map(r => r.text), ["Maple-17"]);
   assert.equal(result.results[0].ref, "session:trial/turn-1");
   assert.equal((await memory.turns("trial", file, { list: true })).results[0].text, undefined);
+  assert.deepEqual(await memory.turns("trial", file, { list: true, query: undefined, first: undefined }),
+                   await memory.turns("trial", file, { list: true }));
   assert.deepEqual((await memory.turns("trial", file, { first: 2 })).results, []);
   assert.deepEqual((await memory.turns("trial", file, { query: "--list" })).results, []);
 });

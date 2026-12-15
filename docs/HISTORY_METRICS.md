@@ -28,7 +28,8 @@ pipeline with recorded answers. Its counts cannot establish model quality.
 | `probes[].run_counts` | Pairs the two arms by run number to expose variation within a probe. The arms run independently. |
 | `probes[].cost` | For complete live usage, sums each arm's input and output tokens across all runs. Counts tool calls separately. The delta subtracts history alone from history with fresh sources. |
 
-Each arm must pass at least three of five runs for a probe to pass. If
+By default, each arm must pass at least three of five runs for a probe to
+pass. Smoke runs with a different run count require a strict majority. If
 missing grades could change the outcome, the comparison is skipped. A
 run that exhausted retries keeps its failing grade. If the harness marks
 the evaluation invalid, all comparisons count as invalid.

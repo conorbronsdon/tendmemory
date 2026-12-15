@@ -160,8 +160,8 @@ export class Memory {
     if (options.role !== undefined) args.push("--role=" + options.role);
     if (options.limit !== undefined) args.push("--limit=" + options.limit);
     if ("list" in options && options.list) args.push("--list");
-    if ("query" in options) args.push("--query=" + options.query);
-    if ("first" in options) args.push("--first=" + options.first);
+    if ("query" in options && options.query !== undefined) args.push("--query=" + options.query);
+    if ("first" in options && options.first !== undefined) args.push("--first=" + options.first);
     if ("last" in options && options.last !== undefined) args.push("--last=" + options.last);
     return this.#json(args);
   }
