@@ -23,6 +23,17 @@ Run these commands in a virtual environment from a checkout of this repository.
 
 ```sh
 python -m pip install .
+python -m tendmemory.demo
+```
+
+Should the agent send an approval reminder? The short demo checks a
+saved claim and reads the updated vendor register through a pointer.
+It uses synthetic data and removes the temporary stores on exit.
+See [how to check a value before acting](docs/SEARCH.md#check-a-value-just-before-acting).
+
+To inspect the same scenario in a browser, run
+
+```sh
 tendmem ui --demo
 ```
 

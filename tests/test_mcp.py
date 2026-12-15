@@ -173,6 +173,17 @@ def test_requests_are_opt_in_and_cannot_integrate(sstore, monkeypatch):
     assert json.loads(read(session, "config"))["authority"] is True
 
 
+def test_fresh_lookup_never_returns_stale_content_or_proposal_digest(sstore, src):
+    rid = sstore.capture(selected_input()).id
+    session = request_session(sstore)
+    assert "pending approval" in read(session, "get", id=rid, fresh=True)
+    assert session.respond(call("get", id=rid, fresh="true"))["error"]["code"] == -32602
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    text = read(session, "get", id=rid, fresh=True, error=True)
+    assert "before acting" in text and "pending" not in text and "base_sha256" not in text
+    assert "source changed" in read(session, "get", id=rid)
+
+
 def test_proposal_is_bound_to_get_and_reviewable(sstore, src):
     from tendmemory import review
     rid = sstore.capture(selected_input()).id

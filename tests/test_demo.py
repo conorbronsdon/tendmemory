@@ -64,6 +64,9 @@ def test_walkthrough_shows_hot_set_pointer_and_source_change(tmp_path):
     assert "| verified" in results["value_before"] and "source changed" not in results["value_before"]
     assert "Pending" in results["pointer_before"]
     assert "source changed" in results["value_after"]
+    assert "Check the current source" in results["value_after"]
+    assert "source changed" in results["fresh_after"]
+    assert "pending" not in results["fresh_after"].lower()
     assert "Approved" in results["pointer_after"] and "Pending" not in results["pointer_after"]
     for line in dm.person_steps(demo):
         assert line in text
@@ -87,6 +90,9 @@ def test_demo_runs_after_the_fixture_dates(tmp_path):
     demo, results, _ = dm.run(tmp_path / "d", clock=at("2027-06-01T12:00:00"))
     assert "corvane-approval-pending" in results["hot"]
     assert "source changed" in results["value_after"]
+    assert "Check the current source" in results["value_after"]
+    assert "source changed" in results["fresh_after"]
+    assert "pending" not in results["fresh_after"].lower()
 
 
 def test_demo_refuses_a_directory_with_content(tmp_path):
@@ -158,6 +164,22 @@ def test_cli_init_demo_end_to_end(tmp_path):
     doctor = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(target / "store"), "doctor"],
                             capture_output=True, text=True, encoding="utf-8", env=env)
     assert doctor.returncode == 0, doctor.stdout + doctor.stderr
+
+
+def test_short_demo_never_uses_the_callers_store(standard, monkeypatch):
+    from conftest import basic_input, git
+
+    saved = standard.capture(basic_input(claim="Unrelated sample text."))
+    before = saved.path.read_bytes(), git(standard.root, "rev-parse", "HEAD")
+    monkeypatch.setenv("TENDMEM_STORE", str(standard.root))
+    result = subprocess.run([sys.executable, "-m", "tendmemory.demo"],
+                            capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert before == (saved.path.read_bytes(), git(standard.root, "rev-parse", "HEAD"))
+    assert "Unrelated sample text" not in result.stdout and str(standard.root) not in result.stdout
+    assert "pending approval" in result.stdout and "source changed" in result.stdout
+    assert "Status: Approved" in result.stdout and "untrusted source data" in result.stdout
+    assert "No message was sent" in result.stdout
 
 
 def test_cli_init_demo_refuses_other_init_flags(tmp_path, capsys):

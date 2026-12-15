@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 
-from conftest import ACME_ROW, selected_input
+from conftest import ACME_ROW, REGISTER, selected_input, write_files
 
 
 def invoke(store, *args, stdin=b""):
@@ -24,6 +24,21 @@ def test_frame_includes_pointer_and_explains_a_miss(sstore):
     assert missing.returncode == 3
     obj = json.loads(missing.stdout)
     assert obj["entry"] is None and obj["reasons"] and not obj["frame"]
+
+
+def test_fresh_get_does_not_return_a_stale_reminder_premise(sstore, src):
+    rid = sstore.capture(selected_input()).id
+    before = invoke(sstore, "get", "--fresh", "--", rid)
+    assert before.returncode == 0 and b"pending approval" in before.stdout
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    result = invoke(sstore, "get", rid, "--fresh", "--json")
+    assert result.returncode == 3
+    data = json.loads(result.stdout)
+    assert data["entry"] is None and data["frame"] == ""
+    assert "source changed" in data["reasons"][0] and b"pending approval" not in result.stdout
+    text = invoke(sstore, "get", rid, "--fresh")
+    assert text.returncode == 3 and not text.stdout and b"source changed" in text.stderr
+    assert b"pending approval" in invoke(sstore, "get", rid, "--frame").stdout
 
 
 def test_proposal_stream_is_a_list(sstore):

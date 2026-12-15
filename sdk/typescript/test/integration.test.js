@@ -86,6 +86,11 @@ test("pointer reads carry independent authority and never reuse an unavailable v
   const path = join(root, "demo", "src", "ops", "approvals.md");
   const file = await readFile(path);
   assert.equal((await memory.get(id)).entry.resolved, undefined);
+  const stale = await new Memory(join(root, "demo", "store")).get("corvane-approval-pending", { fresh: true });
+  assert.equal(stale.entry, null);
+  assert.equal(stale.frame, "");
+  assert.match(stale.reasons[0], /source changed/);
+  assert.match((await memory.get(id, { fresh: true })).frame, /> Status: Approved/);
   const checked = await memory.get(id, { resolve: true });
   assert.equal(checked.entry.claim_role, "label");
   assert.equal(checked.entry.resolved.class, "untrusted");

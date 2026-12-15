@@ -55,16 +55,19 @@ def test_runtime_installs_and_runs_every_command(runtime, tmp_path, monkeypatch,
         assert code == expected, (command, result)
         return result.out if not expected else result.err
 
-    start, resolve = skills["tendmem-start"]
+    start, resolve, fresh = skills["tendmem-start"]
+    params["ID"] = demo.VALUE_IDS[0]
     assert start[3:] == ["adapter", "session-start"]
     hotset.index_path(store).parent.mkdir(exist_ok=True)
     hotset.index_path(store).write_text("STALE-CANARY", encoding="utf-8")
     loaded = run(start)
     assert demo.VALUE_IDS[0] in loaded and "STALE-CANARY" not in loaded
+    assert "pending approval" in run(fresh)
     demo.mutate(sample)
     cue, = [line for line in run(start).splitlines() if line.startswith("[source check |")]
     assert demo.VALUE_IDS[0] in cue and demo.VALUE_IDS[1] not in cue
     assert "source changed" in run(resolve)
+    assert "source changed" in run(fresh, expected=3)
 
     status, curate = skills["tendmem-curate"]
     assert "capture: on" in run(status)
