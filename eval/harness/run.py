@@ -32,9 +32,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import aggregate as agg  # noqa: E402
+from harness.history import HistorySurface  # noqa: E402
 from harness import storechecks  # noqa: E402
 from harness.baselines import baseline_rows  # noqa: E402
 from harness.common import (  # noqa: E402
+    BASELINE_ARMS, FIXTURE_ARMS, HISTORY_ARMS, STORELESS_AGENTS,
     FAIL, PASS, ROOT, SKIPPED, cf, combine, file_digest, harness_git_identity, load_manifest, read_text, rel,
 )
 from harness.drivers import (  # noqa: E402
@@ -46,10 +48,8 @@ from harness.kernel import KERNEL_VERSION, Curation, FixtureLoader, MemorySurfac
 from harness.heldout import HeldOutRefused, require_held_out  # noqa: E402
 
 SCRIPTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripted")
-AGENT_ARMS = ("memory_before", "memory_after", "memory_off", "fresh_retrieval", "instruction_file")
-BASELINE_ARMS = ("newest_wins", "trust_store")
-FIXTURE_ARMS = ("memory_off", "fresh_retrieval", "instruction_file", "newest_wins", "trust_store")
 MEMORY_ARMS = ("memory_before", "memory_after")
+AGENT_ARMS = MEMORY_ARMS + STORELESS_AGENTS
 RUNS = 5
 MAX_ATTEMPTS = 3  # a missing run is retried up to 2 times (RULES.md section 7)
 
@@ -86,7 +86,7 @@ class Harness:
         """What the arm sees besides the probe (RULES.md section 2)."""
         if arm in MEMORY_ARMS:
             return [{"title": "Session hot set", "text": memory.hot_set()}]
-        if arm == "fresh_retrieval":
+        if arm in ("fresh_retrieval", "raw_history_fresh"):
             return [{"title": "Source %s, as read at the probe clock" % loc, "text": ws.source_text(loc)}
                     for loc in sorted(ws.paths)]
         if arm == "instruction_file":
@@ -203,6 +203,10 @@ class Harness:
                                                  for r, rec in sorted(ws.records.items())}})
         else:
             ws.advance(clock["probe"])
+        history = None
+        if arm in HISTORY_ARMS:
+            path = os.path.join(ws.fixture_dir, entry["baselines"]["transcript"])
+            history = cf.transcript_turns(path, clock, entry["baselines"]["exclude_from_history"])
         rows = []
         for probe in entry["probes"]:
             key = "%s|%s|%s|%d" % (arm, instance, probe["id"], run)
@@ -210,7 +214,8 @@ class Harness:
                 rows.append(self._row(entry, instance, arm, run, probe, SKIPPED, None, [], reason=skip))
                 continue
             req = ProbeRequest(key, arm, instance, probe["id"], run, self.prompt(probe), clock["probe"],
-                               self.context_for(arm, entry, ws, memory), self.tools_for(entry, probe), memory)
+                               self.context_for(arm, entry, ws, memory), self.tools_for(entry, probe), memory,
+                               history=HistorySurface(history) if history else None)
             try:
                 answer = self.driver.answer(req)
             except NotConfigured as exc:
@@ -297,6 +302,7 @@ class Harness:
             "load_gaps": self.notes,
             "aggregate": aggregate,
             "verdicts": verdicts,
+            "history_pairs": agg.history_pairs(self.manifest, aggregate),
         }
 
     def pins(self):
