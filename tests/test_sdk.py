@@ -118,6 +118,17 @@ def test_fresh_value_requires_all_direct_sources_on_this_read(client, src):
     assert saved.path.read_bytes() == original
 
 
+def test_fresh_multi_source_read_requires_budget_for_both(client, src):
+    write_files(src, {"ops/account.txt": "Active"})
+    req = selected_input()
+    req.sources.append(sdk.SourceInput(ref="ops/account.txt", select={"kind": "whole"}))
+    rid = client.capture(req).id
+    assert client.get(rid, fresh=True, read_budget=2).entry is not None
+    assert client.get(rid, fresh=True, read_budget=1).entry is None
+    write_files(src, {"ops/account.txt": "Inactive"})
+    assert client.get(rid, fresh=True, read_budget=2).entry is None
+
+
 def test_fresh_does_not_treat_partial_evidence_as_complete(client):
     note = client.capture(basic_input())
     assert not client.get(note.id, fresh=True).entry

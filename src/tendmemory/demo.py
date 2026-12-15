@@ -201,7 +201,8 @@ def walkthrough(demo: Demo) -> dict:
     out["value_after"] = render_result(recall(demo.store, "Corvane Hosting approval"))
     checked = sdk.lookup(demo.store, VALUE_IDS[0], fresh=True)
     out["fresh_after"] = checked.render() or "; ".join(checked.reasons)
-    out["pointer_after"] = sdk.lookup(demo.pointer_store, POINTER_ID, fresh=True).render()
+    live = sdk.lookup(demo.pointer_store, POINTER_ID, fresh=True)
+    out["pointer_after"] = live.render() or "; ".join(live.reasons) + "\n"
     result = curate.curate(demo.store, "rot")
     out["review_run"] = result.run
     out["flag"] = next((i["id"] for i in result.items
@@ -283,6 +284,7 @@ def preview():
 
 def short_demo() -> str:
     """Show the actual reads behind the reminder decision on a disposable fixture."""
+    from .checks import CHANGED
     from .sdk import lookup
 
     with preview() as store:
@@ -290,7 +292,7 @@ def short_demo() -> str:
         checked = lookup(store, VALUE_IDS[0], fresh=True)
         pointers = Store(store.root.parent / "pointer-store", runtime="demo")
         live = lookup(pointers, POINTER_ID, fresh=True)
-        if (not original.entry or original.entry["read_state"] != "source changed"
+        if (not original.entry or original.entry["read_state"] != CHANGED
                 or checked.entry is not None or not live.entry):
             raise StoreError("Could not reproduce the approval change. Inspect tendmem init --demo.")
         row = live.entry["resolved"]
@@ -312,4 +314,8 @@ def short_demo() -> str:
 
 
 if __name__ == "__main__":
-    print(short_demo())
+    try:
+        print(short_demo())
+    except (StoreError, OSError, subprocess.SubprocessError) as exc:
+        print("Demo unavailable: %s" % exc, file=sys.stderr)
+        sys.exit(1)

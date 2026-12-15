@@ -166,13 +166,17 @@ def test_cli_init_demo_end_to_end(tmp_path):
     assert doctor.returncode == 0, doctor.stdout + doctor.stderr
 
 
-def test_short_demo_never_uses_the_callers_store(tmp_path, monkeypatch):
-    unrelated = tmp_path / "do-not-open"
-    monkeypatch.setenv("TENDMEM_STORE", str(unrelated))
+def test_short_demo_never_uses_the_callers_store(standard, monkeypatch):
+    from conftest import basic_input, git
+
+    saved = standard.capture(basic_input(claim="Unrelated sample text."))
+    before = saved.path.read_bytes(), git(standard.root, "rev-parse", "HEAD")
+    monkeypatch.setenv("TENDMEM_STORE", str(standard.root))
     result = subprocess.run([sys.executable, "-m", "tendmemory.demo"],
-                            capture_output=True, text=True, encoding="utf-8")
+                            capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert result.returncode == 0, result.stderr
-    assert not unrelated.exists() and str(tmp_path) not in result.stdout
+    assert before == (saved.path.read_bytes(), git(standard.root, "rev-parse", "HEAD"))
+    assert "Unrelated sample text" not in result.stdout and str(standard.root) not in result.stdout
     assert "pending approval" in result.stdout and "source changed" in result.stdout
     assert "Status: Approved" in result.stdout and "untrusted source data" in result.stdout
     assert "No message was sent" in result.stdout

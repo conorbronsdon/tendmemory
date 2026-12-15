@@ -32,15 +32,16 @@ tendmem --store search-demo/pointer-store get corvane-approval-status-pointer --
 `get --fresh` follows eligible successors and checks the resulting record
 on this call. It requires a verified read state. A stored value needs
 a matching selection for **every direct source**. A session quote alone
-cannot establish that a fact still holds. A pointer needs matching
-checkable evidence for its location and a successful live target read.
-Its other evidence can include the session that identified the register.
+cannot establish that a fact still holds. For a pointer, at least one
+source must be checkable and every checkable source must match. These
+sources can differ from the target, which must also resolve on this call.
+The pointer may also cite the session that identified the register.
 When dependency tracking is on, a changed assumption withholds the result.
 
 On failure, `--json` returns a null entry, an empty frame and reasons.
 Stop and consult the source or ask the user. Never substitute a previous
-successful read. An ordinary framed lookup still shows a changed claim
-for inspection and correction.
+successful read. Ordinary recall and framed lookups still show a changed claim
+with a warning for inspection and correction.
 
 A match establishes that selected evidence still matches its digest.
 It cannot prove the claim follows from that evidence, check every parent

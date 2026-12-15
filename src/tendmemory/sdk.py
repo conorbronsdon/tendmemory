@@ -56,8 +56,10 @@ def lookup(store: Store, rid: str, *, resolve: bool = False, fresh: bool = False
         if fresh:
             if state.state != checks.VERIFIED:
                 return Lookup(rid, None, [state.state + ": check the current source before acting"])
-            if found.record.get("mode") != "pointer" and len(state.sources) != len(found.record["sources"]):
-                return Lookup(rid, None, ["incomplete evidence: not every source could be checked"])
+            if found.record.get("mode") != "pointer":
+                matched = {s.index for s in state.sources if s.outcome == checks.VERIFIED}
+                if matched != set(range(len(found.record["sources"]))):
+                    return Lookup(rid, None, ["incomplete evidence: not every source could be checked"])
         entry = recall.build_entry(store, found.id, found, state, resolve or fresh,
                                    recall.DEFAULT_TOKEN_BUDGET, at, budget)
         if fresh:

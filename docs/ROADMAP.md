@@ -341,8 +341,8 @@ identity, approvals and portable recovery work together.
 - Open question 13 settled.
 - Verify signed exports against the intended signing identity and refuse
   altered bundles. Exercise a portable restore with the resulting files.
-- Complete the candidate work below and record its evidence in the
-  [release checklist](RELEASE.md#05-candidate-review).
+- Record the [candidate review](RELEASE.md#05-candidate-review) on the
+  tested revision. A maintainer checks the artifacts listed there.
 
 ### Preparing for 1.0 during 0.5
 
@@ -354,7 +354,7 @@ Use the 0.5 cycle to exercise everything we expect to support. Subsequent
 | Formats and storage | Identify candidate record and sidecar schemas. Run the same contract tests on both backends, including export and recovery. | Freeze the revised formats and storage guarantees. |
 | CLI and clients | Inventory documented commands, flags, exit codes, machine output, SDK calls, MCP tools and adapter behavior. Mark experiments explicitly. Test the same changed, missing and restored source through supported clients. | Designate the interfaces that will stay compatible. |
 | Upgrades | Rehearse upgrade and recovery against an earlier store. Include pending reviews and changed evidence. Ship migrations with breaking changes as they land. | Recheck migrations after the last feedback-driven change. |
-| Feedback | Give pilots setup, rollback and private reporting instructions. Triage reports from the first week and retest fixes with affected users. | Confirm the outside-use criteria and resolve remaining format and CLI feedback. |
+| Feedback | Give pilots setup, rollback and private reporting instructions. Log received issues and retest any fixes. Record when no feedback has arrived. | Confirm the outside-use criteria and resolve remaining format and CLI feedback. |
 | Policy and security | Publish the proposed compatibility rules and review the implemented file and shared-store boundaries. Document known limits and test failures. | Activate the policy and review the security claims against observed usage. |
 
 Review the paired correction results before adding automatic curation.
