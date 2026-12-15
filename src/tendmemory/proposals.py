@@ -157,7 +157,7 @@ def load_run(store, run: str, *, expected_digests=None, observed=None) -> dict:
             for entry in record["accepted"]:
                 if entry.get("resolution") == "original":
                     flag = next(i for i in data["items"] if i["id"] == entry["id"])
-                    _need(matches_original(flag, entry["item"]))
+                    _need(matches_saved_change(flag, entry["item"]))
             decisions.append((seq, p, record))
         if pins:
             where = "a receipted file"
@@ -454,7 +454,7 @@ def original_change(flag):
     return dict(flag["original"], id=flag["id"], resolved_from=flag["id"], held_for_person=True)
 
 
-def matches_original(flag, item):
+def matches_saved_change(flag, item):
     return "original" in flag and canonical(original_change(flag)) == canonical(
         {k: v for k, v in item.items() if k != "review_source"})
 

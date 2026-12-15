@@ -33,7 +33,7 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids,
-    flag_ref, flag_state, load_run, matches_original, original_change, recheck_attempts, record_digest,
+    flag_ref, flag_state, load_run, matches_saved_change, original_change, recheck_attempts, record_digest,
     record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -584,7 +584,7 @@ def _derivation_problem(data: dict, item: dict, iid: str):
         return None if mine == base else "the payload differs from the proposal in the run"
     if item["resolved_from"] != iid or base.get("action") != "flag":
         return "the resolution does not name its flag"
-    if matches_original(base, item):
+    if matches_saved_change(base, item):
         return None
     # A person's own change: retract, supersede or confirm on a record the
     # flag is about, resting on their statement and nothing else.
