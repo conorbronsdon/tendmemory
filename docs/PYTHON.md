@@ -51,6 +51,9 @@ report initialization warnings and outstanding configuration requests.
   eligible successor. Compare `lookup.requested` and `lookup.entry["id"]`.
   Use `lookup.sha256` as a proposal base digest for the returned ID.
   Withheld records have no digest.
+- Use `recall(query, fresh=True)` or `recall_many(queries, fresh=True)`
+  for verified matches. Check `result.withheld` and `result.omitted` before
+  relying on a partial search.
 - Use `get(id, fresh=True)` [before acting](SEARCH.md#check-a-value-just-before-acting).
   It requires a verified read and resolves pointers within the same read
   budget. If the entry is absent, stop and check the current source.

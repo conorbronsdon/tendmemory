@@ -23,6 +23,7 @@ export interface RecallOptions {
   /** Require any (default) or all query words in each result. */
   match?: "any" | "all";
   resolve?: boolean;
+  fresh?: boolean;
   tokenBudget?: number;
   readBudget?: number;
 }
@@ -40,6 +41,7 @@ function searchArgs(query: string | null, options: RecallOptions, json: boolean)
   if (options.subject !== undefined) args.push("--subject=" + options.subject);
   if (options.match !== undefined) args.push("--match=" + options.match);
   if (options.resolve) args.push("--resolve");
+  if (options.fresh) args.push("--fresh");
   for (const [flag, value] of [["--budget", options.tokenBudget], ["--read-budget", options.readBudget]] as const) {
     if (value === undefined) continue;
     if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(flag + " needs a non-negative integer");

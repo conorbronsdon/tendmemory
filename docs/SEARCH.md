@@ -17,6 +17,29 @@ don't know the words in a claim. The last reads the current approval from
 the pointer's source. Keep the source frame and its trust label with the
 answer.
 
+## Search with current evidence
+
+```sh
+tendmem --store search-demo/store recall --fresh corvane
+tendmem --store search-demo/store recall --fresh --json approval
+tendmem --store search-demo/pointer-store recall --fresh corvane
+```
+
+The first search withholds the old claim. The second returns the two
+other vendors and reports one withheld match. Neither vendor answers a
+question about Corvane. The third reads the updated row, with its own
+trust label. Freshness alone grants no authority to act.
+
+Use `fresh=True` in Python or `fresh: true` in TypeScript and MCP.
+The checks below apply to each eligible match in rank order.
+Search still succeeds with zero results. With `--fresh`, JSON adds
+`withheld` for unverified matches, including unreadable pointers,
+changed assumptions and matches left unchecked when source reads run out. Text warns before showing any remaining matches.
+`omitted` counts the remaining candidates when a frame exceeds the
+token budget. If either count is positive, treat the search as partial.
+Check the exact subject or ask before acting. The session hot set
+does not support `--fresh`.
+
 ## Check a value just before acting
 
 Suppose a reminder depends on approval still being pending. Search for
@@ -36,7 +59,8 @@ cannot establish that a fact still holds. For a pointer, at least one
 source must be checkable and every checkable source must match. These
 sources can differ from the target, which must also resolve on this call.
 The pointer may also cite the session that identified the register.
-When dependency tracking is on, a changed assumption withholds the result.
+When dependency tracking is on, a known changed assumption withholds the
+result.
 
 On failure, `--json` returns a null entry, an empty frame and reasons.
 Stop and consult the source or ask the user. Never substitute a previous
@@ -95,10 +119,17 @@ punctuation-only string is invalid. An invalid query rejects the entire
 list before search.
 
 The kernel checks eligibility once. Each query uses the same `--subject`,
-`--match` and `--resolve` options. The JSON array preserves order, duplicate
+`--match`, `--fresh` and `--resolve` options. The JSON array preserves order, duplicate
 queries and empty results. Each element contains the original `query`,
 its `results` array, an `omitted` count, its allocated `token_budget` and
-the `reads_left` after that query.
+the `reads_left` after that query. With `--fresh`, each element also
+includes `withheld`, even when zero.
+
+With dependency tracking enabled, fresh search checks direct assumptions
+against changes it observes in non-sensitive records read during the call,
+even in later queries. It does not recursively fetch dependencies. A source
+skipped for lack of budget can still have changed. Removing a dependent
+frame at the end of the batch does not redistribute its budget.
 
 **Both budgets cover the full batch.** Each query gets an equal share of
 the remaining tokens, rounded down. If the first query uses only 200 of

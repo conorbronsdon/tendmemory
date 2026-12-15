@@ -61,6 +61,11 @@ tendmem --store search-demo/pointer-store recall corvane --resolve
 tendmem --store search-demo/store status
 ```
 
+Before drafting a reminder, try `tendmem --store search-demo/store recall --fresh corvane`.
+Tend withholds the outdated claim. Run the same search against
+`search-demo/pointer-store` to read the updated row. See the
+[search guide](docs/SEARCH.md) for partial results and source checks.
+
 [Status](docs/STATUS.md) is a local inventory. Run `tendmem check` from
 the store directory when you need a fresh comparison.
 

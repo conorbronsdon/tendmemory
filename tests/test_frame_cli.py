@@ -41,6 +41,20 @@ def test_fresh_get_does_not_return_a_stale_reminder_premise(sstore, src):
     assert b"pending approval" in invoke(sstore, "get", rid, "--frame").stdout
 
 
+def test_fresh_search_distinguishes_withheld_from_missing(sstore, src):
+    rid = sstore.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    text = invoke(sstore, "recall", "--fresh", "Acme")
+    assert text.returncode == 0 and b"1 withheld" in text.stdout
+    assert b"pending" not in text.stdout and b"no eligible" not in text.stdout
+    batch = invoke(sstore, "recall", "--fresh", "--batch", "--json", stdin=b'["Acme","absent"]')
+    assert batch.returncode == 0 and rid.encode() not in batch.stdout
+    stale, missing = json.loads(batch.stdout)
+    assert stale["results"] == missing["results"] == []
+    assert stale["withheld"] == 1 and missing["withheld"] == stale["omitted"] == 0
+    assert invoke(sstore, "recall", "--fresh", "--hot").returncode != 0
+
+
 def test_proposal_stream_is_a_list(sstore):
     args = ("curate", "rot", "--proposals", "-", "--json")
     for raw in (b"null", b"not json", b"{}", b"\xff"):
