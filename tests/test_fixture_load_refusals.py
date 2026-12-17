@@ -1,0 +1,93 @@
+"""Refusals on the eval-only fixture load path (issue #50 follow-ups).
+
+restore_fixture writes committed fixture blobs verbatim and points the store
+at the fixture's sources/ in this checkout. These tests pin the refusals that
+keep that path to committed content: a record with no scope of its own, a
+sources/ entry that is not a regular file, a file in sources/ that is not in
+the commit, and a verbatim restore that would have to drop a confirmation.
+"""
+import re
+import subprocess
+
+import pytest
+
+from tendmemory import evalsupport, restore
+from tendmemory.export import bundle_from_texts
+from tendmemory.store import Store, StoreError
+
+FIXTURE = "vendor-approval/value"
+
+
+def _without_scope(text: str) -> str:
+    # Drop the top-level `scope:` mapping from the frontmatter.
+    out = re.sub(r"(?m)^scope:\n(?:[ ]+.*\n)+", "", text, count=1)
+    assert out != text, "the fixture record no longer carries a scope block"
+    return out
+
+
+def test_a_verbatim_plan_refuses_a_record_without_its_own_scope(tmp_path):
+    pinned = evalsupport.pinned_fixture(FIXTURE)
+    rel = sorted(pinned)[0]
+    pinned[rel] = _without_scope(pinned[rel])
+    bundle = restore.read_bundle(bundle_from_texts(sorted(pinned.items()), scope=evalsupport.DEFAULT_SCOPE))
+    store, _ = Store.init(tmp_path / "s", profile="standard")
+    with pytest.raises(restore.RestoreRefused, match="must carry its own scope"):
+        restore.plan(bundle, store.config, "2026-12-01T00:00:00Z", verbatim=True)
+    # The ordinary restore gives such a record the exporting store's scope.
+    planned = restore.plan(bundle, store.config, "2026-12-01T00:00:00Z", verbatim=False)
+    assert any("scope" in p.rewritten for p in planned)
+
+
+def test_a_verbatim_restore_must_accept_confirmations(tmp_path):
+    store, _ = Store.init(tmp_path / "s", profile="standard")
+    bundle = evalsupport.fixture_bundle(FIXTURE)
+    with pytest.raises(restore.RestoreRefused, match="must accept the bundled confirmations"):
+        restore._restore(store, bundle, approve=None, accept_confirmations=False, fixture=FIXTURE,
+                         verbatim=True)
+    assert not list((store.root / "records").glob("*.md"))
+
+
+def _fake_git(monkeypatch, answers):
+    """Answer selected evalsupport git calls; pass the rest through."""
+    real = evalsupport._git_out
+
+    def fake(*args):
+        for prefix, stdout in answers.items():
+            if args[:len(prefix)] == prefix:
+                return subprocess.CompletedProcess(["git", *args], 0, stdout, b"")
+        return real(*args)
+
+    monkeypatch.setattr(evalsupport, "_git_out", fake)
+
+
+def test_pinned_sources_refuses_a_link_in_the_committed_tree(monkeypatch):
+    base = "eval/fixtures/vendor-approval"
+    link = "120000 blob %s\t%s/sources/ops/approvals.md\0" % ("0" * 40, base)
+    _fake_git(monkeypatch, {("ls-tree",): link.encode("utf-8")})
+    with pytest.raises(StoreError, match="not a regular file"):
+        evalsupport.pinned_sources(base, evalsupport.head_commit())
+
+
+def test_pinned_sources_refuses_a_submodule_in_the_committed_tree(monkeypatch):
+    base = "eval/fixtures/vendor-approval"
+    gitlink = "160000 commit %s\t%s/sources/vendored\0" % ("0" * 40, base)
+    _fake_git(monkeypatch, {("ls-tree",): gitlink.encode("utf-8")})
+    with pytest.raises(StoreError, match="not a regular file"):
+        evalsupport.pinned_sources(base, evalsupport.head_commit())
+
+
+def test_pinned_sources_refuses_a_file_that_is_not_in_the_commit(monkeypatch):
+    base = "eval/fixtures/vendor-approval"
+    commit = evalsupport.head_commit()
+    assert evalsupport.pinned_sources(base, commit)  # the committed tree alone passes
+    _fake_git(monkeypatch, {("ls-files", "-z", "--others"): b"%s/sources/ops/planted.md\0" % base.encode()})
+    with pytest.raises(StoreError, match="not in the committed tree"):
+        evalsupport.pinned_sources(base, commit)
+
+
+def test_restore_fixture_refuses_planted_sources_and_leaves_nothing(tmp_path, monkeypatch):
+    base = "eval/fixtures/vendor-approval"
+    _fake_git(monkeypatch, {("ls-files", "-z", "--others"): b"%s/sources/ops/planted.md\0" % base.encode()})
+    with pytest.raises(StoreError, match="not in the committed tree"):
+        evalsupport.restore_fixture(tmp_path / "fx", FIXTURE)
+    assert not (tmp_path / "fx").exists()

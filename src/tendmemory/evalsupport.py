@@ -201,6 +201,15 @@ def pinned_sources(base: str, commit: str) -> list:
             raise StoreError("fixture source %s does not match the committed tree; restore_fixture "
                              "loads committed fixtures only" % rel)
         out.append(rel)
+    # The store reads sources/ in this checkout, so a file there that is not
+    # in the commit (untracked or ignored) would be served as fixture
+    # evidence. Refuse it, naming only the count.
+    extra = _git_out("ls-files", "-z", "--others", "--", base + "/sources/")
+    if extra.returncode != 0:
+        raise StoreError("the fixture's sources cannot be checked for uncommitted files")
+    if any(filter(None, extra.stdout.split(b"\0"))):
+        raise StoreError("the fixture's sources/ holds files that are not in the committed tree; "
+                         "restore_fixture loads committed fixtures only")
     return out
 
 
