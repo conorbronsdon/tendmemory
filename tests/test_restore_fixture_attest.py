@@ -82,9 +82,10 @@ def test_an_attest_refusal_is_reported_and_the_others_still_attest(tmp_path, mon
     assert all(len(c) == 1 for c in calls) and len(calls) == 4
     assert result.attest_refused == {"nimbrel-approval-approved": "refused for the test"}
     assert "nimbrel-approval-approved" not in result.attested
-    # Read at a fixed time before every fixture review date: result.read is
-    # taken at the wall clock, which passes nimbrel's 2027-02-14 and
-    # quoddy's 2027-03-02 next_review (issue #50).
+    # result.read is taken at the test clock (conftest), before nimbrel's
+    # 2027-02-14 and quoddy's 2027-03-02 next_review (issue #50).
+    assert not result.read["nimbrel-approval-approved"]["served"]
+    assert result.read["quoddy-approval-declined"]["authority"] == "system_of_record"
     reader = Store(store.root, clock=at("2026-12-01T00:00:00Z"))
     assert reader.get("nimbrel-approval-approved").id != "nimbrel-approval-approved"
     assert reader.get("quoddy-approval-declined").authority == "system_of_record"

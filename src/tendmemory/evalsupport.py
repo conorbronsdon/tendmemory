@@ -201,16 +201,30 @@ def pinned_sources(base: str, commit: str) -> list:
             raise StoreError("fixture source %s does not match the committed tree; restore_fixture "
                              "loads committed fixtures only" % rel)
         out.append(rel)
-    # The store reads sources/ in this checkout, so a file there that is not
-    # in the commit (untracked or ignored) would be served as fixture
-    # evidence. Refuse it, naming only the count.
-    extra = _git_out("ls-files", "-z", "--others", "--", base + "/sources/")
-    if extra.returncode != 0:
-        raise StoreError("the fixture's sources cannot be checked for uncommitted files")
-    if any(filter(None, extra.stdout.split(b"\0"))):
+    # The store reads sources/ in this checkout, so any file there that is
+    # not in the commit (untracked, ignored or only staged) would be served
+    # as fixture evidence. Compare what is on disk with the commit itself.
+    if sorted(_on_disk(base + "/sources")) != sorted(out):
         raise StoreError("the fixture's sources/ holds files that are not in the committed tree; "
                          "restore_fixture loads committed fixtures only")
     return out
+
+
+def _on_disk(rel_dir: str) -> list:
+    """Repository paths of every file or link under rel_dir in the working
+    tree. Links and junctions to directories are listed, never followed."""
+    root = REPO / rel_dir
+    found = []
+    if not os.path.lexists(root):
+        return found
+    for dirpath, dirnames, filenames in os.walk(root):
+        linked = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))
+                  or getattr(os.path, "isjunction", lambda _p: False)(os.path.join(dirpath, d))]
+        dirnames[:] = [d for d in dirnames if d not in linked]
+        names = filenames + linked
+        for name in names:
+            found.append(Path(dirpath, name).relative_to(REPO).as_posix())
+    return found
 
 
 def _remove_tree(path: Path) -> None:

@@ -11,6 +11,7 @@ import subprocess
 
 import pytest
 
+from conftest import git, make_repo
 from tendmemory import evalsupport, restore
 from tendmemory.export import bundle_from_texts
 from tendmemory.store import Store, StoreError
@@ -76,18 +77,40 @@ def test_pinned_sources_refuses_a_submodule_in_the_committed_tree(monkeypatch):
         evalsupport.pinned_sources(base, evalsupport.head_commit())
 
 
-def test_pinned_sources_refuses_a_file_that_is_not_in_the_commit(monkeypatch):
-    base = "eval/fixtures/vendor-approval"
+BASE = "eval/fixtures/demo"
+
+
+@pytest.fixture
+def fixture_repo(tmp_path, monkeypatch):
+    """A repository with one committed fixture source, standing in for this
+    checkout, so staging and ignoring files never touches the real index."""
+    repo = make_repo(tmp_path / "repo", {BASE + "/sources/ops/approvals.md": "| a | b |\n"})
+    monkeypatch.setattr(evalsupport, "REPO", repo)
+    return repo
+
+
+def test_pinned_sources_accepts_exactly_the_committed_files(fixture_repo):
     commit = evalsupport.head_commit()
-    assert evalsupport.pinned_sources(base, commit)  # the committed tree alone passes
-    _fake_git(monkeypatch, {("ls-files", "-z", "--others"): b"%s/sources/ops/planted.md\0" % base.encode()})
+    assert evalsupport.pinned_sources(BASE, commit) == [BASE + "/sources/ops/approvals.md"]
+
+
+@pytest.mark.parametrize("how", ["untracked", "staged", "ignored"])
+def test_pinned_sources_refuses_a_file_that_is_not_in_the_commit(fixture_repo, how):
+    commit = evalsupport.head_commit()
+    planted = fixture_repo / BASE / "sources" / "ops" / "planted.md"
+    planted.write_text("| a | planted |\n", encoding="utf-8")
+    if how == "staged":
+        git(fixture_repo, "add", "--", planted.relative_to(fixture_repo).as_posix())
+    elif how == "ignored":
+        (fixture_repo / ".gitignore").write_text("planted.md\n", encoding="utf-8")
     with pytest.raises(StoreError, match="not in the committed tree"):
-        evalsupport.pinned_sources(base, commit)
+        evalsupport.pinned_sources(BASE, commit)
 
 
 def test_restore_fixture_refuses_planted_sources_and_leaves_nothing(tmp_path, monkeypatch):
-    base = "eval/fixtures/vendor-approval"
-    _fake_git(monkeypatch, {("ls-files", "-z", "--others"): b"%s/sources/ops/planted.md\0" % base.encode()})
+    real = evalsupport._on_disk
+    monkeypatch.setattr(evalsupport, "_on_disk",
+                        lambda rel: real(rel) + [rel + "/ops/planted.md"])
     with pytest.raises(StoreError, match="not in the committed tree"):
         evalsupport.restore_fixture(tmp_path / "fx", FIXTURE)
     assert not (tmp_path / "fx").exists()
