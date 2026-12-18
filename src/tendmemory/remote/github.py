@@ -219,11 +219,32 @@ def _failure(resp: Response) -> str | None:
     return FAIL + "unexpected status %d" % resp.status
 
 
+def _lone_surrogate(value) -> bool:
+    """Whether a parsed value holds a string (or key) with an unpaired
+    UTF-16 surrogate, which a JSON escape such as `\\ud800` produces and
+    no UTF-8 text can hold: such a result would fail to encode later."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if any("\ud800" <= c <= "\udfff" for c in v):
+                return True
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+    return False
+
+
 def _json(resp: Response):
     try:
-        return json.loads(resp.body.decode("utf-8")), None
+        data = json.loads(resp.body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, MALFORMED
+    if _lone_surrogate(data):
+        return None, MALFORMED
+    return data, None
 
 
 def _str_or_none(v) -> bool:

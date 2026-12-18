@@ -812,3 +812,20 @@ def test_a_gitlab_token_is_a_credential_shape_at_capture():
 
     assert find_credentials("token " + TOKEN) == ["code host access token"]
     assert find_credentials("glpat-short") == [] and find_credentials("the glpat- prefix") == []
+
+
+@pytest.mark.parametrize("locator,path,name", [
+    ("github:example-org/infra/pull/418", "/repos/example-org/infra/pulls/418", "pull-418.json"),
+    ("github:example-org/infra/issues/412", "/repos/example-org/infra/issues/412", "issue-412.json")])
+def test_the_github_reader_refuses_an_unpaired_surrogate_too(locator, path, name):
+    gh_data = Path(__file__).resolve().parent / "data" / "github-api"
+    data = json.loads((gh_data / name).read_text(encoding="utf-8"))
+    data["title"] = "x\ud800y"
+    responses = {path: (200, json.dumps(data).encode()),
+                 "/repos/example-org/infra/issues/412/comments?per_page=100&page=1":
+                     (200, gh_data / "issue-412-comments.json")}
+    assert gh.GitHubReader(gh.RecordedTransport(responses)).read(locator).reason == gh.MALFORMED
+    data["title"] = "fine"
+    data["x\udfff"] = 1
+    responses[path] = (200, json.dumps(data).encode())
+    assert gh.GitHubReader(gh.RecordedTransport(responses)).read(locator).reason == gh.MALFORMED
