@@ -287,7 +287,10 @@ def flag_only(store, curator):
     from .review_queue import audit_history, verified
 
     floor = cfg.accept_floor(store.config)
-    if not floor or curator != "rot":  # Other built-in passes only flag.
+    # Only rot is counted. contradiction and lineage only flag; pattern
+    # adds are outside the floor (each needs a person, and the toggle stops
+    # them), since a flag-only add would have no record to flag.
+    if not floor or curator != "rot":
         return False
     audit = audit_history(store)
     if audit.bad:
@@ -460,16 +463,26 @@ def _safe_reasons(reasons) -> list:
 
 def _pending_adds(store) -> dict:
     """folded subject -> run, for every add still open: undecided, or
-    accepted and not yet recorded stale or refused by a counted apply
-    receipt (as the review queue derives it). An accepted add whose run
-    cannot be verified stays open. A rejected add is closed, and so is one
-    that failed at apply: the curator may propose it again from fresh
-    spans. A run refused whole is not read (choice 72)."""
+    accepted with no apply outcome recorded by a counted apply receipt (as
+    the review queue derives it). An accepted add whose run cannot be
+    verified stays open. A rejected add is closed, and so is an accepted
+    one that applied or failed at apply: once applied, the record (and
+    holder_problem) governs the subject, so a retracted record frees it;
+    after a failure the curator may propose it again from fresh spans. A
+    run refused whole is not read (choice 72).
+
+    Cost: a pass reads every pattern run, but verifies receipts only for a
+    run with an accepted add whose record file does not exist yet. A file
+    at the kernel-assigned id means that add's apply already ran (it
+    applied, or the id was taken and apply refused it), so it is closed
+    without a receipt walk."""
+    import os
+
     from .pattern import subject_key
     from .proposals import ProposalError, load_run
-    from .review_queue import verified
+    from .review_queue import audit_history, verified
 
-    out = {}
+    out, audit = {}, None
     for run in iter_runs(store):
         if run.split("-")[1] != "pattern":
             continue
@@ -479,14 +492,19 @@ def _pending_adds(store) -> dict:
             continue
         closed = {iid for _, _, decision in data["decisions"]
                   for key in ("rejected", "acknowledged") for iid in decision[key]}
+        targets = {item["id"]: item.get("target") for item in data["items"]}
         accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
-        failed = set()
-        if accepted:
-            checked = verified(store, run)
-            failed = set(checked.failures) if checked is not None else set()
+        unwritten = {iid for iid in accepted if not (isinstance(targets.get(iid), str) and os.path.lexists(
+            store.root / "records" / (targets[iid] + ".md")))}
+        closed |= accepted - unwritten
+        if unwritten:
+            audit = audit or audit_history(store)
+            checked = verified(store, run, audit)
+            if checked is not None:
+                # Accepted with an apply outcome, applied or not, is decided.
+                closed |= unwritten - set(checked.awaiting)
         for item in data["items"]:
-            iid = item["id"]
-            if item["action"] == "add" and iid not in closed and not (iid in accepted and iid in failed):
+            if item["action"] == "add" and item["id"] not in closed:
                 out.setdefault(subject_key(item["record"]["subject"]), run)
     return out
 

@@ -28,6 +28,7 @@ The gate reads sources and the store; it writes nothing.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -657,13 +658,16 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         # One place is one file, whatever its name: a hard link or another
         # spelling of a path is the same file. Several items may share a
         # file, but only distinct files count. The same text in two files
-        # is two places; the same span given twice is refused.
+        # is two places, and so is the same text at two places in one file
+        # (one file still counts once); the very same span, the same file
+        # and selector, given twice is refused.
         identity = _file_identity(store, norm["ref"])
         if identity is None:
             raise _Reject("evidence %d: the kernel cannot identify the file it read (check 3)" % n)
-        if (identity, norm["sha256"]) in spans:
+        span_key = (identity, json.dumps(norm.get("select"), sort_keys=True), norm["sha256"])
+        if span_key in spans:
             raise _Reject("evidence %d repeats a span another item already cites" % n)
-        spans.add((identity, norm["sha256"]))
+        spans.add(span_key)
         files.add(identity)
         evidence.append(norm)
     if len(files) < pattern.MIN_EVIDENCE:

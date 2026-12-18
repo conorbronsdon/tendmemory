@@ -152,7 +152,7 @@ def test_replaying_a_rejected_suggestion_respects_the_rejection(pstore, src):
     run = curate.curate(pstore, "pattern", proposals=[add()]).run
     review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
     [entry] = rejections(pstore)
-    assert entry["action"] == "add" and len(entry["evidence"]) == 2
+    assert entry["action"] == "add" and len(entry["evidence"]) == 4  # two spans, two files
     for replay in (add(), add(subject="project/other/name", claim="Prefer the fast tests."),
                    add(evidence=[heading("notes/session-b.md"), heading("notes/session-a.md")])):
         result = curate.curate(pstore, "pattern", proposals=[replay])
@@ -633,3 +633,42 @@ def test_a_credential_shape_anywhere_in_an_add_is_refused_and_never_kept(pstore,
     assert not result.items and len(result.rejected) == 1
     stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
     assert TOKEN not in stored
+
+
+# ------------------------------------------------------------ review round 4
+
+
+def test_an_applied_then_retracted_add_frees_its_subject(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    rid = run.items[0]["target"]
+    assert accept_and_apply(pstore, run.run).applied == ["pattern-001"]
+    retract = curate.write_request_run(pstore, "retract", {
+        "action": "retract", "target": rid, "base_sha256": record_digest(pstore, rid),
+        "kind": "never_true", "reason": "Not true.", "evidence": []}).run
+    decision = review.decide(pstore, retract, accept=["retract-001"], statements={"retract-001": "Never true."},
+                             confirm_as_person=True)
+    assert review.apply(pstore, retract, decision["review_sha256"]).applied
+    # The applied add is decided; only the record governed its subject, and it is gone.
+    again = curate.curate(pstore, "pattern", proposals=[add(claim="Run make test-fast first, every time.")])
+    assert [i["record"]["subject"] for i in again.items] == [SUBJECT], again.rejected
+
+
+def test_a_padded_replay_of_a_rejected_add_is_still_a_repeat(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    commit_files(src, {"notes/session-a.md": NOTES["notes/session-a.md"] + "\n## Extra\n\nMore of the same.\n"})
+    padded = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md"),
+                           heading("notes/session-a.md", "Extra")])
+    result = curate.curate(pstore, "pattern", proposals=[padded])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def test_the_same_text_at_two_places_in_one_file_is_not_one_span(pstore, src):
+    commit_files(src, {"notes/dup.md": "Use make test-fast.\nsomething between\nUse make test-fast.\n"})
+    line = lambda n: {"ref": "notes/dup.md", "select": {"kind": "lines", "from": n, "to": n}}  # noqa: E731
+    kept = curate.curate(pstore, "pattern", proposals=[add(evidence=[line(1), line(3), heading("notes/session-b.md")])])
+    assert [i["action"] for i in kept.items] == ["add"], kept.rejected
+    # The very same span twice is still refused.
+    twice = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/dup", evidence=[
+        line(1), line(1), heading("notes/session-b.md")])])
+    assert not twice.items and "repeats a span" in twice.rejected[0]["reasons"][0]

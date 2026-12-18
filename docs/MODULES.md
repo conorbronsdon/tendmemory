@@ -725,7 +725,9 @@ root, such as saved session notes. Submit it with
 The gate reads every span itself and refuses an add that rests on anything
 it cannot read and select now, on memory content, or on one file only. Two
 items in one file count once, even under two names for it, such as a hard
-link; the same text in two files counts as two places. It refuses a subject
+link; the same text in two files counts as two places. The very same
+span (one file, one selector) given twice is refused; the same text at two
+places in one file is not, though that file still counts once. It refuses a subject
 an active record already holds, a retracted claim, personal-data or
 credential shapes anywhere in the proposal (reasoning and selectors
 included), any `regex` selector (a pattern can spell a value through
@@ -734,10 +736,13 @@ any type but `semantic`, and any other field: an add never sets authority, acces
 lineage or its own id. The kernel assigns the id. One pass keeps one add
 per subject, and a subject whose add still awaits review in an earlier run
 gets no second one, including one a person accepted that has not been
-applied yet. A rejected add is not proposed again from the same spans at
-the same paths, whatever its new subject or wording (check 7). The binding
-is to paths: the same text copied or linked under another path is new
-evidence and needs a new review. The gate checks that two readable places
+applied yet. Once an add is applied, the record governs its subject: if
+the record is later retracted, a new add may propose the subject again. A
+rejected add is not proposed again from the same files, whatever its new
+subject, wording or extra spans from those files (check 7): a later add
+must cite at least one file the rejected one did not. The binding is to
+paths: the same text copied or linked under another path is new evidence
+and needs a new review. The gate checks that two readable places
 exist; the person reviewing judges whether the correction really recurs,
 since copying a file can manufacture a second place. A person reviews each
 add, and a separate apply rechecks every span and the subject before it

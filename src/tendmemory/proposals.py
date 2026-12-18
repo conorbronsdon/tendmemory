@@ -691,8 +691,10 @@ def _digests(item: dict) -> list:
         if isinstance(e, dict) and isinstance(e.get("sha256"), str):
             if item.get("action") == "add":
                 # The same text in another file is another place (pattern
-                # adds), so an add's rejection binds each span to its file.
+                # adds), so an add's rejection binds each span to its file,
+                # and records each cited file on its own (see repeats_rejection).
                 out.append(digest({"ref": e.get("ref"), "sha256": e["sha256"]}))
+                out.append(digest({"file": e.get("ref")}))
             else:
                 out.append(e["sha256"])
     for c in item.get("cites") or []:
@@ -756,10 +758,16 @@ def repeats_rejection(store, item: dict):
     """The rejection entry this item repeats with no new evidence, or None."""
     action, target = rejection_key(item)
     mine = set(_digests(item))
+    files = set()
+    if action == "add":
+        # An add repeats a rejection unless it cites at least one file the
+        # rejected add did not: padding a replay with more spans from the
+        # same files is not a new recurrence.
+        files = {digest({"file": e.get("ref")}) for e in item.get("evidence") or [] if isinstance(e, dict)}
     for entry in rejections(store):
         if _same_rejection(action, target, entry):
             theirs = set(entry.get("evidence") or [])
-            if mine <= theirs:
+            if (mine - files) <= theirs or (files and files <= theirs):
                 return entry
     return None
 
