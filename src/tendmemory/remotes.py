@@ -17,7 +17,8 @@ from .recordfile import read_text
 
 LEDGER = "remotes.jsonl"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#@]*@")
+# Up to the last "@" before the path: a password may itself contain "@".
+_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
 
 def sanitize_url(url: str) -> str:
