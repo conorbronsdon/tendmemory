@@ -145,12 +145,120 @@ def test_comments_page_until_a_short_page_and_refuse_past_the_cap():
                  ENC + NOTES % 1: (200, full), ENC + NOTES % 2: (200, json.dumps([note]).encode())})
     read = gl.GitLabReader(two).read(ISSUE_LOC)
     assert read.ok and len(json.loads(read.text)["comments"]) == 101
-    pages = {ENC + NOTES % n: (200, full) for n in range(1, gl.MAX_PAGES + 1)}
+    pages = {ENC + NOTES % n: (200, full) for n in range(1, gl.MAX_PAGES + 2)}
     many = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000))}, **pages)
     assert gl.GitLabReader(many).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
-    assert len(many.requests) == 1 + gl.MAX_PAGES
-    # A page longer than asked for is not the API's answer.
-    long = api(**{ENC + NOTES % 1: (200, json.dumps([note] * 101).encode())})
+    assert len(many.requests) == 1 + gl.MAX_PAGES + 1
+
+
+def test_exactly_the_cap_of_comments_is_readable():
+    # Ten full pages and an empty eleventh: 1,000 comments, not "more than".
+    full = json.dumps([dict(NOTE)] * 100).encode()
+    pages = {ENC + NOTES % n: (200, full) for n in range(1, gl.MAX_PAGES + 1)}
+    pages[ENC + NOTES % (gl.MAX_PAGES + 1)] = (200, b"[]")
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1000))}, **pages)
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.ok and len(json.loads(read.text)["comments"]) == 1000
+
+
+class _Racing(gl.RecordedTransport):
+    """Serves the issue, then changes the thread after the first page: a
+    comment is deleted, so page 2 starts one comment later and the issue
+    now counts one fewer."""
+
+    def __init__(self, responses, after_page_1):
+        super().__init__(responses)
+        self.after_page_1 = after_page_1
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        resp = super().get(path, accept, authorized)
+        if path == ENC + NOTES % 1:
+            self.responses.update(self.after_page_1)
+        return resp
+
+
+def test_a_comment_deleted_between_pages_fails_the_read():
+    notes = [dict(NOTE, body="comment %d" % i) for i in range(101)]
+    page = lambda items: (200, json.dumps(items).encode())  # noqa: E731
+    before = {ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
+              ENC + NOTES % 1: page(notes[:100]), ENC + NOTES % 2: page(notes[100:])}
+    # Comment 0 is deleted after page 1: page 2 is now empty, and the
+    # thread read (100 comments, comment 100 never seen) would look whole.
+    after = {ENC + "/issues/27": (200, _issue_bytes(user_notes_count=100, updated_at="2026-12-03T00:00:00Z")),
+             ENC + NOTES % 2: page([])}
+    t = _Racing(before, after)
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+    assert t.requests[-1][1] == ENC + "/issues/27"
+    # Unchanged between pages: the second read of the issue matches.
+    t = _Racing(before, {})
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.ok and len(json.loads(read.text)["comments"]) == 101
+
+
+def test_a_moved_issue_stub_is_unreadable_before_its_comments():
+    t = issue_api(moved_to_id=90555, state="closed", closed_at="2026-12-04T00:00:00Z")
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MOVED
+    assert len(t.requests) == 1
+    data = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
+    del data["moved_to_id"]
+    t = api(**{ENC + "/issues/27": (200, json.dumps(data).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED and len(t.requests) == 1
+    for bad in ("90555", True, 1.5):
+        assert gl.GitLabReader(issue_api(moved_to_id=bad)).read(ISSUE_LOC).reason == gl.MALFORMED
+
+
+class _WithToken(gl.RecordedTransport):
+    def active_token(self):
+        return TOKEN
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        return dataclasses.replace(super().get(path, accept, authorized), credentialed=authorized)
+
+
+@pytest.mark.parametrize("where", ["mr_title", "mr_branch", "issue_title", "issue_description", "issue_label",
+                                   "assignee", "note_body", "note_author", "inside_text"])
+def test_a_result_that_echoes_the_token_is_never_returned(where):
+    issue = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
+    mr = json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
+    notes = json.loads((DATA / "issue-27-notes.json").read_text(encoding="utf-8"))
+    if where == "mr_title":
+        mr["title"] = TOKEN
+    elif where == "mr_branch":
+        mr["source_branch"] = "fix/" + TOKEN
+    elif where == "issue_title":
+        issue["title"] = TOKEN
+    elif where == "issue_description":
+        issue["description"] = "see " + TOKEN
+    elif where == "issue_label":
+        issue["labels"] = [TOKEN]
+    elif where == "assignee":
+        issue["assignees"][0]["username"] = TOKEN
+    elif where == "note_body":
+        notes[0]["body"] = "leaked: %s." % TOKEN
+    elif where == "note_author":
+        notes[0]["author"]["username"] = TOKEN
+    else:
+        issue["description"] = "x" + TOKEN + "y"
+    responses = {ENC + "/issues/27": (200, json.dumps(issue).encode()),
+                 ENC + "/merge_requests/9": (200, json.dumps(mr).encode()),
+                 ENC + NOTES % 1: (200, json.dumps(notes).encode())}
+    loc = MR_LOC if where.startswith("mr_") else ISSUE_LOC
+    read = gl.GitLabReader(_WithToken(responses)).read(loc)
+    assert not read.ok and read.reason == gl.TOKEN_ECHOED and read.text is None
+    # Without the token in it, the same transport reads.
+    clean = {ENC + "/issues/27": (200, DATA / "issue-27.json"), ENC + "/merge_requests/9": (200, DATA / "mr-9.json"),
+             ENC + NOTES % 1: (200, DATA / "issue-27-notes.json")}
+    assert gl.GitLabReader(_WithToken(clean)).read(loc).ok
+
+
+def test_the_live_transport_names_its_token_only_to_the_reader():
+    t = gl.LiveTransport(env={"GITLAB_TOKEN": TOKEN})
+    assert t.active_token() == TOKEN and TOKEN not in repr(t)
+    assert gl.LiveTransport(env={}).active_token() is None
+
+
+def test_a_page_longer_than_asked_for_is_malformed():
+    long = api(**{ENC + NOTES % 1: (200, json.dumps([dict(NOTE)] * 101).encode())})
     assert gl.GitLabReader(long).read(ISSUE_LOC).reason == gl.MALFORMED
 
 
@@ -463,8 +571,10 @@ def test_live_transport_is_get_only_fixed_host_and_follows_no_redirect(monkeypat
     # Nothing outside the project API is requested, however it is spelled.
     for bad in ("https://evil.example/", "/api/v4/users", "//evil.example" + ENC, ENC + "/../../users",
                 "/api/v4/projects//x", ENC + "/issues/27 ", ENC + "\\x", "/api/v4/projects/x\n"):
-        if bad == ENC + "/../../users":
-            continue  # a dot segment is never built: the grammar refuses `..`
+        assert t.get(bad).status == 0, bad
+    # No dot segment, spelled out or percent-encoded.
+    for bad in ("/api/v4/projects/x/../../users", ENC + "/./issues/27", ENC + "/%2e%2e/%2E%2E/users",
+                ENC + "/issues/%2e", "/api/v4/projects/..", ENC + "/issues/27/.."):
         assert t.get(bad).status == 0, bad
     assert len(opener.requests) == 2
 
@@ -573,8 +683,12 @@ def test_registry_entry_keeps_only_reader_declared_structured_fields():
     ("- subject_prefix: a/b\n  reader: gitlab\n  ref: \"github:o/r/issues/1\"\n", "gitlab reader takes gitlab:"),
     ("- subject_prefix: a/b\n  reader: gitlab\n  ref: \"ops/notes.md\"\n", "gitlab reader takes gitlab:"),
     ("- subject_prefix: a/b\n  reader: gitlab\n  ref: \"gitlab:{1}/p/-/issues/1\"\n", "only the number"),
-    ("- subject_prefix: a/b\n  ref: \"gitlab:g/p/issues/1\"\n", "not a GitLab issue"),
-    ("- subject_prefix: a/b\n  ref: \"gitlab:g/p/-/issues/1\"\n  select: {kind: whole}\n", "structured, not with a selector"),
+    ("- subject_prefix: a/b\n  reader: gitlab\n  ref: \"gitlab:g/p/issues/1\"\n", "not a GitLab issue"),
+    ("- subject_prefix: a/b\n  reader: gitlab\n  ref: \"gitlab:g/p/-/issues/1\"\n  select: {kind: whole}\n",
+     "structured, not with a selector"),
+    # No reader named: inert until a person names it (an entry approved
+    # before this reader existed never turns live by itself).
+    ("- subject_prefix: a/b\n  ref: \"gitlab:g/p/-/issues/1\"\n  structured: [state]\n", "needs `reader: gitlab`"),
 ])
 def test_a_malformed_or_mismatched_gitlab_entry_is_inert(text, reason):
     entries, problems = registry.parse(text)
@@ -784,6 +898,9 @@ class _Counting:
     def __init__(self):
         self.mode, self.calls = "good", 0
 
+    def active_token(self):
+        return TOKEN
+
     def get(self, path, accept=gl.JSON_TYPE, authorized=True):
         self.calls += 1
         echo = b'{"message": "%s"}' % TOKEN.encode()
@@ -796,6 +913,15 @@ class _Counting:
             if resp.status == 200 and resp.body.lstrip().startswith(b"{"):
                 data = json.loads(resp.body)
                 data["severity"] = TOKEN
+                resp = gl.Response(200, json.dumps(data).encode())
+        elif self.mode == "echo-in-result-field":
+            # The token put where a result reads it: the issue's state (what
+            # the pointer resolves) and the merge request's target branch.
+            resp = api().get(path, accept, authorized)
+            if resp.status == 200 and resp.body.lstrip().startswith(b"{"):
+                data = json.loads(resp.body)
+                data.update({"state": TOKEN} if "description" in data and "target_branch" not in data
+                            else {"target_branch": TOKEN})
                 resp = gl.Response(200, json.dumps(data).encode())
         elif self.mode == "echo-200":
             resp = gl.Response(200, echo)
@@ -830,7 +956,7 @@ def test_token_never_reaches_output_receipts_or_derived_data(tmp_path, clock, at
     assert [store.get(i).authority for i in ids[:2]] == ["system_of_record", "system_of_record"]
     assert t.calls > 0
     monkeypatch.setattr(remote, "live", lambda timeout=10.0: remote.Remote(gitlab=gl.GitLabReader(t)))
-    for mode in ("echo-in-extra-field", "echo-200", "echo-deep", "401", "403", "404", "429", "500", "0"):
+    for mode in ("echo-in-extra-field", "echo-in-result-field", "echo-200", "echo-deep", "401", "403", "404", "429", "500", "0"):
         t.mode = mode
         for argv in (["recall", "release", "--resolve"], ["recall", "release", "--resolve", "--json"],
                      ["check", "--remote"]):
@@ -873,3 +999,28 @@ def test_the_github_reader_refuses_an_unpaired_surrogate_too(locator, path, name
     data["x\udfff"] = 1
     responses[path] = (200, json.dumps(data).encode())
     assert gh.GitHubReader(gh.RecordedTransport(responses)).read(locator).reason == gh.MALFORMED
+
+
+def test_a_registry_segment_template_is_anchored_at_the_very_end():
+    entries, problems = registry.parse(
+        '- subject_prefix: vendor/*/status\n  ref: ops/approvals.md\n'
+        '  select: {kind: table_row, key_column: Vendor, key: "{2}\\n"}\n')
+    assert not problems and entries[0].select["key"] == "{2}\n"
+    assert entries[0].inert and "template other than a subject segment" in entries[0].inert
+    entries, problems = registry.parse(
+        '- subject_prefix: vendor/*/status\n  ref: ops/approvals.md\n'
+        '  select: {kind: table_row, key_column: Vendor, key: "{2}"}\n')
+    assert not problems and entries[0].inert is None
+
+
+@pytest.mark.parametrize("token,shape", [
+    ("glagent-" + "a" * 50, "code host access token"), ("glffct-" + "b" * 20, "code host access token"),
+    ("glwt-" + "c" * 20, "code host access token"), ("gljsrt-" + "d" * 20, "code host access token"),
+    ("glrtr-" + "e" * 20, "code host access token"), ("glcbt-64_" + "f" * 20, "code host access token"),
+    ("gldt-" + "g" * 20, "code host access token"), ("gloas-" + "h" * 64, "code host access token"),
+    ("GR1348941" + "i" * 20, "code host runner registration token"),
+    ("cookie: _gitlab_session=" + "0a" * 16, "code host session cookie")])
+def test_every_documented_gitlab_token_shape_is_a_credential(token, shape):
+    from tendmemory.credentials import find_credentials
+
+    assert shape in find_credentials("value " + token)

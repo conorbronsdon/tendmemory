@@ -2488,8 +2488,17 @@ N+3 (lane gl). **Each reader has its own token.** `TENDMEM_GITLAB_TOKEN`,
     registry entry names for the record's subject (choice 95). The GitLab
     reader never reads a GitHub variable, nor the GitHub reader a GitLab
     one. A registry entry whose `reader` names one host and whose ref is
-    the other's is inert with the reason. GitLab's token shapes
-    (`glpat-` and its siblings) are credential shapes at capture.
+    the other's is inert with the reason, and so is a `gitlab:` ref with
+    no `reader`: an entry approved before this reader existed was inert,
+    and a new reader never makes it live under the same digest; a person
+    adds `reader: gitlab` and approves the registry again. GitLab's
+    documented token prefixes (`glpat-`, `gloas-`, `gldt-`, `glrt-`,
+    `glrtr-`, `glcbt-`, `gljsrt-`, `glptt-`, `glft-`, `glimt-`, `glagent-`,
+    `glwt-`, `glsoat-`, `glffct-`), the legacy runner registration token
+    (`GR1348941...`) and the session cookie are credential shapes at
+    capture. The transport also refuses a path with a `.` or `..` segment,
+    spelled out or percent-encoded. A registry selector's `{N}` template is
+    anchored at the very end too.
 N+4 (lane gl). **The result is the contract.** An issue reads as `{number,
     title, state, labels, assignees, closed_at, body, comments}`, the same
     keys as a GitHub issue: labels as names, assignees as usernames,
@@ -2517,13 +2526,22 @@ N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     fetched. Every note, system notes included, must carry `noteable_type`
     `Issue`, `noteable_iid` N, the issue's global `id` as `noteable_id`
     and the issue's `project_id`; a note lacking any of them is malformed,
-    and one naming another object fails the read.
+    and one naming another object fails the read. An issue must give
+    `moved_to_id`: a moved issue is a closed stub under its old URL, so a
+    non-null value is a failed read (with its own reason) before any
+    comment is fetched, never a closed state served as the system of
+    record.
 N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     are asked for with `activity_filter=only_comments`, oldest first, 100 a
     page; any system note that still arrives is dropped. A transport
     carries no headers, so pages are read until one holds fewer than 100;
     ten full pages (more than 1,000 comments) is a failed read, as is a
-    page holding more than 100. More comments than the issue's
+    page holding more than 100; after ten full pages one more request must
+    come back empty, so exactly 1,000 comments read. When the comments
+    took more than one page, the issue is read again and must be
+    identical (its comment count and update time with it): offset paging
+    would otherwise skip or repeat a comment deleted or added between
+    pages while looking complete. More comments than the issue's
     `user_notes_count` is a failed read (the thread changed between the
     requests); fewer is accepted, because internal notes a reader without
     access cannot see may still be counted.
@@ -2549,5 +2567,10 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     Every field is checked for its type, with a boolean never taken for a
     number. Failure reasons
     are a fixed vocabulary that never carries a body, a header or the
-    token; a test sweeps output, receipts and store files for a sentinel
-    token returned in the response body across the failure statuses.
+    token. A result that holds the token the transport would send (a
+    hostile server echoing it into a title, a label or a comment) is never
+    returned: the read fails with a fixed reason, so the token cannot reach
+    a pointer's output, a record or a receipt. A test captures valid
+    records first, then sweeps output, receipts and store files for a
+    sentinel token across hostile answers, asserting each command reached
+    the reader.

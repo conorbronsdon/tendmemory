@@ -269,7 +269,7 @@ them:
   ref: "github:example-org/infra/issues/{issue}"
   structured: [state, title]     # comments and the body are free text
 - subject_prefix: project/platform/mrs/*/target
-  reader: gitlab
+  reader: gitlab                 # required for a gitlab: ref
   ref: "gitlab:example-group/platform/infra/-/merge_requests/{4}"
   structured: [state, merged, target_branch]
 ```

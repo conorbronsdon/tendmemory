@@ -6,12 +6,16 @@ API's project id (`group%2Fsub%2Fproject`):
 
 - `gitlab:NAMESPACE/PROJECT/-/issues/N`: `GET /projects/ID/issues/N` and its
   comments (`/issues/N/notes?activity_filter=only_comments&sort=asc&order_by=created_at`,
-  100 a page, at most 10 pages). The result:
+  100 a page, at most 1,000 comments). The result:
 
       {"number": 27, "title": "...", "state": "opened", "labels": ["..."],
        "assignees": ["..."], "closed_at": null, "body": "...",
        "comments": [{"author": "...", "created_at": "...", "body": "..."}]}
 
+  An issue GitLab moved to another project stays behind as a closed stub
+  naming where it went (`moved_to_id`); that is a failed read, never its
+  closed state. Comments read over more than one page are followed by a
+  second read of the issue, which must be unchanged.
   `state` is GitLab's own word (`opened` or `closed`); `labels` are names;
   `assignees` are usernames; `body` is the issue's description. System
   notes (activity such as a label change) are never comments.
@@ -40,7 +44,9 @@ same text every time.
 
 Failure is unreadable (MODULES section 6): no network, a refused or missing
 token, a rate limit, a 404, a redirect, an oversized, too deeply nested or
-malformed response, an object that does not name the locator. Each failure
+malformed response, an object that does not name the locator, a moved
+issue, a thread that changed while it was read, and a result that holds the
+token the request was sent with (a hostile echo, never returned). Each failure
 has a fixed reason from a small vocabulary. No reason, result or exception
 ever carries the token, a response body or a header value.
 
@@ -101,6 +107,9 @@ NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or mer
 COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a token (set "
                        "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
+MOVED = FAIL + "the issue was moved to another project; read it where it now is"
+THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
+TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
 BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
 NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
 
@@ -130,6 +139,11 @@ class LiveTransport:
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
 
+    def active_token(self):
+        """The token this transport would send, so the reader can refuse a
+        result that echoes it. Never printed or stored."""
+        return self._token()
+
     def _token(self):
         env = os.environ if self._env is None else self._env
         for name in TOKEN_VARS:
@@ -142,6 +156,10 @@ class LiveTransport:
         # Only a project path below the API, never a URL: the host is fixed.
         if not path.startswith(API_PREFIX) or "//" in path or "\\" in path or any(
                 ord(c) <= 32 or ord(c) == 127 for c in path):
+            return Response(0)
+        # No dot segment, spelled out or percent-encoded: a server that
+        # normalizes it would answer for another path.
+        if any(urllib.parse.unquote(seg) in (".", "..") for seg in path.split("?", 1)[0].split("/")):
             return Response(0)
         req = urllib.request.Request(API + path, method="GET", headers={
             "Accept": accept, "User-Agent": "tendmemory-remote-reader"})
@@ -456,6 +474,13 @@ class GitLabReader:
             return resp
 
         result = self._read(locator, get)
+        # A result that holds the token (a hostile server echoing it into a
+        # title, a label or a comment) is never returned: the token would
+        # reach output, records and receipts.
+        token_of = getattr(self.transport, "active_token", None)
+        token = token_of() if callable(token_of) else None
+        if result.text is not None and isinstance(token, str) and token and token in result.text:
+            result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
         return Read(result.text, result.reason, result.fetched_at, any(sent))
@@ -485,10 +510,18 @@ class GitLabReader:
             return Read(None, MALFORMED)
         if not _names_this(data, loc.project, "issues", loc.number):
             return Read(None, NOT_THIS_OBJECT)
-        notes, total = [], len(resp.body)
+        # A moved issue stays behind as a closed stub under its old URL,
+        # naming where it went: its state is not the issue's. The field
+        # must be given, and null.
+        if "moved_to_id" not in data or not (data["moved_to_id"] is None or _int(data["moved_to_id"])):
+            return Read(None, MALFORMED)
+        if data["moved_to_id"] is not None:
+            return Read(None, MOVED)
+        notes, total, pages = [], len(resp.body), 0
+        # Up to MAX_PAGES full pages, then one more request that must come
+        # back empty: exactly PER_PAGE * MAX_PAGES comments is readable.
         for page in range(1, MAX_PAGES + 2):
-            if page > MAX_PAGES:
-                return Read(None, TOO_MANY_COMMENTS)
+            pages = page
             nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
                         "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
             if nresp.status == 401 and not getattr(nresp, "credentialed", False):
@@ -504,9 +537,28 @@ class GitLabReader:
                 return Read(None, problem)
             if not isinstance(items, list) or len(items) > PER_PAGE:
                 return Read(None, MALFORMED)
+            if page > MAX_PAGES:
+                if items:
+                    return Read(None, TOO_MANY_COMMENTS)
+                break
             notes.extend(items)
             if len(items) < PER_PAGE:
                 break
+        if pages > 1:
+            # Paging is by offset: a comment deleted (or added) between two
+            # pages shifts the rest, and the thread read could skip or
+            # repeat one while looking complete. Read the issue again and
+            # require it unchanged (its comment count and update time with
+            # it); a change fails the read.
+            again = get("%s/issues/%d" % (base, loc.number))
+            problem = _failure(again)
+            if problem:
+                return Read(None, problem)
+            data_again, problem = _json(again)
+            if problem:
+                return Read(None, problem)
+            if data_again != data:
+                return Read(None, THREAD_CHANGED)
         result, problem = normalize_issue(data, notes, loc.project, loc.number)
         if problem:
             return Read(None, problem)

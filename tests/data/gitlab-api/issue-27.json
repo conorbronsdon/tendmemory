@@ -9,6 +9,7 @@
   "updated_at": "2026-12-02T16:40:03.000Z",
   "closed_at": null,
   "closed_by": null,
+  "moved_to_id": null,
   "labels": ["release-blocker", "release-3.1"],
   "milestone": null,
   "assignees": [

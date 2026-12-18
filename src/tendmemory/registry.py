@@ -40,7 +40,7 @@ from .spans import lf_bytes
 REGISTRY_FILE = "sources.yaml"
 
 _FIELDS = {"subject_prefix", "ref", "select", "structured", "reader"}
-_SEGMENT_TEMPLATE = re.compile(r"^\{([1-9][0-9]?)\}$")
+_SEGMENT_TEMPLATE = re.compile(r"^\{([1-9][0-9]?)\}\Z")
 # Selector kinds whose span has named fields. For these, `structured` names
 # the fields whose values carry the source's class. The other kinds select
 # free text, and only a span the entry pins with its own selector does.
@@ -99,6 +99,11 @@ def _inert(entry: dict) -> str | None:
         # `reader: github` entry with a gitlab: ref (or the reverse) is inert.
         if reader is not None and remote.provider(entry["ref"]) != reader:
             return "the %s reader takes %s: locators" % (reader, reader)
+        # A gitlab: ref had no reader before the GitLab reader existed, so an
+        # entry approved then was inert. It stays inert until a person names
+        # the reader: a new reader never makes an approved entry live.
+        if reader is None and remote.provider(entry["ref"]) == remote.GITLAB:
+            return "a gitlab: ref needs `reader: gitlab` before it is read"
         problem = remote.template_problem(entry["ref"])
         if problem:
             return problem
