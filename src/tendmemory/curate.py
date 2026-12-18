@@ -461,7 +461,23 @@ def _safe_reasons(reasons) -> list:
             for r in reasons]
 
 
-def _pending_adds(store) -> dict:
+def _written_by(store, rid, run) -> bool:
+    """True when the record file at rid exists and names this run as its
+    creator: only then did this run's add write it."""
+    from .proposals import record_file
+
+    _, path = record_file(store, rid)
+    if path is None:
+        return False
+    try:
+        record, _ = split_record_file(read_text(path))
+    except (OSError, UnicodeDecodeError, RecordFileError):
+        return False
+    made = record.get("created_by") if isinstance(record, dict) else None
+    return isinstance(made, dict) and made.get("run_id") == run
+
+
+def _pending_adds(store) -> tuple:
     """folded subject -> run, for every add still open: undecided, or
     accepted with no apply outcome recorded by a counted apply receipt (as
     the review queue derives it). An accepted add whose run cannot be
@@ -469,20 +485,19 @@ def _pending_adds(store) -> dict:
     one that applied or failed at apply: once applied, the record (and
     holder_problem) governs the subject, so a retracted record frees it;
     after a failure the curator may propose it again from fresh spans. A
-    run refused whole is not read (choice 72).
+    run refused whole is not read (choice 72). Returns that map and the
+    kernel-assigned ids the open adds hold, which a new add may not take.
 
     Cost: a pass reads every pattern run, but verifies receipts only for a
-    run with an accepted add whose record file does not exist yet. A file
-    at the kernel-assigned id means that add's apply already ran (it
-    applied, or the id was taken and apply refused it), so it is closed
-    without a receipt walk."""
-    import os
-
+    run with an accepted add whose record is not on disk stamped with this
+    run's id (created_by.run_id). A record written by that run means its
+    add applied, so it is closed without a receipt walk; a record at the
+    same id from anywhere else proves nothing, and the receipts decide."""
     from .pattern import subject_key
     from .proposals import ProposalError, load_run
     from .review_queue import audit_history, verified
 
-    out, audit = {}, None
+    out, held, audit = {}, set(), None
     for run in iter_runs(store):
         if run.split("-")[1] != "pattern":
             continue
@@ -494,8 +509,8 @@ def _pending_adds(store) -> dict:
                   for key in ("rejected", "acknowledged") for iid in decision[key]}
         targets = {item["id"]: item.get("target") for item in data["items"]}
         accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
-        unwritten = {iid for iid in accepted if not (isinstance(targets.get(iid), str) and os.path.lexists(
-            store.root / "records" / (targets[iid] + ".md")))}
+        unwritten = {iid for iid in accepted
+                     if not (isinstance(targets.get(iid), str) and _written_by(store, targets[iid], run))}
         closed |= accepted - unwritten
         if unwritten:
             audit = audit or audit_history(store)
@@ -506,7 +521,8 @@ def _pending_adds(store) -> dict:
         for item in data["items"]:
             if item["action"] == "add" and item["id"] not in closed:
                 out.setdefault(subject_key(item["record"]["subject"]), run)
-    return out
+                held.add(item["target"])
+    return out, held
 
 
 def _flag_key(item: dict) -> str:
@@ -579,7 +595,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         rctx.memory = ctx.memory
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
-        adding = _pending_adds(store) if curator == "pattern" else {}
+        adding, rctx.reserved = _pending_adds(store) if curator == "pattern" else ({}, set())
         items, rejected, skipped = [], [], 0
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
@@ -611,6 +627,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 if item["action"] == "add":
                     # Only a kept add holds its subject for the rest of the pass.
                     adding[key] = "this pass"
+                    rctx.reserved.add(item["target"])
                 item.pop("id", None)
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), **item}
                 if result.outcome == gt.FLAG:

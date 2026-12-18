@@ -760,14 +760,15 @@ def repeats_rejection(store, item: dict):
     mine = set(_digests(item))
     files = set()
     if action == "add":
-        # An add repeats a rejection unless it cites at least one file the
-        # rejected add did not: padding a replay with more spans from the
-        # same files is not a new recurrence.
+        # An add that shares a span with a rejected add and cites no file
+        # it did not is a padded replay. One sharing no span is about
+        # something else, even in the same files.
         files = {digest({"file": e.get("ref")}) for e in item.get("evidence") or [] if isinstance(e, dict)}
+    spans = mine - files
     for entry in rejections(store):
         if _same_rejection(action, target, entry):
             theirs = set(entry.get("evidence") or [])
-            if (mine - files) <= theirs or (files and files <= theirs):
+            if spans <= theirs or (files and files <= theirs and spans & theirs):
                 return entry
     return None
 

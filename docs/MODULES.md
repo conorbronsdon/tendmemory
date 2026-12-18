@@ -738,11 +738,14 @@ per subject, and a subject whose add still awaits review in an earlier run
 gets no second one, including one a person accepted that has not been
 applied yet. Once an add is applied, the record governs its subject: if
 the record is later retracted, a new add may propose the subject again. A
-rejected add is not proposed again from the same files, whatever its new
-subject, wording or extra spans from those files (check 7): a later add
-must cite at least one file the rejected one did not. The binding is to
-paths: the same text copied or linked under another path is new evidence
-and needs a new review. The gate checks that two readable places
+rejected add is not proposed again from the same spans, whatever its new
+subject or wording, nor padded with extra spans from the same files (check
+7): an add sharing a span with it must cite a file it did not. An add
+sharing no span with it is about something else and is judged on its own.
+Paths are compared as the file system spells them under the source root,
+so another case spelling is the same path; a copy or hard link under
+another path is new evidence and needs a new review. The kernel assigns
+each add an id no record and no open add holds. The gate checks that two readable places
 exist; the person reviewing judges whether the correction really recurs,
 since copying a file can manufacture a second place. A person reviews each
 add, and a separate apply rechecks every span and the subject before it

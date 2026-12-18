@@ -299,8 +299,11 @@ HOSTILE = {
     "cites": _first(lambda i: i.update(cites=[{"id": i["target"], "sha256": i["base_sha256"]}])),
     "no-record": _first(lambda i: i.pop("record")),
     "record-not-object": _first(lambda i: i.update(record="add this")),
-    "as-flag": _first(lambda i: i.update(action="flag")),
-    "other-curator": lambda data: data["items"][0].update(action="retract", kind="never_true", reason="x"),
+    # A well-formed non-add item, with no stray record field, so only the
+    # rule that a pattern run holds adds alone can refuse it.
+    "as-flag": _first(lambda i: (i.pop("record"), i.update(action="flag"))),
+    "other-curator": _first(lambda i: (i.pop("record"), i.update(action="retract", kind="never_true",
+                                                                  reason="x"))),
 }
 
 
@@ -672,3 +675,91 @@ def test_the_same_text_at_two_places_in_one_file_is_not_one_span(pstore, src):
     twice = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/dup", evidence=[
         line(1), line(1), heading("notes/session-b.md")])])
     assert not twice.items and "repeats a span" in twice.rejected[0]["reasons"][0]
+
+
+# ------------------------------------------------------------ review round 5
+
+
+def test_a_rejection_does_not_block_unrelated_content_in_the_same_files(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    for name in ("a", "b"):
+        path = "notes/session-%s.md" % name
+        commit_files(src, {path: NOTES[path] + "\n## Deploy\n\nDeploy from main only, session %s.\n" % name})
+    deploy = add(subject="project/infra/deploy-branch", claim="Deploy from main only.",
+                 evidence=[heading("notes/session-a.md", "Deploy"), heading("notes/session-b.md", "Deploy")])
+    kept = curate.curate(pstore, "pattern", proposals=[deploy])
+    assert [i["record"]["subject"] for i in kept.items] == ["project/infra/deploy-branch"], kept.rejected
+    # The padded replay of the rejected add is still refused.
+    padded = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md", "Deploy")])
+    result = curate.curate(pstore, "pattern", proposals=[padded])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def test_another_spelling_of_a_path_does_not_evade_a_rejection(pstore, src):
+    if not (src / "notes" / "Session-B.md").exists():
+        pytest.skip("this file system is case-sensitive")
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    respelled = add(evidence=[heading("notes/session-a.md"), heading("notes/Session-B.md")])
+    result = curate.curate(pstore, "pattern", proposals=[respelled])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def test_a_kept_add_records_the_on_disk_spelling(pstore, src):
+    if not (src / "notes" / "SESSION-A.md").exists():
+        pytest.skip("this file system is case-sensitive")
+    kept = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/SESSION-A.md"), heading("notes/session-b.md")])])
+    assert [e["ref"] for e in kept.items[0]["evidence"]] == ["notes/session-a.md", "notes/session-b.md"]
+
+
+def test_subjects_that_slug_alike_get_distinct_ids(pstore):
+    one = curate.curate(pstore, "pattern", proposals=[
+        add(subject="project/a-b", claim="First claim."), add(subject="project/a/b", claim="Second claim.")])
+    targets = [i["target"] for i in one.items]
+    assert len(targets) == 2 and len(set(targets)) == 2
+    # An open add in an earlier run holds its id as well.
+    later = curate.curate(pstore, "pattern", proposals=[add(subject="project/a--b", claim="Third claim.")])
+    assert later.items[0]["target"] not in targets
+
+
+def test_an_id_taken_between_accept_and_apply_does_not_free_the_subject(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    rid = run.items[0]["target"]
+    review.decide(pstore, run.run, accept=["pattern-001"], confirm_as_person=True)
+    pstore.capture(basic_input(id=rid, subject="project/elsewhere"))
+    again = curate.curate(pstore, "pattern", proposals=[add(claim="Prefer make test-fast.")])
+    assert not again.items and "awaits review" in again.rejected[0]["reasons"][0]
+
+
+@pytest.mark.parametrize("as_diff", [False, True])
+def test_terminal_review_shows_each_add_span_and_its_selector(pstore, capsys, as_diff):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    args = ["--store", str(pstore.root), "review", run] + (["--format", "diff"] if as_diff else [])
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert "selector: " in out and "Correction" in out
+    assert "Use make test-fast, not the full suite, before each commit." in out
+    assert "Again: run make test-fast before committing, never the full suite." in out
+
+
+def test_terminal_review_reports_a_changed_span_instead_of_its_text(pstore, src, capsys):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    commit_files(src, {"notes/session-b.md": "# B\n\n## Correction\n\nSomething else now.\n"})
+    assert main(["--store", str(pstore.root), "review", run]) == 0
+    out = capsys.readouterr().out
+    assert "source changed since the gate read it" in out and "Something else now." not in out
+
+
+def test_terminal_review_truncates_a_long_span(pstore, src, capsys):
+    from tendmemory.review import TERMINAL_SPAN_CHARS
+
+    body = "Use make test-fast. " * 75
+    for name in ("c", "d"):
+        commit_files(src, {"notes/long-%s.md" % name: "# L\n\n## Correction\n\n%s\n" % body})
+    run = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/long-c.md"), heading("notes/long-d.md")])]).run
+    assert main(["--store", str(pstore.root), "review", run]) == 0
+    out = capsys.readouterr().out
+    assert "[truncated at %d of" % TERMINAL_SPAN_CHARS in out

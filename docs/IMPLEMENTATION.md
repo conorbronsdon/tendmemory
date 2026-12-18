@@ -2072,13 +2072,20 @@ Numbered after slice C's 71 to 93.
     again from fresh spans; after an applied one the record and the holder
     check govern the subject, so a retracted record frees it. A pass
     verifies receipts only for a pattern run with an accepted add whose
-    record file does not exist yet; a file at the assigned id means its
-    apply already ran. One pass keeps one add per subject, counted only among
+    record is not on disk stamped with that run's id
+    (`created_by.run_id`); a record at the id from anywhere else proves
+    nothing, and the receipts decide. The kernel-assigned id avoids ids
+    the store holds, ids open adds in earlier runs hold, and ids adds kept
+    earlier in the pass hold. One pass keeps one add per subject, counted only among
     adds the pass keeps (one over the pass cap holds nothing), and a
     subject with an open add in an earlier run gets no second. A rejection of an add
-    refuses any later add whose evidence it covers, or that cites no file
-    the rejected add did not cite (padding a replay with more spans from
-    the same files is still a repeat), whatever the subject.
+    refuses any later add whose evidence it covers, or that shares a span
+    with it and cites no file it did not (padding a replay with more spans
+    from the same files is still a repeat), whatever the subject. An add
+    sharing no span with it is new. Each kept evidence ref is rewritten to
+    the resolved path under the source root in its on-disk case, so a
+    case respelling binds the rejection; hard links have no portable
+    canonical name and count as new paths.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's locator and digest, and a digest of
     each cited locator, so the same text cited from new paths, copies or
@@ -2093,7 +2100,12 @@ Numbered after slice C's 71 to 93.
     `mode: value`, the store's scope, the evidence as sources, one
     `source_changed` condition per file, a `slow`/`low` review date and the
     pass's run id, stamped by the kernel. Nothing else comes from the
-    runtime. A stale or refused add cannot take a `review --follow-up`
+    runtime. Terminal review (`review`, and `--format diff`) prints each
+    add's selector and the span re-read now, only while its digest still
+    matches, capped at 1200 characters with the cut marked; a whole-file,
+    over-2000-character or credential-shaped span is withheld with its
+    line count, as in the HTML viewer, and a changed span shows the
+    failure instead. A stale or refused add cannot take a `review --follow-up`
     flag, which needs an existing target; run the curator again.
 
 ## CLI surface choices (lane cli)

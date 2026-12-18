@@ -171,6 +171,7 @@ class GateContext:
     selection: set | None = None     # ids a runtime's proposals may target in this pass
     memory: MemoryIndex | None = None
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
+    reserved: set | None = None      # at curate: ids open adds already hold (pattern)
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -635,7 +636,13 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         if rid in store._taken_ids():
             raise _Reject("id %s is already used in this store; ids are never reused" % rid)
     else:
+        # The id must be free in the store and not held by an open add,
+        # earlier or kept in this pass, or two adds would race for one file.
+        from .store import _rand
         rid = store._generate_id(payload["subject"])
+        stem = rid
+        while rid in (ctx.reserved or ()):
+            rid = "%s-%s" % (stem, _rand(6))
         base = pattern.add_digest(payload)
     problem = pattern.holder_problem(store, payload)
     if problem:
@@ -655,6 +662,10 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
                                          authority)
         if entry is None:
             raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
+        # The locator as the file system spells it, relative to the source
+        # root, so another spelling (case on a case-insensitive disk) binds
+        # a rejection and counts as the same file.
+        norm["ref"] = _canonical_ref(store, norm["ref"])
         # One place is one file, whatever its name: a hard link or another
         # spelling of a path is the same file. Several items may share a
         # file, but only distinct files count. The same text in two files
@@ -685,6 +696,20 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("the new record would be refused: %s" % exc) from None
     item["review_tier"] = review_tier(store, "add", None, [], item.get("confidence"))
     return GateResult(PASS, [], item)
+
+
+def _canonical_ref(store, ref):
+    """A local ref as the resolved path under the source root, in its real
+    on-disk case. Hard links have no portable canonical name; they are
+    caught by file identity, not here."""
+    status, _, path = locate(store, ref)
+    if status != "ok":
+        return ref
+    try:
+        rel = path.relative_to(store.source_root().root.resolve()).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return ref
+    return rel if rel and is_local_ref(rel) else ref
 
 
 def _strings(value):
