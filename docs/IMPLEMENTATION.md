@@ -2545,18 +2545,21 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     carries no headers, so pages are read until one holds fewer than 100;
     ten full pages (more than 1,000 comments) is a failed read, as is a
     page holding more than 100; after ten full pages one more request must
-    come back empty, so exactly 1,000 comments read. When the comments
-    took more than one page, the issue is read again and must be
-    identical (its comment count and update time with it): offset paging
-    would otherwise skip or repeat a comment deleted or added between
-    pages while looking complete. More comments than the issue's
+    come back empty, so exactly 1,000 comments read. After the comments,
+    one page or many, the issue is read again and must be identical (its
+    comment count and update time with it): a comment deleted or added
+    after the issue was read, or between offset pages, would otherwise
+    leave a thread that looks complete but is not the one the issue
+    describes. More comments than the issue's
     `user_notes_count` is a failed read, with the thread-changed reason
     (comments were added between the requests); fewer is accepted, because internal notes a reader without
     access cannot see may still be counted.
     gitlab.com answers an anonymous notes request with 401, so an issue
     reads only with a token; a merge request reads anonymously. An
     anonymous issue read fails with its own fixed reason, which names the
-    token variable, and is never served as a result without its comments,
+    token variable (a 401 to the issue or merge request itself, sent
+    without a token, says a token is needed rather than that one was
+    refused; the GitHub reader does the same), and is never served as a result without its comments,
     so an issue's text never depends on whether a token was set.
 N+7 (lane gl). **Hostile responses are refused before they are parsed or
     used.** Each response is capped at the reader's size limit, and so is
@@ -2577,7 +2580,10 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     are a fixed vocabulary that never carries a body, a header or the
     token. A result that holds the token the transport would send (a
     hostile server echoing it into a title, a label or a comment) is never
-    returned: the read fails with a fixed reason, so the token cannot reach
+    returned, checked both in the rendered text and in every string, keys
+    included, decoded from it (JSON escapes a `"` or `\` in a token, and a
+    selector decodes it back; the GitHub reader checks a blob's JSON or
+    YAML strings the same way, walking each shared container once): the read fails with a fixed reason, so the token cannot reach
     a pointer's output, a record or a receipt. A test captures valid
     records first, then sweeps output, receipts and store files for a
     sentinel token across hostile answers, asserting each command reached

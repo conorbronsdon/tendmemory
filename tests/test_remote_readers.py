@@ -113,7 +113,7 @@ def test_an_issue_number_that_is_a_pull_request_is_unreadable():
 
 
 @pytest.mark.parametrize("status,limited,reason", [
-    (0, False, gh.NO_NETWORK), (301, False, gh.REDIRECTED), (401, False, gh.UNAUTHORIZED),
+    (0, False, gh.NO_NETWORK), (301, False, gh.REDIRECTED), (401, False, gh.NO_TOKEN),
     (403, False, gh.FORBIDDEN), (403, True, gh.RATE_LIMITED), (429, False, gh.RATE_LIMITED),
     (404, False, gh.NOT_FOUND), (500, False, gh.FAIL + "unexpected status 500")])
 def test_failures_are_unreadable_with_a_fixed_reason(status, limited, reason):

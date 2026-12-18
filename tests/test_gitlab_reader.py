@@ -113,7 +113,10 @@ def test_issue_result_is_normalized_from_the_api():
          "body": "Reproduced on a fresh database with every table empty."},
         {"author": "maintainer-a", "created_at": "2026-12-02T16:40:03.000Z",
          "body": "Fix is in !9; holding the release until it merges."}]
-    assert t.requests == [("GET", ENC + "/issues/27", gl.JSON_TYPE), ("GET", ENC + NOTES % 1, gl.JSON_TYPE)]
+    # The issue, its comments, then the issue again: unchanged, so the
+    # thread read is the one the issue describes.
+    assert t.requests == [("GET", ENC + "/issues/27", gl.JSON_TYPE), ("GET", ENC + NOTES % 1, gl.JSON_TYPE),
+                          ("GET", ENC + "/issues/27", gl.JSON_TYPE)]
     assert read.text == gl.render(data)
 
 
@@ -291,7 +294,7 @@ def _issue_bytes(**over):
 
 @pytest.mark.parametrize("status,limited,reason", [
     (0, False, gl.NO_NETWORK), (301, False, gl.REDIRECTED), (302, False, gl.REDIRECTED),
-    (401, False, gl.UNAUTHORIZED), (403, False, gl.FORBIDDEN), (403, True, gl.RATE_LIMITED),
+    (401, False, gl.NO_TOKEN), (403, False, gl.FORBIDDEN), (403, True, gl.RATE_LIMITED),
     (429, False, gl.RATE_LIMITED), (404, False, gl.NOT_FOUND), (500, False, gl.FAIL + "unexpected status 500")])
 @pytest.mark.parametrize("locator", [ISSUE_LOC, MR_LOC])
 def test_failures_are_unreadable_with_a_fixed_reason(status, limited, reason, locator):
@@ -1143,3 +1146,119 @@ def test_a_registry_naming_no_later_reader_hashes_as_before(tmp_path):
     bare = b'- subject_prefix: a/b\n  ref: "gitlab:g/p/-/issues/1"\n'
     assert registry.readers_named(bare) == ("gitlab",)
     assert registry.readers_named(b"not: [valid") == ()
+
+
+@pytest.mark.parametrize("reader_mod,reader_cls,locator,path", [
+    (gl, gl.GitLabReader, MR_LOC, ENC + "/merge_requests/9"),
+    (gl, gl.GitLabReader, ISSUE_LOC, ENC + "/issues/27"),
+    (gh, gh.GitHubReader, "github:example-org/infra/pull/418", "/repos/example-org/infra/pulls/418")])
+def test_a_401_says_whether_a_token_was_sent(reader_mod, reader_cls, locator, path):
+    """Without a token, a 401 says one is needed; with one, that it was
+    refused (the notes loop's own reason is separate)."""
+    for sent, reason in ((False, reader_mod.NO_TOKEN), (True, reader_mod.UNAUTHORIZED)):
+        class T:
+            def get(self, p, accept=None, authorized=True, sent=sent):
+                return reader_mod.Response(401, b"{}", credentialed=sent)
+
+        read = reader_cls(T()).read(locator)
+        assert read.reason == reason
+
+
+def test_a_comment_deleted_before_a_single_page_fails_the_read():
+    # The issue counts 2 comments; one is deleted before the notes request,
+    # so the one page holds 1: it would look complete, but the issue read
+    # again now counts 1.
+    notes = json.loads((DATA / "issue-27-notes.json").read_text(encoding="utf-8"))
+    before = {ENC + "/issues/27": (200, DATA / "issue-27.json"),
+              ENC + NOTES % 1: (200, json.dumps([n for n in notes if n["id"] != 3001]).encode())}
+    after = {ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1, updated_at="2026-12-03T00:00:00Z"))}
+    t = _Racing(before, after)
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+
+
+@pytest.mark.parametrize("token", ['glpat-SENTINEL"quote"token00000000', "glpat-SENTINEL\\back\\slash00000",
+                                   'glpat-SENTINEL\\"both"000000000'])
+def test_a_token_echo_hidden_by_json_escaping_is_still_refused(token):
+    """Rendering as JSON escapes a quote or a backslash in the token, so the
+    literal token is not in the text; a json_path selector decodes it back.
+    The check reads the decoded strings."""
+    from tendmemory import selectors
+
+    class WithThisToken(gl.RecordedTransport):
+        def active_token(self):
+            return token
+
+    data = json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
+    data["title"] = "leaked " + token
+    raw = json.dumps(data).encode()
+    # The leak is real: the rendered text hides it, a selector reveals it.
+    plain = gl.GitLabReader(gl.RecordedTransport({ENC + "/merge_requests/9": (200, raw)})).read(MR_LOC)
+    assert plain.ok and token not in plain.text
+    picked = selectors.select(plain.text, {"kind": "json_path", "path": "$.title"}, MR_LOC)
+    assert picked.ok and token in picked.value
+    read = gl.GitLabReader(WithThisToken({ENC + "/merge_requests/9": (200, raw)})).read(MR_LOC)
+    assert read.reason == gl.TOKEN_ECHOED and read.text is None
+    # In a label, too.
+    issue = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
+    issue["labels"] = [token]
+    t = WithThisToken({ENC + "/issues/27": (200, json.dumps(issue).encode()),
+                       ENC + NOTES % 1: (200, DATA / "issue-27-notes.json")})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.TOKEN_ECHOED
+
+    # The GitHub reader, the same way.
+    class GhToken(gh.RecordedTransport):
+        def active_token(self):
+            return token
+
+    gh_data = Path(__file__).resolve().parent / "data" / "github-api"
+    pull = json.loads((gh_data / "pull-418.json").read_text(encoding="utf-8"))
+    pull["title"] = "leaked " + token
+    t = GhToken({"/repos/example-org/infra/pulls/418": (200, json.dumps(pull).encode())})
+    assert gh.GitHubReader(t).read("github:example-org/infra/pull/418").reason == gh.TOKEN_ECHOED
+
+
+def test_a_token_spelled_with_yaml_escapes_in_a_blob_is_refused():
+    from tendmemory.remote.github import echoes
+
+    token = "glpat-SENTINELyamlTOKEN000000000"
+    text = 'deploy:\n  note: "glpat\\x2dSENTINELyamlTOKEN000000000"\n'
+    assert token not in text and echoes(text, token)
+    assert not echoes("deploy:\n  note: plain\n", token) and not echoes("x", None)
+
+
+def test_a_bare_gitlab_ref_entry_sends_no_token_and_stamps_untrusted(tmp_path, clock, results, at_terminal):
+    """An approved registry whose gitlab: entry names no reader: the entry is
+    inert, so a read for its subject is anonymous and a capture from it is
+    untrusted."""
+    src = make_repo(tmp_path / "src", {"README.md": "local\n"})
+    store = store_on(tmp_path, clock, src)
+    spy = Spy(results)
+    store.remote = remote.Remote(gitlab=spy)
+    bare = GITLAB_ONLY.replace("  reader: gitlab\n", "")
+    assert "reader" not in bare
+    (store.root / "sources.yaml").write_text(bare, encoding="utf-8", newline="\n")
+    req = store.registry_approve()
+    at_terminal.phrase = req["request_id"]
+    store.config_confirm(req["request_id"], confirm_as_person=True)
+    state = store.registry()
+    assert state.approved and "needs `reader: gitlab`" in state.describe()
+    assert store.source_root().read(ISSUE_LOC, SUBJECT).ok
+    assert spy.reads[-1] == (ISSUE_LOC, False)
+    rid = store.capture(blocker_value()).id
+    assert store.get(rid).authority == "untrusted"
+    assert all(authorized is False for _, authorized in spy.reads)
+
+
+def test_the_token_check_walks_yaml_aliases_once():
+    """A blob of nested YAML aliases shares its containers: the token check
+    walks each once, so it stays fast."""
+    import time
+
+    from tendmemory.remote.github import echoes
+
+    lines = ['a0: &a0 ["x", "y", "z", "w"]']
+    for i in range(1, 40):
+        lines.append("a%d: &a%d [*a%d, *a%d, *a%d, *a%d]" % (i, i, i - 1, i - 1, i - 1, i - 1))
+    start = time.monotonic()
+    assert not echoes("\n".join(lines) + "\n", "glpat-SENTINELaliasTOKEN0000000")
+    assert time.monotonic() - start < 5

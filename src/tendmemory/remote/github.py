@@ -73,6 +73,8 @@ FAIL = "GitHub read failed: "
 NO_NETWORK = FAIL + "no network, or the request did not complete"
 REDIRECTED = FAIL + "the API answered with a redirect, which is not followed"
 UNAUTHORIZED = FAIL + "the token was refused (401)"
+NO_TOKEN = (FAIL + "a token is needed (401 to a request sent without one; a token is sent only for a "
+            "locator an approved registry entry names)")
 FORBIDDEN = FAIL + "access denied (403)"
 RATE_LIMITED = FAIL + "rate limited"
 NOT_FOUND = FAIL + "not found, or not visible with the credentials given (404)"
@@ -215,7 +217,9 @@ def _failure(resp: Response) -> str | None:
     if 300 <= resp.status < 400:
         return REDIRECTED
     if resp.status == 401:
-        return UNAUTHORIZED
+        # Refused without a token: none was configured, or none was sent
+        # because no approved registry entry names the locator.
+        return UNAUTHORIZED if resp.credentialed else NO_TOKEN
     if resp.status == 429 or (resp.status == 403 and resp.rate_limited):
         return RATE_LIMITED
     if resp.status == 403:
@@ -223,6 +227,47 @@ def _failure(resp: Response) -> str | None:
     if resp.status == 404:
         return NOT_FOUND
     return FAIL + "unexpected status %d" % resp.status
+
+
+def _strings(value):
+    """Every string in a parsed value, keys included, without recursion.
+    Each container is walked once: YAML aliases share one, and a file of
+    nested aliases would otherwise take exponential time."""
+    stack, seen = [value], set()
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, (list, dict)):
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            stack.extend(v.keys() if isinstance(v, dict) else v)
+            if isinstance(v, dict):
+                stack.extend(v.values())
+
+
+def echoes(text: str, token) -> bool:
+    """Whether a result holds the token: in its text as rendered, or in any
+    string a selector would decode from it. Rendering as JSON escapes a `"`
+    or a `\\` in the token (and a YAML file can spell it with escapes), and
+    a json_path selector decodes it back, so the decoded strings are checked
+    too."""
+    if not isinstance(token, str) or not token or not isinstance(text, str):
+        return False
+    if token in text:
+        return True
+    parsed = []
+    try:
+        parsed.append(json.loads(text))
+    except (ValueError, RecursionError):
+        try:
+            import yaml
+
+            parsed.append(yaml.safe_load(text))
+        except Exception:  # noqa: BLE001 - not YAML either: nothing decodes from it
+            pass
+    return any(token in s for p in parsed for s in _strings(p))
 
 
 def _lone_surrogate(value) -> bool:
@@ -340,7 +385,7 @@ class GitHubReader:
         # title, a comment or a file) is never returned.
         token_of = getattr(self.transport, "active_token", None)
         token = token_of() if callable(token_of) else None
-        if result.text is not None and isinstance(token, str) and token and token in result.text:
+        if result.text is not None and echoes(result.text, token):
             result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.

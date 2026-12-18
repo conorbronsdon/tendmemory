@@ -77,7 +77,7 @@ from pathlib import Path
 
 from ..reader import MAX_BYTES, Read, decode
 from . import parse_gitlab
-from .github import _NoRedirect, _tls_context
+from .github import _NoRedirect, _tls_context, echoes
 
 API_HOST = "gitlab.com"
 API = "https://" + API_HOST
@@ -97,6 +97,8 @@ FAIL = "GitLab read failed: "
 NO_NETWORK = FAIL + "no network, or the request did not complete"
 REDIRECTED = FAIL + "the API answered with a redirect, which is not followed"
 UNAUTHORIZED = FAIL + "the token was refused (401)"
+NO_TOKEN = (FAIL + "a token is needed (401 to a request sent without one; a token is sent only for a "
+            "locator an approved registry entry names)")
 FORBIDDEN = FAIL + "access denied (403)"
 RATE_LIMITED = FAIL + "rate limited"
 NOT_FOUND = FAIL + "not found, or not visible with the credentials given (404)"
@@ -229,7 +231,9 @@ def _failure(resp: Response) -> str | None:
     if 300 <= resp.status < 400:
         return REDIRECTED
     if resp.status == 401:
-        return UNAUTHORIZED
+        # Refused without a token: none was configured, or none was sent
+        # because no approved registry entry names the locator.
+        return UNAUTHORIZED if resp.credentialed else NO_TOKEN
     if resp.status == 429 or (resp.status == 403 and resp.rate_limited):
         return RATE_LIMITED
     if resp.status == 403:
@@ -488,7 +492,7 @@ class GitLabReader:
         # reach output, records and receipts.
         token_of = getattr(self.transport, "active_token", None)
         token = token_of() if callable(token_of) else None
-        if result.text is not None and isinstance(token, str) and token and token in result.text:
+        if result.text is not None and echoes(result.text, token):
             result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
@@ -526,11 +530,10 @@ class GitLabReader:
             return Read(None, MALFORMED)
         if data["moved_to_id"] is not None:
             return Read(None, MOVED)
-        notes, total, pages = [], len(resp.body), 0
+        notes, total = [], len(resp.body)
         # Up to MAX_PAGES full pages, then one more request that must come
         # back empty: exactly PER_PAGE * MAX_PAGES comments is readable.
         for page in range(1, MAX_PAGES + 2):
-            pages = page
             nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
                         "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
             if nresp.status == 401 and not getattr(nresp, "credentialed", False):
@@ -553,21 +556,22 @@ class GitLabReader:
             notes.extend(items)
             if len(items) < PER_PAGE:
                 break
-        if pages > 1:
-            # Paging is by offset: a comment deleted (or added) between two
-            # pages shifts the rest, and the thread read could skip or
-            # repeat one while looking complete. Read the issue again and
-            # require it unchanged (its comment count and update time with
-            # it); a change fails the read.
-            again = get("%s/issues/%d" % (base, loc.number))
-            problem = _failure(again)
-            if problem:
-                return Read(None, problem)
-            data_again, problem = _json(again)
-            if problem:
-                return Read(None, problem)
-            if data_again != data:
-                return Read(None, THREAD_CHANGED)
+        # The issue and its comments are separate requests, and paging
+        # is by offset: a comment deleted (or added) after the issue was
+        # read, or between two pages, could leave a thread that looks
+        # complete but is not the one the issue describes. Read the
+        # issue again after the comments, one page or many, and require
+        # it unchanged (its comment count and update time with it); a
+        # change fails the read.
+        again = get("%s/issues/%d" % (base, loc.number))
+        problem = _failure(again)
+        if problem:
+            return Read(None, problem)
+        data_again, problem = _json(again)
+        if problem:
+            return Read(None, problem)
+        if data_again != data:
+            return Read(None, THREAD_CHANGED)
         result, problem = normalize_issue(data, notes, loc.project, loc.number)
         if problem:
             return Read(None, problem)
