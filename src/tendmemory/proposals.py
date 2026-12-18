@@ -691,11 +691,11 @@ def _digests(item: dict) -> list:
         if isinstance(e, dict) and isinstance(e.get("sha256"), str):
             if item.get("action") == "add":
                 # The same text in another file is another place (pattern
-                # adds), and so is the same text at another place in one
-                # file, so an add's rejection binds each span to its file
-                # and selector, and records each cited file on its own
-                # (see repeats_rejection).
-                out.append(digest({"ref": e.get("ref"), "select": e.get("select"), "sha256": e["sha256"]}))
+                # adds), so an add's rejection binds each span's text to its
+                # (canonical) file, whatever selector reached it, and
+                # records each cited file on its own (see repeats_rejection).
+                # The same text elsewhere in one file is the same passage.
+                out.append(digest({"ref": e.get("ref"), "sha256": e["sha256"]}))
                 out.append(digest({"file": e.get("ref")}))
             else:
                 out.append(e["sha256"])

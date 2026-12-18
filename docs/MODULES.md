@@ -735,14 +735,17 @@ included), any `regex` selector (a pattern can spell a value through
 escapes no shape check reads),
 any type but `semantic`, and any other field: an add never sets authority, access, hot delivery,
 lineage or its own id. The kernel assigns the id. One pass keeps one add
-per subject, and a subject whose add still awaits review in an earlier run
+per subject, and a subject whose add is still undecided in an earlier run
 gets no second one, including one a person accepted that has not been
-applied yet. Once an add is applied, the record governs its subject: if
+applied yet. An add whose apply went stale or was refused is closed for
+this rule, so a later pass may propose the subject again from fresh
+spans while the stale item also stays in the review queue; apply's
+subject check means at most one of them is ever written. Once an add is applied, the record governs its subject: if
 the record is later retracted, a new add may propose the subject again. A
 rejected add is not proposed again from the same spans, whatever its new
-subject or wording, nor padded with extra spans from the same files (check
-7): an add sharing a span with it must cite a file it did not. An add
-sharing no span with it is about something else and is judged on its own.
+subject, wording or selector, nor padded with extra spans from the same
+files (check 7): an add sharing a span with it must cite a file it did
+not. An add sharing no span with it is judged on its own. A span is its text in its file: the same text at another place in the same file is the same passage, and reaching the same text through another selector is still a replay. A replay citing a narrower or wider span (different text) is a new suggestion that a person sees again; that is an accepted limit.
 Paths are compared as the file system spells them under the source root,
 so another case spelling is the same path; a copy or hard link under
 another path is new evidence and needs a new review. The kernel assigns

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -699,16 +700,32 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
 
 
 def _canonical_ref(store, ref):
-    """A local ref as the resolved path under the source root, in its real
-    on-disk case. Hard links have no portable canonical name; they are
-    caught by file identity, not here."""
+    """A local ref as the resolved path under the source root, each part in
+    its on-disk spelling. Path.resolve keeps the given case on POSIX, so
+    every part is matched against its directory listing: an exact name
+    wins, else the one name equal under casefold; none or several keep the
+    ref as given. Never keyed on inode or device: the rejection log is in
+    git, and those do not survive a clone. Hard links have no portable
+    canonical name; within one proposal, file identity catches them."""
     status, _, path = locate(store, ref)
     if status != "ok":
         return ref
     try:
-        rel = path.relative_to(store.source_root().root.resolve()).as_posix()
+        top = store.source_root().root.resolve()
+        parts = path.relative_to(top).parts
+        here, spelled = top, []
+        for part in parts:
+            names = os.listdir(here)
+            if part not in names:
+                folded = [n for n in names if n.casefold() == part.casefold()]
+                if len(folded) != 1:
+                    return ref
+                part = folded[0]
+            spelled.append(part)
+            here = here / part
     except (ValueError, OSError, RuntimeError):
         return ref
+    rel = "/".join(spelled)
     return rel if rel and is_local_ref(rel) else ref
 
 

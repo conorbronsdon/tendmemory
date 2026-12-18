@@ -141,8 +141,11 @@ and the claim says no more than they do. Two files can hold one
 correction only because one was copied from the other: the gate checks
 that two places exist, and you judge whether the correction really
 recurs. Reject it otherwise; the same spans cannot propose it again
-under another subject or wording, or padded with more spans from those
-files. An add about something else in the same files is still proposed. A copy or link of those files under another path comes
+under another subject, wording or selector, or padded with more spans
+from those files. The same text elsewhere in the same file counts as the
+same passage. A replay that cites a narrower or wider span (different
+text) is new and comes back to you; reject it again. An add about
+something else in the same files is still proposed. A copy or link of those files under another path comes
 back for a new review.
 
 Apply reads every span again. A span that changed returns the item as

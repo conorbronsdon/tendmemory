@@ -527,7 +527,11 @@ def test_more_evidence_than_the_cap_is_refused_before_any_read(pstore, monkeypat
         raise AssertionError("read a source")
 
     monkeypatch.setattr(reader.SourceRoot, "read", no_read)
-    many = [heading("notes/n%d.md" % n) for n in range(gate.MAX_EVIDENCE + 1)]
+    # Every item resolves and selects, so only an early cap keeps them unread.
+    many = [heading("notes/session-a.md")] + [
+        {"ref": "notes/session-%s.md" % f, "select": {"kind": "lines", "from": n, "to": n}}
+        for f in "ab" for n in range(1, 6)]
+    assert len(many) == gate.MAX_EVIDENCE + 1
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=many)])
     assert not result.items and "at most %d" % gate.MAX_EVIDENCE in result.rejected[0]["reasons"][0]
 
@@ -705,22 +709,45 @@ def test_a_rejection_does_not_block_unrelated_content_in_the_same_files(pstore, 
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
 
 
-def test_another_spelling_of_a_path_does_not_evade_a_rejection(pstore, src):
+@pytest.fixture(params=["native", "case-keeping-resolve"])
+def respell(request, src, monkeypatch):
+    """A case respelling of a session file, checked natively and with
+    Path.resolve keeping the given case, as it does on POSIX (APFS)."""
     if not (src / "notes" / "Session-B.md").exists():
         pytest.skip("this file system is case-sensitive")
+    if request.param == "case-keeping-resolve":
+        import os
+        import pathlib
+
+        monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(os.path.abspath(self)))
+    return request.param
+
+
+def test_another_spelling_of_a_path_does_not_evade_a_rejection(pstore, src, respell):
     run = curate.curate(pstore, "pattern", proposals=[add()]).run
     review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
-    respelled = add(evidence=[heading("notes/session-a.md"), heading("notes/Session-B.md")])
+    respelled = add(evidence=[heading("notes/session-a.md"), heading("NOTES/Session-B.md")])
     result = curate.curate(pstore, "pattern", proposals=[respelled])
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
 
 
-def test_a_kept_add_records_the_on_disk_spelling(pstore, src):
-    if not (src / "notes" / "SESSION-A.md").exists():
-        pytest.skip("this file system is case-sensitive")
+def test_a_kept_add_records_the_on_disk_spelling(pstore, src, respell):
     kept = curate.curate(pstore, "pattern", proposals=[add(evidence=[
-        heading("notes/SESSION-A.md"), heading("notes/session-b.md")])])
+        heading("Notes/SESSION-A.md"), heading("notes/session-b.md")])])
     assert [e["ref"] for e in kept.items[0]["evidence"]] == ["notes/session-a.md", "notes/session-b.md"]
+
+
+def test_an_ambiguous_spelling_keeps_the_ref_as_given(pstore, src, monkeypatch):
+    import pathlib
+
+    from tendmemory import gate
+
+    # Resolve as POSIX does (case kept), and list a second name equal under casefold.
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(gate.os.path.abspath(self)))
+    real = gate.os.listdir
+    monkeypatch.setattr(gate.os, "listdir", lambda d: real(d) + (["SESSION-A.md"] if str(d).endswith("notes") else []))
+    assert gate._canonical_ref(pstore, "notes/Session-A.md") == "notes/Session-A.md"
+    assert gate._canonical_ref(pstore, "notes/session-a.md") == "notes/session-a.md"
 
 
 def test_subjects_that_slug_alike_get_distinct_ids(pstore):
@@ -790,19 +817,18 @@ def test_the_plan_leaves_out_records_restricted_to_readers(pstore, capsys, reade
     assert "A restricted claim." not in text and "kept-private" not in text
 
 
-def test_the_same_text_elsewhere_in_a_rejected_file_is_not_a_replay(pstore, src):
+def test_the_same_text_elsewhere_in_a_rejected_file_is_the_same_passage(pstore, src):
     commit_files(src, {"notes/twin-a.md": "Use make test-fast.\nbetween\nUse make test-fast.\n",
                        "notes/twin-b.md": "Run make test-fast first.\nDeploy from main.\n"})
     line = lambda ref, n: {"ref": ref, "select": {"kind": "lines", "from": n, "to": n}}  # noqa: E731
     run = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         line("notes/twin-a.md", 1), line("notes/twin-b.md", 1)])]).run
     review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
-    # The identical text at line 3 is another span, so this shares none with the rejection.
-    kept = curate.curate(pstore, "pattern", proposals=[add(claim="Use make test-fast again.", evidence=[
-        line("notes/twin-a.md", 3), line("notes/twin-b.md", 2)])])
-    assert [i["action"] for i in kept.items] == ["add"], kept.rejected
-    # A true replay, and one padded from the same files, are still refused.
-    for evidence in ([line("notes/twin-a.md", 1), line("notes/twin-b.md", 1)],
+    # A rejection binds text to its file, not a position: the identical text
+    # at line 3 is the same passage (an accepted limit, DESIGN 51), as are a
+    # true replay and one padded from the same files.
+    for evidence in ([line("notes/twin-a.md", 3), line("notes/twin-b.md", 2)],
+                     [line("notes/twin-a.md", 1), line("notes/twin-b.md", 1)],
                      [line("notes/twin-a.md", 1), line("notes/twin-b.md", 2)]):
         replay = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/twin", evidence=evidence)])
         assert not replay.items and "check 7" in replay.rejected[0]["reasons"][0]
@@ -818,3 +844,15 @@ def test_terminal_review_escapes_control_and_bidi_characters_in_a_span(pstore, s
     out = capsys.readouterr().out
     assert "span (re-read now" in out and "reversed." in out
     assert "\x1b" not in out and "\u202e" not in out
+
+
+# ------------------------------------------------------------ review round 7
+
+
+def test_a_replay_through_another_selector_over_the_same_text_is_refused(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    # Line 5 of each file is exactly the text the Correction heading selects.
+    by_lines = [{"ref": "notes/session-%s.md" % f, "select": {"kind": "lines", "from": 5, "to": 5}} for f in "ab"]
+    result = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/lines", evidence=by_lines)])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]

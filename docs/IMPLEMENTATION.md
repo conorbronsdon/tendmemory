@@ -2059,7 +2059,8 @@ Numbered after slice C's 71 to 93.
     inode), so two names for one file count once and several items may
     share a file; the same text in two files counts twice, the same text
     at two places in one file is two spans of one file, and the same span
-    (file identity, selector and digest) given twice is refused; evidence it
+    (file identity, selector and digest) given twice within one add is
+    refused; evidence it
     cannot read is refused rather than flagged, since a flag needs an
     existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
     and 5 compare evidence with an existing record and do not. It also
@@ -2088,14 +2089,24 @@ Numbered after slice C's 71 to 93.
     with it and cites no file it did not (padding a replay with more spans
     from the same files is still a repeat), whatever the subject. An add
     sharing no span with it is new. Each kept evidence ref is rewritten to
-    the resolved path under the source root in its on-disk case, so a
-    case respelling binds the rejection; hard links have no portable
-    canonical name and count as new paths.
+    the resolved path under the source root with every part matched
+    against its directory listing (an exact name, else the one name equal
+    under casefold; none or several keep the ref as given), because
+    `Path.resolve` keeps the given case on POSIX. A case respelling then
+    binds the rejection on Windows and macOS alike. Inode and device are
+    never used: the rejection log is in git and they do not survive a
+    clone. Hard links have no portable canonical name and count as new
+    paths.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
-    target, a digest of each span's locator, selector and digest (the same
-    text at another place in one file is another span), and a digest of
-    each cited locator, so the same text cited from new paths, copies or
-    links included, is new evidence for a new review; the gate checks that two readable places exist, and
+    target, a digest of each span's canonical locator and text digest
+    (no selector), and a digest of each cited locator. Accepted limits:
+    (a) the same text at another place in the same file is the same
+    passage, so the rejection covers it; (b) reaching the same text
+    through another selector form is still a replay, since the text
+    digest is unchanged; (c) a replay citing a narrower or wider span,
+    which is different text, is a new suggestion the person sees again.
+    The same text cited from new paths, copies or links included, is new
+    evidence for a new review; the gate checks that two readable places exist, and
     the person reviewing judges whether the correction really recurs.
     A refused proposal's summary in `proposals.json`, for every curator,
     keeps the action only from the closed action set and the target only
