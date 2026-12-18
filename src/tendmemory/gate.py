@@ -586,8 +586,8 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
 
 
 def _check_add(store, proposal, ctx: GateContext) -> GateResult:
-    """A new record from the pattern curator. It rests on at least two
-    spans the kernel reads and digests now, in different files; anything it
+    """A new record from the pattern curator. It rests on spans the kernel
+    reads and digests now, in at least two distinct files; anything it
     cannot read is refused, never turned into a flag, since there is no
     record a flag could be about. The subject must have no active record,
     and the claim must not be a retracted one. Checks 4 and 5 compare
@@ -607,15 +607,19 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject(problem)
     payload = {k: payload[k] for k in ("subject", "claim", "type") if k in payload}
     from .sidecar import personal_data_shapes
-    # What capture looks in: every caller-supplied string the record would
-    # keep. An add never becomes a sensitive record, so it is refused.
-    # Every string the proposal or the record would keep, selectors
-    # included: an evidence item is copied whole into the record's sources.
-    # A regex selector may spell a value with escapes, so each string is
-    # also checked with backslash escapes removed.
+    # Every string the proposal keeps, reasoning and selectors included: the
+    # run stores it, review prints it, and an evidence item is copied whole
+    # into the record's sources. An add never becomes a sensitive record, so
+    # personal data refuses it. A regex selector can spell a value many
+    # ways, so a regex pattern holding "@" is refused outright, and every
+    # string is also checked with backslash escapes removed.
     if any(personal_data_shapes(v) or personal_data_shapes(re.sub(r"\\(.)", r"\1", v))
-           for v in _strings([payload, proposal.get("evidence")])):
+           for v in _strings(proposal)):
         raise _Reject("the proposed record holds personal data; capture it locally instead")
+    for e in proposal.get("evidence") or []:
+        select = e.get("select") if isinstance(e, dict) else None
+        if isinstance(select, dict) and select.get("kind") == "regex" and "@" in "".join(_strings(select)):
+            raise _Reject("an add's regex selector may not contain @: it could spell an address")
     reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=True)
     item = {"action": "add"}
     if isinstance(proposal.get("id"), str):
@@ -644,21 +648,22 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     if not isinstance(raw, list) or len(raw) < pattern.MIN_EVIDENCE:
         raise _Reject("an add rests on at least %d spans in different files (check 1)" % pattern.MIN_EVIDENCE)
     authority = store._authority()
-    evidence, files = [], set()
+    evidence, files, spans = [], set(), set()
     for n, e in enumerate(raw, 1):
         norm, entry, why_not = _evidence(store, e, n, payload["claim"], {}, ctx, {"subject": payload["subject"]},
                                          authority)
         if entry is None:
             raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
         # One place is one file, whatever its name: a hard link or another
-        # spelling of a path is the same file. The same text in two files
-        # is two places.
+        # spelling of a path is the same file. Several items may share a
+        # file, but only distinct files count. The same text in two files
+        # is two places; the same span given twice is refused.
         identity = _file_identity(store, norm["ref"])
         if identity is None:
             raise _Reject("evidence %d: the kernel cannot identify the file it read (check 3)" % n)
-        if identity in files:
-            raise _Reject("evidence %d is in a file another item already cites; a pattern recurs in separate "
-                          "places" % n)
+        if (identity, norm["sha256"]) in spans:
+            raise _Reject("evidence %d repeats a span another item already cites" % n)
+        spans.add((identity, norm["sha256"]))
         files.add(identity)
         evidence.append(norm)
     if len(files) < pattern.MIN_EVIDENCE:

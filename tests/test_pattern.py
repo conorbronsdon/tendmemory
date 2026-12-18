@@ -89,7 +89,8 @@ def test_scripted_pattern_eval(sstore, src, case):
     before = records_snapshot(sstore)
     run = curate.curate(sstore, "pattern", proposals=case["scripted_response"], model="scripted")
     saved = load_run(sstore, run.run)
-    assert not saved["rejected"]
+    # A control's scripted add must be refused by the gate, not kept.
+    assert len(saved["rejected"]) == len(case["scripted_response"]) - len(case["expected"])
     assert [item["action"] for item in saved["items"]] == case["expected"]
     assert records_snapshot(sstore) == before
 
@@ -213,8 +214,14 @@ def test_gate_refuses_every_add_that_is_not_two_verified_places(pstore, src):
         "not an object",
     ]
     before = records_snapshot(pstore)
+    # Each bad add gets its own subject, so a leak could not hide behind
+    # the one-add-per-subject rule: every refusal must be the gate's own.
+    for n, p in enumerate(bad):
+        if isinstance(p, dict) and isinstance(p.get("record"), dict) and p["record"].get("subject") == SUBJECT:
+            p["record"] = dict(p["record"], subject="project/bad/%d" % n)
     result = curate.curate(pstore, "pattern", proposals=bad + [add()])
     assert len(result.rejected) == len(bad), [r for r in result.rejected]
+    assert not any("awaits review" in " ".join(r["reasons"]) for r in result.rejected)
     assert [i["action"] for i in result.items] == ["add"]
     assert records_snapshot(pstore) == before
 
@@ -449,14 +456,15 @@ def test_two_names_for_one_file_are_one_place(pstore, src):
         pytest.skip("this filesystem refuses hard links")
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-a.md"), heading("notes/linked.md")])])
-    assert not result.items and "already cites" in result.rejected[0]["reasons"][0]
+    # Through the second name it is the same span of the same file.
+    assert not result.items and "repeats a span" in result.rejected[0]["reasons"][0]
 
 
 def test_the_same_text_in_two_files_is_two_places_but_one_span_twice_is_not(pstore, src):
     commit_files(src, {"notes/copy.md": NOTES["notes/session-a.md"]})
     twice = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-a.md"), heading("notes/session-a.md")])])
-    assert not twice.items and "already cites" in twice.rejected[0]["reasons"][0]
+    assert not twice.items and "repeats a span" in twice.rejected[0]["reasons"][0]
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-a.md"), heading("notes/copy.md")])])
     [item] = result.items
@@ -483,3 +491,55 @@ def test_an_add_inside_a_contradiction_run_refuses_that_run(pstore):
     _tamper(pstore, other, lambda d: d["items"].append(dict(item, id="contradiction-001")))
     with pytest.raises(ProposalError):
         load_run(pstore, other)
+
+
+# ------------------------------------------------------------ review round 2
+
+
+def test_several_items_may_share_a_file_when_two_files_are_cited(pstore, src):
+    commit_files(src, {"notes/session-a.md": NOTES["notes/session-a.md"] + "\n## Again\n\nmake test-fast, please.\n"})
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), heading("notes/session-a.md", "Again"), heading("notes/session-b.md")])])
+    [item] = result.items
+    assert len(item["evidence"]) == 3
+
+
+def test_more_evidence_than_the_cap_is_refused_before_any_read(pstore, monkeypatch):
+    from tendmemory import gate, reader
+
+    def no_read(*args, **kwargs):
+        raise AssertionError("read a source")
+
+    monkeypatch.setattr(reader.SourceRoot, "read", no_read)
+    many = [heading("notes/n%d.md" % n) for n in range(gate.MAX_EVIDENCE + 1)]
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=many)])
+    assert not result.items and "at most %d" % gate.MAX_EVIDENCE in result.rejected[0]["reasons"][0]
+
+
+def test_personal_data_in_the_reasoning_is_refused_and_never_kept(pstore):
+    result = curate.curate(pstore, "pattern", proposals=[add(reasoning="Asked by %s twice." % EMAIL)])
+    assert not result.items and "personal data" in result.rejected[0]["reasons"][0]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert EMAIL not in stored
+
+
+@pytest.mark.parametrize("pattern", ["(ops@example[.]com)", "(ops@example.?com)", "(\\w+@\\w+)"])
+def test_a_regex_selector_holding_an_at_sign_is_refused(pstore, src, pattern):
+    commit_files(src, {"notes/mail.md": "Write to ops@example.com first.\n"})
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), {"ref": "notes/mail.md", "select": {"kind": "regex", "pattern": pattern}}])])
+    assert not result.items and "may not contain @" in result.rejected[0]["reasons"][0]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert "example" not in stored
+
+
+def test_a_rejection_binds_its_spans_to_their_files(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    assert "check 7" in curate.curate(pstore, "pattern", proposals=[add()]).rejected[0]["reasons"][0]
+    # The same text, seen again in two new files, is a new recurrence.
+    commit_files(src, {"notes/session-c.md": NOTES["notes/session-a.md"],
+                       "notes/session-d.md": NOTES["notes/session-b.md"]})
+    fresh = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-c.md"), heading("notes/session-d.md")])])
+    assert [i["action"] for i in fresh.items] == ["add"]

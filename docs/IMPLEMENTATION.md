@@ -2050,23 +2050,27 @@ Numbered after slice C's 71 to 93.
     to a fresh id and `base_sha256` to the digest of the canonical record
     payload, which binds what a person reviews. The gate refuses an add
     unless it rests on at least two spans the kernel reads and selects now,
-    each in a different file, judged by file identity (device and inode),
-    so two names for one file count once; the same text in two files
-    counts twice; evidence it
+    in at least two distinct files, judged by file identity (device and
+    inode), so two names for one file count once and several items may
+    share a file; the same text in two files counts twice, and the same
+    span given twice is refused; evidence it
     cannot read is refused rather than flagged, since a flag needs an
     existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
     and 5 compare evidence with an existing record and do not. It also
     refuses a subject an active or sensitive record holds, a retracted
     claim, a claim an erase blocked from recapture, personal-data shapes in
-    the payload or an evidence locator or quote (an add never becomes a
-    sensitive record), and a record the store's profile would refuse: the
+    any string the proposal keeps, `reasoning` and selectors included, and
+    any regex selector holding `@` (an add never becomes a sensitive
+    record; the regex rule fails closed where shape matching cannot), and a record the store's profile would refuse: the
     strict profile's required reader list, which an add never sets,
     refuses every add there. An add a person accepted that went stale or
     was refused at apply counts as decided, so a later pass may propose it
     again from fresh spans. One pass keeps one add per subject, and a subject with an
     undecided add in an earlier run gets no second. A rejection of an add
-    refuses any later add whose evidence digests it covers, whatever the
-    subject (`rejections.jsonl` keeps the kernel-assigned id as its target).
+    refuses any later add whose evidence it covers, whatever the subject.
+    For an add, `rejections.jsonl` keeps the kernel-assigned id as its
+    target and a digest of each span's locator and digest, so the same
+    text cited from new files is new evidence.
     Apply re-reads every span, checks the id is unused and the subject still
     free, and writes `records/ID.md`: the reviewed subject and claim,
     `mode: value`, the store's scope, the evidence as sources, one

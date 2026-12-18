@@ -242,8 +242,8 @@ def _need(ok) -> None:
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 FLAG_REF_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}#[a-z]+-%s$" % ITEM_NUMBER)
-# Changes the kernel applies; `add` passes no gate in this version, so no
-# stored item carries it.
+# Changes a flag may have been downgraded from. An `add` never is: the gate
+# refuses an add it cannot pass, since a flag needs an existing record.
 CHANGES = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight")
 
 
@@ -689,7 +689,12 @@ def _digests(item: dict) -> list:
     out = []
     for e in item.get("evidence") or []:
         if isinstance(e, dict) and isinstance(e.get("sha256"), str):
-            out.append(e["sha256"])
+            if item.get("action") == "add":
+                # The same text in another file is another place (pattern
+                # adds), so an add's rejection binds each span to its file.
+                out.append(digest({"ref": e.get("ref"), "sha256": e["sha256"]}))
+            else:
+                out.append(e["sha256"])
     for c in item.get("cites") or []:
         if isinstance(c, dict) and isinstance(c.get("sha256"), str):
             out.append(c["sha256"])

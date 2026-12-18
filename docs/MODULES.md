@@ -727,12 +727,13 @@ it cannot read and select now, on memory content, or on one file only. Two
 items in one file count once, even under two names for it, such as a hard
 link; the same text in two files counts as two places. It refuses a subject
 an active record already holds, a retracted claim, personal-data or
-credential shapes anywhere in the payload or evidence (selectors included),
+credential shapes anywhere in the proposal (reasoning and selectors
+included), a regex selector holding `@`,
 any type but `semantic`, and any other field: an add never sets authority, access, hot delivery,
 lineage or its own id. The kernel assigns the id. One pass keeps one add
 per subject, and a subject whose add still awaits review in an earlier run
 gets no second one. A rejected add is not proposed again from the same
-spans, whatever its new subject or wording (check 7). A person reviews each
+spans in the same files, whatever its new subject or wording (check 7). A person reviews each
 add, and a separate apply rechecks every span and the subject before it
 writes the record, stamped by the kernel from its sources. An add sets no
 reader list, so a strict store, which requires one, refuses every add at

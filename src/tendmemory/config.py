@@ -368,7 +368,7 @@ def apply_change(config: dict, key: str, value) -> tuple:
             raise ConfigError("unknown curator: %s" % name)
         on = _parse_bool(value)
         if on and name not in CURATORS_BUILT:
-            raise ConfigError("the %s curator is not provided by this version (it arrives in v1.5)" % name)
+            raise ConfigError("the %s curator is not provided by this version" % name)
         new["curators"] = curators(new)
         new["curators"][name] = on
         if on and not new["modules"].get("extra-curators"):

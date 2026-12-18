@@ -1,5 +1,5 @@
 {
-  "description": "Synthetic session notes for the optional pattern curator. Each note file sits under the source root. The expected response is a grading key: recurring friction with no record must produce one add, and sessions without it must produce nothing. The offline regression replays scripted responses through the gate and does not measure model judgment.",
+  "description": "Synthetic session notes for the optional pattern curator. Each note file sits under the source root. The expected response is a grading key: recurring friction with no record must produce one add, and sessions without it must produce nothing: the control's scripted add cites one place only, and the gate must refuse it. The offline regression replays scripted responses through the gate and does not measure model judgment.",
   "cases": [
     {
       "name": "recurring-correction",
@@ -7,15 +7,34 @@
         "notes/session-a.md": "# Session A\n\n## Correction\n\nUse make test-fast, not the full suite, before each commit.\n",
         "notes/session-b.md": "# Session B\n\n## Correction\n\nAgain: run make test-fast before committing, never the full suite.\n"
       },
-      "expected": ["add"],
+      "expected": [
+        "add"
+      ],
       "scripted_response": [
-        {"action": "add",
-         "record": {"subject": "project/infra/tests/pre-commit-suite", "claim": "Run make test-fast before each commit, not the full suite."},
-         "reasoning": "The same correction appears in two separate sessions.",
-         "evidence": [
-           {"ref": "notes/session-a.md", "select": {"kind": "heading", "heading": "Correction"}},
-           {"ref": "notes/session-b.md", "select": {"kind": "heading", "heading": "Correction"}}
-         ]}
+        {
+          "action": "add",
+          "record": {
+            "subject": "project/infra/tests/pre-commit-suite",
+            "claim": "Run make test-fast before each commit, not the full suite."
+          },
+          "reasoning": "The same correction appears in two separate sessions.",
+          "evidence": [
+            {
+              "ref": "notes/session-a.md",
+              "select": {
+                "kind": "heading",
+                "heading": "Correction"
+              }
+            },
+            {
+              "ref": "notes/session-b.md",
+              "select": {
+                "kind": "heading",
+                "heading": "Correction"
+              }
+            }
+          ]
+        }
       ]
     },
     {
@@ -25,7 +44,32 @@
         "notes/session-b.md": "# Session B\n\n## Summary\n\nReviewed the changelog wording.\n"
       },
       "expected": [],
-      "scripted_response": []
+      "scripted_response": [
+        {
+          "action": "add",
+          "record": {
+            "subject": "project/release/checklist",
+            "claim": "Add the release checklist."
+          },
+          "reasoning": "Seen in one session.",
+          "evidence": [
+            {
+              "ref": "notes/session-a.md",
+              "select": {
+                "kind": "heading",
+                "heading": "Summary"
+              }
+            },
+            {
+              "ref": "notes/session-a.md",
+              "select": {
+                "kind": "heading",
+                "heading": "Session A"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
