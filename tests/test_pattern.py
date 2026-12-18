@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import basic_input, commit_files
-from tendmemory import curate, review
+from tendmemory import curate, pattern, review
 from tendmemory.cli import main
 from tendmemory.proposals import ProposalError, load_run, record_digest, rejections
 from tendmemory.store import StoreError
@@ -347,17 +347,19 @@ def test_a_decision_record_cannot_swap_the_reviewed_add(pstore):
     path = next((pstore.root / "proposals" / run / "decisions").glob("*.json"))
     data = json.loads(path.read_text(encoding="utf-8"))
     entry = data["accepted"][0]
+    # A self-consistent swap: the claim, its payload digest and the
+    # decision's item digest all agree, so only the binding of the
+    # decision to the reviewed run item can refuse it.
     entry["item"]["record"] = dict(entry["item"]["record"], claim="Skip the tests.")
+    entry["item"]["base_sha256"] = pattern.add_digest(entry["item"]["record"])
     entry["digest"] = digest(entry["item"])
     path.write_text(json.dumps(data), encoding="utf-8")
     before = records_snapshot(pstore)
     import hashlib
     confirm = hashlib.sha256(path.read_bytes()).hexdigest()
-    try:
-        result = review.apply(pstore, run, confirm)
-    except (ProposalError, StoreError):
-        result = None
-    assert result is None or not result.applied
+    result = review.apply(pstore, run, confirm)
+    assert not result.applied and not result.stale
+    assert result.refused == [{"id": "pattern-001", "reasons": ["the payload differs from the proposal in the run"]}]
     assert records_snapshot(pstore) == before
 
 
@@ -425,13 +427,20 @@ def test_other_profiles(tmp_path, clock, src, at_terminal, profile):
     store = store_on(tmp_path, clock, src, profile=profile)
     store.config_change("curators.pattern", "on")
     commit_files(src, NOTES)
-    run = curate.curate(store, "pattern", proposals=[add()])
     if profile == "minimal":
+        run = curate.curate(store, "pattern", proposals=[add()])
         assert [i["action"] for i in run.items] == ["add"]
         assert accept_and_apply(store, run.run).applied == ["pattern-001"]
     else:
-        # A strict store refuses a record with no reader list, which an add never sets.
-        assert not run.items and "missing access" in run.rejected[0]["reasons"][0]
+        # A strict store requires a reader list an add never sets, so the
+        # curator is refused up front: no plan shows the runtime any claim.
+        head = records_snapshot(store)
+        for call in (lambda: curate.plan(store, "pattern"),
+                     lambda: curate.curate(store, "pattern", proposals=[add()])):
+            with pytest.raises(StoreError, match="requires a reader list"):
+                call()
+        assert main(["--store", str(store.root), "curate", "pattern", "--plan"]) != 0
+        assert records_snapshot(store) == head and not list((store.root / "proposals").glob("*-pattern-*"))
 
 
 # ------------------------------------------------------------ review fixes
@@ -763,3 +772,49 @@ def test_terminal_review_truncates_a_long_span(pstore, src, capsys):
     assert main(["--store", str(pstore.root), "review", run]) == 0
     out = capsys.readouterr().out
     assert "[truncated at %d of" % TERMINAL_SPAN_CHARS in out
+
+
+# ------------------------------------------------------------ review round 6
+
+
+@pytest.mark.parametrize("readers", [["agent:other"], []])
+def test_the_plan_leaves_out_records_restricted_to_readers(pstore, capsys, readers):
+    from conftest import hand_write
+
+    pstore.capture(basic_input(id="open"))
+    pstore.capture(basic_input(id="kept-private", subject="project/private/thing", claim="A restricted claim."))
+    hand_write(pstore, "records", dict(pstore._parent("kept-private"), access={"readers": readers}), commit=True)
+    assert main(["--store", str(pstore.root), "curate", "pattern", "--plan"]) == 0
+    text = capsys.readouterr().out
+    assert [e["id"] for e in json.loads(text)["selection"]] == ["open"]
+    assert "A restricted claim." not in text and "kept-private" not in text
+
+
+def test_the_same_text_elsewhere_in_a_rejected_file_is_not_a_replay(pstore, src):
+    commit_files(src, {"notes/twin-a.md": "Use make test-fast.\nbetween\nUse make test-fast.\n",
+                       "notes/twin-b.md": "Run make test-fast first.\nDeploy from main.\n"})
+    line = lambda ref, n: {"ref": ref, "select": {"kind": "lines", "from": n, "to": n}}  # noqa: E731
+    run = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        line("notes/twin-a.md", 1), line("notes/twin-b.md", 1)])]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    # The identical text at line 3 is another span, so this shares none with the rejection.
+    kept = curate.curate(pstore, "pattern", proposals=[add(claim="Use make test-fast again.", evidence=[
+        line("notes/twin-a.md", 3), line("notes/twin-b.md", 2)])])
+    assert [i["action"] for i in kept.items] == ["add"], kept.rejected
+    # A true replay, and one padded from the same files, are still refused.
+    for evidence in ([line("notes/twin-a.md", 1), line("notes/twin-b.md", 1)],
+                     [line("notes/twin-a.md", 1), line("notes/twin-b.md", 2)]):
+        replay = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/twin", evidence=evidence)])
+        assert not replay.items and "check 7" in replay.rejected[0]["reasons"][0]
+
+
+def test_terminal_review_escapes_control_and_bidi_characters_in_a_span(pstore, src, capsys):
+    hostile = "Use make test-fast\x1b[2K and \u202e reversed."
+    for name in ("e", "f"):
+        commit_files(src, {"notes/ctl-%s.md" % name: "# C\n\n## Correction\n\n%s\n" % hostile})
+    run = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/ctl-e.md"), heading("notes/ctl-f.md")])]).run
+    assert main(["--store", str(pstore.root), "review", run]) == 0
+    out = capsys.readouterr().out
+    assert "span (re-read now" in out and "reversed." in out
+    assert "\x1b" not in out and "\u202e" not in out

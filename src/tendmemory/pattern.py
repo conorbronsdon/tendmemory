@@ -56,13 +56,16 @@ def subject_key(subject) -> str:
 
 def select_known(store, budget) -> dict:
     """The records a runtime compares new friction against: id, subject,
-    type and claim of each eligible, non-sensitive record, inside the pass
-    budget. No body, source, quote or reader list. Reads no source."""
+    type and claim of each eligible, non-sensitive record with no reader
+    list, inside the pass budget. A record restricted to readers (or to
+    none) is left out: the runtime is not among its readers. No body,
+    source, quote or reader list. Reads no source."""
     from .curate import _tokens, priority
 
     today = store.today()
     pool = [(rid, found) for rid, found in store.iter_eligible()
-            if "sensitive" not in found.labels and not found.record.get("sensitive")]
+            if "sensitive" not in found.labels and not found.record.get("sensitive")
+            and not (isinstance(found.record.get("access"), dict) and "readers" in found.record["access"])]
     pool.sort(key=lambda row: priority(row[1].record, False, today))
     selected, not_reached, used = [], [], 0
     for rid, found in pool:
@@ -80,6 +83,13 @@ def select_known(store, budget) -> dict:
 
 
 # ------------------------------------------------------------ the record
+
+
+def adds_need_readers(store) -> bool:
+    """True when the store's profile requires a reader list on every
+    non-sensitive record (strict). An add never sets one, so no add can
+    pass there."""
+    return any("missing" in e and "access" in e for e in store._validate_for_profile({}))
 
 
 def payload_problem(payload) -> str | None:

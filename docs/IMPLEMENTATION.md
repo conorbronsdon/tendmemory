@@ -2040,7 +2040,12 @@ Numbered after slice C's 71 to 93.
 106. **The `pattern` curator and `add`.** `pattern` runs only with
     `extra-curators` and `curators.pattern` on, apart from `contradiction`
     and `lineage`. Its plan lists each eligible, non-sensitive record's id,
-    subject, type and claim inside the pass budget and reads no source. Its
+    subject, type and claim inside the pass budget and reads no source,
+    leaving out any record with an `access.readers` list (restricted or
+    empty), since the runtime is not among its readers. When the store's
+    profile requires a reader list on every record (strict), `curate
+    pattern` and `--plan` are refused before selection: no add could pass
+    there, so a pass could only disclose claims. Its
     only action is `add`, and no other curator may propose one; a run of
     any other curator holding an add, or a pattern run holding anything
     else, is refused whole by the shape table (choice 72). An add carries
@@ -2065,8 +2070,8 @@ Numbered after slice C's 71 to 93.
     selector at all (an add never becomes a sensitive record, and a
     pattern can spell an address through escapes such as `\x40` that no
     shape check reads, so the rule fails closed), and a record the store's profile would refuse: the
-    strict profile's required reader list, which an add never sets,
-    refuses every add there. An add a person accepted holds its subject
+    strict profile's required reader list, which an add never sets
+    (the curator is refused there up front). An add a person accepted holds its subject
     until a counted apply receipt records an outcome (as the review queue
     derives it). After a stale or refused apply a later pass may propose it
     again from fresh spans; after an applied one the record and the holder
@@ -2087,7 +2092,8 @@ Numbered after slice C's 71 to 93.
     case respelling binds the rejection; hard links have no portable
     canonical name and count as new paths.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
-    target, a digest of each span's locator and digest, and a digest of
+    target, a digest of each span's locator, selector and digest (the same
+    text at another place in one file is another span), and a digest of
     each cited locator, so the same text cited from new paths, copies or
     links included, is new evidence for a new review; the gate checks that two readable places exist, and
     the person reviewing judges whether the correction really recurs.

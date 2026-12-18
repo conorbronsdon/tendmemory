@@ -66,6 +66,13 @@ def _check_curator(store, curator: str) -> None:
     if curator in cfg.CURATORS and not cfg.curator_enabled(store.config, curator):
         raise _store_error("the %s curator is off: turn it on with `tendmem config set curators.%s on` "
                            "(it runs in the extra-curators module)" % (curator, curator))
+    if curator == "pattern":
+        from .pattern import adds_need_readers
+
+        if adds_need_readers(store):
+            raise _store_error("the pattern curator cannot run on a %s store: its profile requires a reader "
+                               "list on every record and an add never sets one; capture the record yourself"
+                               % store.config["profile"])
 
 
 # ------------------------------------------------------------ selection

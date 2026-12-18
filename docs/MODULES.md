@@ -714,7 +714,8 @@ tendmem curate pattern --plan
 
 The plan lists the id, subject, type and claim of each eligible record, so
 a runtime can tell new friction from friction a record already covers. It
-omits bodies, sources, quotes, reader lists and sensitive records, and it
+omits bodies, sources, quotes, reader lists, sensitive records and any
+record with a reader list (restricted or empty), and it
 reads no source. The runtime proposes a JSON array of `add` items, or `[]`.
 Each add gives a `record` with `subject`, `claim` and optionally `type`
 (only `semantic`), its `reasoning`, and `evidence`: at least two
@@ -750,8 +751,9 @@ exist; the person reviewing judges whether the correction really recurs,
 since copying a file can manufacture a second place. A person reviews each
 add, and a separate apply rechecks every span and the subject before it
 writes the record, stamped by the kernel from its sources. An add sets no
-reader list, so a strict store, which requires one, refuses every add at
-the gate; capture the record yourself there.
+reader list, so on a strict store, which requires one, `curate pattern`
+and its `--plan` are refused up front and show the runtime nothing;
+capture the record yourself there.
 
 **cost-ledger.** Run `tendmem budget --usage` to see weekly selection
 estimates, estimated input tokens per applied correction and an estimate
