@@ -923,13 +923,24 @@ def cmd_budget(args) -> int:
     store = _store(args)
     b = cfg.curation(store.config)
     if args.reset_flag_only:
-        if args.usage or args.json:
+        if args.usage or args.json or args.intervals:
             raise StoreError("reset flag-only mode separately from budget reports")
         reset_flag_only(store, args.confirm_as_person)
         print("Reset flag-only mode and the acceptance window.")
         return 0
     if args.confirm_as_person:
         raise StoreError("--confirm-as-person requires --reset-flag-only")
+    if args.intervals:
+        from .intervals import render, suggest
+
+        if args.usage:
+            raise StoreError("run --intervals separately from --usage")
+        report = suggest(store)
+        if args.json:
+            _json_out(report)
+        else:
+            print(render(report))
+        return 0
     if args.usage:
         from .ledger import render_usage, usage
 
@@ -1394,6 +1405,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reset-flag-only", action="store_true", help="restart the acceptance window as a person")
     s.add_argument("--confirm-as-person", action="store_true")
     s.add_argument("--usage", action="store_true", help="weekly maintenance estimates from pass receipts")
+    s.add_argument("--intervals", action="store_true", help="suggest review intervals from current local evidence")
     s.set_defaults(func=cmd_budget)
 
     s = sub.add_parser("export", help="write the store as one bundle")

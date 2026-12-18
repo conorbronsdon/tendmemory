@@ -219,8 +219,10 @@ def _problem(text, ref, selector):
 
 
 @refuses_unfinished_restore
-def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None):
+def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None, directory=None):
     """Propose selectors without reading remote sources or changing the store."""
+    if directory is not None and (source is not None or selector is not None):
+        raise ValueError("--directory cannot be combined with --source or --select")
     if selector is not None and source is None:
         raise ValueError("--select needs --source PATH")
     if not claim.strip() and source is None:
@@ -238,9 +240,17 @@ def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None)
         problem = "Cannot open the configured source root"
     if problem:
         return {"suggestions": [], "notes": [problem + ". Check source_root with tendmem config get."]}
-    make, scripts, env = (_names(pattern, claim) for pattern in (_MAKE, _SCRIPT, _ENV))
-    refs = [source] if source is not None else _files(claim, make, scripts, env)
+    if directory is not None:
+        from .selector_hints import project_hints
+        claim, make, scripts, env, refs = project_hints(claim, directory)
+    else:
+        make, scripts, env = (_names(pattern, claim) for pattern in (_MAKE, _SCRIPT, _ENV))
+        refs = [source] if source is not None else _files(claim, make, scripts, env)
     notes, suggestions, seen = [], [], set()
+    prefix = directory + "/" if directory is not None else ""
+    defaults = {prefix + name for name in _ENV_EXAMPLES if name not in claim}
+    if directory is not None:
+        notes.append("To check a single file, drop --directory and pass its source-root-relative path with --source.")
     if not refs:
         notes.append("Name a path, make target, package script or environment variable, or pass --source PATH.")
     if len(refs) > _MAX_FILES:
@@ -249,7 +259,7 @@ def suggest(store, claim="", source=None, selector=None, *, when_unmatched=None)
         read = _read(store, root, ref)
         if not read.ok:
             if read.reason == "file not found":
-                if source is None and ref in _ENV_EXAMPLES:
+                if source is None and ref in defaults:
                     continue
                 notes.append("File not found under source_root. Give the defining file with --source.")
             else:
@@ -304,10 +314,12 @@ def _selector(raw):
 def _cmd(args):
     from .cli import _store
 
+    if args.capture and args.directory is not None:
+        raise ValueError("--directory is for suggestions only. Review a selector before capture.")
     if args.capture:
         from . import guided_capture
         return guided_capture.run(_store(args), args)
-    result = suggest(_store(args), args.claim, args.source, args.select)
+    result = suggest(_store(args), args.claim, args.source, args.select, directory=args.directory)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -325,6 +337,7 @@ def _cmd(args):
 def add_parser(sub):
     parser = sub.add_parser("suggest", help="find or check local source selectors before capture")
     parser.add_argument("--claim", default="", help="a claim naming a file, make target, script or variable")
+    parser.add_argument("--directory", metavar="DIR", help="look only in this project under source_root")
     parser.add_argument("--source", metavar="PATH", help="restrict to this file relative to source_root")
     parser.add_argument("--select", type=_selector, metavar="JSON", help="test one selector against --source")
     mode = parser.add_mutually_exclusive_group()
