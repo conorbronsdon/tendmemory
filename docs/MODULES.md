@@ -731,8 +731,8 @@ span (one file, one selector) given twice is refused; the same text at two
 places in one file is not, though that file still counts once. It refuses a subject
 an active record already holds, a retracted claim, personal-data or
 credential shapes anywhere in the proposal (reasoning and selectors
-included), any `regex` selector (a pattern can spell a value through
-escapes no shape check reads),
+included), any `regex` selector or any backslash in a selector (a
+pattern or a `json_path` escape can spell a value no shape check reads),
 any type but `semantic`, and any other field: an add never sets authority, access, hot delivery,
 lineage or its own id. The kernel assigns the id. One pass keeps one add
 per subject, and a subject whose add is still undecided in an earlier run

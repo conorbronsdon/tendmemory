@@ -2072,7 +2072,10 @@ Numbered after slice C's 71 to 93.
     (credential shapes are refused for every proposal), any `regex`
     selector at all (an add never becomes a sensitive record, and a
     pattern can spell an address through escapes such as `\x40` that no
-    shape check reads, so the rule fails closed), and a record the store's profile would refuse: the
+    shape check reads, so the rule fails closed), any backslash in any
+    string of a selector (a double-quoted `json_path` step decodes JSON
+    escapes such as `\u0040`; heading and table-row text match exactly
+    after trimming, with no decoding), and a record the store's profile would refuse: the
     strict profile's required reader list, which an add never sets
     (the curator is refused there up front). An add a person accepted holds its subject
     until a counted apply receipt records an outcome (as the review queue
@@ -2128,7 +2131,9 @@ Numbered after slice C's 71 to 93.
     matches, capped at 1200 characters with the cut marked; a whole-file,
     over-2000-character or credential-shaped span is withheld with its
     line count, as in the HTML viewer, and a changed span shows the
-    failure instead. A stale or refused add cannot take a `review --follow-up`
+    failure instead. `review --follow-up` refuses an add explicitly: a
+    record at its id afterwards was not written by it and is not its
+    target. A stale or refused add cannot take a `review --follow-up`
     flag, which needs an existing target; run the curator again.
 
 ## CLI surface choices (lane cli)

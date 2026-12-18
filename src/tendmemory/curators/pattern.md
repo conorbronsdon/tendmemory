@@ -22,8 +22,9 @@ Rules:
    two different files. Each item has `ref` (the path under the source
    root) and `select`, a `heading`, `lines`, `table_row`, `json_path` or
    `whole` selector that matches the correction exactly once (a `regex`
-   selector is refused), and may carry `quote`, the exact span. Do not give `target` or
-   `base_sha256`: the kernel assigns them.
+   selector, or any backslash in a selector, is refused), and may carry
+   `quote`, the exact span. Do not give `target` or `base_sha256`: the
+   kernel assigns them.
 3. Use a new subject no record in the plan holds. State the claim plainly,
    without personal details. Do not propose a rule: a person decides what
    becomes one.

@@ -617,6 +617,11 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         select = e.get("select") if isinstance(e, dict) else None
         if isinstance(select, dict) and select.get("kind") == "regex":
             raise _Reject("an add's evidence may not use a regex selector; use a heading or line range")
+        # A json_path step decodes JSON escapes, so a backslash anywhere in
+        # a selector can spell a value the shape scan below never sees.
+        if any("\\" in v for v in _strings(select)):
+            raise _Reject("an add's selector may not contain a backslash: an escape can spell a value "
+                          "no shape check reads")
     # Every string the proposal keeps, reasoning and selectors included: the
     # run stores it, review prints it, and an evidence item is copied whole
     # into the record's sources. An add never becomes a sensitive record, so

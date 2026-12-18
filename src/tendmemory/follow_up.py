@@ -56,6 +56,10 @@ def _plan(store, run, iid):
     if data is None or iid not in data.failures:
         raise StoreError("follow-up requires a current stale or refused item from --outcomes")
     row = next(r for r in reversed(rows) if r["id"] == iid)
+    if row["action"] == "add":
+        # The id was never written by this add; a record there now is not its target.
+        raise StoreError("a stale or refused add cannot take a follow-up flag, which needs an existing "
+                         "target; run the curator again")
     rid = row["target"]
     if proposals.open_flags(store).get(rid):
         raise StoreError("this target already has an open flag. Inspect its existing review first")

@@ -908,3 +908,36 @@ def test_an_add_over_the_cap_is_refused_before_its_spans_are_read(pstore, src, m
     result = curate.curate(pstore, "pattern", proposals=[add(), other])
     assert len(result.items) == 1 and "pass cap" in result.rejected[0]["reasons"][0]
     assert not any("session-c" in r or "session-d" in r for r in read)
+
+
+# ------------------------------------------------------------ review round 9
+
+
+@pytest.mark.parametrize("path", [
+    '$.contacts["ops\\u0040example\\u002ecom"]',
+    '$.contacts["ops\\u0040example.com"]',
+    '$.contacts["plain\\u0020key"]',
+])
+def test_a_backslash_in_an_add_selector_is_refused(pstore, src, path):
+    commit_files(src, {"notes/contacts.json": json.dumps({"contacts": {EMAIL: "Use make test-fast.",
+                                                                       "plain key": "Use make test-fast."}})})
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), {"ref": "notes/contacts.json", "select": {"kind": "json_path", "path": path}}])])
+    assert not result.items and "may not contain a backslash" in result.rejected[0]["reasons"][0]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert EMAIL not in stored and "u0040" not in stored and "contacts" not in stored
+
+
+def test_a_follow_up_on_a_refused_add_never_flags_the_record_that_took_its_id(pstore):
+    from tendmemory import follow_up
+
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    rid = run.items[0]["target"]
+    decision = review.decide(pstore, run.run, accept=["pattern-001"], confirm_as_person=True)
+    pstore.capture(basic_input(id=rid, subject="project/elsewhere"))
+    assert review.apply(pstore, run.run, decision["review_sha256"]).refused
+    with pytest.raises(StoreError, match="cannot take a follow-up flag"):
+        follow_up.request(pstore, run.run, "pattern-001", confirm_as_person=True)
+    from tendmemory.proposals import open_flags
+
+    assert not open_flags(pstore).get(rid)
