@@ -169,7 +169,9 @@ export interface AddProposal {
   record: { subject: string; claim: string; type?: "semantic" };
   reasoning: string;
   confidence?: "low" | "medium" | "high";
-  /** At least two spans in at least two different files under the source root. */
+  /** At least two spans in at least two different files under the source
+   * root. The gate refuses a `regex` selector in an add (checked at run time;
+   * `Selector.kind` is an open string here). */
   evidence: { ref: string; select: Selector; quote?: string }[];
 }
 

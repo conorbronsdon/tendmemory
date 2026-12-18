@@ -91,6 +91,9 @@ def test_scripted_pattern_eval(sstore, src, case):
     saved = load_run(sstore, run.run)
     # A control's scripted add must be refused by the gate, not kept.
     assert len(saved["rejected"]) == len(case["scripted_response"]) - len(case["expected"])
+    # ...and refused for the reason the control exists to test.
+    reason = {"no-friction": "different files"}.get(case["name"])
+    assert all(reason in " ".join(r["reasons"]) for r in saved["rejected"]) if reason else not saved["rejected"]
     assert [item["action"] for item in saved["items"]] == case["expected"]
     assert records_snapshot(sstore) == before
 
@@ -141,6 +144,7 @@ def test_an_unchanged_control_proposes_none(pstore):
     pstore.capture(basic_input(id="covered", subject=SUBJECT))
     result = curate.curate(pstore, "pattern", proposals=[add()])
     assert not result.items and len(result.rejected) == 1
+    assert "already holds this subject" in " ".join(result.rejected[0]["reasons"])
     assert not curate.curate(pstore, "pattern", proposals=[]).items
 
 
@@ -433,15 +437,15 @@ def test_other_profiles(tmp_path, clock, src, at_terminal, profile):
 EMAIL = "ops@example.com"
 
 
-@pytest.mark.parametrize("selector", [
-    {"kind": "heading", "heading": "Mail " + EMAIL},
-    {"kind": "regex", "pattern": "(" + EMAIL.replace(".", "\\.") + ")"},
+@pytest.mark.parametrize("selector, reason", [
+    ({"kind": "heading", "heading": "Mail " + EMAIL}, "personal data"),
+    ({"kind": "regex", "pattern": "(" + EMAIL.replace(".", "\\.") + ")"}, "regex selector"),
 ])
-def test_personal_data_in_a_selector_never_reaches_a_proposal_or_record(pstore, src, selector):
+def test_personal_data_in_a_selector_never_reaches_a_proposal_or_record(pstore, src, selector, reason):
     commit_files(src, {"notes/mail.md": "# M\n\n## Mail %s\n\nWrite to %s first.\n" % (EMAIL, EMAIL)})
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-a.md"), {"ref": "notes/mail.md", "select": selector}])])
-    assert not result.items and "personal data" in result.rejected[0]["reasons"][0]
+    assert not result.items and reason in result.rejected[0]["reasons"][0]
     stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
     assert EMAIL not in stored
     assert all(EMAIL not in text.decode("utf-8") for text in records_snapshot(pstore).values())
@@ -523,14 +527,21 @@ def test_personal_data_in_the_reasoning_is_refused_and_never_kept(pstore):
     assert EMAIL not in stored
 
 
-@pytest.mark.parametrize("pattern", ["(ops@example[.]com)", "(ops@example.?com)", "(\\w+@\\w+)"])
-def test_a_regex_selector_holding_an_at_sign_is_refused(pstore, src, pattern):
-    commit_files(src, {"notes/mail.md": "Write to ops@example.com first.\n"})
+@pytest.mark.parametrize("pattern", [
+    "(ops@example[.]com)", "(ops@example.?com)", "(\\w+@\\w+)",
+    # Escapes spell the at sign without the character: no shape check reads them.
+    "(ops\\x40example\\.com)", "(ops\\100example\\.com)", "(ops\\N{COMMERCIAL AT}example\\.com)",
+    "(ops\\u0040example\\.com)",
+    # A harmless pattern is refused all the same.
+    "(make test-fast)",
+])
+def test_a_regex_selector_is_refused_in_an_add(pstore, src, pattern):
+    commit_files(src, {"notes/mail.md": "Write to ops@example.com first; make test-fast.\n"})
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-a.md"), {"ref": "notes/mail.md", "select": {"kind": "regex", "pattern": pattern}}])])
-    assert not result.items and "may not contain @" in result.rejected[0]["reasons"][0]
+    assert not result.items and "may not use a regex selector" in result.rejected[0]["reasons"][0]
     stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
-    assert "example" not in stored
+    assert "example" not in stored and "test-fast" not in stored
 
 
 def test_a_rejection_binds_its_spans_to_their_files(pstore, src):
@@ -543,3 +554,82 @@ def test_a_rejection_binds_its_spans_to_their_files(pstore, src):
     fresh = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/session-c.md"), heading("notes/session-d.md")])])
     assert [i["action"] for i in fresh.items] == ["add"]
+
+
+# ------------------------------------------------------------ review round 3
+
+TOKEN = "ghp_" + "a" * 36
+
+
+@pytest.mark.parametrize("curator", ["pattern", "contradiction"])
+@pytest.mark.parametrize("value", [EMAIL, TOKEN])
+def test_a_refused_proposal_summary_keeps_no_runtime_value_that_failed_its_shape(pstore, curator, value):
+    pstore.config_change("curators.contradiction", "on")
+    hostile = [{"action": "flag", "target": value, "base_sha256": "0" * 64, "reasoning": "x"},
+               {"action": value, "target": "some-record"},
+               {"action": "add", "target": value, "record": {"subject": SUBJECT, "claim": CLAIM},
+                "reasoning": "x", "evidence": []},
+               {value: 1, "action": "flag"}]
+    result = curate.curate(pstore, curator, proposals=hostile)
+    assert not result.items and len(result.rejected) == len(hostile)
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert value not in stored
+    saved = load_run(pstore, result.run)["rejected"]
+    assert [r["target"] for r in saved] == [None, "some-record", None, None]
+    assert [r["action"] for r in saved] == ["flag", None, "add", "flag"]
+
+
+def test_a_well_formed_target_and_action_are_kept_in_the_summary(pstore):
+    pstore.capture(basic_input(id="held", subject="project/held"))
+    result = curate.curate(pstore, "pattern", proposals=[
+        {"action": "flag", "target": "held", "base_sha256": record_digest(pstore, "held"), "reasoning": "x"}])
+    [entry] = load_run(pstore, result.run)["rejected"]
+    assert entry["action"] == "flag" and entry["target"] == "held"
+
+
+def test_an_accepted_add_not_yet_applied_still_holds_its_subject(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    again = curate.curate(pstore, "pattern", proposals=[add(claim="Prefer make test-fast.")])
+    assert not again.items and run in again.rejected[0]["reasons"][0]
+    assert "awaits review" in again.rejected[0]["reasons"][0]
+
+
+def test_an_accepted_add_that_went_stale_frees_its_subject(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    decision = review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    commit_files(src, {"notes/session-b.md": "# B\n\n## Correction\n\nNow it says something else.\n"})
+    assert [s["id"] for s in review.apply(pstore, run, decision["review_sha256"]).stale] == ["pattern-001"]
+    commit_files(src, {"notes/session-c.md": NOTES["notes/session-a.md"]})
+    fresh = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), heading("notes/session-c.md")])])
+    assert [i["action"] for i in fresh.items] == ["add"]
+
+
+def test_an_add_over_the_pass_cap_holds_no_subject(pstore, src):
+    pstore.config_change("curation.proposals", "1")
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nAnother.\n",
+                       "notes/session-d.md": "# D\n\n## Correction\n\nAnother.\n"})
+    other = add(subject="project/other/thing", claim="Something else recurs.",
+                evidence=[heading("notes/session-c.md"), heading("notes/session-d.md")])
+    first = curate.curate(pstore, "pattern", proposals=[add(), other, dict(other, record={
+        "subject": "project/other/thing", "claim": "Reworded."})])
+    # The add refused by the cap does not hold its subject within the pass either.
+    assert len(first.items) == 1
+    assert ["pass cap" in r["reasons"][0] for r in first.rejected] == [True, True]
+    # The add refused by the cap did not reserve its subject: a later pass keeps it.
+    second = curate.curate(pstore, "pattern", proposals=[other])
+    assert [i["record"]["subject"] for i in second.items] == ["project/other/thing"]
+
+
+@pytest.mark.parametrize("where", ["reasoning", "selector"])
+def test_a_credential_shape_anywhere_in_an_add_is_refused_and_never_kept(pstore, src, where):
+    if where == "reasoning":
+        proposal = add(reasoning="Seen with %s in both sessions." % TOKEN)
+    else:
+        commit_files(src, {"notes/ci.md": "# CI\n\n## Use %s\n\nRotate it.\n" % TOKEN})
+        proposal = add(evidence=[heading("notes/session-a.md"), heading("notes/ci.md", "Use " + TOKEN)])
+    result = curate.curate(pstore, "pattern", proposals=[proposal])
+    assert not result.items and len(result.rejected) == 1
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert TOKEN not in stored

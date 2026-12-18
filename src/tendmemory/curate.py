@@ -433,13 +433,41 @@ def _lint_proposals(store) -> list:
     return out
 
 
+def _rejection_summary(origin, n, p) -> dict:
+    """What a refused proposal's summary keeps: never a runtime value that
+    has not passed a shape check. The action only from the closed set, the
+    target only when it is a usable record id."""
+    from .proposals import ACTIONS
+    from .store import unsafe_id, valid_id
+
+    action = p.get("action") if isinstance(p, dict) else None
+    target = p.get("target") if isinstance(p, dict) else None
+    return {"origin": origin, "index": n,
+            "action": action if isinstance(action, str) and action in ACTIONS else None,
+            "target": target if isinstance(target, str) and valid_id(target) and not unsafe_id(target) else None}
+
+
+def _safe_reasons(reasons) -> list:
+    """Gate reasons can quote a runtime value (a field name, a cited id).
+    One holding a personal-data or credential shape is withheld whole."""
+    from .credentials import find_credentials
+    from .sidecar import personal_data_shapes
+
+    return [r if not (personal_data_shapes(r) or find_credentials(r))
+            else "refused; the reason is withheld because it quotes personal or credential-shaped content"
+            for r in reasons]
+
+
 def _pending_adds(store) -> dict:
-    """folded subject -> run, for every add no person has decided on yet.
-    An add a person accepted that went stale or was refused at apply is
-    decided: the curator may propose it again from fresh spans. A run
-    refused whole is not read (choice 72)."""
+    """folded subject -> run, for every add still open: undecided, or
+    accepted and not yet recorded stale or refused by a counted apply
+    receipt (as the review queue derives it). An accepted add whose run
+    cannot be verified stays open. A rejected add is closed, and so is one
+    that failed at apply: the curator may propose it again from fresh
+    spans. A run refused whole is not read (choice 72)."""
     from .pattern import subject_key
     from .proposals import ProposalError, load_run
+    from .review_queue import verified
 
     out = {}
     for run in iter_runs(store):
@@ -449,11 +477,16 @@ def _pending_adds(store) -> dict:
             data = load_run(store, run)
         except ProposalError:
             continue
-        done = {entry["id"] if isinstance(entry, dict) else entry
-                for _, _, decision in data["decisions"]
-                for key in ("accepted", "rejected", "acknowledged") for entry in decision[key]}
+        closed = {iid for _, _, decision in data["decisions"]
+                  for key in ("rejected", "acknowledged") for iid in decision[key]}
+        accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
+        failed = set()
+        if accepted:
+            checked = verified(store, run)
+            failed = set(checked.failures) if checked is not None else set()
         for item in data["items"]:
-            if item["action"] == "add" and item["id"] not in done:
+            iid = item["id"]
+            if item["action"] == "add" and iid not in closed and not (iid in accepted and iid in failed):
                 out.setdefault(subject_key(item["record"]["subject"]), run)
     return out
 
@@ -532,12 +565,10 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         items, rejected, skipped = [], [], 0
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
-                summary = {"origin": origin, "index": n,
-                           "action": p.get("action") if isinstance(p, dict) and isinstance(p.get("action"), str) else None,
-                           "target": p.get("target") if isinstance(p, dict) and isinstance(p.get("target"), str) else None}
+                summary = _rejection_summary(origin, n, p)
                 result = gt.check(store, p, c)
                 if result.outcome == gt.REJECT:
-                    rejected.append(dict(summary, reasons=result.reasons))
+                    rejected.append(dict(summary, reasons=_safe_reasons(result.reasons)))
                     continue
                 item = result.item
                 if limited and item["action"] != "flag":
@@ -556,10 +587,12 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                         rejected.append(dict(summary, reasons=["an add for this subject awaits review in %s"
                                                                % adding[key]]))
                         continue
-                    adding[key] = "this pass"
                 if len(items) >= cap:
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
                     continue
+                if item["action"] == "add":
+                    # Only a kept add holds its subject for the rest of the pass.
+                    adding[key] = "this pass"
                 item.pop("id", None)
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), **item}
                 if result.outcome == gt.FLAG:

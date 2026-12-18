@@ -2059,18 +2059,28 @@ Numbered after slice C's 71 to 93.
     and 5 compare evidence with an existing record and do not. It also
     refuses a subject an active or sensitive record holds, a retracted
     claim, a claim an erase blocked from recapture, personal-data shapes in
-    any string the proposal keeps, `reasoning` and selectors included, and
-    any regex selector holding `@` (an add never becomes a sensitive
-    record; the regex rule fails closed where shape matching cannot), and a record the store's profile would refuse: the
+    any string the proposal keeps, `reasoning` and selectors included
+    (credential shapes are refused for every proposal), any `regex`
+    selector at all (an add never becomes a sensitive record, and a
+    pattern can spell an address through escapes such as `\x40` that no
+    shape check reads, so the rule fails closed), and a record the store's profile would refuse: the
     strict profile's required reader list, which an add never sets,
-    refuses every add there. An add a person accepted that went stale or
-    was refused at apply counts as decided, so a later pass may propose it
-    again from fresh spans. One pass keeps one add per subject, and a subject with an
-    undecided add in an earlier run gets no second. A rejection of an add
+    refuses every add there. An add a person accepted holds its subject
+    until a counted apply receipt records it stale or refused (as the
+    review queue derives it); then a later pass may propose it again from
+    fresh spans. One pass keeps one add per subject, counted only among
+    adds the pass keeps (one over the pass cap holds nothing), and a
+    subject with an open add in an earlier run gets no second. A rejection of an add
     refuses any later add whose evidence it covers, whatever the subject.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target and a digest of each span's locator and digest, so the same
-    text cited from new files is new evidence.
+    text cited from new paths, copies or links included, is new evidence
+    for a new review; the gate checks that two readable places exist, and
+    the person reviewing judges whether the correction really recurs.
+    A refused proposal's summary in `proposals.json`, for every curator,
+    keeps the action only from the closed action set and the target only
+    when it is a usable record id; a gate reason holding a personal-data
+    or credential shape is replaced by a fixed notice.
     Apply re-reads every span, checks the id is unused and the subject still
     free, and writes `records/ID.md`: the reviewed subject and claim,
     `mode: value`, the store's scope, the evidence as sources, one

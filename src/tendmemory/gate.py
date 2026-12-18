@@ -607,19 +607,19 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject(problem)
     payload = {k: payload[k] for k in ("subject", "claim", "type") if k in payload}
     from .sidecar import personal_data_shapes
+    # A regex can spell any value through escapes, so no shape check can
+    # clear one: an add's evidence uses another selector kind.
+    for e in proposal.get("evidence") or []:
+        select = e.get("select") if isinstance(e, dict) else None
+        if isinstance(select, dict) and select.get("kind") == "regex":
+            raise _Reject("an add's evidence may not use a regex selector; use a heading or line range")
     # Every string the proposal keeps, reasoning and selectors included: the
     # run stores it, review prints it, and an evidence item is copied whole
     # into the record's sources. An add never becomes a sensitive record, so
-    # personal data refuses it. A regex selector can spell a value many
-    # ways, so a regex pattern holding "@" is refused outright, and every
-    # string is also checked with backslash escapes removed.
-    if any(personal_data_shapes(v) or personal_data_shapes(re.sub(r"\\(.)", r"\1", v))
-           for v in _strings(proposal)):
+    # personal data refuses it. Credential shapes are refused for every
+    # proposal before this branch (_check).
+    if any(personal_data_shapes(v) for v in _strings(proposal)):
         raise _Reject("the proposed record holds personal data; capture it locally instead")
-    for e in proposal.get("evidence") or []:
-        select = e.get("select") if isinstance(e, dict) else None
-        if isinstance(select, dict) and select.get("kind") == "regex" and "@" in "".join(_strings(select)):
-            raise _Reject("an add's regex selector may not contain @: it could spell an address")
     reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=True)
     item = {"action": "add"}
     if isinstance(proposal.get("id"), str):

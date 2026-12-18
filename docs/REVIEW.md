@@ -133,8 +133,12 @@ subject, and **Proposed result** shows the subject and claim. The target ID
 is assigned by the kernel and does not exist until apply. Read each
 evidence span: an add rests on at least two places, in different files.
 Accept it with `--accept ITEM` only if the spans show the same correction
-and the claim says no more than they do. Reject it otherwise; the same
-spans cannot propose it again under another subject or wording.
+and the claim says no more than they do. Two files can hold one
+correction only because one was copied from the other: the gate checks
+that two places exist, and you judge whether the correction really
+recurs. Reject it otherwise; the same spans at the same paths cannot
+propose it again under another subject or wording. A copy or link of
+those files under another path comes back for a new review.
 
 Apply reads every span again. A span that changed returns the item as
 stale. A record that took the subject in the meantime refuses it. Run the
