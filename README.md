@@ -75,8 +75,9 @@ The `tendmem` command can:
 - create a store, including `init --demo`, a scratch store built from an eval
   fixture;
 - capture and validate records, with a per-session off switch;
-- point records at local files with deterministic selectors, and at GitHub
-  issues, pull requests, and files through the remote reader;
+- point records at local files with deterministic selectors, at GitHub
+  issues, pull requests, and files, and at GitLab issues and merge requests
+  through the remote readers;
 - recall records with a read-time source check, its read states, and a hot
   set for session start;
 - explain and trace records with `why`, `history`, `check`, and `impact`, and
@@ -216,7 +217,7 @@ They get expiry and review. Some claims only look unsourced: which command
 runs the fast tests is defined in the Makefile, and a record that cites it
 with a selector is verified like any other. Verification
 covers the part of memory that points at a file in the repository or, with the
-remote-readers module, at something like a GitHub issue or pull request.
+remote-readers module, at something like a GitHub issue or a GitLab merge request.
 
 **Keep mandatory instructions in the project’s instruction files.**
 Even a confirmed rule in the startup set leaves default recall on its

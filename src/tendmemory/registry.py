@@ -15,8 +15,8 @@ Matching (choices 54 and 55):
   segments, so a prefix covers the subjects under it.
 - `ref` must equal the source's locator exactly. A ref with a `{...}`
   template is for remote readers: a GitHub ref may template whole segments
-  after the repository (`{N}` is the subject's Nth segment, `{name}` any
-  value), and a local ref with one is inert.
+  after the repository, and a GitLab ref its number (`{N}` is the subject's
+  Nth segment, `{name}` any value); a local ref with one is inert.
 - `select`, when the entry gives one, must equal the source's selector in
   every field but `columns` (which narrows what a pointer returns, never
   which span is read). A field written `"{N}"` binds to the subject's Nth
@@ -60,14 +60,17 @@ class Entry:
     dropped: tuple = ()
 
 
+REMOTE_READERS = (remote.GITHUB, remote.GITLAB)
+
+
 def is_remote_entry(entry) -> bool:
-    return entry.reader == "github" or remote.is_remote_form(entry.ref)
+    return entry.reader in REMOTE_READERS or remote.is_remote_form(entry.ref)
 
 
 def ref_matches(entry, ref, subject) -> bool:
     """Whether the entry names this locator for this subject: the same
-    local locator, or a GitHub locator its ref (templates included) names
-    (remote.template_matches)."""
+    local locator, or a GitHub or GitLab locator its ref (templates
+    included) names (remote.template_matches)."""
     if is_remote_entry(entry):
         return remote.template_matches(entry.ref, ref, subject)
     return entry.ref == ref
@@ -91,9 +94,11 @@ def prefix_matches(prefix, subject) -> bool:
 
 def _inert(entry: dict) -> str | None:
     reader = entry.get("reader")
-    if reader == "github" or (reader is None and remote.is_remote_form(entry["ref"])):
-        if not remote.is_remote_form(entry["ref"]):
-            return "the github reader takes github: locators"
+    if reader in REMOTE_READERS or (reader is None and remote.is_remote_form(entry["ref"])):
+        # A reader named must be the one the locator's prefix names: a
+        # `reader: github` entry with a gitlab: ref (or the reverse) is inert.
+        if reader is not None and remote.provider(entry["ref"]) != reader:
+            return "the %s reader takes %s: locators" % (reader, reader)
         problem = remote.template_problem(entry["ref"])
         if problem:
             return problem

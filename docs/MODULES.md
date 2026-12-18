@@ -129,7 +129,7 @@ Off in every preset, and turned on by choice: `shared-scope`,
 |---|---|---|---|---|
 | `authority` | Four ordered authority classes, kernel-verified stamps, the evidence rule in the proposal gate | | Safety | Two classes only (untrusted, and everything else). No ranking, so the gate cannot tell a register from a remark, and every belief change needs a person to judge the evidence. |
 | `source-registry` | `sources.yaml`: which locations are systems of record for which subjects | `authority` | Safety | No source is stamped `system_of_record`. Pointers still work. `rot` can only confirm against a record's own listed sources. |
-| `remote-readers` | Registered readers for sources outside the repository. First reader: GitHub. | `source-registry` | Feature | Pointers and verification reach local files and repository paths only. |
+| `remote-readers` | Registered readers for sources outside the repository: GitHub, then GitLab. | `source-registry` | Feature | Pointers and verification reach local files and repository paths only. |
 | `sensitive-sidecar` | Sensitive records as stubs in git with their text in an encrypted, untracked sidecar. Erase. | | Safety | No erasable storage. `--sensitive` is refused. Forgetting means retract, and the text stays in git history. Only break-glass removes it. |
 | `subject-registry` | A declared, enforced list of subject prefixes and the types allowed under each | | Safety | Subjects are free-form. Lint warns on near-duplicates. |
 | `shared-scope` | Stores with more than one human: inbox write path, dedicated remote | `authority` | Risk | Private and project stores with one owner. |
@@ -268,6 +268,10 @@ them:
   reader: github
   ref: "github:example-org/infra/issues/{issue}"
   structured: [state, title]     # comments and the body are free text
+- subject_prefix: project/platform/mrs/*/target
+  reader: gitlab
+  ref: "gitlab:example-group/platform/infra/-/merge_requests/{4}"
+  structured: [state, merged, target_branch]
 ```
 
 `structured` names the fields whose values the source defines in a fixed
@@ -326,8 +330,20 @@ subject is rendered with the source's class, so a registry entry that leaves
 as an issue body or a comment thread, is rendered as `untrusted` source
 content in its own frame.
 
-More readers, in 0.4, follow the same contract: other issue trackers, CI
-status, package registries.
+**Second reader: GitLab** (gitlab.com). Two locator forms:
+
+| Locator | Returns |
+|---|---|
+| `gitlab:namespace/project/-/issues/N` | State, title, labels, assignees, closed date |
+| `gitlab:namespace/project/-/merge_requests/N` | State, merged flag, merge date, draft flag, target and source branch |
+
+The namespace may hold subgroups (`group/sub/project`); the `/-/` that
+GitLab's own URLs use ends the project path. N is the number GitLab shows in
+the project. `state` keeps GitLab's words (`opened`, `closed`, `merged`,
+`locked`).
+
+More readers, in 0.4, follow the same contract: CI status, package
+registries.
 
 Built in 0.2: the GitHub reader. The `tendmem` command wires the live reader;
 a token, if any, comes from `TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or
@@ -336,6 +352,13 @@ entry names. Tests and the eval read recorded responses and never the
 network. `check` reads remote sources only with `--remote`; `impact` and
 `check --since` never fetch. IMPLEMENTATION.md choices 94 to 102 give the
 details.
+
+Built in 0.4: the GitLab reader, on the same terms. Its token, if any, comes
+from `TENDMEM_GITLAB_TOKEN` or `GITLAB_TOKEN`, is sent only to gitlab.com, and
+needs only the `read_api` scope; each reader reads only its own variables.
+Self-managed GitLab instances are not read in this version: the host is
+fixed, as GitHub's is (choice 94). IMPLEMENTATION.md's GitLab reader choices
+give the details.
 
 ## 7. sensitive-sidecar
 

@@ -16,6 +16,7 @@ SHAPES = (
     ("cloud access key id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("code host token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
     ("code host fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("code host access token", re.compile(r"\bgl(?:pat|dt|rt|ptt|cbt|oas|soat|ft|imt)-[A-Za-z0-9_-]{20,}")),
     ("chat workspace token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
     ("secret API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
     ("browser API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),

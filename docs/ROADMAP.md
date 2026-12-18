@@ -144,7 +144,7 @@ marked stable at the 1.0 release.
 | 8 | 0.4 | `extra-curators`: `pattern`, `lineage` | Module | Toggled separately, off in every preset. `pattern` proposes `add` only; `lineage` flags or proposes a regenerate. Both go through the same gate and apply. |
 | 8 | 0.4 | Optional local search over selected runtime sessions | Module | Compare tendmemory with history against history plus fresh sources. Require citations and test withdrawal and erasure before enabling access. |
 | 8 | 0.4 | Python SDK, then TypeScript SDK, over the storage contract | Core | They promise compatibility only from 1.0, when the CLI and file format freeze. Acceptance is the 0.4 gate below: the Python SDK runs the file-backend store tests through its own API; the TypeScript SDK reads and proposes, and tests of the writes it leaves to the kernel (apply, erase, scrub, confirm, renew) run through the kernel. |
-| 8 | 0.4 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline |
+| 8 | 0.4 | More remote readers: GitLab issues and merge requests, CI status, package registries | Module (`remote-readers`) | Each reader declares its structured fields and ships recorded responses so its tests run offline. GitLab (gitlab.com issues and merge requests) is built. |
 | 9 | v2 | Eval adapters for other memory systems, and comparison on the recall benchmark | Module (`eval-adapters`) | Pinned versions. Results published whichever arm wins. |
 | 10 | v2 | `model-reviewers`, `scheduled-passes` | Module, risk | Need eval results from real stores |
 | 10 | v2 | `ablation` (`eval value`) | Module, high cost | |

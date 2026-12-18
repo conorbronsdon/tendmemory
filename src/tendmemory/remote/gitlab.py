@@ -1,0 +1,489 @@
+"""The GitLab reader (docs/MODULES.md section 6).
+
+Reads two locator forms on gitlab.com through the REST API (v4), with GET
+requests only. The project is named by its full path, URL-encoded as the
+API's project id (`group%2Fsub%2Fproject`):
+
+- `gitlab:NAMESPACE/PROJECT/-/issues/N`: `GET /projects/ID/issues/N` and its
+  comments (`/issues/N/notes?activity_filter=only_comments&sort=asc&order_by=created_at`,
+  100 a page, at most 10 pages). The result:
+
+      {"number": 27, "title": "...", "state": "opened", "labels": ["..."],
+       "assignees": ["..."], "closed_at": null, "body": "...",
+       "comments": [{"author": "...", "created_at": "...", "body": "..."}]}
+
+  `state` is GitLab's own word (`opened` or `closed`); `labels` are names;
+  `assignees` are usernames; `body` is the issue's description. System
+  notes (activity such as a label change) are never comments.
+- `gitlab:NAMESPACE/PROJECT/-/merge_requests/N`: `GET /projects/ID/merge_requests/N`.
+  The result:
+
+      {"number": 9, "title": "...", "state": "opened", "merged": false,
+       "merged_at": null, "draft": false, "target_branch": "main",
+       "source_branch": "fix/..."}
+
+  `state` is `opened`, `closed`, `merged` or `locked`; `merged` is derived
+  (the state is `merged`), since the API has no such flag.
+
+N is the number GitLab shows in the project (the `iid`). Every object read
+must name itself: its `iid` must equal N, and its `web_url` must be the
+gitlab.com page of that issue or merge request in that project (letter case
+aside, as GitLab's paths are). A project that was moved or renamed answers
+under its new path, and that is a failed read, as a GitHub redirect is: the
+locator no longer names the place the registry approved.
+
+Results are rendered as JSON with two-space indentation, keys in the order
+above, and non-ASCII kept as is, so a `whole` or `regex` selector reads the
+same text every time.
+
+Failure is unreadable (MODULES section 6): no network, a refused or missing
+token, a rate limit, a 404, a redirect, an oversized, too deeply nested or
+malformed response, an object that does not name the locator. Each failure
+has a fixed reason from a small vocabulary. No reason, result or exception
+ever carries the token, a response body or a header value.
+
+Credentials: a token is optional (public projects need none). It is read
+from the environment at each request (`TENDMEM_GITLAB_TOKEN`, then
+`GITLAB_TOKEN`), sent only to gitlab.com in the `PRIVATE-TOKEN` header,
+never written anywhere, and never sent on a redirect, because no redirect is
+followed. Reading needs only the `read_api` scope. The GitHub variables are
+never read here, and these never by the GitHub reader. The host is fixed:
+no variable, flag or config key points this reader at another instance.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..reader import MAX_BYTES, Read, decode
+from . import parse_gitlab
+from .github import _NoRedirect, _tls_context
+
+API_HOST = "gitlab.com"
+API = "https://" + API_HOST
+API_PREFIX = "/api/v4/projects/"
+TOKEN_VARS = ("TENDMEM_GITLAB_TOKEN", "GITLAB_TOKEN")
+TOKEN_HEADER = "PRIVATE-TOKEN"
+JSON_TYPE = "application/json"
+PER_PAGE = 100
+MAX_PAGES = 10
+# The deepest nesting a response may have. GitLab's objects are a few
+# levels deep; anything deeper is not the shape the reader expects, and
+# never reaches a recursive parser's limit.
+MAX_DEPTH = 32
+FAIL = "GitLab read failed: "
+
+# The fixed vocabulary of failure reasons.
+NO_NETWORK = FAIL + "no network, or the request did not complete"
+REDIRECTED = FAIL + "the API answered with a redirect, which is not followed"
+UNAUTHORIZED = FAIL + "the token was refused (401)"
+FORBIDDEN = FAIL + "access denied (403)"
+RATE_LIMITED = FAIL + "rate limited"
+NOT_FOUND = FAIL + "not found, or not visible with the credentials given (404)"
+TOO_LARGE = FAIL + "the response is larger than %d bytes" % MAX_BYTES
+MALFORMED = FAIL + "the response is not the shape the reader expects"
+TOO_DEEP = FAIL + "the response is nested more than %d levels deep" % MAX_DEPTH
+NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or merge request (moved or renamed?)"
+TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
+BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
+NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class Response:
+    status: int                 # 0 when no response arrived
+    body: bytes | None = None
+    rate_limited: bool = False  # a 403 that says the rate limit is spent, or a 429
+    credentialed: bool = False  # the request carried a token
+
+    def __repr__(self) -> str:  # never print a body
+        return "Response(status=%d)" % self.status
+
+
+class LiveTransport:
+    """GET requests to gitlab.com's API, with a token from the environment."""
+
+    def __init__(self, timeout: float = 10.0, env=None):
+        self.timeout = timeout
+        self._env = env
+
+    def __repr__(self) -> str:
+        return "LiveTransport(%s)" % API_HOST
+
+    def _token(self):
+        env = os.environ if self._env is None else self._env
+        for name in TOKEN_VARS:
+            value = env.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+    def get(self, path: str, accept: str = JSON_TYPE, authorized: bool = True) -> Response:
+        # Only a project path below the API, never a URL: the host is fixed.
+        if not path.startswith(API_PREFIX) or "//" in path or "\\" in path or any(
+                ord(c) <= 32 or ord(c) == 127 for c in path):
+            return Response(0)
+        req = urllib.request.Request(API + path, method="GET", headers={
+            "Accept": accept, "User-Agent": "tendmemory-remote-reader"})
+        token = self._token() if authorized else None
+        sent = bool(token)
+        if token:
+            # Unredirected: urllib never copies it to another request.
+            req.add_unredirected_header(TOKEN_HEADER, token)
+        # No proxy and no redirect, certificate and host checks on and no TLS
+        # key log: the same connection rules as the GitHub reader.
+        try:
+            opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=_tls_context()))
+            with opener.open(req, timeout=self.timeout) as resp:
+                final = urllib.parse.urlsplit(resp.geturl())
+                if final.scheme != "https" or final.hostname != API_HOST:
+                    return Response(301, credentialed=sent)
+                body = resp.read(MAX_BYTES + 1)
+                return Response(resp.status, body, credentialed=sent)
+        except urllib.error.HTTPError as exc:
+            spent = False
+            if exc.headers is not None:
+                spent = exc.headers.get("ratelimit-remaining") == "0"
+            code = exc.code
+            exc.close()
+            return Response(code, None, rate_limited=spent or code == 429, credentialed=sent)
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+            return Response(0, credentialed=sent)
+
+
+class OfflineTransport:
+    """Every request fails as no network (TENDMEM_REMOTE_OFFLINE)."""
+
+    def get(self, path: str, accept: str = JSON_TYPE, authorized: bool = True) -> Response:
+        return Response(0)
+
+
+class RecordedTransport:
+    """API responses recorded as files, for tests: {path: (status, file or
+    bytes)}. A path with no recording is a 404. Records every request in
+    `requests`, so a test can see what was fetched."""
+
+    def __init__(self, responses: dict):
+        self.responses = dict(responses)
+        self.requests = []
+
+    def get(self, path: str, accept: str = JSON_TYPE, authorized: bool = True) -> Response:
+        self.requests.append(("GET", path, accept))
+        found = self.responses.get(path)
+        if found is None:
+            return Response(404)
+        status, body = found
+        if isinstance(body, (str, Path)):
+            body = Path(body).read_bytes()
+        return Response(status, body, rate_limited=status == 429)
+
+
+def _failure(resp: Response) -> str | None:
+    if resp.status == 200:
+        if resp.body is None:
+            return MALFORMED
+        if len(resp.body) > MAX_BYTES:
+            return TOO_LARGE
+        return None
+    if resp.status == 0:
+        return NO_NETWORK
+    if 300 <= resp.status < 400:
+        return REDIRECTED
+    if resp.status == 401:
+        return UNAUTHORIZED
+    if resp.status == 429 or (resp.status == 403 and resp.rate_limited):
+        return RATE_LIMITED
+    if resp.status == 403:
+        return FORBIDDEN
+    if resp.status == 404:
+        return NOT_FOUND
+    return FAIL + "unexpected status %d" % resp.status
+
+
+def _too_deep(body: bytes) -> bool:
+    """Whether the JSON text nests arrays or objects deeper than MAX_DEPTH,
+    counted without parsing (brackets inside strings are skipped), so a
+    hostile body never reaches the parser's recursion limit."""
+    if body.count(b"[") + body.count(b"{") <= MAX_DEPTH:
+        return False
+    depth, in_string, escaped = 0, False, False
+    for byte in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:      # backslash
+                escaped = True
+            elif byte == 0x22:      # quote
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in (0x5B, 0x7B):  # [ {
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif byte in (0x5D, 0x7D):  # ] }
+            depth -= 1
+    return False
+
+
+def _strict_constant(name):
+    raise ValueError("not JSON")
+
+
+def _unique_keys(pairs):
+    # A key given twice would let two readers of one body see two values.
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _json(resp: Response):
+    if _too_deep(resp.body):
+        return None, TOO_DEEP
+    try:
+        # Strict JSON: NaN and Infinity are not JSON, and a key given twice
+        # is ambiguous; both are refused.
+        return json.loads(resp.body.decode("utf-8"), parse_constant=_strict_constant,
+                          object_pairs_hook=_unique_keys), None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, MALFORMED
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _str_or_none(v) -> bool:
+    return v is None or isinstance(v, str)
+
+
+def render(result) -> str:
+    return json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+
+
+def web_url(project: str, kind: str, number: int) -> str:
+    return "%s/%s/-/%s/%d" % (API, project, kind, number)
+
+
+def _names_this(data: dict, project: str, kind: str, number: int) -> bool:
+    """The object's iid is the number, and its web_url is that issue's or
+    merge request's page on gitlab.com: same scheme and host exactly, same
+    path but for letter case, no query, fragment, port or user name."""
+    if not _int(data.get("iid")) or data["iid"] != number:
+        return False
+    url = data.get("web_url")
+    if not isinstance(url, str) or len(url) > 2048:
+        return False
+    try:
+        got = urllib.parse.urlsplit(url)
+        port = got.port
+    except ValueError:
+        return False
+    want = urllib.parse.urlsplit(web_url(project, kind, number))
+    return (got.scheme == "https" and got.netloc == API_HOST and port is None and not got.query
+            and not got.fragment and got.path.lower() == want.path.lower())
+
+
+def normalize_issue(data, notes, project: str, number: int):
+    """(result, reason): the reader's issue result from API objects, or
+    None with the reason the objects are refused."""
+    if not isinstance(data, dict) or not isinstance(notes, list):
+        return None, MALFORMED
+    title, state = data.get("title"), data.get("state")
+    if not _int(data.get("iid")) or not isinstance(title, str) or not isinstance(state, str):
+        return None, MALFORMED
+    if not _names_this(data, project, "issues", number):
+        return None, NOT_THIS_OBJECT
+    raw_labels, raw_assignees = data.get("labels", []), data.get("assignees", [])
+    if not isinstance(raw_labels, list) or not isinstance(raw_assignees, list):
+        return None, MALFORMED
+    labels = []
+    for item in raw_labels:
+        name = item.get("name") if isinstance(item, dict) else item
+        if not isinstance(name, str):
+            return None, MALFORMED
+        labels.append(name)
+    assignees = []
+    for item in raw_assignees:
+        username = item.get("username") if isinstance(item, dict) else None
+        if not isinstance(username, str):
+            return None, MALFORMED
+        assignees.append(username)
+    if not _str_or_none(data.get("closed_at")) or not _str_or_none(data.get("description")):
+        return None, MALFORMED
+    count = data.get("user_notes_count", 0)
+    if not _int(count) or count < 0:
+        return None, MALFORMED
+    thread = []
+    for n in notes:
+        if not isinstance(n, dict) or not isinstance(n.get("system", False), bool):
+            return None, MALFORMED
+        if n.get("system"):
+            continue   # activity, not a comment
+        # A note must be on this issue.
+        if n.get("noteable_type", "Issue") != "Issue" or ("noteable_iid" in n and n["noteable_iid"] != number):
+            return None, NOT_THIS_OBJECT
+        author = n.get("author")
+        name = author.get("username") if isinstance(author, dict) else None
+        if not _str_or_none(name) or not isinstance(n.get("created_at"), str) or not _str_or_none(n.get("body")):
+            return None, MALFORMED
+        thread.append({"author": name, "created_at": n["created_at"], "body": n.get("body") or ""})
+    if len(thread) > count:
+        # More comments than the issue counts: comments were added between
+        # the requests, so the thread read is not the one the issue
+        # describes. (Fewer is accepted: internal notes a reader without
+        # access cannot see may still be counted.)
+        return None, MALFORMED
+    return {"number": data["iid"], "title": title, "state": state, "labels": labels, "assignees": assignees,
+            "closed_at": data.get("closed_at"), "body": data.get("description") or "", "comments": thread}, None
+
+
+def normalize_merge_request(data, project: str, number: int):
+    if not isinstance(data, dict):
+        return None, MALFORMED
+    title, state = data.get("title"), data.get("state")
+    target, source = data.get("target_branch"), data.get("source_branch")
+    draft = data.get("draft", False)
+    if not _int(data.get("iid")) or not isinstance(title, str) or not isinstance(state, str) \
+            or not _str_or_none(data.get("merged_at")) or not isinstance(target, str) \
+            or not isinstance(source, str) or not isinstance(draft, bool):
+        return None, MALFORMED
+    if not _names_this(data, project, "merge_requests", number):
+        return None, NOT_THIS_OBJECT
+    return {"number": data["iid"], "title": title, "state": state, "merged": state == "merged",
+            "merged_at": data.get("merged_at"), "draft": draft, "target_branch": target,
+            "source_branch": source}, None
+
+
+class GitLabReader:
+    """read(locator) -> Read, through a transport (live or recorded)."""
+
+    def __init__(self, transport):
+        self.transport = transport
+
+    def __repr__(self) -> str:
+        return "GitLabReader(%r)" % (self.transport,)
+
+    def read(self, locator, authorized: bool = True) -> Read:
+        """authorized: whether the transport may send credentials; only for
+        a locator an approved registry entry names."""
+        sent = []
+
+        def get(path):
+            resp = self.transport.get(path, JSON_TYPE, authorized)
+            sent.append(getattr(resp, "credentialed", False) is True)
+            return resp
+
+        result = self._read(locator, get)
+        # Whether a token went with any request this read made, from the
+        # transport: never merely whether one was allowed.
+        return Read(result.text, result.reason, result.fetched_at, any(sent))
+
+    def _read(self, locator, get) -> Read:
+        loc = parse_gitlab(locator)
+        if loc is None:
+            return Read(None, BAD_LOCATOR)
+        base = API_PREFIX + urllib.parse.quote(loc.project, safe="")
+        resp = get("%s/%s/%d" % (base, loc.kind, loc.number))
+        problem = _failure(resp)
+        if problem:
+            return Read(None, problem)
+        data, problem = _json(resp)
+        if problem:
+            return Read(None, problem)
+        if loc.kind == "merge_requests":
+            result, problem = normalize_merge_request(data, loc.project, loc.number)
+            if problem:
+                return Read(None, problem)
+            return Read(render(result), None, fetched_at=_now())
+        if not isinstance(data, dict):
+            return Read(None, MALFORMED)
+        # Name the object before reading its thread: a moved project's
+        # comments are never fetched.
+        if not _int(data.get("iid")):
+            return Read(None, MALFORMED)
+        if not _names_this(data, loc.project, "issues", loc.number):
+            return Read(None, NOT_THIS_OBJECT)
+        notes, total = [], len(resp.body)
+        for page in range(1, MAX_PAGES + 2):
+            if page > MAX_PAGES:
+                return Read(None, TOO_MANY_COMMENTS)
+            nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
+                        "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
+            problem = _failure(nresp)
+            if problem:
+                return Read(None, problem)
+            total += len(nresp.body)
+            if total > MAX_BYTES:
+                return Read(None, TOO_LARGE)
+            items, problem = _json(nresp)
+            if problem:
+                return Read(None, problem)
+            if not isinstance(items, list) or len(items) > PER_PAGE:
+                return Read(None, MALFORMED)
+            notes.extend(items)
+            if len(items) < PER_PAGE:
+                break
+        result, problem = normalize_issue(data, notes, loc.project, loc.number)
+        if problem:
+            return Read(None, problem)
+        text = render(result)
+        if len(text.encode("utf-8")) > MAX_BYTES:
+            return Read(None, TOO_LARGE)
+        return Read(text, None, fetched_at=_now())
+
+
+class RecordedResults:
+    """Recorded reader results, laid out like the locators under a
+    directory: `gitlab/NAMESPACE/PROJECT/-/issues/N.json` and
+    `gitlab/NAMESPACE/PROJECT/-/merge_requests/N.json`. A missing file is a
+    404. The file's text is the result, read as strict UTF-8 under the size
+    cap, and never through a link."""
+
+    def __init__(self, directory):
+        self.root = Path(directory).resolve()
+
+    def __repr__(self) -> str:
+        return "RecordedResults()"
+
+    def path_for(self, locator):
+        loc = parse_gitlab(locator)
+        if loc is None:
+            return None
+        return self.root.joinpath("gitlab", *loc.project.split("/"), "-", loc.kind, "%d.json" % loc.number)
+
+    def read(self, locator, authorized: bool = True) -> Read:
+        path = self.path_for(locator)
+        if path is None:
+            return Read(None, BAD_LOCATOR)
+        probe = self.root
+        for part in path.relative_to(self.root).parts:
+            probe = probe / part
+            if probe.is_symlink():
+                return Read(None, NOT_FOUND)
+        try:
+            if not path.is_file():
+                return Read(None, NOT_FOUND)
+            if path.stat().st_size > MAX_BYTES:
+                return Read(None, TOO_LARGE)
+            read = decode(path.read_bytes())
+        except OSError:
+            return Read(None, NO_NETWORK)
+        if not read.ok:
+            return Read(None, NOT_TEXT)
+        return Read(read.text, None, fetched_at=_now())

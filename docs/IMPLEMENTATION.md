@@ -56,7 +56,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/verify.py` | What a read or write can verify now: a registered source re-read, a person's attestation, a receipt-bound confirmation (stage 2) |
 | `src/tendmemory/restatement.py` | Restatement taint from the transcript an adapter hands over (stage 2) |
 | `src/tendmemory/evidence.py` | Gate check 4: the kernel's stamp on each evidence item, and whether one qualifies (stage 2) |
-| `src/tendmemory/remote/` | Remote readers (stage 3): the locator grammar and wiring in `__init__.py`, the GitHub reader, its transports and recorded results in `github.py` |
+| `src/tendmemory/remote/` | Remote readers (stage 3, stage 8): the locator grammars and wiring in `__init__.py`, the GitHub reader, its transports and recorded results in `github.py`, and the GitLab reader in `gitlab.py` |
 | `src/tendmemory/ci.py`, `ci_cli.py` | The `ci` module (stage 3): `ci report`, the pre-push hook and `install-hook` |
 | `ci/github-action/action.yml` | The reusable composite GitHub Action around `ci report` (docs/CI.md) |
 | `src/tendmemory/drift.py`, `drift_cli.py` | The `context-drift` integration (stage 3): source candidates, change events, budgets, lint |
@@ -2197,7 +2197,8 @@ kept elsewhere. Also deferred: a person-approved transcript
 location for principal turns, the per-session capture cap,
 the imperative-language tripwire, relative-date checks, near-duplicate
 subject warnings, and a subject check across inbox
-proposals. From stage 3: readers other than GitHub, blob refs whose branch name holds a
+proposals. From stage 3: readers other than GitHub and GitLab (CI status, package
+registries), self-managed GitLab instances, GitLab file content, blob refs whose branch name holds a
 `/`, proposal diffs in `ci report --with-text`, a comment posted by the Action,
 and context-drift facts in other repositories.
 
@@ -2454,3 +2455,83 @@ N+6 (lane iss). **Every receipt read goes through one helper (issue 48).**
     a receipt widens its commit's scope by nothing; erase skips one too.
     `restore-confirm` and `attest` refuse a record file that is a link or
     not a regular file, as renewal does, before they read or replace it.
+
+## GitLab reader choices (lane gl)
+
+Stage 8 (0.4): the second remote reader. Choices 94 to 102 hold for it
+unchanged; these add what differs. The orchestrator renumbers these at merge.
+
+N+1 (lane gl). **Locators name the project path and end it with `/-/`.**
+    `gitlab:NAMESPACE/PROJECT/-/issues/N` and
+    `gitlab:NAMESPACE/PROJECT/-/merge_requests/N`. The namespace may hold
+    up to 18 subgroups, so the project path has 2 to 20 segments, each
+    letters, digits, `_`, `-` and `.`, starting with a letter, a digit or
+    `_`, and not ending in `.`, `.git` or `.atom`; `.` and `..` never
+    match. The `/-/` separator is GitLab's own, so a nested path is never
+    ambiguous. N is the project-scoped number (the API's `iid`). Every
+    locator and template pattern, GitHub's included, is anchored at the
+    very end of the string (`\Z`, not `$`, which also matches before a
+    final newline). A registry ref may template only the number: a
+    templated group or project would widen where a token goes.
+N+2 (lane gl). **The host is gitlab.com, fixed.** As for GitHub (choice
+    94), nothing points the reader at another host, so self-managed
+    instances are not read in this version; reading one needs a
+    person-approved host list, which is deferred. The transport builds
+    every request from `/api/v4/projects/` plus the URL-encoded project
+    path, and refuses any other path, a `//`, a backslash or a control
+    character before a connection is made. A response whose final URL is
+    not https on gitlab.com is a redirect. No redirect is followed, no
+    proxy is used, and the TLS context is the GitHub reader's.
+N+3 (lane gl). **Each reader has its own token.** `TENDMEM_GITLAB_TOKEN`,
+    then `GITLAB_TOKEN`, read at each request, sent only to gitlab.com as an
+    unredirected `PRIVATE-TOKEN` header, and only for a locator an approved
+    registry entry names for the record's subject (choice 95). The GitLab
+    reader never reads a GitHub variable, nor the GitHub reader a GitLab
+    one. A registry entry whose `reader` names one host and whose ref is
+    the other's is inert with the reason. GitLab's token shapes
+    (`glpat-` and its siblings) are credential shapes at capture.
+N+4 (lane gl). **The result is the contract.** An issue reads as `{number,
+    title, state, labels, assignees, closed_at, body, comments}`, the same
+    keys as a GitHub issue: labels as names, assignees as usernames,
+    `body` from the description, comments as `{author, created_at, body}`
+    oldest first. A merge request reads as `{number, title, state, merged,
+    merged_at, draft, target_branch, source_branch}`, in GitLab's own terms;
+    `merged` is derived from the state, since the API has no such flag.
+    `state` keeps GitLab's words (`opened`, `closed`, `merged`, `locked`),
+    so a claim quotes what the source says. The reader declares
+    `number, title, state, labels, assignees, closed_at` for an issue and
+    every merge request field as structured; the description and comments
+    are never structured (choice 98). Recorded results live at
+    `gitlab/NAMESPACE/PROJECT/-/issues/N.json` and
+    `.../-/merge_requests/N.json` under the recording directory, and
+    `tests/data/gitlab-api` holds raw API responses a test normalizes.
+N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
+    N, and its `web_url` must be `https://gitlab.com/PATH/-/KIND/N` exactly
+    (path letter case aside, as GitLab's routes are; no port, user name,
+    query or fragment). The API answers a renamed or moved project under
+    its new path, and that is a failed read with a fixed reason, as a
+    GitHub redirect is: the locator no longer names what the registry
+    approved. An issue that fails this is refused before its comments are
+    fetched, and a comment whose `noteable_iid` or `noteable_type` names
+    another object fails the read.
+N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
+    are asked for with `activity_filter=only_comments`, oldest first, 100 a
+    page; any system note that still arrives is dropped. A transport
+    carries no headers, so pages are read until one holds fewer than 100;
+    ten full pages (more than 1,000 comments) is a failed read, as is a
+    page holding more than 100. More comments than the issue's
+    `user_notes_count` is a failed read (the thread changed between the
+    requests); fewer is accepted, because internal notes a reader without
+    access cannot see may still be counted.
+N+7 (lane gl). **Hostile responses are refused before they are parsed or
+    used.** Each response is capped at the reader's size limit, and so is
+    the issue and all its comment pages together and the rendered result.
+    A body nested more than 32 levels deep is refused by a scan that skips
+    string contents, before the JSON parser runs, so it never reaches the
+    parser's recursion limit; a parser RecursionError is also caught (and
+    now is in the GitHub reader too). JSON that is not strict (NaN,
+    Infinity) or gives a key twice is malformed. Every field is checked
+    for its type, with a boolean never taken for a number. Failure reasons
+    are a fixed vocabulary that never carries a body, a header or the
+    token; a test sweeps output, receipts and store files for a sentinel
+    token returned in the response body across the failure statuses.

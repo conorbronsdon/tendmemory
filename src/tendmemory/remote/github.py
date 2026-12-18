@@ -222,7 +222,7 @@ def _failure(resp: Response) -> str | None:
 def _json(resp: Response):
     try:
         return json.loads(resp.body.decode("utf-8")), None
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None, MALFORMED
 
 
