@@ -1477,3 +1477,87 @@ def test_a_successful_anonymous_read_stays_the_one_snapshot(tmp_path):
     first = root.read_remote(MR_LOC, "other")
     assert first.ok and not first.credentialed
     assert root.read_remote(MR_LOC, "approved") is first and len(t.requests) == 1
+
+
+# ------------------------------------------------------------- round 7
+
+
+class _CountingReader:
+    """A reader that fails every read, counting each with its authority."""
+
+    def __init__(self, ok_when_authorized=False):
+        self.calls, self.ok_when_authorized = [], ok_when_authorized
+
+    def read(self, locator, authorized=True):
+        from tendmemory.reader import Read
+
+        self.calls.append(authorized)
+        if authorized and self.ok_when_authorized:
+            return Read("{}", None, None, True)
+        return Read(None, gl.NO_NETWORK if authorized else gl.COMMENTS_NEED_TOKEN)
+
+
+def _root(tmp_path, reader):
+    from tendmemory.reader import SourceRoot
+
+    return SourceRoot(tmp_path, remote=remote.Remote(gitlab=reader),
+                      credentialed=lambda ref, subject: subject.startswith("approved"))
+
+
+def test_an_authorized_read_that_sent_no_token_is_never_repeated(tmp_path):
+    # No token configured: an authorized read fails without sending one.
+    # Every later approved subject gets that result; the reader is called
+    # once, so an outage costs one fetch per locator, not one per record.
+    reader = _CountingReader()
+    root = _root(tmp_path, reader)
+    first = root.read_remote(ISSUE_LOC, "approved-1")
+    for i in range(2, 6):
+        assert root.read_remote(ISSUE_LOC, "approved-%d" % i) is first
+    assert reader.calls == [True]
+
+
+def test_an_anonymous_failure_is_retried_once_with_credentials_allowed(tmp_path):
+    # The network is down: the anonymous read fails, the approved subject's
+    # authorized read fails too, and that failure is the one result after.
+    reader = _CountingReader()
+    root = _root(tmp_path, reader)
+    assert not root.read_remote(ISSUE_LOC, "other").ok
+    second = root.read_remote(ISSUE_LOC, "approved-1")
+    assert not second.ok and reader.calls == [False, True]
+    for i in range(2, 5):
+        assert root.read_remote(ISSUE_LOC, "approved-%d" % i) is second
+    assert not root.read_remote(ISSUE_LOC, "other").ok
+    assert reader.calls == [False, True]
+
+
+def _junction(link, target):
+    import os
+    import subprocess
+
+    if os.name != "nt":
+        pytest.skip("directory junctions are Windows-only")
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    if done.returncode != 0 or not link.exists():
+        pytest.skip("mklink /J failed here")
+
+
+def test_a_junction_in_the_recorded_tree_is_never_followed(tmp_path):
+    # A valid locator through a directory junction would reach a file
+    # outside the recorded tree; Path.is_symlink() does not see junctions.
+    outside = tmp_path / "outside"
+    (outside / "infra" / "-" / "merge_requests").mkdir(parents=True)
+    (outside / "infra" / "-" / "merge_requests" / "9.json").write_bytes(b'{"secret": "outside"}')
+    root = tmp_path / "recorded"
+    (root / "gitlab" / "example-group").mkdir(parents=True)
+    _junction(root / "gitlab" / "example-group" / "platform", outside)
+    read = gl.RecordedResults(root).read(MR_LOC)
+    assert read.reason == gl.NOT_FOUND and read.text is None
+
+    gh_outside = tmp_path / "gh-outside"
+    (gh_outside / "pull").mkdir(parents=True)
+    (gh_outside / "pull" / "418.json").write_bytes(b'{"secret": "outside"}')
+    gh_root = tmp_path / "gh-recorded"
+    (gh_root / "github" / "example-org").mkdir(parents=True)
+    _junction(gh_root / "github" / "example-org" / "infra", gh_outside)
+    read = gh.RecordedResults(gh_root).read("github:example-org/infra/pull/418")
+    assert read.reason == gh.NOT_FOUND and read.text is None

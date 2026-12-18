@@ -1959,10 +1959,13 @@ Numbered after slice C's 71 to 93.
     transport reports, not merely allowed) is shown only to a subject they
     are approved for; any other subject gets a fixed unreadable reason, never
     that content. An anonymous result is shared. (Amended 2026-12-18, lane
-    gl N+6: a failed read sent without credentials is not a snapshot of
-    anything, so it never decides for a later subject credentials are
-    approved for; that subject reads again, with them, and its result is
-    the one kept. A successful read is still the one result.)
+    gl N+6: a failed read made with credentials not allowed, for a subject
+    no approved entry names, never decides for a later subject they are
+    approved for; that subject reads again, once, with them allowed, and
+    its result is the one kept. A read made with credentials allowed is
+    never repeated, whether it succeeded or failed and whether or not a
+    token was configured or sent, so an outage still costs one fetch per
+    locator. A successful read is still the one result.)
 101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
@@ -2572,10 +2575,15 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     refused; the GitHub reader does the same), and is never served as a result without its comments,
     so an issue's text never depends on whether a token was set. A
     source root fetches each locator once and serves that result to every
-    later reader of it, but a failed read sent without a token never
-    decides for a later subject the token is approved for: that subject
-    reads again, with it, and its result is the one kept. A successful
-    read is still the one snapshot.
+    later reader of it, but a failed read made with the token not allowed
+    never decides for a later subject it is approved for: that subject
+    reads again, once, with it allowed, and its result is the one kept. A
+    read made with the token allowed is never repeated, failed or not (as
+    choice 100's amendment says), and a successful read is still the one
+    snapshot. The recorded readers refuse a symbolic link or, on Windows,
+    any reparse point (a directory junction too) anywhere on a locator's
+    path, checked with lstat, so a valid locator never reaches a file
+    outside the recorded tree.
 N+7 (lane gl). **Hostile responses are refused before they are parsed or
     used.** Each response is capped at the reader's size limit, and so is
     the issue and all its comment pages together and the rendered result.

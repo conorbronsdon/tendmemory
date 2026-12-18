@@ -75,7 +75,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..reader import MAX_BYTES, Read, decode
+from ..reader import MAX_BYTES, Read, _is_link, decode
 from . import parse_gitlab
 from .github import _NoRedirect, _tls_context, echoes
 
@@ -641,10 +641,17 @@ class RecordedResults:
         path = self.path_for(locator)
         if path is None:
             return Read(None, BAD_LOCATOR)
+        # No link anywhere on the way: a symbolic link, or on Windows any
+        # reparse point (a directory junction too), could send a valid
+        # locator to a file outside the recorded tree.
         probe = self.root
         for part in path.relative_to(self.root).parts:
             probe = probe / part
-            if probe.is_symlink():
+            try:
+                st = os.lstat(probe)
+            except OSError:
+                return Read(None, NOT_FOUND)
+            if _is_link(st):
                 return Read(None, NOT_FOUND)
         try:
             if not path.is_file():
