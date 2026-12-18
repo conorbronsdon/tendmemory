@@ -6,7 +6,7 @@ API's project id (`group%2Fsub%2Fproject`):
 
 - `gitlab:NAMESPACE/PROJECT/-/issues/N`: `GET /projects/ID/issues/N` and its
   comments (`/issues/N/notes?activity_filter=only_comments&sort=asc&order_by=created_at`,
-  100 a page, at most 1,000 comments). The result:
+  100 a page until a page comes back empty, at most 1,000 comments). The result:
 
       {"number": 27, "title": "...", "state": "opened", "labels": ["..."],
        "assignees": ["..."], "closed_at": null, "body": "...",
@@ -14,8 +14,8 @@ API's project id (`group%2Fsub%2Fproject`):
 
   An issue GitLab moved to another project stays behind as a closed stub
   naming where it went (`moved_to_id`); that is a failed read, never its
-  closed state. Comments read over more than one page are followed by a
-  second read of the issue, which must be unchanged.
+  closed state. The comments are followed by a second read of the issue,
+  which must be unchanged.
   `state` is GitLab's own word (`opened` or `closed`); `labels` are names;
   `assignees` are usernames; `body` is the issue's description. System
   notes (activity such as a label change) are never comments.
@@ -108,7 +108,7 @@ TOO_DEEP = FAIL + "the response is nested more than %d levels deep" % MAX_DEPTH
 NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or merge request (moved or renamed?)"
 COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a token (set "
                        "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
-TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
+TOO_MANY_COMMENTS = FAIL + "the issue's comments fill more than %d pages of %d" % (MAX_PAGES, PER_PAGE)
 MOVED = FAIL + "the issue was moved to another project; read it where it now is"
 THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
 UNSTABLE_ORDER = (FAIL + "comments created at the same time fall across a page boundary, and GitLab "
@@ -553,8 +553,12 @@ class GitLabReader:
         if data["moved_to_id"] is not None:
             return Read(None, MOVED)
         notes, total = [], len(resp.body)
-        # Up to MAX_PAGES full pages, then one more request that must come
-        # back empty: exactly PER_PAGE * MAX_PAGES comments is readable.
+        # Pages are read until one comes back empty, never until a short
+        # one: GitLab pages the notes first and drops those the reader may
+        # not see second, so a page can hold fewer than PER_PAGE while
+        # later pages still hold comments. Up to MAX_PAGES pages that hold
+        # any, then one more request that must come back empty: exactly
+        # PER_PAGE * MAX_PAGES comments is readable.
         # GitLab orders notes by creation time only (it documents no
         # tiebreak), and pages by offset. So every note needs an integer
         # id, no id may come twice, and notes created at the same time may
@@ -578,10 +582,10 @@ class GitLabReader:
                 return Read(None, problem)
             if not isinstance(items, list) or len(items) > PER_PAGE:
                 return Read(None, MALFORMED)
-            if page > MAX_PAGES:
-                if items:
-                    return Read(None, TOO_MANY_COMMENTS)
+            if not items:
                 break
+            if page > MAX_PAGES:
+                return Read(None, TOO_MANY_COMMENTS)
             for n in items:
                 if not isinstance(n, dict) or not _int(n.get("id")) \
                         or not isinstance(n.get("created_at"), str):
@@ -589,13 +593,10 @@ class GitLabReader:
                 if n["id"] in seen:
                     return Read(None, THREAD_CHANGED)
                 seen.add(n["id"])
-            if items and last_created is not None and items[0]["created_at"] == last_created:
+            if last_created is not None and items[0]["created_at"] == last_created:
                 return Read(None, UNSTABLE_ORDER)
             notes.extend(items)
-            if items:
-                last_created = items[-1]["created_at"]
-            if len(items) < PER_PAGE:
-                break
+            last_created = items[-1]["created_at"]
         # The issue and its comments are separate requests, and paging
         # is by offset: a comment deleted (or added) after the issue was
         # read, or between two pages, could leave a thread that looks

@@ -2546,13 +2546,17 @@ N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     non-null value is a failed read (with its own reason) before any
     comment is fetched, never a closed state served as the system of
     record.
-N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
+N+6 (lane gl). **Comments are user notes, paged to an empty page.** Notes
     are asked for with `activity_filter=only_comments`, oldest first, 100 a
     page; any system note that still arrives is dropped. A transport
-    carries no headers, so pages are read until one holds fewer than 100;
-    ten full pages (more than 1,000 comments) is a failed read, as is a
-    page holding more than 100; after ten full pages one more request must
-    come back empty, so exactly 1,000 comments read. GitLab orders notes
+    carries no headers, so pages are read until one comes back empty,
+    never until a short one: GitLab pages the notes first and drops those
+    the reader may not see second, so a page can hold fewer than 100
+    while later pages still hold comments, and stopping there would drop
+    them silently (the count check accepts fewer comments). Ten pages
+    holding comments is the most read; an eleventh request must come back
+    empty, or the read fails as too many comments, so exactly 1,000
+    comments read. A page holding more than 100 is a failed read. GitLab orders notes
     by creation time alone (it documents no tiebreak) and pages by
     offset, so every note needs an integer id, an id seen twice fails the
     read with the thread-changed reason, and notes created at the same

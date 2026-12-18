@@ -37,6 +37,21 @@ def no_gitlab_tokens(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+class _Api(gl.RecordedTransport):
+    """Recorded responses, answering as gitlab.com does past the last page
+    of notes: a notes page with no recording, after one that has one, is an
+    empty page (reading ends only there). Any other unrecorded path is a
+    404."""
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        if path not in self.responses and path.startswith(ENC + "/issues/27/notes?"):
+            page = int(path.rsplit("&page=", 1)[1])
+            if page > 1 and path[: path.rindex("=") + 1] + str(page - 1) in self.responses:
+                self.requests.append(("GET", path, accept))
+                return gl.Response(200, b"[]")
+        return super().get(path, accept, authorized)
+
+
 def api(**extra):
     responses = {
         ENC + "/issues/27": (200, DATA / "issue-27.json"),
@@ -44,7 +59,7 @@ def api(**extra):
         ENC + "/merge_requests/9": (200, DATA / "mr-9.json"),
     }
     responses.update(extra)
-    return gl.RecordedTransport(responses)
+    return _Api(responses)
 
 
 def issue_api(**over):
@@ -114,10 +129,10 @@ def test_issue_result_is_normalized_from_the_api():
          "body": "Reproduced on a fresh database with every table empty."},
         {"author": "maintainer-a", "created_at": "2026-12-02T16:40:03.000Z",
          "body": "Fix is in !9; holding the release until it merges."}]
-    # The issue, its comments, then the issue again: unchanged, so the
-    # thread read is the one the issue describes.
+    # The issue, its comments up to an empty page, then the issue again:
+    # unchanged, so the thread read is the one the issue describes.
     assert t.requests == [("GET", ENC + "/issues/27", gl.JSON_TYPE), ("GET", ENC + NOTES % 1, gl.JSON_TYPE),
-                          ("GET", ENC + "/issues/27", gl.JSON_TYPE)]
+                          ("GET", ENC + NOTES % 2, gl.JSON_TYPE), ("GET", ENC + "/issues/27", gl.JSON_TYPE)]
     assert read.text == gl.render(data)
 
 
@@ -152,7 +167,7 @@ def notes_api(*notes):
     return api(**{ENC + NOTES % 1: (200, json.dumps(notes).encode())})
 
 
-def test_comments_page_until_a_short_page_and_refuse_past_the_cap():
+def test_comments_page_until_an_empty_page_and_refuse_past_the_cap():
     two = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
                  ENC + NOTES % 1: (200, json.dumps(thread(100)).encode()),
                  ENC + NOTES % 2: (200, json.dumps(thread(1, 100)).encode())})
@@ -175,7 +190,7 @@ def test_exactly_the_cap_of_comments_is_readable():
     assert read.ok and len(json.loads(read.text)["comments"]) == 1000
 
 
-class _Racing(gl.RecordedTransport):
+class _Racing(_Api):
     """Serves the issue, then changes the thread after the first page: a
     comment is deleted, so page 2 starts one comment later and the issue
     now counts one fewer."""
@@ -221,7 +236,7 @@ def test_a_moved_issue_stub_is_unreadable_before_its_comments():
         assert gl.GitLabReader(issue_api(moved_to_id=bad)).read(ISSUE_LOC).reason == gl.MALFORMED
 
 
-class _WithToken(gl.RecordedTransport):
+class _WithToken(_Api):
     def active_token(self):
         return TOKEN
 
@@ -443,7 +458,7 @@ def test_an_anonymous_issue_read_needs_a_token_for_its_comments():
     t = api(**{ENC + NOTES % 1: (401, b'{"message":"401 Unauthorized"}')})
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.COMMENTS_NEED_TOKEN
 
-    class Sent(gl.RecordedTransport):
+    class Sent(_Api):
         def get(self, path, accept=gl.JSON_TYPE, authorized=True):
             return dataclasses.replace(super().get(path, accept, authorized), credentialed=True)
 
@@ -852,7 +867,7 @@ def test_comment_text_and_unregistered_locators_are_untrusted(rstore, results):
 
 
 
-class _AnonymousNotes401(gl.RecordedTransport):
+class _AnonymousNotes401(_Api):
     """gitlab.com as observed: notes answer 401 to a request without a
     token; with one (authorized, a token configured) they are served."""
 
@@ -1201,7 +1216,7 @@ def test_a_token_echo_hidden_by_json_escaping_is_still_refused(token):
     The check reads the decoded strings."""
     from tendmemory import selectors
 
-    class WithThisToken(gl.RecordedTransport):
+    class WithThisToken(_Api):
         def active_token(self):
             return token
 
@@ -1209,7 +1224,7 @@ def test_a_token_echo_hidden_by_json_escaping_is_still_refused(token):
     data["title"] = "leaked " + token
     raw = json.dumps(data).encode()
     # The leak is real: the rendered text hides it, a selector reveals it.
-    plain = gl.GitLabReader(gl.RecordedTransport({ENC + "/merge_requests/9": (200, raw)})).read(MR_LOC)
+    plain = gl.GitLabReader(_Api({ENC + "/merge_requests/9": (200, raw)})).read(MR_LOC)
     assert plain.ok and token not in plain.text
     picked = selectors.select(plain.text, {"kind": "json_path", "path": "$.title"}, MR_LOC)
     assert picked.ok and token in picked.value
@@ -1440,7 +1455,7 @@ def test_overlapping_reads_on_one_transport_keep_their_own_sent_tokens(monkeypat
     assert first.reason == mod.TOKEN_ECHOED and first.text is None
 
 
-class _TokenGated(gl.RecordedTransport):
+class _TokenGated(_Api):
     """gitlab.com's answer to the notes request: 401 without a token."""
 
     def get(self, path, accept=gl.JSON_TYPE, authorized=True):
@@ -1561,3 +1576,51 @@ def test_a_junction_in_the_recorded_tree_is_never_followed(tmp_path):
     _junction(gh_root / "github" / "example-org" / "infra", gh_outside)
     read = gh.RecordedResults(gh_root).read("github:example-org/infra/pull/418")
     assert read.reason == gh.NOT_FOUND and read.text is None
+
+
+# ------------------------------------------------------------- round 8
+
+
+def test_a_short_page_is_not_the_end_of_the_thread():
+    # GitLab pages the notes first and drops those the reader may not see
+    # second, so page 1 can hold 99 while page 2 still holds comments. A
+    # short page never ends the read: only an empty one does.
+    notes = thread(150)
+    pages = {ENC + NOTES % 1: (200, json.dumps(notes[:99]).encode()),
+             ENC + NOTES % 2: (200, json.dumps(notes[100:]).encode()),
+             ENC + NOTES % 3: (200, b"[]")}
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=150)), **pages})
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.ok
+    comments = json.loads(read.text)["comments"]
+    assert len(comments) == 149
+    assert comments[-1]["created_at"] == notes[149]["created_at"]     # page 2's comments are there
+    assert [r[1] for r in t.requests][1:4] == [ENC + NOTES % n for n in (1, 2, 3)]
+
+
+def test_eleven_pages_holding_comments_are_too_many_even_when_short():
+    pages = {ENC + NOTES % n: (200, json.dumps(thread(50, 50 * (n - 1))).encode())
+             for n in range(1, gl.MAX_PAGES + 2)}
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000)), **pages})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
+    # Ten such pages and an empty eleventh read.
+    pages[ENC + NOTES % (gl.MAX_PAGES + 1)] = (200, b"[]")
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=500)), **pages})
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.ok and len(json.loads(read.text)["comments"]) == 500
+
+
+def test_ties_and_repeats_are_checked_across_a_short_page_boundary():
+    notes = thread(60)
+    tied = dict(notes[50], created_at=notes[49]["created_at"])
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=60)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:50]).encode()),
+                              ENC + NOTES % 2: (200, json.dumps([tied] + notes[51:]).encode()),
+                              ENC + NOTES % 3: (200, b"[]")})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.UNSTABLE_ORDER
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=60)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:50]).encode()),
+                              ENC + NOTES % 2: (200, json.dumps(notes[49:]).encode()),
+                              ENC + NOTES % 3: (200, b"[]")})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+
