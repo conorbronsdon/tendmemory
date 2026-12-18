@@ -1958,7 +1958,11 @@ Numbered after slice C's 71 to 93.
     result read with credentials (a token actually attached, as the
     transport reports, not merely allowed) is shown only to a subject they
     are approved for; any other subject gets a fixed unreadable reason, never
-    that content. An anonymous result is shared.
+    that content. An anonymous result is shared. (Amended 2026-12-18, lane
+    gl N+6: a failed read sent without credentials is not a snapshot of
+    anything, so it never decides for a later subject credentials are
+    approved for; that subject reads again, with them, and its result is
+    the one kept. A successful read is still the one result.)
 101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
