@@ -251,14 +251,39 @@ def _strict_constant(name):
     raise ValueError("not JSON")
 
 
+def _has_surrogate(text: str) -> bool:
+    """Whether the text holds a lone UTF-16 surrogate, which JSON's `\\ud800`
+    escape can produce and no UTF-8 text can hold."""
+    return any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def _clean_string(text: str) -> str:
+    if _has_surrogate(text):
+        raise ValueError("unpaired surrogate")
+    return text
+
+
 def _unique_keys(pairs):
     # A key given twice would let two readers of one body see two values.
     out = {}
     for key, value in pairs:
+        _clean_string(key)
         if key in out:
             raise ValueError("duplicate key")
         out[key] = value
     return out
+
+
+def _surrogates_in(value) -> bool:
+    """Whether any string in a parsed (and depth-checked) value holds a lone
+    surrogate. Keys are checked as they are parsed."""
+    if isinstance(value, str):
+        return _has_surrogate(value)
+    if isinstance(value, list):
+        return any(_surrogates_in(v) for v in value)
+    if isinstance(value, dict):
+        return any(_surrogates_in(v) for v in value.values())
+    return False
 
 
 def _json(resp: Response):
@@ -267,10 +292,15 @@ def _json(resp: Response):
     try:
         # Strict JSON: NaN and Infinity are not JSON, and a key given twice
         # is ambiguous; both are refused.
-        return json.loads(resp.body.decode("utf-8"), parse_constant=_strict_constant,
-                          object_pairs_hook=_unique_keys), None
+        data = json.loads(resp.body.decode("utf-8"), parse_constant=_strict_constant,
+                          object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, MALFORMED
+    # A lone surrogate (`"\\ud800"`) parses, but is not text: refused here,
+    # so no result ever fails to encode later.
+    if _surrogates_in(data):
+        return None, MALFORMED
+    return data, None
 
 
 def _int(v) -> bool:
@@ -313,50 +343,69 @@ def _names_this(data: dict, project: str, kind: str, number: int) -> bool:
             and not got.fragment and got.path.lower() in paths)
 
 
+_MISSING = object()
+
+
+def _has(data: dict, *keys) -> bool:
+    return all(k in data for k in keys)
+
+
 def normalize_issue(data, notes, project: str, number: int):
     """(result, reason): the reader's issue result from API objects, or
-    None with the reason the objects are refused."""
+    None with the reason the objects are refused. Every field that defines
+    the result must be present: a missing one is never read as a default,
+    since a registry can make it a system-of-record value. Only the fields
+    GitLab documents as nullable (`closed_at`, `description`) may be null."""
     if not isinstance(data, dict) or not isinstance(notes, list):
         return None, MALFORMED
-    title, state = data.get("title"), data.get("state")
-    if not _int(data.get("iid")) or not isinstance(title, str) or not isinstance(state, str):
+    required = ("id", "iid", "project_id", "title", "state", "labels", "assignees", "closed_at", "description",
+                "user_notes_count", "web_url")
+    if not _has(data, *required):
+        return None, MALFORMED
+    title, state = data["title"], data["state"]
+    if not _int(data["iid"]) or not _int(data["id"]) or not _int(data["project_id"]) \
+            or not isinstance(title, str) or not isinstance(state, str):
         return None, MALFORMED
     if not _names_this(data, project, "issues", number):
         return None, NOT_THIS_OBJECT
-    raw_labels, raw_assignees = data.get("labels", []), data.get("assignees", [])
+    raw_labels, raw_assignees = data["labels"], data["assignees"]
     if not isinstance(raw_labels, list) or not isinstance(raw_assignees, list):
         return None, MALFORMED
-    labels = []
-    for item in raw_labels:
-        name = item.get("name") if isinstance(item, dict) else item
-        if not isinstance(name, str):
-            return None, MALFORMED
-        labels.append(name)
+    # Labels are names (the API's default form); assignees are user objects.
+    if not all(isinstance(name, str) for name in raw_labels):
+        return None, MALFORMED
+    labels = list(raw_labels)
     assignees = []
     for item in raw_assignees:
-        username = item.get("username") if isinstance(item, dict) else None
+        username = item.get("username", _MISSING) if isinstance(item, dict) else _MISSING
         if not isinstance(username, str):
             return None, MALFORMED
         assignees.append(username)
-    if not _str_or_none(data.get("closed_at")) or not _str_or_none(data.get("description")):
+    if not _str_or_none(data["closed_at"]) or not _str_or_none(data["description"]):
         return None, MALFORMED
-    count = data.get("user_notes_count", 0)
+    count = data["user_notes_count"]
     if not _int(count) or count < 0:
         return None, MALFORMED
     thread = []
     for n in notes:
-        if not isinstance(n, dict) or not isinstance(n.get("system", False), bool):
+        if not isinstance(n, dict) or not _has(n, "system", "noteable_type", "noteable_iid", "noteable_id",
+                                                "project_id", "author", "created_at", "body"):
             return None, MALFORMED
-        if n.get("system"):
-            continue   # activity, not a comment
-        # A note must be on this issue.
-        if n.get("noteable_type", "Issue") != "Issue" or ("noteable_iid" in n and n["noteable_iid"] != number):
+        if not isinstance(n["system"], bool) or not isinstance(n["noteable_type"], str) \
+                or not _int(n["noteable_iid"]) or not _int(n["noteable_id"]) or not _int(n["project_id"]):
+            return None, MALFORMED
+        # Every note, system notes included, must be on this issue: its
+        # type, number, global id and project are the issue's.
+        if n["noteable_type"] != "Issue" or n["noteable_iid"] != number or n["noteable_id"] != data["id"] \
+                or n["project_id"] != data["project_id"]:
             return None, NOT_THIS_OBJECT
-        author = n.get("author")
-        name = author.get("username") if isinstance(author, dict) else None
-        if not _str_or_none(name) or not isinstance(n.get("created_at"), str) or not _str_or_none(n.get("body")):
+        if n["system"]:
+            continue   # activity, not a comment
+        author = n["author"]
+        name = author.get("username", _MISSING) if isinstance(author, dict) else _MISSING
+        if not isinstance(name, str) or not isinstance(n["created_at"], str) or not isinstance(n["body"], str):
             return None, MALFORMED
-        thread.append({"author": name, "created_at": n["created_at"], "body": n.get("body") or ""})
+        thread.append({"author": name, "created_at": n["created_at"], "body": n["body"]})
     if len(thread) > count:
         # More comments than the issue counts: comments were added between
         # the requests, so the thread read is not the one the issue
@@ -364,23 +413,26 @@ def normalize_issue(data, notes, project: str, number: int):
         # access cannot see may still be counted.)
         return None, MALFORMED
     return {"number": data["iid"], "title": title, "state": state, "labels": labels, "assignees": assignees,
-            "closed_at": data.get("closed_at"), "body": data.get("description") or "", "comments": thread}, None
+            "closed_at": data["closed_at"], "body": data["description"] or "", "comments": thread}, None
 
 
 def normalize_merge_request(data, project: str, number: int):
+    """As normalize_issue: every result-defining field must be present, and
+    only `merged_at` (documented nullable) may be null."""
     if not isinstance(data, dict):
         return None, MALFORMED
-    title, state = data.get("title"), data.get("state")
-    target, source = data.get("target_branch"), data.get("source_branch")
-    draft = data.get("draft", False)
-    if not _int(data.get("iid")) or not isinstance(title, str) or not isinstance(state, str) \
-            or not _str_or_none(data.get("merged_at")) or not isinstance(target, str) \
+    if not _has(data, "iid", "title", "state", "merged_at", "draft", "target_branch", "source_branch", "web_url"):
+        return None, MALFORMED
+    title, state = data["title"], data["state"]
+    target, source, draft = data["target_branch"], data["source_branch"], data["draft"]
+    if not _int(data["iid"]) or not isinstance(title, str) or not isinstance(state, str) \
+            or not _str_or_none(data["merged_at"]) or not isinstance(target, str) \
             or not isinstance(source, str) or not isinstance(draft, bool):
         return None, MALFORMED
     if not _names_this(data, project, "merge_requests", number):
         return None, NOT_THIS_OBJECT
     return {"number": data["iid"], "title": title, "state": state, "merged": state == "merged",
-            "merged_at": data.get("merged_at"), "draft": draft, "target_branch": target,
+            "merged_at": data["merged_at"], "draft": draft, "target_branch": target,
             "source_branch": source}, None
 
 

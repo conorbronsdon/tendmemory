@@ -128,9 +128,18 @@ def test_merge_request_result_is_normalized_from_the_api():
     assert opened["merged"] is False and opened["draft"] is True
 
 
+# A user note on issue 27 as the API gives it: the identity fields name the
+# issue's type, number, global id and project (tests/data/gitlab-api).
+NOTE = {"body": "x", "author": {"username": "u"}, "created_at": "2026-12-01T00:00:00Z", "system": False,
+        "noteable_type": "Issue", "noteable_iid": 27, "noteable_id": 90127, "project_id": 4410}
+
+
+def notes_api(*notes):
+    return api(**{ENC + NOTES % 1: (200, json.dumps(list(notes)).encode())})
+
+
 def test_comments_page_until_a_short_page_and_refuse_past_the_cap():
-    note = {"body": "x", "author": {"username": "u"}, "created_at": "2026-12-01T00:00:00Z", "system": False,
-            "noteable_type": "Issue", "noteable_iid": 27}
+    note = dict(NOTE)
     full = json.dumps([note] * 100).encode()
     two = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
                  ENC + NOTES % 1: (200, full), ENC + NOTES % 2: (200, json.dumps([note]).encode())})
@@ -208,7 +217,7 @@ def test_oversized_responses_are_unreadable():
     assert gl.GitLabReader(api(**{ENC + "/merge_requests/9": (200, big)})).read(MR_LOC).reason == gl.TOO_LARGE
     assert gl.GitLabReader(api(**{ENC + NOTES % 1: (200, big)})).read(ISSUE_LOC).reason == gl.TOO_LARGE
     # Pages that are each under the cap but together over it.
-    note = {"body": "y" * 12000, "author": {"username": "u"}, "created_at": "t", "system": False}
+    note = dict(NOTE, body="y" * 12000)
     page = json.dumps([note] * 100).encode()
     assert len(page) < gl.MAX_BYTES
     pages = {ENC + NOTES % n: (200, page) for n in range(1, 4)}
@@ -233,13 +242,21 @@ def test_wrongly_typed_merge_request_fields_are_malformed(field, value):
 
 
 @pytest.mark.parametrize("note", [
-    "a string", {"body": "x", "author": {"username": "u"}, "created_at": 5},
-    {"body": 5, "author": {"username": "u"}, "created_at": "t"},
-    {"body": "x", "author": {"username": 5}, "created_at": "t"},
-    {"body": "x", "author": {"username": "u"}, "created_at": "t", "system": "false"}])
+    "a string", dict(NOTE, created_at=5), dict(NOTE, body=5), dict(NOTE, body=None), dict(NOTE, author=None),
+    dict(NOTE, author={"username": 5}), dict(NOTE, author={"name": "u"}), dict(NOTE, system="false"),
+    dict(NOTE, system=None), dict(NOTE, noteable_type=None), dict(NOTE, noteable_iid="27"),
+    dict(NOTE, noteable_iid=True), dict(NOTE, noteable_id="90127"), dict(NOTE, project_id=4410.0)])
 def test_wrongly_typed_notes_are_malformed(note):
-    t = api(**{ENC + NOTES % 1: (200, json.dumps([note]).encode())})
-    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED
+    assert gl.GitLabReader(notes_api(note)).read(ISSUE_LOC).reason == gl.MALFORMED
+
+
+@pytest.mark.parametrize("field", ["system", "noteable_type", "noteable_iid", "noteable_id", "project_id",
+                                   "author", "created_at", "body"])
+@pytest.mark.parametrize("system", [False, True])
+def test_a_note_missing_any_field_is_malformed(field, system):
+    note = dict(NOTE, system=system)
+    del note[field]
+    assert gl.GitLabReader(notes_api(note)).read(ISSUE_LOC).reason == gl.MALFORMED
 
 
 @pytest.mark.parametrize("over", [
@@ -301,14 +318,78 @@ def test_a_merge_request_that_does_not_name_the_locator_is_unreadable(over):
     assert gl.GitLabReader(mr_api(**over)).read(MR_LOC).reason == gl.NOT_THIS_OBJECT
 
 
-def test_a_note_on_another_issue_is_refused():
-    note = {"body": "x", "author": {"username": "u"}, "created_at": "t", "system": False,
-            "noteable_type": "Issue", "noteable_iid": 99}
-    t = api(**{ENC + NOTES % 1: (200, json.dumps([note]).encode())})
-    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.NOT_THIS_OBJECT
-    note.update(noteable_iid=27, noteable_type="MergeRequest")
-    t = api(**{ENC + NOTES % 1: (200, json.dumps([note]).encode())})
-    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.NOT_THIS_OBJECT
+@pytest.mark.parametrize("over", [{"noteable_iid": 99}, {"noteable_type": "MergeRequest"},
+                                  {"noteable_type": "issue"}, {"noteable_id": 90128}, {"project_id": 4411}])
+@pytest.mark.parametrize("system", [False, True])
+def test_a_note_on_another_object_is_refused(over, system):
+    # A system note is checked too, before it is dropped.
+    read = gl.GitLabReader(notes_api(NOTE, dict(NOTE, system=system, **over))).read(ISSUE_LOC)
+    assert read.reason == gl.NOT_THIS_OBJECT
+    assert gl.GitLabReader(notes_api(NOTE, dict(NOTE, system=system))).read(ISSUE_LOC).ok
+
+
+@pytest.mark.parametrize("field", ["id", "iid", "project_id", "title", "state", "labels", "assignees", "closed_at",
+                                   "description", "user_notes_count", "web_url"])
+def test_an_issue_missing_any_result_field_is_unreadable(field):
+    data = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
+    del data[field]
+    read = gl.GitLabReader(api(**{ENC + "/issues/27": (200, json.dumps(data).encode())})).read(ISSUE_LOC)
+    assert not read.ok and read.reason in (gl.MALFORMED, gl.NOT_THIS_OBJECT)
+
+
+@pytest.mark.parametrize("field", ["iid", "title", "state", "merged_at", "draft", "target_branch", "source_branch",
+                                   "web_url"])
+def test_a_merge_request_missing_any_result_field_is_unreadable(field):
+    data = json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
+    del data[field]
+    read = gl.GitLabReader(api(**{ENC + "/merge_requests/9": (200, json.dumps(data).encode())})).read(MR_LOC)
+    assert not read.ok and read.reason in (gl.MALFORMED, gl.NOT_THIS_OBJECT)
+
+
+def test_documented_nulls_are_accepted_and_others_refused():
+    assert json.loads(gl.GitLabReader(issue_api(description=None)).read(ISSUE_LOC).text)["body"] == ""
+    assert gl.GitLabReader(issue_api(closed_at="2026-12-05T00:00:00Z")).read(ISSUE_LOC).ok
+    assert gl.GitLabReader(mr_api(merged_at=None)).read(MR_LOC).ok
+    for field in ("labels", "assignees", "user_notes_count"):
+        assert gl.GitLabReader(issue_api(**{field: None})).read(ISSUE_LOC).reason == gl.MALFORMED
+    # Labels are names; the detailed object form is not what the reader asks for.
+    assert gl.GitLabReader(issue_api(labels=[{"name": "bug"}])).read(ISSUE_LOC).reason == gl.MALFORMED
+
+
+SURROGATE = b'"x\\ud800y"'
+
+
+@pytest.mark.parametrize("where", ["issue_title", "issue_label", "issue_key", "mr_title", "mr_branch",
+                                   "note_body", "note_author"])
+def test_an_unpaired_surrogate_is_malformed_not_an_error(where):
+    issue = (DATA / "issue-27.json").read_bytes()
+    mr = (DATA / "mr-9.json").read_bytes()
+    notes = (DATA / "issue-27-notes.json").read_bytes()
+    if where == "issue_title":
+        issue = issue.replace(b'"Release 3.1 blocked: schema migration fails on empty tables"', SURROGATE)
+    elif where == "issue_label":
+        issue = issue.replace(b'"release-blocker"', SURROGATE)
+    elif where == "issue_key":
+        issue = issue.replace(b'"severity"', SURROGATE)
+    elif where == "mr_title":
+        mr = mr.replace(b'"Handle empty tables in the 3.1 migration"', SURROGATE)
+    elif where == "mr_branch":
+        mr = mr.replace(b'"release-3.1"', SURROGATE)
+    elif where == "note_body":
+        notes = notes.replace(b'"Reproduced on a fresh database with every table empty."', SURROGATE)
+    else:
+        notes = notes.replace(b'"contributor-b"', SURROGATE, 1)
+    assert b"\\ud800" in issue + mr + notes
+    t = api(**{ENC + "/issues/27": (200, issue), ENC + "/merge_requests/9": (200, mr), ENC + NOTES % 1: (200, notes)})
+    reader = gl.GitLabReader(t)
+    loc = MR_LOC if where.startswith("mr_") else ISSUE_LOC
+    read = reader.read(loc)
+    assert not read.ok and read.reason == gl.MALFORMED
+    # A surrogate pair is one character, not a lone surrogate: it reads.
+    pair = b'"x\\ud83d\\ude00y"'
+    t = api(**{ENC + "/merge_requests/9": (200, (DATA / "mr-9.json").read_bytes().replace(
+        b'"Handle empty tables in the 3.1 migration"', pair))})
+    assert json.loads(gl.GitLabReader(t).read(MR_LOC).text)["title"] == "x\U0001F600y"
 
 
 # ------------------------------------------------------- the live transport
