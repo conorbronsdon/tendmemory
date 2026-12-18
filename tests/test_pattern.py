@@ -223,10 +223,21 @@ def test_gate_refuses_every_add_that_is_not_two_verified_places(pstore, src):
     for n, p in enumerate(bad):
         if isinstance(p, dict) and isinstance(p.get("record"), dict) and p["record"].get("subject") == SUBJECT:
             p["record"] = dict(p["record"], subject="project/bad/%d" % n)
-    result = curate.curate(pstore, "pattern", proposals=bad + [add()])
-    assert len(result.rejected) == len(bad), [r for r in result.rejected]
-    assert not any("awaits review" in " ".join(r["reasons"]) for r in result.rejected)
-    assert [i["action"] for i in result.items] == ["add"]
+    # A pass gate-checks at most the cap of runtime proposals, so the list
+    # goes in passes under the cap: every refusal must be the gate's own.
+    from tendmemory import config as cfg
+
+    cap = cfg.curation(pstore.config)["proposals"]
+    batches = [bad[i:i + cap] for i in range(0, len(bad), cap)] + [[add()]]
+    rejected, items = [], []
+    for batch in batches:
+        result = curate.curate(pstore, "pattern", proposals=batch)
+        rejected += result.rejected
+        items += result.items
+    assert len(rejected) == len(bad), [r["reasons"] for r in rejected][-3:]
+    assert not any("pass cap" in " ".join(r["reasons"]) for r in rejected)
+    assert not any("awaits review" in " ".join(r["reasons"]) for r in rejected)
+    assert [i["action"] for i in items] == ["add"]
     assert records_snapshot(pstore) == before
 
 
@@ -941,3 +952,28 @@ def test_a_follow_up_on_a_refused_add_never_flags_the_record_that_took_its_id(ps
     from tendmemory.proposals import open_flags
 
     assert not open_flags(pstore).get(rid)
+
+
+# ------------------------------------------------------------ review round 10
+
+
+def test_refused_adds_count_against_the_cap_so_a_pass_reads_a_bounded_number(pstore, src, monkeypatch):
+    from tendmemory import reader
+
+    pstore.config_change("curation.proposals", "1")
+    commit_files(src, {"notes/session-%s.md" % f: "# %s\n\n## Correction\n\nAnother.\n" % f.upper() for f in "cdef"})
+    real, read = reader.SourceRoot.read, []
+
+    def counting(self, ref, *args, **kwargs):
+        read.append(ref)
+        return real(self, ref, *args, **kwargs)
+
+    monkeypatch.setattr(reader.SourceRoot, "read", counting)
+    refused = add(evidence=[heading("notes/session-a.md")])  # one place: the gate refuses it
+    later = [add(subject="project/other/%s" % p, claim="Something else recurs.",
+                 evidence=[heading("notes/session-%s.md" % p[0]), heading("notes/session-%s.md" % p[1])])
+             for p in ("cd", "ef")]
+    result = curate.curate(pstore, "pattern", proposals=[refused] + later)
+    assert not result.items
+    assert [("pass cap" in r["reasons"][0]) for r in result.rejected] == [False, True, True]
+    assert not any(f in r for r in read for f in ("session-c", "session-d", "session-e", "session-f"))

@@ -2088,9 +2088,11 @@ Numbered after slice C's 71 to 93.
     nothing, and the receipts decide. The kernel-assigned id avoids ids
     the store holds, ids open adds in earlier runs hold, and ids adds kept
     earlier in the pass hold. One pass keeps one add per subject, counted only among
-    adds the pass keeps (one over the pass cap holds nothing, and once the
-    cap is reached a further runtime add is refused before the gate reads
-    any of its spans), and a
+    adds the pass keeps (one over the pass cap holds nothing, and a pattern
+    pass gate-checks at most `curation.proposals` runtime proposals, kept
+    or refused; every later one is refused as over the pass cap before the
+    gate reads any of its spans, so a pass reads at most that many times
+    `MAX_EVIDENCE` spans), and a
     subject with an open add in an earlier run gets no second. A rejection of an add
     refuses any later add whose evidence it covers, or that shares a span
     with it and cites no file it did not (padding a replay with more spans

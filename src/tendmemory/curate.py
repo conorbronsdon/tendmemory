@@ -612,9 +612,10 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
                 summary = _rejection_summary(origin, n, p)
-                if curator == "pattern" and origin == "runtime" and len(items) >= cap:
-                    # A full pass refuses further adds unread: the gate
-                    # would read every evidence span first.
+                if curator == "pattern" and origin == "runtime" and n > cap:
+                    # The gate reads every evidence span of an add, kept or
+                    # refused, so a pass gate-checks at most `cap` runtime
+                    # proposals: at most cap x MAX_EVIDENCE reads (#73).
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
                     continue
                 result = gt.check(store, p, c)
