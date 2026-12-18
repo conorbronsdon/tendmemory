@@ -675,7 +675,7 @@ a possible future signal.
 | Curator | Question | Output |
 |---|---|---|
 | `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`, citing the two records' ids and digests, which the gate accepts for flags only. A person decides which is right. |
-| `pattern` | What recurring friction across sessions has no record yet? | Planned, unavailable. |
+| `pattern` | What recurring friction across sessions has no record yet? | `add` only, for human review. |
 | `lineage` | Does a derived claim conflict with a current direct parent? | `flag` for human review. |
 
 Enable each curator separately. To compare a [derived
@@ -703,6 +703,36 @@ the child and cites exactly the child and one conflicting direct parent.
 The gate rechecks selection and digests. The pass writes proposals and a
 receipt. A person can inspect the run with `tendmem review RUN`. There is
 no automatic regeneration.
+
+To look for a correction that keeps coming back, turn on `pattern` on its
+own and start in the store directory.
+
+```sh
+tendmem config set curators.pattern on
+tendmem curate pattern --plan
+```
+
+The plan lists the id, subject, type and claim of each eligible record, so
+a runtime can tell new friction from friction a record already covers. It
+omits bodies, sources, quotes, reader lists and sensitive records, and it
+reads no source. The runtime proposes a JSON array of `add` items, or `[]`.
+Each add gives a `record` with `subject`, `claim` and optionally `type`
+(`semantic` or `episodic`), its `reasoning`, and `evidence`: at least two
+spans with selectors, in at least two different files under the source
+root, such as saved session notes. Submit it with
+`tendmem curate pattern --proposals /path/to/adds.json`.
+
+The gate reads every span itself and refuses an add that rests on anything
+it cannot read and select now, on memory content, on one place only, or on
+a span given twice. It refuses a subject an active record already holds, a
+retracted claim, personal-data or credential shapes, a `procedural` type
+and any other field: an add never sets authority, access, hot delivery,
+lineage or its own id. The kernel assigns the id. One pass keeps one add
+per subject, and a subject whose add still awaits review in an earlier run
+gets no second one. A rejected add is not proposed again from the same
+spans, whatever its new subject or wording (check 7). A person reviews each
+add, and a separate apply rechecks every span and the subject before it
+writes the record, stamped by the kernel from its sources.
 
 **cost-ledger.** Run `tendmem budget --usage` to see weekly selection
 estimates, estimated input tokens per applied correction and an estimate

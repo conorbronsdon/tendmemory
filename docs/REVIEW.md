@@ -125,6 +125,22 @@ The original evidence and base digest still have to pass the gate. If the
 source could not be verified or the flag predates saved proposals, request
 a fresh proposal or supply a resolution of your own.
 
+## Review a new record from `pattern`
+
+The optional `pattern` curator proposes `add` items: a recurring
+correction that no record holds yet. **Before** says no record holds the
+subject, and **Proposed result** shows the subject and claim. The target ID
+is assigned by the kernel and does not exist until apply. Read each
+evidence span: an add rests on at least two places, in different files.
+Accept it with `--accept ITEM` only if the spans show the same correction
+and the claim says no more than they do. Reject it otherwise; the same
+spans cannot propose it again under another subject or wording.
+
+Apply reads every span again. A span that changed returns the item as
+stale. A record that took the subject in the meantime refuses it. Run the
+curator again for a fresh proposal; a follow-up flag needs an existing
+record, so `--follow-up` does not apply to an add.
+
 ## Recheck a conflict
 
 A forced pass can replace a stale flag by raising another flag covering

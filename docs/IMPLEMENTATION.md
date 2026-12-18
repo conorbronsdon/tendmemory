@@ -50,6 +50,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
+| `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
 | `src/tendmemory/review.py` | `review` (show and decide) and `apply` |
 | `src/tendmemory/registry.py` | The source registry: parsing `sources.yaml`, subject prefixes, selector templates, structured fields (stage 2) |
@@ -1541,7 +1542,10 @@ Numbered after export and restore's 40 to 52.
     Anything but a flag citing exactly two active records, each bound by
     its digest, is rejected at curate; a flag with no citations, or
     evidence and no citations, is refused.
-    `pattern` and `lineage` are refused as not provided by this version.
+    `pattern` and `lineage` follow the same rule, each with its own
+    toggle, all three off in every preset. `lineage` only flags a child and
+    one direct parent by citation. `pattern` only proposes `add`
+    (choice 106).
 75. **Gate.** Every proposal is checked at curate and again in full at
     apply: shape and known fields (choice 88), credential shapes, an active
     non-sensitive target, `base_sha256` equal to the target's file now
@@ -1646,8 +1650,8 @@ Numbered after export and restore's 40 to 52.
     class), NFKC, case folded, whitespace collapsed (DESIGN test 2).
 82. **What apply writes in this version.** confirm, amend (adds sources or
     repairs a selector on the same locator; never the claim), supersede,
-    repoint, merge, retract, down_weight. The gate refuses `add` as not
-    applied by this version.
+    repoint, merge, retract, down_weight, and `add` from the `pattern`
+    curator only (choice 106).
     Supersede of a `procedural` record is refused (its successor would need
     a confirmation only a person can give).
 83. **Rejections.** `rejections.jsonl` holds the run, item id, action,
@@ -2033,6 +2037,35 @@ Numbered after slice C's 71 to 93.
     counting is `infra` in `project/infra/issues/412/title`. They now say
     `{4}`, the segment holding the number (eval/README.md, Fixture
     corrections).
+106. **The `pattern` curator and `add`.** `pattern` runs only with
+    `extra-curators` and `curators.pattern` on, apart from `contradiction`
+    and `lineage`. Its plan lists each eligible, non-sensitive record's id,
+    subject, type and claim inside the pass budget and reads no source. Its
+    only action is `add`, and no other curator may propose one; a run of
+    any other curator holding an add, or a pattern run holding anything
+    else, is refused whole by the shape table (choice 72). An add carries
+    a `record` of `subject`, `claim` and optional `type` (`semantic` or
+    `episodic`), `reasoning` and evidence; the kernel sets `target` to a
+    fresh id and `base_sha256` to the digest of the canonical record
+    payload, which binds what a person reviews. The gate refuses an add
+    unless it rests on at least two spans the kernel reads and selects now,
+    with distinct digests, in at least two different files; evidence it
+    cannot read is refused rather than flagged, since a flag needs an
+    existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
+    and 5 compare evidence with an existing record and do not. It also
+    refuses a subject an active or sensitive record holds, a retracted
+    claim, personal-data shapes and a record the store's profile would
+    refuse. One pass keeps one add per subject, and a subject with an
+    undecided add in an earlier run gets no second. A rejection of an add
+    refuses any later add whose evidence digests it covers, whatever the
+    subject (`rejections.jsonl` keeps the kernel-assigned id as its target).
+    Apply re-reads every span, checks the id is unused and the subject still
+    free, and writes `records/ID.md`: the reviewed subject and claim,
+    `mode: value`, the store's scope, the evidence as sources, one
+    `source_changed` condition per file, a `slow`/`low` review date and the
+    pass's run id, stamped by the kernel. Nothing else comes from the
+    runtime. A stale or refused add cannot take a `review --follow-up`
+    flag, which needs an existing target; run the curator again.
 
 ## CLI surface choices (lane cli)
 
@@ -2185,11 +2218,10 @@ Set `CHROMIUM_PATH` to use a system binary.
 ## Not in this slice
 
 Importers (export and restore are here), `export --with-sensitive`, the
-in-browser review actions. The `pattern` and `lineage` curators and
-`model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
+in-browser review actions. `model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
 records into `review/`. From slice C's area: `impact --ci` still counts
 every affected record, without matching accepted proposals; review cannot
-edit a proposal (reject it and propose again); `add` is not applied; check
+edit a proposal (reject it and propose again); `add` comes only from `pattern`; check
 4's successor from the same authority holder needs an identity this version
 does not have; the memory-content check covers this store's git objects and
 stores found on the evidence path, not other configured stores or exports
