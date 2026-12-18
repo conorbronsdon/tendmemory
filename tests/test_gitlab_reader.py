@@ -247,6 +247,7 @@ def test_wrongly_typed_notes_are_malformed(note):
     {"web_url": "https://gitlab.com/example-group/platform/renamed/-/issues/27"},
     {"web_url": "https://gitlab.com/example-group/platform/infra/-/issues/28"},
     {"web_url": "https://gitlab.com/example-group/platform/infra/-/merge_requests/27"},
+    {"web_url": "https://gitlab.com/example-group/platform/infra/-/work_items/28"},
     {"web_url": "http://gitlab.com/example-group/platform/infra/-/issues/27"},
     {"web_url": "https://gitlab.example.com/example-group/platform/infra/-/issues/27"},
     {"web_url": "https://gitlab.com.evil.example/example-group/platform/infra/-/issues/27"},
@@ -266,6 +267,32 @@ def test_an_issue_that_does_not_name_the_locator_is_unreadable(over):
 def test_web_url_letter_case_is_not_a_move():
     t = issue_api(web_url="https://gitlab.com/Example-Group/Platform/Infra/-/issues/27")
     assert gl.GitLabReader(t).read(ISSUE_LOC).ok
+
+
+def test_an_issue_page_is_its_issues_or_its_work_item_url():
+    # gitlab.com gives an issue's web_url as its work item page (the
+    # recorded response does); the older issues page names it too.
+    assert b"/-/work_items/27" in (DATA / "issue-27.json").read_bytes()
+    for url in ("https://gitlab.com/example-group/platform/infra/-/work_items/27",
+                "https://gitlab.com/example-group/platform/infra/-/issues/27"):
+        assert gl.GitLabReader(issue_api(web_url=url)).read(ISSUE_LOC).ok
+    # A merge request's page is never a work item.
+    t = mr_api(web_url="https://gitlab.com/example-group/platform/infra/-/work_items/9")
+    assert gl.GitLabReader(t).read(MR_LOC).reason == gl.NOT_THIS_OBJECT
+
+
+def test_an_anonymous_issue_read_needs_a_token_for_its_comments():
+    # gitlab.com answers an anonymous notes request with 401: the issue
+    # read fails with its own reason, never as a result without comments.
+    t = api(**{ENC + NOTES % 1: (401, b'{"message":"401 Unauthorized"}')})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.COMMENTS_NEED_TOKEN
+
+    class Sent(gl.RecordedTransport):
+        def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+            return dataclasses.replace(super().get(path, accept, authorized), credentialed=True)
+
+    t = Sent({ENC + "/issues/27": (200, DATA / "issue-27.json"), ENC + NOTES % 1: (401, b"{}")})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.UNAUTHORIZED
 
 
 @pytest.mark.parametrize("over", [{"iid": 10}, {"web_url": "https://gitlab.com/other/infra/-/merge_requests/9"},

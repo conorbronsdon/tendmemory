@@ -28,7 +28,9 @@ API's project id (`group%2Fsub%2Fproject`):
 N is the number GitLab shows in the project (the `iid`). Every object read
 must name itself: its `iid` must equal N, and its `web_url` must be the
 gitlab.com page of that issue or merge request in that project (letter case
-aside, as GitLab's paths are). A project that was moved or renamed answers
+aside, as GitLab's paths are). gitlab.com now answers an issue's `web_url`
+as its work item page (`/-/work_items/N`); that and `/-/issues/N` are both
+the issue's page. A project that was moved or renamed answers
 under its new path, and that is a failed read, as a GitHub redirect is: the
 locator no longer names the place the registry approved.
 
@@ -42,7 +44,12 @@ malformed response, an object that does not name the locator. Each failure
 has a fixed reason from a small vocabulary. No reason, result or exception
 ever carries the token, a response body or a header value.
 
-Credentials: a token is optional (public projects need none). It is read
+gitlab.com answers an anonymous request for an issue's notes with 401, so
+an issue (whose result includes its comments) reads only with a token; a
+merge request reads anonymously. An anonymous issue read fails with its own
+fixed reason, never as a result without its comments.
+
+Credentials: a token is optional for a merge request on a public project. It is read
 from the environment at each request (`TENDMEM_GITLAB_TOKEN`, then
 `GITLAB_TOKEN`), sent only to gitlab.com in the `PRIVATE-TOKEN` header,
 never written anywhere, and never sent on a redirect, because no redirect is
@@ -91,6 +98,8 @@ TOO_LARGE = FAIL + "the response is larger than %d bytes" % MAX_BYTES
 MALFORMED = FAIL + "the response is not the shape the reader expects"
 TOO_DEEP = FAIL + "the response is nested more than %d levels deep" % MAX_DEPTH
 NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or merge request (moved or renamed?)"
+COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a token (set "
+                       "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
 NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
@@ -280,6 +289,11 @@ def web_url(project: str, kind: str, number: int) -> str:
     return "%s/%s/-/%s/%d" % (API, project, kind, number)
 
 
+# The page kinds whose URL names each locator kind: gitlab.com gives an
+# issue's web_url as its work item page.
+PAGE_KINDS = {"issues": ("issues", "work_items"), "merge_requests": ("merge_requests",)}
+
+
 def _names_this(data: dict, project: str, kind: str, number: int) -> bool:
     """The object's iid is the number, and its web_url is that issue's or
     merge request's page on gitlab.com: same scheme and host exactly, same
@@ -294,9 +308,9 @@ def _names_this(data: dict, project: str, kind: str, number: int) -> bool:
         port = got.port
     except ValueError:
         return False
-    want = urllib.parse.urlsplit(web_url(project, kind, number))
+    paths = {urllib.parse.urlsplit(web_url(project, page, number)).path.lower() for page in PAGE_KINDS[kind]}
     return (got.scheme == "https" and got.netloc == API_HOST and port is None and not got.query
-            and not got.fragment and got.path.lower() == want.path.lower())
+            and not got.fragment and got.path.lower() in paths)
 
 
 def normalize_issue(data, notes, project: str, number: int):
@@ -425,6 +439,8 @@ class GitLabReader:
                 return Read(None, TOO_MANY_COMMENTS)
             nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
                         "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
+            if nresp.status == 401 and not getattr(nresp, "credentialed", False):
+                return Read(None, COMMENTS_NEED_TOKEN)
             problem = _failure(nresp)
             if problem:
                 return Read(None, problem)

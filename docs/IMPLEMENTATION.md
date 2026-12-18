@@ -2508,7 +2508,9 @@ N+4 (lane gl). **The result is the contract.** An issue reads as `{number,
 N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     N, and its `web_url` must be `https://gitlab.com/PATH/-/KIND/N` exactly
     (path letter case aside, as GitLab's routes are; no port, user name,
-    query or fragment). The API answers a renamed or moved project under
+    query or fragment). For an issue KIND is `issues` or `work_items`:
+    gitlab.com now gives an issue's page as its work item, as a response
+    fetched while building this reader showed. The API answers a renamed or moved project under
     its new path, and that is a failed read with a fixed reason, as a
     GitHub redirect is: the locator no longer names what the registry
     approved. An issue that fails this is refused before its comments are
@@ -2523,6 +2525,11 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     `user_notes_count` is a failed read (the thread changed between the
     requests); fewer is accepted, because internal notes a reader without
     access cannot see may still be counted.
+    gitlab.com answers an anonymous notes request with 401, so an issue
+    reads only with a token; a merge request reads anonymously. An
+    anonymous issue read fails with its own fixed reason, which names the
+    token variable, and is never served as a result without its comments,
+    so an issue's text never depends on whether a token was set.
 N+7 (lane gl). **Hostile responses are refused before they are parsed or
     used.** Each response is capped at the reader's size limit, and so is
     the issue and all its comment pages together and the rendered result.
