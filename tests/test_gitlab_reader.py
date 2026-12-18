@@ -40,8 +40,9 @@ def no_gitlab_tokens(monkeypatch):
 class _Api(gl.RecordedTransport):
     """Recorded responses, answering as gitlab.com does past the last page
     of notes: a notes page with no recording, after one that has one, is an
-    empty page (reading ends only there). Any other unrecorded path is a
-    404."""
+    empty page. (The reader stops where x-next-page is empty, so it asks for
+    one only when a test says a page follows.) Any other unrecorded path is
+    a 404."""
 
     def get(self, path, accept=gl.JSON_TYPE, authorized=True):
         if path not in self.responses and path.startswith(ENC + "/issues/27/notes?"):
@@ -129,10 +130,10 @@ def test_issue_result_is_normalized_from_the_api():
          "body": "Reproduced on a fresh database with every table empty."},
         {"author": "maintainer-a", "created_at": "2026-12-02T16:40:03.000Z",
          "body": "Fix is in !9; holding the release until it merges."}]
-    # The issue, its comments up to an empty page, then the issue again:
+    # The issue, its comments (the one page names no next), then the issue again:
     # unchanged, so the thread read is the one the issue describes.
     assert t.requests == [("GET", ENC + "/issues/27", gl.JSON_TYPE), ("GET", ENC + NOTES % 1, gl.JSON_TYPE),
-                          ("GET", ENC + NOTES % 2, gl.JSON_TYPE), ("GET", ENC + "/issues/27", gl.JSON_TYPE)]
+                          ("GET", ENC + "/issues/27", gl.JSON_TYPE)]
     assert read.text == gl.render(data)
 
 
@@ -167,7 +168,7 @@ def notes_api(*notes):
     return api(**{ENC + NOTES % 1: (200, json.dumps(notes).encode())})
 
 
-def test_comments_page_until_an_empty_page_and_refuse_past_the_cap():
+def test_comments_page_by_the_next_page_header_and_refuse_past_the_cap():
     two = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
                  ENC + NOTES % 1: (200, json.dumps(thread(100)).encode()),
                  ENC + NOTES % 2: (200, json.dumps(thread(1, 100)).encode())})
@@ -177,14 +178,16 @@ def test_comments_page_until_an_empty_page_and_refuse_past_the_cap():
              for n in range(1, gl.MAX_PAGES + 2)}
     many = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000))}, **pages)
     assert gl.GitLabReader(many).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
-    assert len(many.requests) == 1 + gl.MAX_PAGES + 1
+    # The issue and ten pages: the tenth names an eleventh, which is never
+    # fetched.
+    assert len(many.requests) == 1 + gl.MAX_PAGES
 
 
 def test_exactly_the_cap_of_comments_is_readable():
-    # Ten full pages and an empty eleventh: 1,000 comments, not "more than".
+    # Ten full pages, the tenth naming no next page: 1,000 comments, not
+    # "more than".
     pages = {ENC + NOTES % n: (200, json.dumps(thread(100, 100 * (n - 1))).encode())
              for n in range(1, gl.MAX_PAGES + 1)}
-    pages[ENC + NOTES % (gl.MAX_PAGES + 1)] = (200, b"[]")
     t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1000))}, **pages)
     read = gl.GitLabReader(t).read(ISSUE_LOC)
     assert read.ok and len(json.loads(read.text)["comments"]) == 1000
@@ -1603,8 +1606,8 @@ def test_eleven_pages_holding_comments_are_too_many_even_when_short():
              for n in range(1, gl.MAX_PAGES + 2)}
     t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000)), **pages})
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
-    # Ten such pages and an empty eleventh read.
-    pages[ENC + NOTES % (gl.MAX_PAGES + 1)] = (200, b"[]")
+    # Ten such pages, the tenth naming no next page, read.
+    del pages[ENC + NOTES % (gl.MAX_PAGES + 1)]
     t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=500)), **pages})
     read = gl.GitLabReader(t).read(ISSUE_LOC)
     assert read.ok and len(json.loads(read.text)["comments"]) == 500
@@ -1624,3 +1627,81 @@ def test_ties_and_repeats_are_checked_across_a_short_page_boundary():
                               ENC + NOTES % 3: (200, b"[]")})
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
 
+
+
+# ------------------------------------------------------------- round 9
+
+
+def test_an_empty_middle_page_does_not_end_the_thread():
+    # GitLab filters after paging: a page whose notes the reader may not see
+    # all comes back empty, and x-next-page still names the next one.
+    notes = thread(3)
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=3)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:1]).encode()),
+                              ENC + NOTES % 2: (200, b"[]"),
+                              ENC + NOTES % 3: (200, json.dumps(notes[1:]).encode())})
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.ok and len(json.loads(read.text)["comments"]) == 3
+
+
+@pytest.mark.parametrize("header", [None, "abc", " 2", "-1", "3", "2.0"])
+def test_a_notes_page_without_a_usable_next_page_header_fails_closed(header):
+    class Live(gl.RecordedTransport):
+        def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+            resp = super().get(path, accept, authorized)
+            return dataclasses.replace(resp, next_page=header) if "/notes?" in path else resp
+
+    t = Live({ENC + "/issues/27": (200, DATA / "issue-27.json"),
+              ENC + NOTES % 1: (200, DATA / "issue-27-notes.json")})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.NO_NEXT_PAGE
+
+
+def test_the_live_transport_passes_the_next_page_header(monkeypatch):
+    class Headed(_Resp):
+        def __init__(self, url, headers):
+            super().__init__(url, 200, b"[]")
+            self.headers = headers
+
+    url = gl.API + ENC + NOTES % 1
+    for headers, want in (({"x-next-page": "2"}, "2"), ({"x-next-page": ""}, ""), ({}, None)):
+        monkeypatch.setattr(gl.urllib.request, "build_opener", lambda *h, r=Headed(url, headers): _Opener(r))
+        assert gl.LiveTransport(env={}).get(ENC + NOTES % 1).next_page == want
+    # A live-shaped answer with no header: the read fails closed.
+    monkeypatch.setattr(gl.urllib.request, "build_opener", lambda *h: _Opener(Headed(
+        gl.API + ENC + NOTES % 1, {})))
+
+    class Mixed:
+        def __init__(self):
+            self.live = gl.LiveTransport(env={})
+
+        def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+            if "/notes?" in path:
+                return dataclasses.replace(self.live.get(path, accept, authorized), body=(
+                    DATA / "issue-27-notes.json").read_bytes())
+            return api().get(path, accept, authorized)
+
+    assert gl.GitLabReader(Mixed()).read(ISSUE_LOC).reason == gl.NO_NEXT_PAGE
+
+
+def test_internal_notes_are_never_comments():
+    member = [dict(NOTE, id=1, body="public"), dict(NOTE, id=2, body="member-only", internal=True),
+              dict(NOTE, id=3, body="also public", internal=False),
+              dict(NOTE, id=4, body="old member-only", confidential=True)]
+    read = gl.GitLabReader(api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=4)),
+                                  ENC + NOTES % 1: (200, json.dumps(member).encode())})).read(ISSUE_LOC)
+    assert read.ok
+    bodies = [c["body"] for c in json.loads(read.text)["comments"]]
+    assert bodies == ["public", "also public"] and "member-only" not in read.text
+    for bad in ({"internal": "true"}, {"internal": None}, {"confidential": 1}):
+        t = api(**{ENC + NOTES % 1: (200, json.dumps([dict(NOTE, **bad)]).encode())})
+        assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED, bad
+
+
+def test_an_incident_page_is_its_issues_page():
+    url = "https://gitlab.com/example-group/platform/infra/-/issues/incident/27"
+    assert gl.GitLabReader(issue_api(web_url=url)).read(ISSUE_LOC).ok
+    # Not another number's, and never a merge request's.
+    other = "https://gitlab.com/example-group/platform/infra/-/issues/incident/28"
+    assert gl.GitLabReader(issue_api(web_url=other)).read(ISSUE_LOC).reason == gl.NOT_THIS_OBJECT
+    t = mr_api(web_url="https://gitlab.com/example-group/platform/infra/-/issues/incident/9")
+    assert gl.GitLabReader(t).read(MR_LOC).reason == gl.NOT_THIS_OBJECT

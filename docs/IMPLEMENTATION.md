@@ -1964,8 +1964,8 @@ Numbered after slice C's 71 to 93.
     approved for; that subject reads again, once, with them allowed, and
     its result is the one kept. A read made with credentials allowed is
     never repeated, whether it succeeded or failed and whether or not a
-    token was configured or sent, so an outage still costs one fetch per
-    locator. A successful read is still the one result.)
+    token was configured or sent, so an outage costs at most two fetches
+    per locator (one anonymous, one with credentials allowed). A successful read is still the one result.)
 101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
@@ -2532,9 +2532,10 @@ N+4 (lane gl). **The result is the contract.** An issue reads as `{number,
 N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     N, and its `web_url` must be `https://gitlab.com/PATH/-/KIND/N` exactly
     (path letter case aside, as GitLab's routes are; no port, user name,
-    query or fragment). For an issue KIND is `issues` or `work_items`:
-    gitlab.com now gives an issue's page as its work item, as a response
-    fetched while building this reader showed. The API answers a renamed or moved project under
+    query or fragment). For an issue KIND is `issues`, `work_items` or
+    `issues/incident`: gitlab.com now gives an issue's page as its work
+    item, as a response fetched while building this reader showed, and an
+    incident's as its incident page. The API answers a renamed or moved project under
     its new path, and that is a failed read with a fixed reason, as a
     GitHub redirect is: the locator no longer names what the registry
     approved. An issue that fails this is refused before its comments are
@@ -2546,17 +2547,23 @@ N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     non-null value is a failed read (with its own reason) before any
     comment is fetched, never a closed state served as the system of
     record.
-N+6 (lane gl). **Comments are user notes, paged to an empty page.** Notes
-    are asked for with `activity_filter=only_comments`, oldest first, 100 a
-    page; any system note that still arrives is dropped. A transport
-    carries no headers, so pages are read until one comes back empty,
-    never until a short one: GitLab pages the notes first and drops those
-    the reader may not see second, so a page can hold fewer than 100
-    while later pages still hold comments, and stopping there would drop
-    them silently (the count check accepts fewer comments). Ten pages
-    holding comments is the most read; an eleventh request must come back
-    empty, or the read fails as too many comments, so exactly 1,000
-    comments read. A page holding more than 100 is a failed read. GitLab orders notes
+N+6 (lane gl). **Comments are public user notes, paged by GitLab's
+    next-page header.** Notes are asked for with
+    `activity_filter=only_comments`, oldest first, 100 a page; any system
+    note that still arrives is dropped, and so is any internal note
+    (`internal`, or `confidential` on older GitLab, true; either field,
+    when given, must be a boolean): a member's token would otherwise copy
+    member-only text into recall output and the store. Pages follow the
+    `x-next-page` response header, never a page's length: GitLab pages
+    the notes first and drops those the reader may not see second, so a
+    short page, or even an empty one, can come before pages that still
+    hold comments, and stopping there would drop them silently (the
+    count check accepts fewer comments). Each notes answer must carry the
+    header, as the next page's number or empty on the last page; any
+    other value, or none, fails the read. Ten pages is the most read; a
+    tenth that names another fails the read as too many comments, so
+    exactly 1,000 comments read. A page holding more than 100 is a
+    failed read. GitLab orders notes
     by creation time alone (it documents no tiebreak) and pages by
     offset, so every note needs an integer id, an id seen twice fails the
     read with the thread-changed reason, and notes created at the same

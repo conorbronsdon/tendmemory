@@ -6,7 +6,8 @@ API's project id (`group%2Fsub%2Fproject`):
 
 - `gitlab:NAMESPACE/PROJECT/-/issues/N`: `GET /projects/ID/issues/N` and its
   comments (`/issues/N/notes?activity_filter=only_comments&sort=asc&order_by=created_at`,
-  100 a page until a page comes back empty, at most 1,000 comments). The result:
+  100 a page, following GitLab's `x-next-page` header, at most 1,000 comments).
+  The result:
 
       {"number": 27, "title": "...", "state": "opened", "labels": ["..."],
        "assignees": ["..."], "closed_at": null, "body": "...",
@@ -18,7 +19,10 @@ API's project id (`group%2Fsub%2Fproject`):
   which must be unchanged.
   `state` is GitLab's own word (`opened` or `closed`); `labels` are names;
   `assignees` are usernames; `body` is the issue's description. System
-  notes (activity such as a label change) are never comments.
+  notes (activity such as a label change) are never comments, and neither
+  are internal notes (`internal`, or `confidential` on older GitLab): a
+  member's token would otherwise copy member-only text into recall output
+  and the store.
 - `gitlab:NAMESPACE/PROJECT/-/merge_requests/N`: `GET /projects/ID/merge_requests/N`.
   The result:
 
@@ -33,8 +37,8 @@ N is the number GitLab shows in the project (the `iid`). Every object read
 must name itself: its `iid` must equal N, and its `web_url` must be the
 gitlab.com page of that issue or merge request in that project (letter case
 aside, as GitLab's paths are). gitlab.com now answers an issue's `web_url`
-as its work item page (`/-/work_items/N`); that and `/-/issues/N` are both
-the issue's page. A project that was moved or renamed answers
+as its work item page (`/-/work_items/N`); that, `/-/issues/N` and an
+incident's `/-/issues/incident/N` are all the issue's page. A project that was moved or renamed answers
 under its new path, and that is a failed read, as a GitHub redirect is: the
 locator no longer names the place the registry approved.
 
@@ -109,6 +113,8 @@ NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or mer
 COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a token (set "
                        "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
 TOO_MANY_COMMENTS = FAIL + "the issue's comments fill more than %d pages of %d" % (MAX_PAGES, PER_PAGE)
+NO_NEXT_PAGE = (FAIL + "a page of comments did not say whether another follows (x-next-page), so the "
+                "thread cannot be known to be whole")
 MOVED = FAIL + "the issue was moved to another project; read it where it now is"
 THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
 UNSTABLE_ORDER = (FAIL + "comments created at the same time fall across a page boundary, and GitLab "
@@ -128,6 +134,7 @@ class Response:
     body: bytes | None = None
     rate_limited: bool = False  # a 403 that says the rate limit is spent, or a 429
     credentialed: bool = False  # the request carried a token
+    next_page: str | None = None  # the x-next-page header; None when absent
 
     def __repr__(self) -> str:  # never print a body
         return "Response(status=%d)" % self.status
@@ -192,7 +199,10 @@ class LiveTransport:
                 if final.scheme != "https" or final.hostname != API_HOST:
                     return Response(301, credentialed=sent)
                 body = resp.read(MAX_BYTES + 1)
-                return Response(resp.status, body, credentialed=sent)
+                headers = getattr(resp, "headers", None)
+                nxt = headers.get("x-next-page") if headers is not None else None
+                return Response(resp.status, body, credentialed=sent,
+                                next_page=nxt if isinstance(nxt, str) else None)
         except urllib.error.HTTPError as exc:
             spent = False
             if exc.headers is not None:
@@ -214,7 +224,9 @@ class OfflineTransport:
 class RecordedTransport:
     """API responses recorded as files, for tests: {path: (status, file or
     bytes)}. A path with no recording is a 404. Records every request in
-    `requests`, so a test can see what was fetched."""
+    `requests`, so a test can see what was fetched. A notes page answers
+    with the x-next-page header gitlab.com would send: the next page's
+    number when that page is recorded, otherwise empty."""
 
     def __init__(self, responses: dict):
         self.responses = dict(responses)
@@ -228,7 +240,13 @@ class RecordedTransport:
         status, body = found
         if isinstance(body, (str, Path)):
             body = Path(body).read_bytes()
-        return Response(status, body, rate_limited=status == 429)
+        nxt = None
+        if "/notes?" in path and "&page=" in path:
+            head, _, number = path.rpartition("&page=")
+            if number.isdigit():
+                following = "%s&page=%d" % (head, int(number) + 1)
+                nxt = str(int(number) + 1) if following in self.responses else ""
+        return Response(status, body, rate_limited=status == 429, next_page=nxt)
 
 
 def _failure(resp: Response) -> str | None:
@@ -354,8 +372,9 @@ def web_url(project: str, kind: str, number: int) -> str:
 
 
 # The page kinds whose URL names each locator kind: gitlab.com gives an
-# issue's web_url as its work item page.
-PAGE_KINDS = {"issues": ("issues", "work_items"), "merge_requests": ("merge_requests",)}
+# issue's web_url as its work item page, and an incident's as its incident
+# page.
+PAGE_KINDS = {"issues": ("issues", "work_items", "issues/incident"), "merge_requests": ("merge_requests",)}
 
 
 def _names_this(data: dict, project: str, kind: str, number: int) -> bool:
@@ -436,6 +455,14 @@ def normalize_issue(data, notes, project: str, number: int):
             return None, NOT_THIS_OBJECT
         if n["system"]:
             continue   # activity, not a comment
+        # An internal note is for project members only: never a comment of
+        # the result, which reaches recall output and the store. Either
+        # field, when given, must be a boolean.
+        hidden = [n[k] for k in ("internal", "confidential") if k in n]
+        if any(not isinstance(v, bool) for v in hidden):
+            return None, MALFORMED
+        if any(hidden):
+            continue
         author = n["author"]
         name = author.get("username", _MISSING) if isinstance(author, dict) else _MISSING
         if not isinstance(name, str) or not isinstance(n["created_at"], str) or not isinstance(n["body"], str):
@@ -553,12 +580,13 @@ class GitLabReader:
         if data["moved_to_id"] is not None:
             return Read(None, MOVED)
         notes, total = [], len(resp.body)
-        # Pages are read until one comes back empty, never until a short
-        # one: GitLab pages the notes first and drops those the reader may
-        # not see second, so a page can hold fewer than PER_PAGE while
-        # later pages still hold comments. Up to MAX_PAGES pages that hold
-        # any, then one more request that must come back empty: exactly
-        # PER_PAGE * MAX_PAGES comments is readable.
+        # Pages follow GitLab's own x-next-page header, never the page's
+        # length: GitLab pages the notes first and drops those the reader
+        # may not see second, so a short page, or even an empty one, can
+        # come before pages that still hold comments. Every notes answer
+        # must carry the header (digits, or empty on the last page); one
+        # without it fails the read. Up to MAX_PAGES pages; a next page
+        # after those is too many comments.
         # GitLab orders notes by creation time only (it documents no
         # tiebreak), and pages by offset. So every note needs an integer
         # id, no id may come twice, and notes created at the same time may
@@ -566,7 +594,7 @@ class GitLabReader:
         # between two requests could repeat one and skip another while the
         # count still matched.
         seen, last_created = set(), None
-        for page in range(1, MAX_PAGES + 2):
+        for page in range(1, MAX_PAGES + 1):
             nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
                         "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
             if nresp.status == 401 and not getattr(nresp, "credentialed", False):
@@ -582,10 +610,9 @@ class GitLabReader:
                 return Read(None, problem)
             if not isinstance(items, list) or len(items) > PER_PAGE:
                 return Read(None, MALFORMED)
-            if not items:
-                break
-            if page > MAX_PAGES:
-                return Read(None, TOO_MANY_COMMENTS)
+            following = getattr(nresp, "next_page", None)
+            if not isinstance(following, str) or not (following == "" or following == str(page + 1)):
+                return Read(None, NO_NEXT_PAGE)
             for n in items:
                 if not isinstance(n, dict) or not _int(n.get("id")) \
                         or not isinstance(n.get("created_at"), str):
@@ -593,10 +620,16 @@ class GitLabReader:
                 if n["id"] in seen:
                     return Read(None, THREAD_CHANGED)
                 seen.add(n["id"])
-            if last_created is not None and items[0]["created_at"] == last_created:
+            if items and last_created is not None and items[0]["created_at"] == last_created:
                 return Read(None, UNSTABLE_ORDER)
             notes.extend(items)
-            last_created = items[-1]["created_at"]
+            if items:
+                last_created = items[-1]["created_at"]
+            if following == "":
+                break
+        else:
+            # MAX_PAGES pages read and GitLab names one more.
+            return Read(None, TOO_MANY_COMMENTS)
         # The issue and its comments are separate requests, and paging
         # is by offset: a comment deleted (or added) after the issue was
         # read, or between two pages, could leave a thread that looks
