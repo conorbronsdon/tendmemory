@@ -647,6 +647,10 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture, verbat
     file as the bundled text. In-process code can always write files
     directly, so this is a gate on the library and command line surface, not
     a sandbox."""
+    if verbatim and not accept_confirmations:
+        # A verbatim record is written as its bundled text, so a confirmation
+        # cannot be made inert without rewriting the file.
+        _refuse("a verbatim restore must accept the bundled confirmations")
     bundle = read_bundle(bundle)
     with store._lock():
         from . import subject_policy

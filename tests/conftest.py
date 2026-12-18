@@ -75,6 +75,20 @@ def clock():
     return now
 
 
+@pytest.fixture(autouse=True)
+def default_clock_is_the_test_clock(monkeypatch, clock):
+    """A Store opened without a clock (the in-process CLI, the SDK, the
+    eval loaders) reads this test's clock, not the wall clock.
+
+    Stores built at NOW get review dates relative to NOW; read at the wall
+    clock, those dates arrive and the tests start failing on a calendar day
+    rather than on a code change. A test that moves `clock` moves both.
+    Subprocesses still run at the wall clock."""
+    import tendmemory.store as store_mod
+
+    monkeypatch.setattr(store_mod, "utcnow", clock)
+
+
 def make_store(tmp_path, clock, profile="standard", **kw):
     store, _ = Store.init(tmp_path / ("store-" + profile), profile=profile, clock=clock,
                           runtime="test-runtime", **kw)
