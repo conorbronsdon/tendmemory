@@ -39,7 +39,7 @@ MODULES = {
     "read-receipts": ("feature", ()),
     "ci": ("feature", ()),
     "dependencies": ("feature", ()),
-    "context-drift": ("feature", ()),
+    "context-drift": ("feature", ("source-registry",)),
     "abstain-notices": ("risk", ()),
     "eval-adapters": ("feature", ()),
     "ablation": ("feature", ("read-receipts",)),
@@ -58,7 +58,31 @@ PRESETS = {
 # Modules whose behaviour this version of the kernel provides. Every other
 # module that is on is listed by lint and doctor as on but not provided, so
 # that being on is never mistaken for being enforced.
-PROVIDED = ("authority", "source-registry", "sensitive-sidecar")
+PROVIDED = ("authority", "source-registry", "remote-readers", "ci", "context-drift", "sensitive-sidecar",
+            "extra-curators", "ui", "mcp-server", "read-receipts", "dependencies", "subject-registry",
+            "import-restore", "cost-ledger", "access-inheritance", "hybrid-index")
+
+# The extra-curators module's curators, each toggled on its own (MODULES
+# section 14). Pattern remains unavailable.
+CURATORS = ("contradiction", "pattern", "lineage")
+CURATORS_BUILT = ("contradiction", "lineage")
+DEFAULT_CURATORS = {name: False for name in CURATORS}
+
+# The pass budget (DESIGN section 12): records reviewed, source reads and
+# proposals per pass, and a token cap on what a pass hands a runtime's model.
+DEFAULT_CURATION = {"records": 40, "source_reads": 60, "proposals": 20, "tokens": 20000}
+_CAPS = tuple(DEFAULT_CURATION)
+# The old accept_floor setting became inert. Keep the CLI spelling but
+# persist new opt-ins under a distinct key so an upgrade cannot activate it.
+_OPTIONAL_CURATION = {"flag_only_floor"}
+
+
+def without_retired(config):
+    """The configuration as loaded, without unusable legacy curation values."""
+    if isinstance(config, dict) and isinstance(config.get("curation"), dict):
+        curation_map = {k: v for k, v in config["curation"].items() if k != "accept_floor"}
+        config = dict(config, curation=curation_map)
+    return config
 
 VOLATILITY = ("static", "slow", "fast")
 CONSEQUENCE = ("low", "medium", "high")
@@ -101,6 +125,8 @@ def default_config(profile="standard", scope_level="private", scope_name="owner"
         "import": {"mode": "propose"},
         "modules": preset_modules(profile),
         "review_days": copy.deepcopy(DEFAULT_REVIEW_DAYS),
+        "curation": dict(DEFAULT_CURATION),
+        "curators": dict(DEFAULT_CURATORS),
         "pending": [],
     }
     if source_root is not None:
@@ -140,18 +166,71 @@ def shape_problems(config) -> list:
     root = config.get("source_root")
     if root is not None and not (isinstance(root, str) and root.strip()):
         problems.append("source_root must be a path")
-    digest = config.get(REGISTRY_KEY)
-    if digest is not None and not _is_digest(digest):
-        problems.append("%s must be a sha256 hex digest" % REGISTRY_KEY)
+    problems += _curation_problems(config)
+    for key in (REGISTRY_KEY, SUBJECT_KEY):
+        digest = config.get(key)
+        if digest is not None and not _is_digest(digest):
+            problems.append("%s must be a sha256 hex digest" % key)
     if config.get(ORIGIN_KEY, None) not in (None, EVAL_ORIGIN):
         problems.append("origin, when present, is %s" % EVAL_ORIGIN)
     return problems
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _curation_problems(config: dict) -> list:
+    """Both keys are optional: a store written before them runs on the defaults."""
+    problems = []
+    if "curation" in config:
+        c = config["curation"]
+        if not (isinstance(c, dict) and set(c) - _OPTIONAL_CURATION == set(DEFAULT_CURATION)
+                and all(_is_int(c[k]) and c[k] >= 1 for k in _CAPS)
+                and ("flag_only_floor" not in c or accept_floor(config) > 0)):
+            problems.append("curation must give whole-number records, source_reads, proposals and tokens "
+                            "of at least 1")
+    if "curators" in config:
+        c = config["curators"]
+        if not (isinstance(c, dict) and set(c) == set(CURATORS) and all(isinstance(v, bool) for v in c.values())):
+            problems.append("curators must list contradiction, pattern and lineage as true or false")
+    return problems
+
+
+def accept_floor(config):
+    value = config.get("curation", {}).get("flag_only_floor")
+    return value if type(value) in (float, int) and 0 < value <= 1 else 0
+
+
+def curation(config: dict) -> dict:
+    """The pass budget in force: each stored cap that is a whole number of at
+    least 1. Missing caps use their defaults. A malformed explicit cap
+    cannot silently raise a previously restricted budget."""
+    c = config.get("curation") if isinstance(config, dict) else None
+    c = c if isinstance(c, dict) else {}
+    caps = dict(DEFAULT_CURATION)
+    for key in _CAPS:
+        if key in c:
+            caps[key] = c[key] if _is_int(c[key]) and c[key] >= 1 else 1
+    return caps
+
+
+def curators(config: dict) -> dict:
+    """The per-curator toggles in force: stored, or all off when absent."""
+    c = config.get("curators") if isinstance(config, dict) else None
+    return dict(c) if isinstance(c, dict) and set(c) == set(CURATORS) else dict(DEFAULT_CURATORS)
+
+
+def curator_enabled(config: dict, name: str) -> bool:
+    """An extra curator runs only with the module on and its own toggle on."""
+    return bool(config["modules"].get("extra-curators")) and curators(config).get(name) is True
 
 
 # The digest of the store's sources.yaml a person approved (docs/MODULES.md
 # section 5: the registry decides what counts as ground truth, so adding or
 # changing an entry needs a person). Any change to it needs a person.
 REGISTRY_KEY = "source_registry_sha256"
+SUBJECT_KEY = "subject_registry_sha256"
 
 # A store made by the eval support module to hold a fixture (choice 65). Set
 # only at init, by that module; no config change or accepted hand edit can
@@ -283,13 +362,51 @@ def apply_change(config: dict, key: str, value) -> tuple:
         if days < 1:
             raise ConfigError("review_days values are at least 1")
         new["review_days"][parts[1]][parts[2]] = days
-    elif key == REGISTRY_KEY:
-        if value is None or str(value).strip().lower() in ("", "none", "null"):
-            new.pop(REGISTRY_KEY, None)
-        elif _is_digest(str(value).strip()):
-            new[REGISTRY_KEY] = str(value).strip()
+    elif key.startswith("curators."):
+        name = key[len("curators."):]
+        if name not in CURATORS:
+            raise ConfigError("unknown curator: %s" % name)
+        on = _parse_bool(value)
+        if on and name not in CURATORS_BUILT:
+            raise ConfigError("the %s curator is not provided by this version (it arrives in v1.5)" % name)
+        new["curators"] = curators(new)
+        new["curators"][name] = on
+        if on and not new["modules"].get("extra-curators"):
+            notes.append("also turns on extra-curators, which the %s curator runs in" % name)
+            new["modules"]["extra-curators"] = True
+    elif key == "curation.accept_floor":
+        try:
+            floor = float(value)
+        except (ValueError, TypeError, OverflowError):
+            floor = -1
+        if isinstance(value, bool) or not 0 <= floor <= 1:
+            raise ConfigError("curation.accept_floor is a fraction from 0 to 1")
+        new.setdefault("curation", dict(DEFAULT_CURATION))
+        if floor:
+            new["curation"]["flag_only_floor"] = floor
         else:
-            raise ConfigError("%s must be a sha256 hex digest" % REGISTRY_KEY)
+            new["curation"].pop("flag_only_floor", None)
+    elif key.startswith("curation."):
+        name = key[len("curation."):]
+        if name not in DEFAULT_CURATION:
+            raise ConfigError("curation keys are %s" % ", ".join("curation." + k for k in DEFAULT_CURATION))
+        new.setdefault("curation", dict(DEFAULT_CURATION))
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ConfigError("curation.%s is a whole number" % name) from None
+        if n < 1:
+            raise ConfigError("curation.%s is at least 1" % name)
+        new["curation"][name] = n
+    elif key in (REGISTRY_KEY, SUBJECT_KEY):
+        if value is None or str(value).strip().lower() in ("", "none", "null"):
+            new.pop(key, None)
+        elif _is_digest(str(value).strip()):
+            if key == SUBJECT_KEY and not new["modules"].get("subject-registry"):
+                raise ConfigError("enable modules.subject-registry before requesting a subject registry")
+            new[key] = str(value).strip()
+        else:
+            raise ConfigError("%s must be a sha256 hex digest" % key)
     elif key == "source_root":
         if value is None or str(value).strip().lower() in ("", "none", "null"):
             new.pop("source_root", None)
@@ -298,6 +415,8 @@ def apply_change(config: dict, key: str, value) -> tuple:
     else:
         raise ConfigError("not a settable key: %s" % key)
     problems = check_dependencies(new["modules"])
+    if not new["modules"].get("extra-curators"):
+        problems += ["%s curator needs extra-curators" % n for n, on in curators(new).items() if on]
     if problems:
         raise ConfigError("dependency check failed: " + "; ".join(problems))
     return new, notes
@@ -326,8 +445,17 @@ def loosening_reasons(old: dict, new: dict) -> list:
         for con in CONSEQUENCE:
             if new["review_days"][vol][con] > old["review_days"][vol][con]:
                 reasons.append("lengthens review_days.%s.%s" % (vol, con))
+    # The pass budget: a higher cap lets more through a pass, so it needs a
+    # person. The curators are feature toggles either way. Absent keys are
+    # compared as their defaults.
+    if accept_floor(new) < accept_floor(old):
+        reasons.append("lowers curation.accept_floor")
+    was, now = curation(old), curation(new)
+    for k in _CAPS:
+        if now[k] > was[k]:
+            reasons.append("raises curation.%s" % k)
     known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
-             "source_root", REGISTRY_KEY}
+             "source_root", "curation", "curators", REGISTRY_KEY, SUBJECT_KEY}
     for k in set(old) | set(new):
         if k not in known and old.get(k) != new.get(k):
             reasons.append("changes %s, which has no protection ranking" % k)
@@ -336,7 +464,7 @@ def loosening_reasons(old: dict, new: dict) -> list:
     # change to it needs a person.
     # The registry digest decides which locations can make a source a system
     # of record, so any change to it needs a person too.
-    for k in ("spec_version", "scope", "principal", "source_root", REGISTRY_KEY):
+    for k in ("spec_version", "scope", "principal", "source_root", REGISTRY_KEY, SUBJECT_KEY):
         if old.get(k) != new.get(k):
             reasons.append("changes %s" % k)
     return reasons

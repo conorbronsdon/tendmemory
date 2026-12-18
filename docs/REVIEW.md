@@ -1,0 +1,221 @@
+# Review a proposal run offline
+
+A curator proposes changes. The person reviewing them decides what to keep.
+The HTML viewer gives you a printable snapshot of one run, including the
+current claims, proposed changes, evidence and decision status.
+
+## Find work across runs
+
+From the store directory, use either form without a run ID.
+
+```sh
+tendmem review --queue
+tendmem review --queue --format json
+```
+
+Each row gives a run ID, counts and commands to inspect that run. The
+queue reads local records and review history without opening sidecars or
+fetching sources. It displays no target IDs, claims, reasons, statements,
+item IDs or digests. Keep the output private. Run IDs include timestamps.
+
+| State | Next step |
+|---|---|
+| Awaiting decision | Inspect the proposed change with `tendmem review RUN`. |
+| Open flag | A person can acknowledge, reject or resolve it. |
+| Flag needing recheck | A bound record changed. Inspect the current records before deciding. |
+| Flag escalated to a person | The forced rechecks ran out. A person still needs to decide. |
+| Accepted, no apply recorded | Check the original decision and its recorded apply command before proceeding. |
+| Stale or refused at apply | Use `tendmem review RUN --outcomes` to inspect the failure. Check the queue for a new decision. |
+| Accepted, outcome unknown | Run `tendmem doctor` and inspect the store history. Never infer that a retry is safe. |
+
+A run can have several states across different items. The queue excludes
+completed changes, rejected items and closed flags. Recorded stale and
+refused outcomes remain visible for manual follow-up, even after someone
+starts a separate review. The queue cannot establish whether later work
+addressed the original issue.
+
+The JSON response includes total `counts`, a `runs` array with nonzero
+counts per run, and a `partial` indicator. A partial scan exits with code 3
+and reports skipped runs, unverified receipts and runs whose apply outcomes
+could not be verified. The queue compares decision files with Git and checks
+apply receipts against the reviewed actions. Missing or damaged files can
+make a run unavailable. A partial scan cannot establish that no work remains.
+
+## Open a review
+
+Run these commands from the store directory. Replace `RUN` with the run ID
+printed by the curator and choose a new, private file outside the store.
+
+```sh
+tendmem curate rot
+tendmem review RUN --format html > ../review.html
+```
+
+Open the file in a browser. The page has no scripts or external dependencies.
+The `ui` module must be on. If it is off, use `tendmem review RUN --format diff`
+in the terminal or enable the viewer with `tendmem config set modules.ui true`.
+
+**Check startup impact.** Retiring a hot record removes its line from
+the next generated session-start context. Review warns before accepting
+such a change. A merge can leave a working redirect but drop a required
+step. Compare the survivor with the original and reject the merge if
+either step would be lost. A successor starts without hot delivery.
+Retirement can also hide a reminder derived from the target through one
+or more intermediate records. Review warns about this possibility even
+when the reminder may already be ineligible. Check `tendmem hot` to see
+which reminders are eligible now.
+See the [delivery examples](DELIVERY_SCENARIOS.md).
+
+**Keep the file private.** The HTML contains ordinary claims, proposed text
+and evidence. Deleting a record later cannot remove copies in saved pages,
+printouts or backups. Delete the page when you finish reviewing.
+
+## Read the page
+
+- **Before** shows the target claim at the digest the proposal names.
+  **Proposed result** summarizes the change. A flag by itself changes nothing.
+  For an exact file diff, use the terminal command below.
+- **Evidence** shows the saved quote when present. The viewer rechecks local
+  selections against the saved digest. If the source changed, it warns you
+  and leaves the newer text out. A matching span without a quote can appear
+  inline up to 2,000 characters. The viewer omits unquoted whole files and
+  does not contact remote services.
+- **Preview withheld** means a record changed, cannot be safely read, or the
+  content triggered a privacy check. The viewer skips sensitive and erased
+  records, never opens sidecars and omits reviewers' statements. Credential
+  checks detect common patterns only.
+- **Decided** counts items with recorded decisions. Apply is a separate step.
+  Generate a new page to see later decisions. A saved page cannot validate
+  itself against the store.
+
+## Decide in the terminal
+
+Check the current run first. Replace `ITEM` with a single item ID. For a flag
+you want to close without changing a record, use the second command.
+
+```sh
+tendmem review RUN --format diff
+tendmem review RUN --acknowledge ITEM --confirm-as-person
+```
+
+For a proposed change, use `--accept ITEM` or `--reject ITEM` instead.
+Some changes require your own statement. Run `tendmem review --help` for
+the available resolutions. The HTML command refuses decision options.
+
+To apply accepted changes, use the exact command printed by the decision
+step. It includes the digest of the decision record. Apply checks the
+records and evidence again. If a change is stale, run the curator again
+and review the new proposal.
+
+## Review a saved proposal
+
+When the gate turns a proposed change into a flag, review shows the
+original change alongside the gate's objection. Use `--format diff` for
+a file preview. A person can keep the original wording and target.
+
+```sh
+tendmem review RUN --format diff
+tendmem review RUN --resolve ITEM=original --statement 'ITEM=Your own statement' --confirm-as-person
+```
+
+Replace the placeholders with the run, item and your actual statement.
+Quote a successor claim verbatim or explicitly confirm its wording with
+`--confirm-successor ITEM`. Apply separately with the printed digest.
+The original evidence and base digest still have to pass the gate. If the
+source could not be verified or the flag predates saved proposals, request
+a fresh proposal or supply a resolution of your own.
+
+## Recheck a conflict
+
+A forced pass can replace a stale flag by raising another flag covering
+the same records or proposing a change to one of them. Review checks both
+runs and the complete list of matching items against counted receipts.
+A checked proposal replaces the stale flag immediately. Rejecting that
+proposal leaves the record unchanged and does not revive the old flag.
+Changing the record takes a separate decision and apply. An empty pass
+leaves the flag visible. After two unresolved attempts or if the receipt
+ledger is damaged, a person takes over.
+
+If both records now agree, use a current contradiction plan. Substitute
+its `plan_id` and a `flag` reference from `rechecks`. Both records must
+be in the selection. Keep the same budget for both commands.
+
+```sh
+tendmem curate contradiction --plan
+tendmem curate contradiction --conflict-gone 'RUN#ITEM' --plan-id DIGEST
+tendmem review REPORT_RUN
+tendmem review REPORT_RUN --accept REPORT_ITEM --confirm-as-person
+```
+
+The report alone leaves the old flag in place. Acceptance closes it
+without writing either record. Reject the report to keep the flag.
+A changed record requires another look. The file store cannot authenticate
+a person's identity against another process with write access.
+
+## Slow down an overactive curator
+
+The optional acceptance floor defaults to off. A floor of 0.25 means one
+accepted change in four. The rot curator counts proposals across three
+fully reviewed passes with changes and verified review receipts. Flags
+and incomplete reviews do not count. Other built-in curators already
+only flag. Below the floor, rot produces flags until a person resets the
+window. Check the budget or look for `flag_only` in the plan.
+
+```sh
+tendmem config set curation.accept_floor 0.25
+tendmem budget
+tendmem budget --reset-flag-only --confirm-as-person
+```
+
+Resetting starts a new window and keeps the configured floor. A reset
+can leave an unverifiable old pass behind, but cannot repair a damaged
+receipt ledger. Lowering
+the floor or setting it to zero requires a person to confirm the config
+change.
+
+## Find out what actually changed
+
+Accepting an item records a decision. A separate apply checks that the
+record and evidence still match. If either changes, an accepted correction
+can remain unapplied. Inspect the recorded outcomes with either command.
+
+```sh
+tendmem review RUN --outcomes
+tendmem review RUN --outcomes --format json
+```
+
+Each row identifies a reviewed item, its target, the action, review number
+and outcome. The report uses counted receipts, verifies the proposal and
+decision files against their digests, and matches every accepted item to
+exactly one outcome for that apply. It displays no evidence, statements
+or raw failure messages. Keep record IDs private. Missing receipts may
+leave no rows. A refused audit calls for `tendmem doctor` and a check of
+the store history. File access remains the [trust boundary](../SECURITY.md).
+
+| Outcome | Next step |
+| --- | --- |
+| `applied` | Inspect the result with `get` or `history`. |
+| `stale` | Inspect the current record and source. A new proposal needs current evidence. |
+| `refused` | Review the original apply diagnostics and the current configuration before trying again. |
+
+New stale or refused applies with a verified receipt return the item to
+review. A resolved flag can therefore regain its label. The old decision
+remains in history. Use a fresh decision and its new digest, or reject
+the item and request a corrected proposal. An unchanged proposal still
+has to match its original evidence. Earlier receipts without reason codes
+are available for inspection and do not reopen decisions.
+
+For a stale or refused item, first check for an existing open flag. When
+the target still exists and has no open flag, a person can request a new
+review from the terminal.
+
+```sh
+tendmem review RUN --follow-up ITEM --confirm-as-person
+```
+
+The prompt names the action and current target. Confirmation creates a
+**new flag** that cites the current record. Inspect it with the printed
+review command. The new flag carries no prior successor, statement or
+approval. It cannot apply a correction on its own. The original decision
+remains in history. Never reuse an earlier apply command. For a new change
+that requires evidence, run a fresh curator pass with that evidence.

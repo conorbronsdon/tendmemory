@@ -217,12 +217,12 @@ def test_b1_04_hand_computed_digests_pin_the_conventions():
         # heading: whitespace-only lines are blank and trimmed at both ends.
         ("## Status\n \n\tOpen.\n  \n## Next\n", {"kind": "heading", "heading": "Status"},
          "2104e1216cd812877e627461286d6c2a16170e63c3377ad917fe120d28fc0f81"),
-        # json_path: sorted keys, no spaces, non-ASCII escaped as \\uXXXX.
+        # json_path: value tag, sorted keys, no spaces, non-ASCII escaped as \\uXXXX.
         ('{"r": {"b": 1, "a": "caf\u00e9"}}', {"kind": "json_path", "path": "$.r"},
-         "f770f071a4e690b4eb9a5e85a17db49dd4910cb629aa8b505e50a4ed0d70a270"),
+         "92ca4d34c99ac1add07eba461b6801336807c4cd4c69ecbfb779edeb77077f49"),
     ]
     for text, select, digest in cases:
-        assert span_digest(sel.select(text, select).span) == digest, select
+        assert sel.select(text, select).sha256 == digest, select
 
 
 # 6. Every source read, pointer resolution included, draws on one budget ----
@@ -548,7 +548,7 @@ def test_b3_01_yaml_scalars_select_as_their_source_text(name, doc, source_text):
     found = sel_mod.select(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert found.status == sel_mod.OK
     assert found.span == source_text
-    assert span_digest(found.span) == span_digest(source_text)
+    assert found.sha256 == span_digest(source_text)
     assert source_text in sel_mod.value_tokens(doc, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
 
 
@@ -722,21 +722,31 @@ def test_b4_02_a_merge_key_alias_is_refused_too():
     assert not found.ok and "alias" in found.reason
 
 
-def test_b4_03_the_eval_checker_reads_yaml_by_its_locator(tmp_path):
-    (tmp_path / "release.yaml").write_text("state: open\n", encoding="utf-8")
+@pytest.mark.parametrize("raw,quote,digest", [
+    ("open", "open", span_digest("open")),
+    ("yes", "true", "eb687d44870659ff3937ef2923dfd6cc9fcf7bbbf763324d01f51dcd9a1d7d41"),
+    ('"true"', "true", "079e809f0ac219409084ce816c628139c20e5f51dceed0f94e2225854e16c6d2"),
+])
+def test_b4_03_the_eval_checker_reads_yaml_by_its_locator(tmp_path, raw, quote, digest):
+    (tmp_path / "release.yaml").write_text("state: %s\n" % raw, encoding="utf-8")
     mod = _checker()
     ctx = mod.Ctx({"name": "tmp", "dir": str(tmp_path), "locators": {"cfg/release.yaml": "release.yaml"}})
     record = {"sources": [{"ref": "cfg/release.yaml", "select": {"kind": "json_path", "path": "$.state"},
-                           "sha256": span_digest("open")}]}
+                           "quote": quote, "sha256": digest}]}
     mod.check_sources(record, ctx, "before", "tmp")
     assert mod.R.failures == []
     assert mod.R.counts["digests"] == 1
+    if quote == "true":
+        record["sources"][0]["sha256"] = span_digest(quote)
+        mod.check_sources(record, ctx, "before", "tmp")
+        assert len(mod.R.failures) == 1
 
 
 @pytest.mark.parametrize("raw,span", [("0x10", "16"), ("1_000", "1000"), ("yes", "true"), ("~", "null")])
 def test_b4_yaml_scalars_hash_as_their_canonical_value(raw, span):
     found = sel_mod.select("state: %s\n" % raw, {"kind": "json_path", "path": "$.state"}, "cfg/release.yaml")
     assert found.span == span
+    assert found.sha256 == span_digest(span, json_string=False)
 
 
 # Round 6: one key check over the composed node graph ------------------------

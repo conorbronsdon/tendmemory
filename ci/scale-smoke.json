@@ -1,0 +1,10 @@
+{
+  "workload": "local-table-v1",
+  "records": 32,
+  "samples": 3,
+  "median_ms": {
+    "recall": 900,
+    "check_since": 1000,
+    "lint": 1300
+  }
+}

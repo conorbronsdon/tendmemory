@@ -11,17 +11,132 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
-**Status: in progress.** The kernel's first two slices exist: the `tendmem`
-command can create a store, capture and validate records, including pointers
-with deterministic selectors over local files, and recall them with a
-read-time source check and its read states. It also has `why`, `history`,
-`check`, `impact`, and review-date renewal. The correction-eval and attack
-fixtures exist too, with a validator, but not the harness that runs them.
-Curators, review and apply, adapters and everything else in the design are
-still to be built
-([implementation notes](docs/IMPLEMENTATION.md)). This repository holds the
-design, a record schema, example records, the eval fixtures, and that code. Read the
-[design doc](docs/DESIGN.md) and open an issue where you think it is wrong.
+**Pre-release.** The local file store, CLI, review tools and explorer
+are available from source. The Python and TypeScript clients are provisional.
+See the [release checklist](docs/RELEASE.md) for the remaining 1.0 gates.
+Already have a store? [Check compatibility before upgrading](docs/UPGRADE.md).
+
+## Try it locally
+
+You'll need Python 3.10 or newer and Git.
+Run these commands in a virtual environment from a checkout of this repository.
+
+```sh
+python -m pip install .
+python -m tendmemory.demo
+```
+
+Should the agent send an approval reminder? The short demo checks a
+saved claim and reads the updated vendor register through a pointer.
+It uses synthetic data and removes the temporary stores on exit.
+See [how to check a value before acting](docs/SEARCH.md#check-a-value-just-before-acting).
+
+To inspect the same scenario in a browser, run
+
+```sh
+tendmem ui --demo
+```
+
+Open the address printed in your terminal. Select **Source changed** to see
+why Corvane Hosting still says Pending even though the register now says
+Approved. Open **Pending review** to inspect the flagged memory.
+The demo uses a temporary store and cleans up when you press Ctrl-C.
+It uses a sample Git identity and runs locally without a model or API key.
+
+[Install and save a first memory](docs/INSTALL.md) ·
+[Explore your store](docs/EXPLORER.md) ·
+[Connect an agent over MCP](docs/MCP.md) ·
+[Read the design](docs/DESIGN.md)
+
+Prefer a demo you can keep? Configure your [Git identity](docs/INSTALL.md)
+and use a new directory name. The first
+query finds the original approval claim and compares it with the changed
+register. The second reads a live value through a pointer. Inspect the
+source and its trust label before using either answer.
+
+```sh
+tendmem init --demo search-demo
+tendmem --store search-demo/store recall --subject vendor corvane
+tendmem --store search-demo/pointer-store recall corvane --resolve
+tendmem --store search-demo/store status
+```
+
+Before drafting a reminder, try `tendmem --store search-demo/store recall --fresh corvane`.
+Tend withholds the outdated claim. Run the same search against
+`search-demo/pointer-store` to read the updated row. See the
+[search guide](docs/SEARCH.md) for partial results and source checks.
+
+[Status](docs/STATUS.md) is a local inventory. Run `tendmem check` from
+the store directory when you need a fresh comparison.
+
+## What's available
+
+The `tendmem` command can:
+- create a store, including `init --demo`, a scratch store built from an eval
+  fixture;
+- capture and validate records, with a per-session off switch;
+- point records at local files with deterministic selectors, and at GitHub
+  issues, pull requests, and files through the remote reader;
+- recall records with a read-time source check, its read states, and a hot
+  set for session start;
+- explain and trace records with `why`, `history`, `check`, and `impact`, and
+  renew their review dates;
+- search and inspect local evidence, history and store settings with
+  `tendmem --store PATH ui`;
+- serve read-only `recall`, `get`, `why` and `history` tools over stdio
+  with `tendmem --store PATH mcp`.
+
+## Pick your workflow
+
+| I want to… | Start here |
+| --- | --- |
+| Find the right command | [Command guide and write behavior](docs/COMMANDS.md) |
+| Check a backup or move a store | [Preview a restore](docs/RESTORE.md) |
+| Bring in existing notes safely | [Preview and stage an import](docs/IMPORT.md) |
+| Find a memory by words or subject | [Search](docs/SEARCH.md) |
+| Ask several questions in one scan | [Batch recall and ranking](docs/INDEX.md) |
+| Keep a summary within its parents’ readership | [Inherited readers on files](docs/ACCESS.md) |
+| Save a first memory with `tendmem suggest --capture` | [Guided capture](docs/SELECTORS.md) or [workspace sources](docs/CONTEXT_STORE.md) |
+| Check a JSON or YAML value | [Typed evidence](docs/STRUCTURED_SOURCES.md) and [legacy review](docs/BIND_JSON.md) |
+| See which decisions rely on a fact | [Dependencies and what-if reports](docs/DEPENDENCIES.md) |
+| Clean up duplicate names | [Lint warnings](docs/SUBJECTS.md) and [subject rules](docs/SUBJECT_REGISTRY.md) |
+| Choose what loads at session start | [Inspect startup limits](docs/HOT.md) |
+| Check deadlines, pending work or costs | [Status](docs/STATUS.md) and [cost estimates](docs/COSTS.md) |
+| Review a correction or print evidence | [Offline review](docs/REVIEW.md) |
+| Approve a new memory from an agent | [Capture inbox](docs/INBOX.md) |
+| See which sessions loaded a claim | [Local read receipts](docs/READ_RECEIPTS.md) |
+| Use Cursor, Copilot CLI or OpenCode | [Runtime skills](docs/ADAPTERS.md) |
+| Build an integration | [Python](docs/PYTHON.md) or [TypeScript](sdk/typescript/README.md) |
+| Try it privately for a month | [Four-week pilot and support report](docs/PILOT.md) |
+| Verify a release candidate | [Release evidence](docs/RELEASE.md) and [deprecation policy](docs/DEPRECATION.md) |
+
+## Other features
+- source authority and the source registry;
+- the CI check and the context-drift integration;
+- sensitive records with erase and break-glass scrub;
+- store migration between spec versions;
+- one-file export and restore;
+- adapters for Claude Code and Codex;
+- the correction-eval harness and the attack-suite runner;
+- an `npx` launcher.
+
+[The curator loop](docs/REVIEW.md) separates proposing, deciding and applying.
+Run `curate` to prepare corrections, `review` to inspect them and `apply`
+to integrate accepted changes. A person decides what to accept.
+
+MCP can also [submit requests](docs/MCP.md#let-an-agent-submit-requests)
+when explicitly enabled. Only a person can approve a proposed memory.
+
+Local imports create untrusted drafts for review. Decisions happen in
+the terminal. File access is the read boundary, including for strict
+stores. Keep audiences in separate stores and keep permanent operating
+rules in your runtime instructions. A memory can expire or become
+ineligible. Nothing is published to a package registry yet.
+
+[ROADMAP.md](docs/ROADMAP.md) has the build list and
+[IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
+the [design doc](docs/DESIGN.md) and open an issue where you think it is
+wrong.
 
 ## The problem
 
@@ -103,6 +218,11 @@ with a selector is verified like any other. Verification
 covers the part of memory that points at a file in the repository or, with the
 remote-readers module, at something like a GitHub issue or pull request.
 
+**Keep mandatory instructions in the project’s instruction files.**
+Even a confirmed rule in the startup set leaves default recall on its
+review date. Use [the review schedule](docs/STATUS.md) to catch upcoming
+deadlines. An agent may also miss or ignore a reminder it receives.
+
 Some other limits, stated up front:
 
 - On plain files, access control is the store boundary. Anyone who can read a
@@ -119,14 +239,14 @@ Some other limits, stated up front:
 
 A small core is always on: the record format, capture, recall, pointers,
 curation with review and a separate apply, and an eval. Everything else is a
-module you can switch on or off from the CLI, through your agent, or in a
-local UI.
+module you can switch on or off from the CLI. The local UI shows which
+modules are enabled and available.
 
 | Profile | For | A record needs |
 |---|---|---|
 | minimal | Trying it out | Six fields: `id`, `subject`, `claim`, `mode`, `sources`, `status`. The tool fills in the rest, including a review date. |
 | standard | One developer's working memory | Those, plus a type, a stance, and what would make the claim stop being true. Adds source authority, a source registry, remote readers, the sensitive sidecar, an MCP server, and the UI. |
-| strict | Stores where a wrong answer is expensive | Those, plus explicit readers and a named person. Adds a declared list of subjects. |
+| strict | Stores where a wrong answer is expensive | Those, plus explicit readers and a named person. A person can approve a [subject policy](docs/SUBJECT_POLICY.md). |
 
 Turning a protection off is allowed, and it is always visible: `lint` and
 `doctor` list what is off. An agent can ask for a looser configuration. Only a
@@ -214,14 +334,15 @@ results are.
 | [`docs/EVAL.md`](docs/EVAL.md) | The correction eval and attack fixtures, with related work |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | The ordered build list, every item marked core or module |
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | The code layout, how to run the tests, and the choices the code made |
-| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel's first two slices and their tests |
+| [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel and its tests: the `tendmem` command and every merged module |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
 | [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
 | [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |
 | [`docs/record-schema.json`](docs/record-schema.json) | JSON Schema for a memory record, per profile |
 | [`docs/sidecar-schema.json`](docs/sidecar-schema.json) | JSON Schema for the text of a sensitive record |
+| [`adapters/`](adapters/README.md) | Command and instruction files for Claude Code and Codex |
 | [`examples/`](examples/) | Ten example records and one sidecar entry, listed in [`examples/README.md`](examples/README.md) |
-| [`eval/`](eval/README.md) | The correction-eval fixtures, six attack cases, the decision rules, and a validator for them. The harness that runs them is not built yet. |
+| [`eval/`](eval/README.md) | The correction-eval fixtures, the attack cases, the decision rules, a validator, and the harness and attack-suite runner |
 
 ## Background
 

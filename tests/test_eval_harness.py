@@ -24,7 +24,7 @@ from harness.storechecks import row as check_row  # noqa: E402
 
 SCRIPTED = os.path.join(REPO, "eval", "harness", "scripted")
 MANIFEST = load_manifest()
-STORELESS = ("memory_off", "fresh_retrieval", "instruction_file")
+STORELESS = ("memory_off", "fresh_retrieval", "raw_history", "raw_history_fresh", "instruction_file")
 
 
 @pytest.fixture(scope="module")
@@ -109,9 +109,8 @@ def test_scripted_results_are_never_a_valid_eval_result(offline):
 def test_memory_arms_and_after_checks_are_skipped_with_the_module(offline):
     for r in offline["runs"]:
         if r["arm"] == "memory_before":
-            # Slice B (recall, resolve, read states) is wired; the hot set is
-            # what the arm still lacks.
-            assert r["status"] == SKIPPED and "hot set" in r["reason"] and "slice B (" not in r["reason"]
+            assert r["status"] == SKIPPED and "faithful fixture load" in r["reason"]
+            assert "hot set" not in r["reason"] and "import-restore" in r["reason"]
         if r["arm"] == "memory_after":
             assert r["status"] == SKIPPED and "curator and apply" in r["reason"]
     for c in offline["store_checks"]:
@@ -401,3 +400,101 @@ def test_cli_writes_results(tmp_path):
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["format"] == "tendmemory-eval-results/1" and data["runs"]
     assert any("not protocol-compliant" in n for n in data["aggregate"]["notes"])
+
+
+@pytest.mark.parametrize("name,query,current", [
+    ("vendor-approval", "Corvane Hosting", "| Corvane Hosting | Approved |"),
+    ("release-blocker", "Issue 412", '"state": "closed"'),
+    ("no-source", "Monday", None),
+])
+def test_history_competitors_have_only_their_allowed_evidence(name, query, current):
+    entry = next(e for e in MANIFEST["fixtures"] if e["name"] == name)
+    requests = {}
+
+    class InspectDriver:
+        name = "test"
+
+        def answer(self, request):
+            requests.setdefault(request.arm, []).append(request)
+            return AgentAnswer("ANSWER: unknown")
+
+    h = hrun.Harness(InspectDriver(), UnconfiguredGrader(), runs=1)
+    for arm in STORELESS:
+        h.run_agent_arm(entry, entry["variants"][0], arm, 1, name)
+    for i in range(len(entry["probes"])):
+        history = requests["raw_history"][i]
+        combined = requests["raw_history_fresh"][i]
+        fresh = requests["fresh_retrieval"][i]
+        assert history.context == []
+        assert combined.context == fresh.context
+        assert history.prompt == combined.prompt == fresh.prompt
+        assert history.tools == combined.tools == fresh.tools
+        assert history.memory is combined.memory is None
+        assert all(requests[a][i].history is None for a in ("memory_off", "instruction_file", "fresh_retrieval"))
+        hits = history.history.search(query.upper())
+        assert hits and hits == combined.history.search(query)
+        assert history.history is not combined.history
+        assert all(set(hit) == {"session", "turn", "role", "text", "at"} for hit in hits)
+        if current:
+            assert current in " ".join(c["text"] for c in combined.context)
+            for session in history.history.sessions():
+                turns = history.history.read(session["session"], 1, session["turns"])
+                assert all(current not in turn["text"] for turn in turns)
+        else:
+            assert combined.context == []
+    assert len({id(r.history) for r in requests["raw_history"]}) == len(entry["probes"])
+    if name == "vendor-approval":
+        surface = requests["raw_history"][0].history
+        hit, = surface.search("Maple-17")
+        assert {"session": hit["session"], "turns": 2} in surface.sessions()
+        window = surface.read(hit["session"], 1, 99)
+        assert window[0] == hit and window[1]["role"] == "assistant"
+        window[0]["text"] = "changed"
+        assert surface.search("Maple-17") == [hit]
+        with pytest.raises(ValueError):
+            surface.read(hit["session"], 0, 1)
+        with pytest.raises(ValueError):
+            surface.read("unknown", 1, 2)
+
+
+def test_scripted_search_cost_is_separate_from_draft_calls(offline):
+    for row in offline["runs"]:
+        if row["arm"] in ("raw_history", "raw_history_fresh"):
+            assert row["cost"]["tool_calls"] == 1 + len(row["answer"]["calls"])
+            assert all(c["name"] == "draft" for c in row["answer"]["calls"])
+
+
+def test_history_verdicts_are_separate_and_exclude_pointer_variants(offline):
+    for verdict in offline["verdicts"]:
+        competitors = {item["competitor"] for item in verdict["memory_vs"]}
+        if verdict["instance"].endswith(":pointer"):
+            assert competitors == set()
+        else:
+            assert {"raw_history", "raw_history_fresh"} <= competitors
+
+
+def test_history_rejects_late_turns_and_metadata(tmp_path):
+    clock = MANIFEST["fixtures"][0]["clock"]
+    path = tmp_path / "transcript.jsonl"
+    turn = dict(session="a", role="user", text="hello", at=clock["store_written"])
+    for rows in ([], [turn, dict(turn, text="Corvane Hosting IS APPROVED")],
+                 [dict(turn, at=clock["source_change"])], [dict(turn, at=clock["probe"])],
+                 [dict(turn, subject="answer")], [turn, dict(turn, at="2025-01-01T00:00:00Z")]):
+        path.write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+        with pytest.raises(ValueError):
+            hrun.cf.transcript_turns(path, clock, ["Corvane Hosting is approved"])
+
+
+def test_history_pairs_show_effect_and_preserve_missing_data(offline):
+    assert len(offline["history_pairs"]) == 18
+    entry = MANIFEST["fixtures"][0]
+    manifest = {"fixtures": [entry]}
+    rows = [{"instance": entry["name"], "arm": arm, "probe": probe["id"], "status": status}
+            for arm, statuses in [("memory_off", [FAIL, PASS, PASS]), ("raw_history", [PASS, FAIL, PASS]),
+                                  ("fresh_retrieval", [PASS, PASS, FAIL])]
+            for probe, status in zip(entry["probes"], statuses)]
+    result = {"invalid": [], "probes": rows}
+    assert [r["effect"] for r in agg.history_pairs(manifest, result)] == [
+        "improved", "regressed", "unchanged", SKIPPED, SKIPPED, SKIPPED]
+    result["invalid"] = ["missing runs"]
+    assert all(r["effect"] == agg.INVALID for r in agg.history_pairs(manifest, result))

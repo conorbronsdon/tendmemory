@@ -1,0 +1,11 @@
+{
+  "number": 418,
+  "title": "Handle empty tables in the 2.4 migration script",
+  "state": "open",
+  "labels": [],
+  "assignees": [],
+  "comments": 0,
+  "closed_at": null,
+  "body": "Fixes #412.",
+  "pull_request": {"url": "https://api.github.com/repos/example-org/infra/pulls/418"}
+}

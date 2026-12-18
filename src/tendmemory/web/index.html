@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Memory explorer · tendmemory</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="wordmark">
+        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true" fill="currentColor">
+          <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"/>
+        </svg>tendmemory
+      </div>
+      <span id="scope"></span>
+      <span class="local"><span data-icon="lock"></span> Local · Read only</span>
+      <div class="actions">
+        <button id="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" aria-keyshortcuts="?"><span data-icon="keyboard"></span></button>
+        <button id="settings" disabled><span data-icon="sliders"></span> Store settings</button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <h1>Memory explorer</h1>
+      <div class="tools">
+        <span id="checked" role="status">Checking sources…</span>
+        <button id="inbox" aria-haspopup="dialog" hidden><span data-icon="inbox"></span> Inbox <strong id="draft-count"></strong></button>
+        <button id="refresh"><span data-icon="refresh"></span> Refresh</button>
+      </div>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <div id="workspace" hidden>
+      <section id="welcome" aria-labelledby="start-title" hidden></section>
+      <nav id="filters" aria-label="Filter by source check"></nav>
+      <div class="panels">
+        <section class="list" aria-label="Memories">
+          <div class="search">
+            <label><span data-icon="search"></span><input id="query" type="search" aria-label="Search memories" aria-keyshortcuts="/" placeholder="Search memories…" autocomplete="off" spellcheck="false" maxlength="500"><kbd>/</kbd></label>
+            <nav id="views" aria-label="Quick filters"></nav>
+            <button id="source-filter" hidden></button>
+            <div class="sort"><span id="count" role="status"></span>
+              <select id="order" aria-label="Sort memories">
+                <option value="attention">Needs attention first</option>
+                <option value="due">Next deadline</option>
+                <option value="recent">Newest first</option>
+                <option value="subject">Subject A–Z</option>
+              </select>
+            </div>
+          </div>
+          <div id="results" role="group" aria-label="Results. Use arrow keys to browse."></div>
+        </section>
+        <article id="detail" tabindex="-1" aria-label="Selected memory">
+          <div class="reader">
+            <button id="back"><span data-icon="back"></span> Results</button>
+            <div id="badges"></div>
+            <div class="paging">
+              <button id="prev" aria-label="Previous memory" title="Previous memory"><span data-icon="prev"></span></button>
+              <span id="position" aria-live="polite"></span>
+              <button id="next" aria-label="Next memory" title="Next memory"><span data-icon="next"></span></button>
+            </div>
+          </div>
+          <div id="content"></div>
+        </article>
+      </div>
+      <footer id="notice"></footer>
+    </div>
+  </main>
+  <dialog id="drafts" aria-labelledby="drafts-title">
+    <form method="dialog"><h2 id="drafts-title">Capture inbox</h2><button aria-label="Close"><span data-icon="close"></span></button></form>
+    <div id="draft-list"></div>
+  </dialog>
+  <dialog id="store-settings" aria-labelledby="settings-title">
+    <form method="dialog"><h2 id="settings-title">Store settings</h2><button aria-label="Close"><span data-icon="close"></span></button></form>
+    <div id="config"></div>
+  </dialog>
+  <dialog id="shortcuts" aria-labelledby="help-title">
+    <form method="dialog"><h2 id="help-title">Keyboard shortcuts</h2><button aria-label="Close"><span data-icon="close"></span></button></form>
+    <dl>
+      <div class="pair"><dt>Search memories</dt><dd><kbd>/</kbd></dd></div>
+      <div class="pair"><dt>Browse results</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+      <div class="pair"><dt>First or last result</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>
+      <div class="pair"><dt>Move one page</dt><dd><kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
+      <div class="pair"><dt>Open the selected memory</dt><dd><kbd>Enter</kbd></dd></div>
+      <div class="pair"><dt>Switch detail tabs when focused</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+      <div class="pair"><dt>Return to results or clear search</dt><dd><kbd>Esc</kbd></dd></div>
+      <div class="pair"><dt>Show shortcuts</dt><dd><kbd>?</kbd></dd></div>
+    </dl>
+    <p class="muted">Use your browser’s Back and Forward buttons to revisit a view.</p>
+  </dialog>
+</body>
+</html>

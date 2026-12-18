@@ -82,11 +82,41 @@ class RealRepoBuild(unittest.TestCase):
                     )
 
     def test_every_doc_has_a_page(self):
-        expected = {"index.html", "SECURITY.html"} | {
+        expected = {
+            "index.html", "SECURITY.html", "adapters/index.html", "adapters/claude-code/index.html",
+            "adapters/codex/index.html", "sdk/typescript/index.html", "examples/index.html",
+            "npm/index.html", "npm/RELEASING.html", "conformance/index.html", "eval/index.html",
+            "eval/RULES.html",
+        } | {
             f"docs/{p.stem}.html" for p in (REPO_ROOT / "docs").glob("*.md")
         }
         built = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*.html")}
         self.assertEqual(built, expected)
+
+    def test_offline_pages_and_navigation(self):
+        for page in self.site.pages.values():
+            with self.subTest(page=page.source):
+                text = (self.out / page.output).read_text(encoding="utf-8")
+                self.assertNotIn("<script", text)
+                self.assertNotRegex(text, r'src="(?:https?:)?//')
+                self.assertIn('class="skip" href="#doc-main"', text)
+                self.assertIn('class="browse" href="#doc-guides"', text)
+                self.assertIn('class="close" href="#doc-main"', text)
+                self.assertEqual(text.count('aria-current="page"'), 1)
+                nav = text.split('<nav id="doc-guides"', 1)[1].split("</nav>", 1)[0]
+                for destination in self.site.pages.values():
+                    href = build_site.rel_url(page.output, destination.output)
+                    self.assertIn(f'href="{href}"', nav)
+
+    def test_home_guides_and_runtime_walkthroughs(self):
+        home = (self.out / "index.html").read_text(encoding="utf-8")
+        starts = home.split('aria-label="Quick starts"', 1)[1].split("</nav>", 1)[0]
+        for name in ("INSTALL", "EXPLORER", "IMPORT", "MCP"):
+            self.assertIn(f'href="docs/{name}.html"', starts)
+        adapters = (self.out / "adapters/index.html").read_text(encoding="utf-8")
+        article = adapters.split("<article>", 1)[1].split("</article>", 1)[0]
+        for runtime in ("claude-code", "codex"):
+            self.assertIn(f'href="{runtime}/index.html"', article)
 
     def test_link_check_passes_on_output(self):
         self.assertEqual(build_site.check_links(self.out), [])
@@ -149,6 +179,70 @@ class FixtureBuilds(unittest.TestCase):
         self.assertIn('href="../index.html"', spec)
         self.assertRegex(spec, r"<li>Item<ul>\s*<li>nested</li>")
         self.assertTrue((self.out / "schema/s.json").is_file())
+
+    def test_local_guides_and_absolute_site_links_keep_anchors(self):
+        write_tree(self.root, {
+            "adapters/codex/README.md": "# Codex\n\n## Setup\n",
+            "adapters/codex/private.md": "# Private\n",
+            "docs/EXTRA_GUIDE.md": """\
+                # Extras
+
+                [Setup](../adapters/codex/#setup)
+                [The spec](https://tendmemory.com/docs/SPEC.html?view=plain#2-rules)
+                [Schema](//www.tendmemory.com/schema/s.json)
+                [Home](https://tendmemory.com/)
+                """,
+        })
+        self.build()
+        page = (self.out / "docs/EXTRA_GUIDE.html").read_text(encoding="utf-8")
+        self.assertIn('aria-current="page">Extra Guide', page)
+        article = page.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertIn('href="../adapters/codex/index.html#setup"', article)
+        self.assertIn('href="SPEC.html?view=plain#2-rules"', article)
+        self.assertIn('href="../schema/s.json"', article)
+        self.assertIn('href="../index.html"', article)
+        self.assertFalse((self.out / "adapters/codex/private.html").exists())
+
+    def test_workflow_guide_labels(self):
+        expected = {"STATUS": "Store status", "BIND_JSON": "Review legacy JSON types",
+                    "COSTS": "Cost estimates", "CONTEXT_STORE": "Context store"}
+        write_tree(self.root, {f"docs/{name}.md": "# A guide" for name in expected})
+        self.build()
+        home = (self.out / "index.html").read_text(encoding="utf-8")
+        for name, label in expected.items():
+            self.assertIn(f'href="docs/{name}.html">{label}</a>', home)
+
+    def test_outline_escapes_labels_and_distinguishes_repeated_headings(self):
+        write_tree(self.root, {"docs/EXTRA.md": "# Guide\n\n## A & B\n\n## A & B\n\n## `<tag>`\n"})
+        self.build()
+        text = (self.out / "docs/EXTRA.html").read_text(encoding="utf-8")
+        outline = text.split('aria-label="On this page"', 1)[1].split("</nav>", 1)[0]
+        self.assertIn('href="#a--b">A &amp; B', outline)
+        self.assertIn('href="#a--b-1">A &amp; B', outline)
+        self.assertIn("&lt;tag&gt;", outline)
+        self.assertNotIn("<tag>", outline)
+
+    def test_badges_keep_text_and_intro_lists_render(self):
+        write_tree(self.root, {"docs/EXTRA.md": """\
+            # Guide
+
+            [![Support](https://example.org/badge.svg)](https://example.org)
+
+            Steps
+            - First
+            - Second
+
+            ```
+            Commands
+            - untouched
+            ```
+            """})
+        self.build()
+        text = (self.out / "docs/EXTRA.html").read_text(encoding="utf-8")
+        self.assertIn('href="https://example.org"><span class="badge">Support</span>', text)
+        self.assertNotIn("badge.svg", text)
+        self.assertRegex(text, r"<ul>\s*<li>First</li>\s*<li>Second</li>")
+        self.assertIn("Commands\n- untouched", text)
 
     def assert_fails(self, needle: str):
         with self.assertRaises(build_site.BuildError) as ctx:

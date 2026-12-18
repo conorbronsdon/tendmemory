@@ -1,0 +1,9 @@
+- id: tendmem-impact
+  name: Check Tend memory impact
+  description: Compare selected source spans between the two pre-push commits.
+  language: python
+  entry: python -I -B -m tendmemory.pre_commit
+  minimum_pre_commit_version: "3.2.0"
+  stages: [pre-push]
+  always_run: true
+  pass_filenames: false

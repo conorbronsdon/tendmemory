@@ -2,7 +2,7 @@
 
 Usage: python site/build_site.py [--out DIR]
 
-Pages come from README.md (the home page), SECURITY.md and docs/*.md. JSON
+Pages come from README.md, SECURITY.md, docs/*.md and selected workflow guides. JSON
 schemas anywhere in the repository whose `$id` starts with
 https://tendmemory.com/ are copied to the path their `$id` names, so the
 `$id` resolves once the output is served at the root of tendmemory.com.
@@ -44,6 +44,74 @@ GITHUB_REF = "main"
 # Directories never searched for schemas or treated as link targets.
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "_build", ".pytest_cache"}
 
+# Guides outside docs/ are opt-in. Do not publish arbitrary Markdown such
+# as test records, eval inputs, agent instructions or local store contents.
+GUIDES = {
+    "Get started": {
+        "README.md": "Overview",
+        "docs/INSTALL.md": "Installation",
+        "docs/UPGRADE.md": "Existing stores",
+        "docs/COMMANDS.md": "Command guide",
+        "docs/PILOT.md": "Four-week pilot",
+        "docs/EXPLORER.md": "Your first memory",
+        "docs/IMPORT.md": "Import notes",
+        "docs/STATUS.md": "Store status",
+    },
+    "Work with memory": {
+        "docs/SEARCH.md": "Search and recall",
+        "docs/INDEX.md": "Batch search",
+        "docs/HOT.md": "Session startup budget",
+        "docs/SELECTORS.md": "Select evidence",
+        "docs/STRUCTURED_SOURCES.md": "JSON and YAML",
+        "docs/INBOX.md": "Review the inbox",
+        "docs/REVIEW.md": "Review corrections",
+        "docs/DEPENDENCIES.md": "Retraction impact",
+        "docs/SUBJECTS.md": "Overlapping memories",
+        "docs/READ_RECEIPTS.md": "Read receipts",
+        "docs/COSTS.md": "Cost estimates",
+    },
+    "Connect tools": {
+        "docs/MCP.md": "MCP server",
+        "adapters/README.md": "Runtime adapters",
+        "adapters/claude-code/README.md": "Claude Code",
+        "adapters/codex/README.md": "Codex",
+        "docs/ADAPTERS.md": "Cursor, Copilot and OpenCode",
+        "docs/PYTHON.md": "Python SDK",
+        "sdk/typescript/README.md": "TypeScript SDK",
+        "npm/README.md": "npm launcher",
+        "docs/CI.md": "CI checks",
+        "docs/CONTEXT_STORE.md": "Context store",
+    },
+    "Manage a store": {
+        "SECURITY.md": "Security",
+        "docs/MODULES.md": "Modules and profiles",
+        "docs/ACCESS.md": "Inherited readers",
+        "docs/SUBJECT_REGISTRY.md": "Subject registry",
+        "docs/SUBJECT_POLICY.md": "Subject policies",
+        "docs/BIND_JSON.md": "Review legacy JSON types",
+        "docs/RESTORE.md": "Check a backup",
+        "docs/MIGRATE.md": "Migrations",
+        "docs/SCALE.md": "Scale checks",
+    },
+    "Reference": {
+        "docs/SPEC.md": "Record format",
+        "examples/README.md": "Example records",
+        "conformance/README.md": "Conformance",
+        "docs/DESIGN.md": "Design",
+        "docs/IMPLEMENTATION.md": "Implementation",
+        "docs/EVAL.md": "Correction evaluation",
+        "docs/DELIVERY_SCENARIOS.md": "Delivery scenarios",
+        "eval/README.md": "Evaluation fixtures",
+        "eval/RULES.md": "Evaluation rules",
+    },
+    "Project": {
+        "docs/ROADMAP.md": "Roadmap",
+        "docs/RELEASE.md": "Release evidence",
+        "docs/DEPRECATION.md": "Deprecation policy",
+        "npm/RELEASING.md": "Releasing the launcher",
+    },
+}
+
 
 class BuildError(Exception):
     def __init__(self, errors: list[str]):
@@ -57,6 +125,8 @@ class Page:
     output: str  # output-relative posix path of the html file
     title: str = ""
     nav_label: str = ""
+    group: str = "More guides"
+    sections: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -72,13 +142,18 @@ class Site:
 
 def discover_pages(root: Path) -> dict[str, Page]:
     pages: dict[str, Page] = {}
-    if (root / "README.md").is_file():
-        pages["README.md"] = Page("README.md", "index.html", nav_label="Home")
-    if (root / "SECURITY.md").is_file():
-        pages["SECURITY.md"] = Page("SECURITY.md", "SECURITY.html", nav_label="Security")
+    for group, entries in GUIDES.items():
+        for src, label in entries.items():
+            if (root / src).is_file():
+                output = Path(src).with_suffix(".html")
+                if output.stem == "README":
+                    output = output.with_name("index.html")
+                pages[src] = Page(src, output.as_posix(), nav_label=label, group=group)
+    # A new doc is always reachable, even before someone groups it.
     for md in sorted((root / "docs").glob("*.md")):
         src = f"docs/{md.name}"
-        pages[src] = Page(src, f"docs/{md.stem}.html", nav_label=md.stem.title())
+        if src not in pages:
+            pages[src] = Page(src, f"docs/{md.stem}.html", nav_label=md.stem.replace("_", " ").title())
     return pages
 
 
@@ -179,6 +254,14 @@ class LinkRewriter(Treeprocessor):
             for attr in ("href", "src"):
                 if attr in el.attrib:
                     el.set(attr, rewrite_link(self.site, self.page, el.get(attr)))
+            if el.tag == "img" and urlsplit(el.get("src", "")).netloc:
+                # The README badges would contact a third party on every
+                # page load. Keep the links and their accessible names.
+                label = el.get("alt") or "Image"
+                el.tag = "span"
+                el.attrib.clear()
+                el.set("class", "badge")
+                el.text = label
 
 
 class SiteExtension(Extension):
@@ -249,26 +332,33 @@ def rewrite_link(site: Site, page: Page, url: str) -> str:
         site.errors.append(error)
         return "#"
     parts = urlsplit(url)
+    suffix = (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
+    if is_this_site(parts):
+        target = posixpath.normpath("/" + unquote(parts.path)).lstrip("/") or "index.html"
+        if target + "/README.md" in site.pages:
+            target += "/index.html"
+        return rel_url(page.output, target) + suffix
     if parts.scheme or parts.netloc or url.startswith("//"):
-        return url  # external, or this site by absolute URL: checked after the build
+        return url
     if not parts.path:
         return url  # same-page anchor, checked after the build
-    frag = f"#{parts.fragment}" if parts.fragment else ""
     target = posixpath.normpath(
         posixpath.join(posixpath.dirname(page.source), unquote(parts.path))
     )
     if target == ".." or target.startswith("../"):
         site.errors.append(f"{page.source}: link {url!r} points outside the repository")
         return url
+    if target + "/README.md" in site.pages:
+        target += "/README.md"
     if target in site.pages:
-        return rel_url(page.output, site.pages[target].output) + frag
+        return rel_url(page.output, site.pages[target].output) + suffix
     if target in site.schemas:
-        return rel_url(page.output, site.schemas[target]) + frag
+        return rel_url(page.output, site.schemas[target]) + suffix
     fs_path = site.root / target
     if fs_path.is_file():
-        return f"{GITHUB_BASE}/blob/{GITHUB_REF}/{target}{frag}"
+        return f"{GITHUB_BASE}/blob/{GITHUB_REF}/{target}{suffix}"
     if fs_path.is_dir() and target != ".":
-        return f"{GITHUB_BASE}/tree/{GITHUB_REF}/{target}{frag}"
+        return f"{GITHUB_BASE}/tree/{GITHUB_REF}/{target}{suffix}"
     site.errors.append(f"{page.source}: broken link {url!r} (no file {target})")
     return url
 
@@ -308,6 +398,10 @@ def reindent_lists(lines: list[str]) -> list[str]:
         if not stripped:
             out.append(line)
             continue
+        if not stack and indent < 4 and LIST_MARKER.match(stripped) and out and out[-1].strip():
+            # Python-Markdown requires a blank line before a list following
+            # introductory prose. GitHub permits the list on the next line.
+            out.append("")
         while stack and indent < stack[-1][0]:
             stack.pop()
         orig_col, new_col = stack[-1] if stack else (0, 0)
@@ -334,6 +428,8 @@ def render_page(site: Site, page: Page) -> str:
     body = md.convert(text)
     m = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
     page.title = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else page.nav_label
+    page.sections = [(anchor, html.unescape(re.sub(r"<[^>]+>", "", text)).strip())
+                     for anchor, text in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body, re.S)]
     return body
 
 
@@ -346,36 +442,89 @@ TEMPLATE = """<!DOCTYPE html>
 <link rel="stylesheet" href="{css}">
 </head>
 <body>
+<a class="skip" href="#doc-main">Skip to content</a>
 <header>
-<a class="brand" href="{home}">tendmemory</a>
-<nav>{nav}</nav>
+  <div class="bar">
+    <a class="brand" href="{home}">
+      <svg aria-hidden="true" width="29" height="29" viewBox="0 0 36 36" fill="currentColor">
+        <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"/>
+      </svg>
+      tendmemory <span>Docs</span>
+    </a>
+    <a class="browse" href="#doc-guides">Browse guides</a>
+    <a class="repo" href="{github}">GitHub <span aria-hidden="true">→</span></a>
+  </div>
 </header>
-<main>
-{body}
-</main>
-<footer>
-<p>Built from <a href="{source_url}">{source}</a>. Licensed under Apache-2.0.</p>
-</footer>
+<div class="layout">
+  <nav id="doc-guides" aria-label="Guides" tabindex="-1">
+    <a class="close" href="#doc-main">Close guides</a>
+    {nav}
+  </nav>
+  <main id="doc-main" tabindex="-1">
+    <div class="tools"><span>{group}</span>{outline}</div>
+    <article>
+    {body}
+    </article>
+    <footer>
+      <a href="#doc-main">Back to top ↑</a>
+      <a href="{source_url}">View source on GitHub</a>
+      <span>Apache-2.0</span>
+    </footer>
+  </main>
+</div>
 </body>
 </html>
 """
 
 
+def navigation(site: Site, page: Page) -> str:
+    groups: dict[str, list[str]] = {}
+    for dest in site.pages.values():
+        href = html.escape(rel_url(page.output, dest.output))
+        current = ' aria-current="page"' if dest is page else ""
+        label = html.escape(dest.nav_label)
+        groups.setdefault(dest.group, []).append(f'<li><a href="{href}"{current}>{label}</a></li>')
+    return "".join(f'<h2>{html.escape(group)}</h2><ul>{"".join(items)}</ul>' for group, items in groups.items())
+
+
+def outline(page: Page) -> str:
+    if len(page.sections) < 2:
+        return ""
+    items = "".join(f'<li><a href="#{html.escape(anchor)}">{html.escape(label)}</a></li>'
+                    for anchor, label in page.sections)
+    return ('<details><summary>On this page</summary>'
+            f'<nav aria-label="On this page"><ul>{items}</ul></nav></details>')
+
+
+def shortcuts(site: Site, page: Page) -> str:
+    paths = [
+        ("docs/INSTALL.md", "Install Tend", "Set up Python and check the CLI"),
+        ("docs/EXPLORER.md", "Explore a memory", "See a claim go stale in the demo"),
+        ("docs/IMPORT.md", "Bring your notes", "Preview local files before saving"),
+        ("docs/MCP.md", "Connect an agent", "Read from a store over MCP"),
+    ]
+    links = []
+    for src, title, hint in paths:
+        if src in site.pages:
+            href = html.escape(rel_url(page.output, site.pages[src].output))
+            links.append(f'<a href="{href}"><strong>{title}</strong><span>{hint}</span></a>')
+    return f'<nav class="starts" aria-label="Quick starts">{"".join(links)}</nav>' if links else ""
+
+
 def page_html(site: Site, page: Page, body: str) -> str:
-    nav = " ".join(
-        f'<a href="{html.escape(rel_url(page.output, p.output))}"'
-        + (' aria-current="page"' if p is page else "")
-        + f">{html.escape(p.nav_label)}</a>"
-        for p in site.pages.values()
-    )
+    if page.source == "README.md":
+        first, sep, rest = body.partition("<h2 ")
+        body = first + shortcuts(site, page) + sep + rest
     title = page.title if page.source == "README.md" else f"{page.title} | tendmemory"
     return TEMPLATE.format(
         title=html.escape(title),
         css=html.escape(rel_url(page.output, "style.css")),
         home=html.escape(rel_url(page.output, "index.html")),
-        nav=nav,
+        github=GITHUB_BASE,
+        group=html.escape(page.group),
+        nav=navigation(site, page),
+        outline=outline(page),
         body=body,
-        source=html.escape(page.source),
         source_url=html.escape(f"{GITHUB_BASE}/blob/{GITHUB_REF}/{page.source}"),
     )
 

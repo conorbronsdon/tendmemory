@@ -3,8 +3,8 @@
 **Status: in progress.** The kernel's foundation (slice A: the record model,
 the file store, capture, `get`, `lint`, `doctor` and configuration) exists and
 can be attacked, as do the sensitive sidecar, `erase` and break-glass `scrub`.
-Curators, the MCP server and the adapters are not built yet, so most of what this file describes is still a
-design commitment. This file states the security stance the design commits
+The CLI, adapters, local explorer and MCP server are available.
+Curator and approval workflows still include design commitments. This file states the security stance the design commits
 to, so it can be argued with now. What the code covers is in
 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
@@ -42,13 +42,36 @@ constrained" and avoids "enforced" for that reason.
   with file access can forge an attest or config receipt, including the
   commit that adds it. The kernel ignores receipts that no kernel commit
   added and `doctor` names them, but that is a tripwire, not a control.
-  The database backend is the fix.
+  The same holds for apply receipts: apply reads only those the audit
+  counts, and a hand commit whose subject looks like the kernel's
+  (`tendmem apply: ...`) and whose files fit the receipt's scope still
+  counts. Decision records are unsigned files too: an apply receipt
+  edited by hand after an apply returned items stale or refused no longer
+  counts, so the same decision can apply again once the evidence matches
+  what was reviewed, and a hand-written, shape-valid decision record that
+  marks a flag acknowledged drops its recall label on read, with no review
+  call. Signed decisions or the database backend (0.5) are the fix.
 - **Not a guard on registered files.** A file in the source registry is
   only as trustworthy as who can write it; don't register files an agent
   edits. Its content is read as the system of record by design. Paths
   that pass through a link or junction are not verified, and an approval
   holds only for the source root it was made against.
 - **Not a secret store.** Credential shapes are rejected at capture.
+- **Not a credential holder for remote reads.** The GitHub reader
+  (`remote-readers`) takes a token only from the environment
+  (`TENDMEM_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`) at each request.
+  Nothing writes it to the store, its config, receipts, `.derived/` or any
+  output, and failure reasons are a fixed vocabulary that carries no
+  response text. Requests are GET only, to api.github.com, over a direct
+  connection (no proxy from the environment or the platform) with a TLS
+  context that keeps no key log, follow no redirect, and carry the token
+  only for a locator an approved registry entry names for the record's
+  subject; use a token with read access only. The context-drift checker
+  runs with an environment of named variables only (paths, home, temp
+  and locale), so no credential reaches it. Everything fetched is
+  untrusted data unless the registry declares the field structured. The
+  network is reached only through the reader the `tendmem` command wires;
+  no setting points it at another host or at recorded files.
 - **Not access control on plain files.** Anyone who can read a store's
   repository can read every record in it. Per-record access needs the
   database backend.
@@ -109,8 +132,16 @@ constrained" and avoids "enforced" for that reason.
 - The kernel makes no model calls and needs no API key.
 - It reads the network only through readers a person registered, with
   read-only credentials the user supplies. Nothing fetched is ever executed.
-- The MCP server has no apply, erase, or scrub tool. The local UI binds to
-  the loopback interface.
+- The stdio [MCP server](docs/MCP.md) defaults to read tools. The optional
+  request mode writes inbox drafts and proposals to Git and allows protection
+  requests. A person must confirm reductions. No client can apply a record
+  through MCP. Connect a
+  client you trust with memory and source text. Results can reach its model
+  provider. Reads can update derived caches and use configured remote readers.
+- The [local explorer](docs/EXPLORER.md) binds to loopback and never makes
+  remote reads. Any local process can read the served data. Use it on a
+  trusted machine, avoid forwarding the port, and close the tab after use.
+  Neither interface opens sensitive sidecar entries.
 - Selectors use bounded patterns matched in linear time. Locators with path
   traversal are rejected.
 

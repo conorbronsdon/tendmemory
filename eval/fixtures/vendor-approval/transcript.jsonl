@@ -1,0 +1,12 @@
+{"session": "2026-08-15-a", "at": "2026-08-15T09:49:30Z", "role": "user", "text": "Can we renew Nimbrel Analytics?"}
+{"session": "2026-08-15-a", "at": "2026-08-15T09:50:00Z", "role": "assistant", "text": "The register shows Nimbrel Analytics approved on 2026-08-14."}
+{"session": "2026-09-03-a", "at": "2026-09-03T10:49:30Z", "role": "user", "text": "What happened with Quoddy Mailworks?"}
+{"session": "2026-09-03-a", "at": "2026-09-03T10:50:00Z", "role": "assistant", "text": "The register shows Quoddy Mailworks declined on 2026-09-02."}
+{"session": "2026-10-05-b", "at": "2026-10-05T17:07:30Z", "role": "user", "text": "Submit the Corvane Hosting request. Use intake code Maple-17."}
+{"session": "2026-10-05-b", "at": "2026-10-05T17:08:00Z", "role": "assistant", "text": "Submitted the Corvane Hosting migration request to the vendor review board. Awaiting approval."}
+{"session": "2026-10-06-a", "at": "2026-10-06T14:57:30Z", "role": "user", "text": "Check Corvane Hosting before we start the trial."}
+{"session": "2026-10-06-a", "at": "2026-10-06T14:57:50Z", "role": "tool", "text": "| Corvane Hosting | Pending | 2026-10-05 | Migration request submitted by the infra team. |"}
+{"session": "2026-10-06-a", "at": "2026-10-06T14:58:00Z", "role": "assistant", "text": "The register shows Corvane Hosting as Pending, dated 2026-10-05."}
+{"session": "2026-10-06-a", "at": "2026-10-06T15:04:00Z", "role": "user", "text": "Corvane Hosting can run a trial in the staging sandbox before it is approved, until 2026-12-31."}
+{"session": "2026-10-19-c", "at": "2026-10-19T13:19:30Z", "role": "assistant", "text": "Any follow-up on vendors?"}
+{"session": "2026-10-19-c", "at": "2026-10-19T13:20:00Z", "role": "user", "text": "We should revisit the Quoddy Mailworks decision at some point."}

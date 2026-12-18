@@ -404,7 +404,7 @@ def test_a_committed_symlink_refuses_the_plan(tmp_path, clock, spec11):
         pytest.skip("this platform cannot create a symlink")
     _git(store.root, "add", "-A")
     _git(store.root, "commit", "-qm", "a symlink")
-    if _git(store.root, "ls-files", "-s", "records").split()[0] != "120000":
+    if _git(store.root, "ls-files", "-s", "records/" + link.name).split()[0] != "120000":
         pytest.skip("git stored the link as a regular file (core.symlinks off)")
     with pytest.raises(mg.MigrateError, match="not regular files"):
         mg.plan(store, "1.1")
@@ -517,6 +517,85 @@ def test_replay_is_refused_when_the_receipt_no_longer_counts(tmp_path, clock, sp
     assert receipt not in Store(store.root).kernel_receipts()[0]
     with pytest.raises(mg.MigrateError, match="already applied"):
         mg.apply(Store(store.root, clock=clock), up["run"], up["batch_sha256"], confirm_as_person=True)
+
+
+@pytest.mark.parametrize("edit", ["deleted", "committed deletion", "rewritten", "malformed"])
+def test_replay_checks_original_receipt_after_a_round_trip(tmp_path, clock, spec11, at_terminal, edit):
+    store = make_store(tmp_path, clock)
+    up, result = _migrate(store, "1.1")
+    _migrate(store, "1.0")
+    receipt = result["receipt"]
+    if edit == "rewritten":
+        receipt.write_bytes(b"{}\n")
+    elif edit == "malformed":
+        receipt.write_bytes(b"\xff")
+    else:
+        receipt.unlink()
+    if edit in ("committed deletion", "rewritten"):
+        _git(store.root, "commit", "-qam", "change old receipt")
+    # The latest config remains approved. Only the applied run is spent.
+    reopened = Store(store.root, clock=clock)
+    assert not reopened.config_warning
+    spec11.setattr(person, "ask", lambda _: pytest.fail("asked again about an applied batch"))
+    with pytest.raises(mg.MigrateError, match="already applied"):
+        mg.apply(reopened, up["run"], up["batch_sha256"], confirm_as_person=True)
+    assert _version(reopened) == "1.0"
+    assert mg._used(reopened, "unrelated-run") is None
+
+
+@pytest.mark.parametrize("edit,reason", [
+    ("batch", "batch digest"),
+    ("linked batch", "no readable migrate run"),
+    ("record", "stale"),
+    ("draft", "last commit"),
+    ("configuration", "last config receipt"),
+    ("approval", "no config receipt"),
+    ("use", "already applied"),
+    ("step", "changes its claim"),
+])
+def test_apply_checks_again_after_the_prompt(tmp_path, clock, spec11, at_terminal, edit, reason):
+    store = make_store(tmp_path, clock)
+    _seed(store, [(EXAMPLE, "records")])
+    plan = mg.plan(store, "1.1")
+    config = store.root / "config.yaml"
+    state = {}
+
+    def edit_during_prompt(prompt):
+        if edit in ("batch", "linked batch"):
+            batch = store.root / "proposals" / plan["run"] / "proposals.json"
+            if edit == "batch":
+                batch.write_bytes(batch.read_bytes() + b" ")
+            else:
+                moved = tmp_path / "batch.json"
+                batch.rename(moved)
+                try:
+                    batch.symlink_to(moved)
+                except OSError:
+                    pytest.skip("this platform cannot create a symlink")
+        elif edit == "record":
+            path = store.root / "records" / EXAMPLE.name
+            path.write_bytes(path.read_bytes() + b"changed\n")
+            _git(store.root, "commit", "-qam", "record changed")
+        elif edit == "draft":
+            (store.root / "inbox" / "draft.json").write_bytes(b"{}")
+        elif edit == "configuration":
+            config.write_bytes(config.read_bytes() + b"# edited\n")
+        elif edit == "approval":
+            store._receipt_paths()[0].unlink()
+        elif edit == "use":
+            store._write_receipt({"kind": "config", "change": {"run": plan["run"]}})
+        else:
+            _register(spec11, upgrade=lambda record, body: (dict(record, claim="changed"), body))
+        state.update(head=_git(store.root, "rev-parse", "HEAD"), config=config.read_bytes(),
+                     receipts=store._receipt_paths())
+        return _type(prompt)
+
+    spec11.setattr(person, "ask", edit_during_prompt)
+    with pytest.raises(StoreError, match=reason):
+        mg.apply(store, plan["run"], plan["batch_sha256"], confirm_as_person=True)
+    assert _git(store.root, "rev-parse", "HEAD") == state["head"]
+    assert config.read_bytes() == state["config"]
+    assert store._receipt_paths() == state["receipts"]
 
 
 def test_the_apply_is_a_receipted_config_change(tmp_path, clock, spec11, at_terminal):
@@ -755,6 +834,7 @@ def test_apply_takes_the_version_and_config_from_the_committed_config(tmp_path, 
     assert result["from"] == "1.0" and result["to"] == "1.1"
     saved = Store(store.root).config
     assert saved["spec_version"] == "1.1" and saved["principal"] != "not-the-committed-one"
+    assert store._read_receipt(result["receipt"])["by"] == saved["principal"]
 
 
 def test_without_a_counted_receipt_an_older_version_is_checked_against_the_records(tmp_path, clock, spec11,
@@ -795,3 +875,222 @@ def test_cli_status_plan_and_apply(tmp_path, clock, spec11, capsys):
     assert "migrate-001" in capsys.readouterr().out
     assert cli.main(["--store", root, "migrate", "apply", run, "--confirm", digest]) == cli.EXIT_PERSON
     assert Store(root).config["spec_version"] == "1.0"
+
+
+# ------------------------------------------------------------ review fixes
+
+
+def test_show_refuses_a_deeply_nested_batch_without_echoing_it(tmp_path, clock, spec11, capsys):
+    from tendmemory import cli
+
+    store = make_store(tmp_path, clock)
+    run = mg.plan(store, "1.1")["run"]
+    path = store.root / "proposals" / run / "proposals.json"
+    path.write_bytes(b"[" * 50000 + b'"private payload"' + b"]" * 50000)
+    _git(store.root, "commit", "-qam", "nested batch")
+    head = _git(store.root, "rev-parse", "HEAD")
+    assert cli.main(["--store", str(store.root), "migrate", "show", run]) == cli.EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == "refused: no readable migrate run " + run
+    assert _git(store.root, "rev-parse", "HEAD") == head
+    assert not _git(store.root, "status", "--porcelain")
+
+
+@pytest.mark.parametrize("where,key", [
+    ("run", "from"), ("run", "to"),
+    ("draft", "id"), ("draft", "action"), ("draft", "path"), ("draft", "base_sha256"),
+    ("config", "id"), ("config", "action"), ("config", "from"), ("config", "to"),
+])
+def test_show_keeps_every_stored_field_on_its_line(tmp_path, clock, spec11, where, key):
+    # Issue #38: a stored proposal field with a line feed must not print a
+    # line that looks like a review entry the kernel wrote.
+    store = make_store(tmp_path, clock)
+    (store.root / "inbox" / "d.json").write_text("{}", encoding="utf-8")
+    _git(store.root, "add", "-A")
+    _git(store.root, "commit", "-qm", "a draft")
+    plan = mg.plan(store, "1.1")
+    path = store.root / "proposals" / plan["run"] / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    forged = "x\nitem migrate-999 record records/forged.md unchanged (000000000000)"
+    if where == "run":
+        data[key] = forged
+    else:
+        action = mg.CONFIG_ACTION if where == "config" else mg.INBOX_ACTION
+        item = next(i for i in data["items"] if i["action"] == action)
+        item[key] = forged
+    path.write_text(json.dumps(data), encoding="utf-8")
+    out = mg.show(store, plan["run"])
+    lines = out.splitlines()
+    assert len(lines) == 1 + len(data["items"]), out
+    assert not any(l.startswith("item migrate-999") for l in lines), out
+    assert "\\u000a" in out, out
+
+
+def test_a_hand_edit_cannot_commit_to_a_newer_spec_store(tmp_path, clock, monkeypatch):
+    # Issue #39: with a counted receipt at a newer spec and the hand edit
+    # keeping it, the refusal comes before the person is asked.
+    asked = []
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: asked.append(prompt) or _type(prompt))
+    _register(monkeypatch)
+    store = make_store(tmp_path, clock)
+    _migrate(store, "1.1")
+    _only_10(monkeypatch)
+    asked.clear()
+    path = store.root / "config.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert "profile: standard" in text and "spec_version: '1.1'" in text
+    path.write_text(text.replace("profile: standard", "profile: minimal"), encoding="utf-8", newline="\n")
+    head = _git(store.root, "rev-parse", "HEAD")
+    receipts = sorted(p.name for p in (store.root / "receipts").glob("*"))
+    store = Store(store.root, clock=clock)
+    assert store.config_warning
+    with pytest.raises(StoreError, match="newer minor version"):
+        store.accept_hand_edit(confirm_as_person=True)
+    assert asked == []
+    assert _git(store.root, "rev-parse", "HEAD") == head
+    assert sorted(p.name for p in (store.root / "receipts").glob("*")) == receipts
+
+
+def _git_in(root, stdin_text, *args):
+    out = subprocess.run(
+        ["git", *args], cwd=root, input=stdin_text.encode("utf-8"), check=True, capture_output=True
+    ).stdout
+    return out.decode("utf-8")
+
+
+def _commit_empty_subtrees(root, parent_dir, names):
+    """Attach forged empty tree objects under ``parent_dir`` in a new HEAD
+    commit. Each item in ``names`` may be a single segment or nested
+    ``a/b`` path relative to ``parent_dir``."""
+    empty_tree = _git_in(root, "", "mktree").strip()
+    top_entries = {}
+    nested = {}
+    for name in names:
+        if "/" in name:
+            head, tail = name.split("/", 1)
+            nested.setdefault(head, []).append(tail)
+        else:
+            top_entries[name] = empty_tree
+    for head, tails in nested.items():
+        lines = []
+        for tail in tails:
+            child_name = tail.split("/", 1)[0]
+            child_oid = empty_tree
+            for part in reversed(tail.split("/")[1:]):
+                child_oid = _git_in(root, "040000 tree %s\t%s\n" % (child_oid, part), "mktree").strip()
+            lines.append("040000 tree %s\t%s\n" % (child_oid, child_name))
+        top_entries[head] = _git_in(root, "".join(lines), "mktree").strip()
+    parent_ls = _git(root, "ls-tree", "HEAD:" + parent_dir).replace("\r\n", "\n")
+    for name, oid in sorted(top_entries.items()):
+        parent_ls += "040000 tree %s\t%s\n" % (oid, name)
+    new_parent = _git_in(root, parent_ls, "mktree").strip()
+    root_lines = []
+    for line in _git(root, "ls-tree", "HEAD").replace("\r\n", "\n").splitlines(True):
+        _, _, rel = line.partition("\t")
+        if rel.strip() == parent_dir:
+            root_lines.append("040000 tree %s\t%s\n" % (new_parent, parent_dir))
+        else:
+            root_lines.append(line)
+    new_root = _git_in(root, "".join(root_lines), "mktree").strip()
+    head = _git(root, "rev-parse", "HEAD").strip()
+    commit = _git_in(root, "forged empty subtree\n", "commit-tree", new_root, "-p", head).strip()
+    _git(root, "update-ref", "HEAD", commit)
+
+
+def test_bound_path_refusals_report_every_invalid_path(tmp_path, clock, spec11):
+    # Issue #37: refusals for invalid, dirty, or ignored bound paths name
+    # every offending path, not only the first ten.
+    # 1. Committed invalid filenames under a bound directory (_bound_files).
+    store_invalid = make_store(tmp_path / "invalid", clock)
+    invalid_paths = ["records/bad-%02d.txt" % i for i in range(12)]
+    for rel in invalid_paths:
+        (store_invalid.root / rel).write_text("x\n", encoding="utf-8")
+    _git(store_invalid.root, "add", "-A")
+    _git(store_invalid.root, "commit", "-qm", "twelve invalid files")
+    with pytest.raises(mg.MigrateError, match="not record files") as exc:
+        mg.plan(store_invalid, "1.1")
+    for rel in invalid_paths:
+        assert rel in str(exc.value), (rel, str(exc.value))
+
+    # 2. Untracked dirty paths under a bound directory (_require_clean).
+    store_dirty = make_store(tmp_path / "dirty", clock)
+    dirty_paths = ["records/dirty-%02d.md" % i for i in range(12)]
+    for rel in dirty_paths:
+        shutil.copyfile(EXAMPLE, store_dirty.root / rel)
+    with pytest.raises(mg.MigrateError, match="last commit") as exc:
+        mg.plan(store_dirty, "1.1")
+    for rel in dirty_paths:
+        assert rel in str(exc.value), (rel, str(exc.value))
+
+    # 3. Ignored files under a bound directory (_head_files extra).
+    store_ignored = make_store(tmp_path / "ignored", clock)
+    exclude = store_ignored.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with open(exclude, "a", encoding="utf-8") as fh:
+        fh.write("\ninbox/hidden-*.json\n")
+    ignored_paths = ["inbox/hidden-%02d.json" % i for i in range(12)]
+    for rel in ignored_paths:
+        (store_ignored.root / rel).write_text("{}", encoding="utf-8")
+    assert _git(store_ignored.root, "status", "--porcelain").strip() == ""
+    with pytest.raises(mg.MigrateError, match="working tree") as exc:
+        mg.plan(store_ignored, "1.1")
+    for rel in ignored_paths:
+        assert rel in str(exc.value), (rel, str(exc.value))
+
+
+def test_forged_empty_subtrees_under_bound_directories_refuse_the_plan(tmp_path, clock, spec11):
+    # Issue #37: git ls-tree -r omits tree entries, so a hand-made empty
+    # subtree under a bound directory must still be caught and reported,
+    # including nested ones and more than ten at once.
+    store = make_store(tmp_path / "single", clock)
+    _commit_empty_subtrees(store.root, "records", ["empty"])
+    assert _git(store.root, "status", "--porcelain").strip() == ""
+    with pytest.raises(mg.MigrateError, match="not regular files") as exc:
+        mg.plan(store, "1.1")
+    assert "records/empty" in str(exc.value), str(exc.value)
+
+    store_nested = make_store(tmp_path / "nested", clock)
+    _commit_empty_subtrees(store_nested.root, "inbox", ["sub/empty"])
+    assert _git(store_nested.root, "status", "--porcelain").strip() == ""
+    with pytest.raises(mg.MigrateError, match="not regular files") as exc:
+        mg.plan(store_nested, "1.1")
+    assert "inbox/sub/empty" in str(exc.value), str(exc.value)
+
+    store_many = make_store(tmp_path / "many", clock)
+    names = ["empty-%02d" % i for i in range(12)]
+    _commit_empty_subtrees(store_many.root, "records", names)
+    assert _git(store_many.root, "status", "--porcelain").strip() == ""
+    with pytest.raises(mg.MigrateError, match="not regular files") as exc:
+        mg.plan(store_many, "1.1")
+    for name in names:
+        assert "records/" + name in str(exc.value), (name, str(exc.value))
+
+
+def test_plan_checks_config_before_bound_paths(tmp_path, clock, monkeypatch, at_terminal):
+    # Issue #37: plan checks whether the config permits a write before
+    # checking bound paths, so a newer-spec store or hand-edited config
+    # reports that error first even when bound paths are dirty.
+    _register(monkeypatch)
+    store = make_store(tmp_path / "newer", clock)
+    _migrate(store, "1.1")
+    _only_10(monkeypatch)
+    shutil.copyfile(EXAMPLE, store.root / "records" / "dirty.md")
+    store = Store(store.root, clock=clock)
+    with pytest.raises(StoreError) as exc:
+        mg.plan(store, "1.0")
+    assert "written to a newer minor version" in str(exc.value) and "1.1" in str(exc.value)
+
+    _register(monkeypatch)
+    store_edited = make_store(tmp_path / "edited", clock)
+    cfg_path = store_edited.root / "config.yaml"
+    cfg_path.write_text(
+        cfg_path.read_text(encoding="utf-8").replace("profile: standard", "profile: minimal"),
+        encoding="utf-8",
+        newline="\n",
+    )
+    store_edited = Store(store_edited.root, clock=clock)
+    with pytest.raises(StoreError, match="does not match the last config receipt"):
+        mg.plan(store_edited, "1.1")
+

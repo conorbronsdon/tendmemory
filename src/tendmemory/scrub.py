@@ -26,7 +26,6 @@ old content.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -35,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import remotes, sidecar
-from .recordfile import RecordFileError, read_text, split_record_file
+from .recordfile import RecordFileError, split_record_file
 
 RESIDUE = (
     "other clones of this store, and every copy made from them",
@@ -146,10 +145,7 @@ def _refuse_stranded_confirmations(store, ids, paths) -> None:
     for rel in paths:
         if not (rel.startswith("receipts/") and rel.endswith("-restore.json")):
             continue
-        try:
-            data = json.loads((store.root / rel).read_text(encoding="utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
+        data = store._read_receipt(store.root / rel)
         held = data.get("inert_confirmations") if isinstance(data, dict) else None
         if isinstance(held, dict):
             others |= {k for k in held if isinstance(k, str) and k in pending and k not in ids}
@@ -163,7 +159,9 @@ def _record_receipts(store, commits, rid) -> set:
     """receipts/ paths that, at any of these commits, hold a receipt that
     carries rid's claim digest, file digests, locators or selectors, by the
     one index of such receipts (store.receipt_record_ids)."""
-    from .store import StoreError, _git, receipt_record_ids
+    from .erase import _tree_entries
+    from .store import (UNPARSED, StoreError, _REGULAR_MODES, _git, _store_git_args, git_env,
+                        parse_receipt, receipt_record_ids)
 
     proc = _git(store.root, "grep", "-l", "-F", "-e", rid, *commits, "--", "receipts", check=False)
     if proc.returncode not in (0, 1):
@@ -173,10 +171,18 @@ def _record_receipts(store, commits, rid) -> set:
         commit, _, path = line.partition(":")
         if path in found or not path.startswith("receipts/"):
             continue
-        shown = _git(store.root, "show", "%s:%s" % (commit, path), check=False)
-        try:
-            data = json.loads(shown.stdout)
-        except ValueError:
+        entry = _tree_entries(store, commit, path).get(path)
+        if not entry or entry[0] not in _REGULAR_MODES:
+            continue
+        # The blob's raw bytes: parse_receipt decodes them, so bytes that
+        # are not UTF-8 count as "does not parse" instead of failing here.
+        shown = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), "cat-file", "blob",
+                                entry[2]], cwd=str(store.root), capture_output=True,
+                               env=git_env())
+        if shown.returncode != 0:
+            continue
+        data = parse_receipt(shown.stdout)
+        if data is UNPARSED:
             continue
         if rid in receipt_record_ids(data):
             found.add(path)
@@ -237,7 +243,7 @@ def _related(store, ids, paths) -> list:
     current = {}
     for d, p in store.iter_record_files(RECORD_DIRS):
         try:
-            text = read_text(p)
+            text = store._read_record_text(p)
             record, _ = split_record_file(text)
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue

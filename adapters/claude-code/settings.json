@@ -1,0 +1,18 @@
+{
+  "env": {
+    "TENDMEM_STORE": "/path/to/store",
+    "TENDMEM_RUNTIME": "claude-code"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "tendmem adapter claude-code-start" }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": ["Read(//path/to/store/history/**)"]
+  }
+}

@@ -29,6 +29,11 @@ def isolated_git(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("TENDMEM_STORE", raising=False)
     monkeypatch.delenv("TENDMEM_RUNTIME", raising=False)
+    monkeypatch.delenv("TENDMEM_CAPTURE", raising=False)
+    monkeypatch.delenv("TENDMEM_SESSION", raising=False)
+    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "CLAUDE_ENV_FILE", "CODEX_HOME",
+                 "CODEX_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
     # Sidecar keys go to a temporary key directory, never the machine's own
     # keyring: the tests run as CI does, with no keyring (ROADMAP 0.2).
     monkeypatch.setenv("TENDMEM_KEYS", "dir")
@@ -40,6 +45,23 @@ def isolated_git(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(sidecar, "_import_keyring", lambda: None)
     default_dir = tmp_path_factory.mktemp("default-keys")
     monkeypatch.setattr(sidecar, "default_key_dir", lambda: default_dir)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """CI never calls GitHub (remote-readers). The live reader is switched
+    off for every process a test starts, and an in-process live request
+    fails the test."""
+    from tendmemory.remote import github
+
+    monkeypatch.setenv("TENDMEM_REMOTE_OFFLINE", "1")
+    for name in ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    def refuse(*handlers):
+        raise AssertionError("a test tried to open a live connection to GitHub")
+
+    monkeypatch.setattr(github.urllib.request, "build_opener", refuse)
 
 
 @pytest.fixture

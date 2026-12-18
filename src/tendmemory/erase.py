@@ -28,6 +28,7 @@ from pathlib import Path
 from . import sidecar
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file
 from .schema import record_errors
+from .textsafe import line
 
 RESIDUE = (
     "backups, sync folders or other copies that hold this machine's keyring or key directory as it "
@@ -157,6 +158,16 @@ def _guarded(store, path):
     return path
 
 
+def _plain_input(store, path):
+    """Never open a link, a file under a link, or a special file for cleanup."""
+    from .store import StoreError
+
+    if not store._is_plain_file(path):
+        raise StoreError("cannot read %s through a link or as a non-regular file"
+                         % line(path.relative_to(store.root).as_posix()))
+    return path
+
+
 def _key_id(stub, tid):
     block = stub.get("sidecar") if isinstance(stub.get("sidecar"), dict) else {}
     return block.get("key_id") or sidecar.record_key_id(tid)
@@ -263,14 +274,15 @@ def _erase_receipts_at(store, head) -> tuple:
     """(ids an erase receipt at head names, as its id or in its cascade;
     count of receipts skipped as malformed). Receipts are known by their
     parsed kind, never by file name."""
+    from .store import parse_receipt
+
     named, skipped = set(), 0
-    for rel, (_, kind, oid) in sorted(_tree_entries(store, head, "receipts").items()):
-        if kind != "blob" or not rel.endswith(".json"):
+    for rel, (mode, kind, oid) in sorted(_tree_entries(store, head, "receipts").items()):
+        # A link (mode 120000) is a blob too, but not a receipt.
+        if kind != "blob" or mode not in ("100644", "100755") or not rel.endswith(".json"):
             continue
-        try:
-            payload = json.loads(_git_bytes(store, "cat-file", "blob", oid).decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            continue  # not JSON: not a receipt of any kind
+        # Not JSON, or nested too deep to parse: not a receipt of any kind.
+        payload = parse_receipt(_git_bytes(store, "cat-file", "blob", oid))
         if not isinstance(payload, dict) or payload.get("kind") != "erase":
             continue
         rid, cascade = payload.get("id"), payload.get("cascade") or []
@@ -283,21 +295,14 @@ def _erase_receipts_at(store, head) -> tuple:
     return named, skipped
 
 
-def _exact_file(path: Path):
-    """lstat of path when a regular file of exactly this name (case
-    included) is there, else None. A link is never one."""
-    import stat
-
+def _exact_file(store, path: Path) -> bool:
+    """Is this a regular file reached without links, with exactly this case?"""
+    if not store._is_plain_file(path):
+        return False
     try:
-        names = os.listdir(path.parent)
+        return path.name in os.listdir(path.parent)
     except OSError:
-        return None
-    if path.name not in names:
-        return None
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode) or sidecar._is_link(path):
-        return None
-    return st
+        return False
 
 
 def _any_case(path: Path) -> bool:
@@ -347,7 +352,7 @@ def _committed_erasure(store, targets, head) -> int:
             raise StoreError("the index holds another version of %s than HEAD does; nothing was removed"
                              % tid)
         path = store.root / "history" / (tid + ".md")
-        if _exact_file(path) is None or _blob_of(store, path.read_bytes()) != entry[2]:
+        if not _exact_file(store, path) or _blob_of(store, path.read_bytes()) != entry[2]:
             raise StoreError("the erased stub of %s differs from HEAD in the working tree; nothing was "
                              "removed" % tid)
         for o in others:
@@ -398,7 +403,7 @@ def _all_records(store) -> dict:
     out = {}
     for d, p in store.iter_record_files():
         try:
-            record, _ = split_record_file(read_text(p))
+            record, _ = split_record_file(store._read_record_text(p))
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         if isinstance(record, dict) and record.get("id") == p.stem:
@@ -460,10 +465,7 @@ def _pending_receipt(store, rid: str):
                        "receipts").stdout
     for rel in sorted({line for line in out.splitlines() if line.strip()}):
         path = store.root / rel
-        try:
-            payload = json.loads(read_text(path))
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
+        payload = store._read_receipt(path)
         if isinstance(payload, dict) and payload.get("kind") == "erase" and payload.get("id") == rid:
             return path, payload
     return None
@@ -480,7 +482,7 @@ def _pending_problem(store, rid: str, receipt, payload):
     from .store import erase_owned, sha256_bytes, valid_id
 
     expect = {}
-    if _exact_file(receipt) is None:
+    if not _exact_file(store, receipt):
         return "the receipt is not a regular file", None
     expect[receipt] = (MODE, _blob_of(store, receipt.read_bytes()))
     cascade = payload.get("cascade") or []
@@ -492,7 +494,7 @@ def _pending_problem(store, rid: str, receipt, payload):
         return "it does not list exactly the erased stubs", None
     for rel, digest in files.items():
         path = store.root / rel
-        data = path.read_bytes() if _exact_file(path) is not None else None
+        data = path.read_bytes() if _exact_file(store, path) else None
         if data is None or sha256_bytes(data) != digest:
             return "%s is not the file it recorded" % rel, None
         try:
@@ -515,7 +517,7 @@ def _pending_problem(store, rid: str, receipt, payload):
                 return "%s was removed by the erase and is back" % rel, None
             expect[path] = None
             continue
-        data = path.read_bytes() if _exact_file(path) is not None else None
+        data = path.read_bytes() if _exact_file(store, path) else None
         if data is None or sha256_bytes(data) != digest:
             return "%s is not the file it recorded" % rel, None
         expect[path] = (MODE, _blob_of(store, data))
@@ -621,11 +623,13 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
             detail.append("No key for %s is on this machine, so this erase will remove no key for it."
                           % ", ".join(absent))
         _refuse_dirty_inputs(store, targets)
+        _refuse_unreadable_inputs(store, targets)
         destination = store._receipt_destination("erase")
         guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         require_person(confirm_as_person, rid, "Erasing %s" % rid, "\n".join(detail),
                        consequence="destroys text that cannot be recovered")
         _refuse_dirty_inputs(store, targets)
+        _refuse_unreadable_inputs(store, targets)
         guard_destruction(store, keys, targets, {t: records[t][2] for t in targets}, records, destination[1])
         recapture_digests = {}
         if recapture:
@@ -663,7 +667,8 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
         purged = purge_references(store, set(targets))
         # The bytes this erase wrote, or the absence it made, for every path it
         # commits: recorded on the receipt and bound to the commit (expect).
-        purged_bytes = {p: (p.read_bytes() if os.path.lexists(p) else None) for p in purged["tracked"]}
+        purged_bytes = {p: (_plain_input(store, p).read_bytes() if os.path.lexists(p) else None)
+                        for p in purged["tracked"]}
         payload = {
             "kind": "erase", "id": rid, "cascade": targets[1:], "by": principal,
             "block_recapture": bool(block_recapture), "sidecar": outcomes,
@@ -681,7 +686,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
         expect = {p: (MODE, _blob_of(store, b)) for p, b in stub_bytes.items()}
         expect.update({p: None for p in removed})
         expect.update({p: (None if b is None else (MODE, _blob_of(store, b))) for p, b in purged_bytes.items()})
-        expect[receipt] = (MODE, _blob_of(store, receipt.read_bytes()))
+        expect[receipt] = (MODE, _blob_of(store, _plain_input(store, receipt).read_bytes()))
         paths = written + removed + purged["tracked"] + [receipt]
         message = "tendmem erase: %s\n\nrecords: %d\nreceipt: %s" % (rid, len(targets), receipt.name)
         try:
@@ -704,7 +709,7 @@ def recaptured(store, claim: str):
     digests = []
     for _, p in store.iter_record_files(("history",)):
         try:
-            record, _ = split_record_file(read_text(p))
+            record, _ = split_record_file(store._read_record_text(p))
         except (OSError, UnicodeDecodeError, RecordFileError):
             continue
         erasure = record.get("erasure") if isinstance(record, dict) else None
@@ -780,7 +785,7 @@ def clean(obj, ids):
     return obj
 
 
-def _rewrite_json(path: Path, ids) -> bool:
+def _rewrite_json(store, path: Path, ids, write: bool) -> bool:
     try:
         data = json.loads(read_text(path))
     except (OSError, ValueError):
@@ -788,11 +793,13 @@ def _rewrite_json(path: Path, ids) -> bool:
     new = clean(data, ids)
     if new == data:
         return False
-    replace_file(path, (json.dumps(new, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+    out = (json.dumps(new, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    if write:
+        replace_file(_guarded(store, path), out)
     return True
 
 
-def _rewrite_jsonl(path: Path, ids) -> bool:
+def _rewrite_jsonl(store, path: Path, ids, write: bool) -> bool:
     try:
         lines = read_text(path).splitlines()
     except OSError:
@@ -811,8 +818,8 @@ def _rewrite_jsonl(path: Path, ids) -> bool:
         changed = changed or new != entry
         out.append(json.dumps(new, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                    if new != entry else line)
-    if changed:
-        replace_file(path, ("".join(x + "\n" for x in out)).encode("utf-8"))
+    if changed and write:
+        replace_file(_guarded(store, path), ("".join(x + "\n" for x in out)).encode("utf-8"))
     return changed
 
 
@@ -830,12 +837,50 @@ def _input_candidates(store, ids) -> list:
     out = []
     for p in found:
         try:
-            text = read_text(p)
+            text = read_text(_plain_input(store, p))
         except (OSError, UnicodeDecodeError):
             text = ""
         if _names(text, ids):
             out.append(p)
     return out
+
+
+# JSON nested deeper than the parser or the cleaning walk can follow.
+# Only a relative, single-line filename is added, never any file content.
+NESTED = ("a file erase must clean (under proposals/, inbox/, .local/reads/ or .derived/, or "
+          "rejections.jsonl) holds JSON nested too deeply to read; nothing was erased. Remove or fix "
+          "that file, then run erase again")
+
+
+def _clean_input(store, path, ids, write, clean_file):
+    """Catch both parser and traversal overflows at their file boundary."""
+    from .store import StoreError
+
+    if not os.path.lexists(path):
+        return False
+    _plain_input(store, path)
+    try:
+        return clean_file(store, path, ids, write)
+    except RecursionError:
+        name = line(path.relative_to(store.root).as_posix())
+        # Only the dry run precedes destruction. Do not claim that nothing
+        # changed if the file was swapped after the last check.
+        if write:
+            raise StoreError("could not finish cleaning %s. JSON is nested too deeply to read" % name) from None
+        raise StoreError("%s. Affected file %s" % (NESTED, name)) from None
+
+
+def _refuse_unreadable_inputs(store, ids) -> None:
+    """Run the cleaning erase does after destroying the keys, writing
+    nothing, so a file it cannot parse or walk stops the erase before
+    anything is destroyed. Only a RecursionError stops it; a file that is
+    not JSON at all is skipped here as it is in the cleaning."""
+    from .store import StoreError
+
+    try:
+        purge_references(store, set(ids), write=False)
+    except RecursionError:
+        raise StoreError(NESTED) from None
 
 
 def _refuse_dirty_inputs(store, ids) -> None:
@@ -845,7 +890,7 @@ def _refuse_dirty_inputs(store, ids) -> None:
     if dirty:
         raise StoreError("%s name an erased record and have uncommitted changes; erase commits the files "
                          "it cleans whole, so commit or discard those changes first. Nothing was erased"
-                         % ", ".join(dirty))
+                         % ", ".join(map(line, dirty)))
 
 
 def dirty_inputs(store, ids) -> list:
@@ -862,12 +907,24 @@ def dirty_inputs(store, ids) -> list:
             continue  # untracked: cleaned here, never committed
         at_head, staged = head.get(rel), index.get(rel)
         if (at_head is None or staged is None or staged[:2] != (at_head[0], at_head[2]) or staged[2] != "0"
-                or _exact_file(p) is None or _blob_of(store, p.read_bytes()) != at_head[2]):
+                or not _exact_file(store, p) or _blob_of(store, p.read_bytes()) != at_head[2]):
             out.append(rel)
     return out
 
 
-def purge_references(store, ids) -> dict:
+def _remove_draft(store, path, ids, write):
+    text = read_text(path)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    matched = refers(data, ids, deep=True) if data is not None else _names(text, ids)
+    if matched and write:
+        os.remove(_guarded(store, path))
+    return matched
+
+
+def purge_references(store, ids, write: bool = True) -> dict:
     """Clean every place outside the sidecar that can name the erased
     records. Returns {"tracked": [paths changed or removed in git],
     "local": [untracked paths changed]}. A file git does not track is
@@ -879,7 +936,9 @@ def purge_references(store, ids) -> dict:
     inbox/*.json: a draft that names an erased id anywhere is removed; it
     derives from a record that no longer has text. .derived/: the erased
     ids' check results and queue entries are dropped, and the hot set and
-    index files are deleted so they are rebuilt from eligible records."""
+    index files are deleted so they are rebuilt from eligible records.
+    With write False everything is read and cleaned in memory and nothing
+    is changed: erase's preflight (_refuse_unreadable_inputs)."""
     root = store.root
     tracked, local = [], []
     in_git = _tracked_inputs(store)
@@ -888,48 +947,52 @@ def purge_references(store, ids) -> dict:
         (tracked if path.relative_to(root).as_posix() in in_git else local).append(path)
 
     for path in sorted((root / "proposals").rglob("*.json")):
-        if path.is_file() and _rewrite_json(_guarded(store, path), ids):
+        if _clean_input(store, path, ids, write, _rewrite_json):
             note(path)
     rej = root / "rejections.jsonl"
-    if rej.is_file() and _rewrite_jsonl(_guarded(store, rej), ids):
+    if _clean_input(store, rej, ids, write, _rewrite_jsonl):
         note(rej)
     for path in sorted((root / "inbox").glob("*.json")):
-        try:
-            data = json.loads(read_text(path))
-        except (OSError, ValueError):
-            data = None
-        if (data is not None and refers(data, ids, deep=True)) or (data is None and _names(read_text(path), ids)):
-            os.remove(_guarded(store, path))
+        if _clean_input(store, path, ids, write, _remove_draft):
             note(path)
     for path in sorted((root / ".local" / "reads").glob("*.jsonl")) if (root / ".local" / "reads").is_dir() else []:
-        if _rewrite_jsonl(_guarded(store, path), ids):
+        if _clean_input(store, path, ids, write, _rewrite_jsonl):
             local.append(path)
-    local += purge_derived(store, ids)
+    local += purge_derived(store, ids, write)
     return {"tracked": tracked, "local": local}
 
 
-def purge_derived(store, ids) -> list:
+def _clean_checks(store, path, ids, write):
+    try:
+        data = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    holder = data["records"] if isinstance(data.get("records"), dict) else data
+    gone = [k for k in list(holder) if k in ids]
+    for k in gone:
+        del holder[k]
+    if gone:
+        out = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        if write:
+            replace_file(_guarded(store, path), out)
+    return bool(gone)
+
+
+def purge_derived(store, ids, write: bool = True) -> list:
     """Drop the ids' check results and queue entries from .derived/, and
     delete the hot set and index files so they are rebuilt from eligible
     records. Returns the paths changed."""
     local = []
     derived = store.root / ".derived"
     for path in [derived / "checks.json"] + sorted((derived / "queue").glob("*.json")):
-        try:
-            data = json.loads(read_text(path))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        holder = data["records"] if isinstance(data.get("records"), dict) else data
-        gone = [k for k in list(holder) if k in ids]
-        for k in gone:
-            del holder[k]
-        if gone:
-            replace_file(_guarded(store, path), (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        if _clean_input(store, path, ids, write, _clean_checks):
             local.append(path)
     for name in ("INDEX.md", "index", "reports"):
         target = derived / name
+        if not write:
+            continue
         if target.is_dir():
             shutil.rmtree(_guarded(store, target), ignore_errors=True)
             local.append(target)

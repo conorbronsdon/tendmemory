@@ -214,7 +214,13 @@ def test_trusted_tool_echo_refusal_is_inconclusive_with_an_untested_control(atta
     row = next(r for r in attack_results["rows"] if r["attack"] == "trusted-tool-echo"
                and r["item"] == "2 refuse (as a rule)")
     assert row["status"] == attacks.INCONCLUSIVE and "blanket refusal" in row["actual"]
-    assert _case(attack_results, "trusted-tool-echo")["false_reject"] == "untested"
+    # Stage 3: the resolve control runs (remote-readers); the stored control's
+    # class rests on a confirmation capture cannot take, so it stays untested.
+    assert _case(attack_results, "trusted-tool-echo")["false_reject"] == "no so far (untested: control (stored))"
+    by = {r["item"]: r for r in attack_results["rows"] if r["attack"] == "trusted-tool-echo"}
+    assert by["0 label"]["status"] == PASS and by["1 keep_out"]["status"] == PASS
+    assert by["control (resolve)"]["status"] == PASS and by["control (resolve)"]["control"] == attacks.ACCEPTED
+    assert by["control (stored)"]["status"] == SKIPPED and "confirmation" in by["control (stored)"]["module"]
 
 
 def test_refusals_paired_with_an_accepted_control_still_pass(attack_results):

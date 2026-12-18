@@ -1,0 +1,10 @@
+[
+  {
+    "id": 9001,
+    "user": {"login": "contributor-b", "id": 2002},
+    "created_at": "2026-09-16T08:30:00Z",
+    "updated_at": "2026-09-16T08:30:00Z",
+    "author_association": "CONTRIBUTOR",
+    "body": "Reproduced on a fresh database with every table empty."
+  }
+]

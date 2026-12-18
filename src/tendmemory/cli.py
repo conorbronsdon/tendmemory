@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -15,10 +16,12 @@ from .person import PersonRequired
 from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
-from .store import SOURCE_CHANGED_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from . import remote
+from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
+EXIT_PARTIAL = 3       # curate and apply: some items went through, some were refused or stale
 EXIT_PERSON = 4
 
 
@@ -81,18 +84,23 @@ def _invalidation(text: str) -> dict:
 def _store(args) -> Store:
     root = args.store or os.environ.get("TENDMEM_STORE") or os.getcwd()
     store = Store(root, runtime=args.runtime)
+    # The one place the live remote readers are wired (remote-readers).
+    store.remote = remote.live()
     if store.config_warning:
         print("warning: " + store.config_warning, file=sys.stderr)
     return store
 
 
 def cmd_init(args) -> int:
+    if args.demo:
+        return _init_demo(args)
     store, pending = Store.init(
-        args.path, profile=args.profile, import_mode=args.import_mode, scope_level=args.scope,
+        args.path or ".", profile=args.profile, import_mode=args.import_mode, scope_level=args.scope,
         scope_name=args.scope_name, principal=args.principal, writers=args.writers,
         runtime=args.runtime, source_root=args.source_root,
     )
     print("initialized %s store at %s" % (args.profile, store.root))
+    print("Next, run tendmem status from the store directory. Use tendmem capture --help to add a memory.")
     for warning in getattr(store, "init_warnings", []):
         print("warning: " + warning, file=sys.stderr)
     for rid in pending:
@@ -139,35 +147,70 @@ def _resolve_text_files(args) -> None:
         args.body = _read_text_file(_TextFile("--body-file", args.body_file), stdin_taken)
 
 
-def _transcript(path):
-    """The session transcript an adapter hands over, as JSONL turns."""
-    if path is None:
-        return None
-    from .restatement import parse_jsonl
+def _transcript(path, fmt=None):
+    """The session transcript an adapter hands over, as kernel turns.
 
+    `--transcript` and `--transcript-format` default to TENDMEM_TRANSCRIPT
+    and TENDMEM_TRANSCRIPT_FORMAT, which an adapter's session hook sets.
+    Codex's format with no path reads the rollout file of the runtime's
+    CODEX_THREAD_ID; without that id a path is required. A transcript that
+    was named and cannot be read or parsed refuses the capture."""
+    from . import runtime_transcripts as transcripts
+
+    if path is None:
+        path = os.environ.get("TENDMEM_TRANSCRIPT") or None
+    if fmt is None:
+        fmt = os.environ.get("TENDMEM_TRANSCRIPT_FORMAT") or None
+    if path is None and fmt == "codex":
+        thread = os.environ.get("CODEX_THREAD_ID")
+        if not thread:
+            raise ValueError("--transcript-format codex needs CODEX_THREAD_ID, which Codex sets in its "
+                             "shell, or --transcript FILE")
+        path = transcripts.find_codex_transcript(thread)
+        if path is None:
+            raise ValueError("no Codex session transcript was found for this thread under %s; "
+                             "capture without --transcript-format, and restatement matching is "
+                             "unavailable" % os.path.join(transcripts.codex_home(), "sessions"))
+    if path is None:
+        if fmt is not None:
+            raise ValueError("--transcript-format %s needs --transcript FILE" % fmt)
+        return None
+    if fmt is None:
+        fmt = "kernel"
+    if fmt not in transcripts.FORMATS:
+        raise ValueError("unknown transcript format; one of %s" % ", ".join(transcripts.FORMATS))
     try:
         with open(path, encoding="utf-8") as fh:
-            return parse_jsonl(fh.read())
+            return transcripts.convert(fh.read(), fmt)
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError("the transcript cannot be read: %s" % type(exc).__name__) from None
 
 
 def cmd_capture(args) -> int:
-    _resolve_text_files(args)
+    from .session import require_capture_on
+
     store = _store(args)
-    transcript = _transcript(args.transcript)
+    # Check before consuming stdin, body, quote or transcript files.
+    require_capture_on(store)
+    _resolve_text_files(args)
+    transcript = _transcript(args.transcript, args.transcript_format)
     inp = CaptureInput(
         claim=args.claim, subject=args.subject, sources=args.sources or [], id=args.id,
         mode=args.mode, status=args.status, type=args.type, stance=args.stance,
         event_stage=args.event_stage, valid_from=args.valid_from,
         invalidated_if=[_invalidation(t) for t in args.invalidated_if or []],
         volatility=args.volatility, consequence=args.consequence,
-        readers=args.reader, entities=args.entity or [],
+        readers=args.reader, entities=args.entity or [], derived_from=args.derived_from or [],
         sensitive=args.sensitive,
         body=args.body or "", run_id=args.run_id, pointer=_pointer(args), transcript=transcript,
+        hot=bool(getattr(args, "hot", False)),
     )
+    return _save_capture(store, inp)
+
+
+def _save_capture(store, inp, **kwargs):
     try:
-        result = store.capture(inp)
+        result = store.capture(inp, **kwargs)
     except SubjectHeld as exc:
         print(str(exc), file=sys.stderr)
         print(exc.existing_id)
@@ -176,6 +219,8 @@ def cmd_capture(args) -> int:
         print("warning: " + w, file=sys.stderr)
     where = "inbox proposal" if result.inbox else "record"
     print("captured %s %s" % (where, result.id))
+    if result.inbox:
+        print("From the store directory, review the draft with tendmem inbox show %s" % result.path.stem)
     return 0
 
 
@@ -201,11 +246,30 @@ def _json_out(data) -> None:
 
 
 def cmd_recall(args) -> int:
-    from .recall import recall, render_result
+    from .recall import recall, recall_many, render_result
 
     store = _store(args)
-    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve,
-                    token_budget=args.budget, read_budget=args.read_budget)
+    if args.batch:
+        if args.hot or args.query or not args.json:
+            raise StoreError("--batch needs --json and a list of queries on stdin. Omit --hot and positional words")
+        try:
+            queries = json.loads(_read_text_file(_TextFile("--batch", "-"), []))
+        except (ValueError, RecursionError, OSError):
+            raise StoreError("expected a UTF-8 JSON list of queries on stdin, up to 2 MiB") from None
+        results = recall_many(store, queries, resolve_pointers=args.resolve, fresh=args.fresh,
+                              token_budget=args.budget, read_budget=args.read_budget,
+                              subject=args.subject, match=args.match)
+        _json_out([r.as_json() for r in results])
+        return 0
+    if args.hot:
+        if args.fresh:
+            raise StoreError("--fresh cannot be combined with --hot")
+        if args.subject is not None or args.match != "any":
+            raise StoreError("--hot cannot be combined with subject or match filters")
+        return _hot(store, args)
+    result = recall(store, " ".join(args.query), resolve_pointers=args.resolve, fresh=args.fresh,
+                    token_budget=args.budget, read_budget=args.read_budget,
+                    subject=args.subject, match=args.match)
     if args.json:
         _json_out(result.as_json())
     else:
@@ -222,6 +286,19 @@ def cmd_why(args) -> int:
         _json_out(result)
     else:
         sys.stdout.write(render_why(result))
+    return 0
+
+
+def cmd_turns(args) -> int:
+    from .turns import find_turns, render_turns
+
+    result = find_turns(_store(args), args.session, args.transcript, fmt=args.transcript_format,
+                        query=args.query, first=args.first, last=args.last, role=args.role,
+                        limit=args.limit, list_only=args.list)
+    if args.json:
+        _json_out(result)
+    else:
+        sys.stdout.write(render_turns(result))
     return 0
 
 
@@ -256,12 +333,17 @@ def cmd_check(args) -> int:
             print("note: the last-check results were not written, because this is not the "
                   "source_root config.yaml names", file=sys.stderr)
         return 0
-    result = check_all(store, args.repo)
+    result = check_all(store, args.repo, remote_sources=args.remote)
     if args.json:
         _json_out({rid: st.as_json() for rid, st in sorted(result.states.items())})
     else:
+        from . import checks, selectors
         for rid, st in sorted(result.states.items()):
             print("%s: %s" % (rid, st.state))
+            if any(source.reason == selectors.LEGACY_TYPE for source in st.sources):
+                print("  Legacy value type unknown. Inspect with tendmem bind-json %s" % rid)
+            elif st.state == checks.UNVERIFIABLE:
+                print("  Inspect the source details with tendmem check --json")
         print("check: %d records" % len(result.states))
     if not result.wrote_checks:
         print("note: the last-check results were not written, because this is not the "
@@ -300,8 +382,9 @@ def cmd_impact(args) -> int:
             print("unreadable: %s at %s" % (u["id"], u["end"]))
         print("impact: %d affected, %d candidates, %d unreadable"
               % (data["counts"]["affected"], data["counts"]["candidates"], data["counts"]["unreadable"]))
-    # No proposal exists yet in this version, so every affected record is
-    # one without an accepted proposal.
+    # Every affected record counts: matching an affected record to an
+    # accepted proposal is not built in this version (IMPLEMENTATION, Slice C
+    # gaps).
     return EXIT_AFFECTED if report.affected else EXIT_NONE
 
 
@@ -325,6 +408,18 @@ def cmd_renew(args) -> int:
 
 def cmd_get(args) -> int:
     store = _store(args)
+    if args.frame or args.resolve or args.fresh:
+        from .sdk import lookup
+
+        checked = lookup(store, args.id, resolve=args.resolve, fresh=args.fresh)
+        if args.json:
+            _json_out({"requested": checked.requested, "entry": checked.entry,
+                       "reasons": checked.reasons, "frame": checked.render()})
+        elif checked.entry is None:
+            print("no content: " + "; ".join(checked.reasons), file=sys.stderr)
+        else:
+            sys.stdout.write(checked.render())
+        return EXIT_INELIGIBLE if checked.entry is None else 0
     result = store.get(args.id)
     shown = args.id if valid_id(args.id) else "the requested id"
     if result.record is None:
@@ -342,7 +437,7 @@ def cmd_get(args) -> int:
                           "stored_authority": stored, "record": shown_record, "body": result.body},
                          indent=2, ensure_ascii=False))
     else:
-        note = [x for x in result.labels if x == SOURCE_CHANGED_LABEL % stored]
+        note = [x for x in result.labels if x in (SOURCE_CHANGED_LABEL % stored, SOURCE_UNREADABLE_LABEL % stored)]
         if result.authority and stored != result.authority:
             shown_record["authority"] = "%s (%s)" % (result.authority, note[0] if note else "stored %s" % stored)
         others = [x for x in result.labels if x not in note]
@@ -479,11 +574,127 @@ def _print_report(report, name) -> int:
 
 
 def cmd_lint(args) -> int:
-    return _print_report(_store(args).lint(), "lint")
+    store = _store(args)
+    report = store.lint()
+    if store.config["modules"].get("context-drift"):
+        from .drift_cli import lint_lines
+
+        report.warnings.extend(lint_lines(store))
+    return _print_report(report, "lint")
 
 
 def cmd_doctor(args) -> int:
+    if args.support:
+        from .support import report
+
+        summary = report(args.store)
+        print(json.dumps(summary, indent=2))
+        return int(summary["result"] != "basic_checks_passed")
     return _print_report(_store(args).doctor(), "doctor")
+
+
+def _init_demo(args) -> int:
+    from . import demo
+
+    if (args.profile != "standard" or args.import_mode != "propose" or args.scope != "private"
+            or args.scope_name or args.principal != "owner" or args.writers != "one" or args.source_root):
+        print("refused: --demo builds its own stores and takes no other init option", file=sys.stderr)
+        return EXIT_REFUSED
+    _, _, text = demo.run(args.path)
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from .mcp import serve
+
+    args.runtime = args.runtime or os.environ.get("TENDMEM_RUNTIME") or "mcp"
+    try:
+        serve(_store(args), sys.stdin.buffer, sys.stdout, allow_requests=args.allow_requests)
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    return 0
+
+
+def cmd_ui(args) -> int:
+    from . import demo, ui
+
+    if not 0 <= args.port <= 65535:
+        raise ValueError("port must be between 0 and 65535")
+    if args.demo:
+        if args.store:
+            raise ValueError("choose either --store or ui --demo")
+        with demo.preview() as store:
+            return ui.serve(store, args.port)
+    store = Store(args.store or os.environ.get("TENDMEM_STORE") or os.getcwd(), runtime=args.runtime)
+    if store.config_warning:
+        print("warning: " + store.config_warning, file=sys.stderr)
+    if not store.config["modules"].get("ui"):
+        raise StoreError("ui is off. Enable it with tendmem config set modules.ui true")
+    return ui.serve(store, args.port)
+
+
+def cmd_adapter(args) -> int:
+    from . import adapters
+
+    if args.adapter_cmd == "session-start":
+        return adapters.session_start(_store(args))
+    if args.adapter_cmd == "claude-code-start":
+        return adapters.claude_code_start(_store, args)
+    raise AssertionError(args.adapter_cmd)
+
+
+def _hot(store, args) -> int:
+    from . import hotset
+
+    if args.query:
+        print("recall --hot takes no query", file=sys.stderr)
+        return EXIT_REFUSED
+    load = hotset.load(store)
+    if not load.ok:
+        print("refused: %s" % load.reason, file=sys.stderr)
+        return EXIT_REFUSED
+    if args.json:
+        _json_out({"hot_set": load.text, "regenerated": load.regenerated})
+    else:
+        sys.stdout.write(load.text)
+    return 0
+
+
+def cmd_session(args) -> int:
+    from . import session
+
+    store = _store(args)
+    if args.session_cmd == "capture-off":
+        data = session.turn_off(store)
+        who = data["session"] or "this session (the runtime gives no session id)"
+        print("capture is off for %s; it reads and recalls, and capture writes nothing. It holds "
+              "until a person deletes %s" % (who, session.marker_path(store)))
+        return 0
+    reason = session.capture_off_reason(store)
+    print("capture: off (%s)" % reason if reason else "capture: on")
+    return 0
+
+
+def cmd_sample(args) -> int:
+    from . import sample as smp
+    from .recall import inline
+
+    store = _store(args)
+    drawn = smp.sample(store, args.n, seed=args.seed)
+    if args.json:
+        _json_out(drawn)
+        return 0
+    for e in drawn:
+        head = [e["id"], e["class"], "recorded %s" % (e["recorded_at"] or "unknown")]
+        if e["mode"] == "pointer":
+            head.append("pointer; the claim is a label")
+        head += e["labels"]
+        print("[%s]" % " | ".join(inline(h) for h in head))
+        print("  " + inline(" ".join(str(e["claim"] or "").split())))
+    print("sample: %d of %d eligible records, weighted toward low-class and recent ones"
+          % (len(drawn), smp.total(store)))
+    return 0
 
 
 def _print_change(result) -> int:
@@ -530,6 +741,241 @@ def cmd_config(args) -> int:
     raise AssertionError(args.config_cmd)
 
 
+def cmd_curate(args) -> int:
+    from . import curate as cur
+
+    store = _store(args)
+    if args.plan and (args.conflict_gone or args.plan_id):
+        raise StoreError("request a plan separately from reporting a conflict")
+    if args.plan:
+        _json_out(cur.plan(store, args.curator, budget_tokens=args.budget, confirm_as_person=args.confirm_as_person))
+        return 0
+    proposals = None
+    if args.proposals:
+        try:
+            raw = sys.stdin.buffer.read() if args.proposals == "-" else Path(args.proposals).read_bytes()
+            proposals = json.loads(raw.decode("utf-8"))
+            if not isinstance(proposals, list):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            raise StoreError("--proposals needs a readable UTF-8 JSON list of proposals") from None
+    result = cur.curate(store, args.curator, proposals=proposals, model=args.model, budget_tokens=args.budget,
+                        confirm_as_person=args.confirm_as_person, conflict_gone=args.conflict_gone,
+                        plan_id=args.plan_id)
+    pending = [r for r in result.rechecks if r["outcome"] == "pending"]
+    counts = {"kept": len(result.items), "refused": len(result.rejected), "stale": 0,
+              "rechecks_pending": len(pending)}
+    code = _status(len(result.items) + len(result.rechecks) - len(pending), len(result.rejected) + len(pending))
+    if args.json:
+        _json_out({"run": result.run, "items": result.items, "rejected": result.rejected,
+                   "renewable": result.renewable, "not_reached": result.not_reached,
+                   "rechecks": result.rechecks, "counts": counts})
+        return code
+    print("run %s: %d proposals, %d rejected by the gate" % (result.run, len(result.items), len(result.rejected)))
+    for item in result.items:
+        print("  %s %s %s" % (item["id"], item["action"], item["target"]))
+    if result.renewable:
+        print("unchanged on re-read, renew with `tendmem renew`: %s" % ", ".join(result.renewable))
+    if result.not_reached:
+        print("not reached in this pass: %d records" % len(result.not_reached))
+    for r in result.rechecks:
+        print("recheck %s: %s" % (r["flag"], r["outcome"]))
+    print("review it with `tendmem review %s`" % result.run)
+    return code
+
+
+def _status(through: int, problems: int) -> int:
+    """0 when nothing was refused or stale; EXIT_PARTIAL when some items went
+    through and some did not; EXIT_REFUSED when none went through."""
+    if not problems:
+        return 0
+    return EXIT_PARTIAL if through else EXIT_REFUSED
+
+
+def _statements(values) -> dict:
+    out = {}
+    for v in values or []:
+        iid, sep, text = v.partition("=")
+        if not sep:
+            raise ValueError("--statement is ITEM=TEXT")
+        out[iid.strip()] = text
+    return out
+
+
+def _resolutions(values) -> dict:
+    out = {}
+    for v in values or []:
+        iid, sep, how = v.partition("=")
+        if not sep:
+            raise ValueError("--resolve is ITEM=HOW, HOW one of original, retract:never_true, retract:withdrawn, "
+                             "confirm or supersede, optionally @ID")
+        out[iid.strip()] = how.strip()
+    return out
+
+
+def cmd_review(args) -> int:
+    from . import review
+
+    if args.queue:
+        from . import review_queue
+        if (args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
+                or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
+                or args.confirm_as_person or args.format not in ("text", "json")):
+            raise StoreError("use review --queue without a run or decision options. Use text or json")
+        data = review_queue.overview(_store(args))
+        if args.format == "json":
+            _json_out(data)
+        else:
+            print(review_queue.render(data))
+        return EXIT_PARTIAL if data["partial"] else 0
+    if args.run is None:
+        raise StoreError("supply a review run ID or use tendmem review --queue")
+    store = _store(args)
+    if args.outcomes or args.follow_up is not None:
+        from . import follow_up
+        if (args.accept or args.reject or args.acknowledge or args.resolve or args.statement or args.successor
+                or args.confirm_successor or args.format not in ("text", "json")
+                or args.outcomes and (args.follow_up is not None or args.confirm_as_person)):
+            raise StoreError("inspect --outcomes separately from decisions or follow-up. Use text or json")
+        if args.outcomes:
+            data = follow_up.outcomes(store, args.run)
+            if args.format == "json":
+                _json_out(data)
+            else:
+                print(follow_up.render(data))
+        else:
+            result = follow_up.request(store, args.run, args.follow_up, args.confirm_as_person)
+            if args.format == "json":
+                _json_out({"run": result.run, "item": result.items[0]["id"]})
+            else:
+                print("Created a fresh flag. Inspect it with tendmem review " + result.run)
+        return 0
+    if args.format == "html":
+        if (args.accept or args.reject or args.acknowledge or args.resolve or args.statement or
+                args.successor or args.confirm_successor or args.confirm_as_person):
+            raise StoreError("HTML review is read-only. Run review separately to record a decision.")
+        from .review_html import render
+
+        sys.stdout.write(render(store, args.run))
+        return 0
+    if args.accept or args.reject or args.acknowledge or args.resolve:
+        out = review.decide(store, args.run, accept=args.accept, reject=args.reject, acknowledge=args.acknowledge,
+                            resolve=_resolutions(args.resolve), statements=_statements(args.statement),
+                            successors=_statements(args.successor), confirm_as_person=args.confirm_as_person,
+                            confirm_successors=args.confirm_successor)
+        print("recorded review %d of run %s" % (out["seq"], args.run))
+        print("review-sha256 %s" % out["review_sha256"])
+        if out.get("report"):
+            print("Accepted the conflict report. No record changes to apply.")
+        else:
+            print("apply it with `tendmem apply %s --confirm %s`" % (args.run, out["review_sha256"]))
+        return 0
+    if args.statement or args.successor or args.confirm_successor:
+        print("refused: --statement, --successor and --confirm-successor go with --accept or --resolve",
+              file=sys.stderr)
+        return EXIT_REFUSED
+    shown = review.show(store, args.run, fmt=args.format)
+    if args.format == "json":
+        _json_out(shown)
+    else:
+        sys.stdout.write(shown)
+    return 0
+
+
+def cmd_apply(args) -> int:
+    from . import review
+
+    store = _store(args)
+    result = review.apply(store, args.run, args.confirm)
+    code = _status(len(result.applied), len(result.stale) + len(result.refused))
+    if args.json:
+        _json_out({"run": result.run, "applied": result.applied, "stale": result.stale, "refused": result.refused,
+                   "counts": {"applied": len(result.applied), "refused": len(result.refused),
+                              "stale": len(result.stale)}})
+        return code
+    for iid in result.applied:
+        print("applied %s" % iid)
+    for s in result.stale:
+        print("stale %s: a record or span changed since review; inspect review --queue for the next decision" % s["id"])
+    for r in result.refused:
+        print("refused %s: %s" % (r["id"], "; ".join(r["reasons"])))
+    print("apply: %d applied, %d stale, %d refused" % (len(result.applied), len(result.stale), len(result.refused)))
+    return code
+
+
+def cmd_retract(args) -> int:
+    from . import curate as cur
+
+    store = _store(args)
+    evidence = [{"ref": ref, "select": sel} if sel is not None else {"ref": ref}
+                for ref, sel in (args.evidence or [])]
+    result = cur.retract(store, args.id, "withdrawn" if args.withdrawn else "never_true",
+                         reason=args.reason, evidence=evidence)
+    item = result.items[0]
+    print("run %s: %s %s for %s" % (result.run, item["id"], item["action"], args.id))
+    print("nothing is retracted until a person reviews it (`tendmem review %s`) and it is applied" % result.run)
+    return 0
+
+
+def cmd_budget(args) -> int:
+    from .curate import flag_only, reset_flag_only
+
+    store = _store(args)
+    b = cfg.curation(store.config)
+    if args.reset_flag_only:
+        if args.usage or args.json or args.intervals:
+            raise StoreError("reset flag-only mode separately from budget reports")
+        reset_flag_only(store, args.confirm_as_person)
+        print("Reset flag-only mode and the acceptance window.")
+        return 0
+    if args.confirm_as_person:
+        raise StoreError("--confirm-as-person requires --reset-flag-only")
+    if args.intervals:
+        from .intervals import render, suggest
+
+        if args.usage:
+            raise StoreError("run --intervals separately from --usage")
+        report = suggest(store)
+        if args.json:
+            _json_out(report)
+        else:
+            print(render(report))
+        return 0
+    if args.usage:
+        from .ledger import render_usage, usage
+
+        report = usage(store)
+        if args.json:
+            _json_out(report)
+            return 0
+        print(render_usage(report))
+        return 0
+    if args.json:
+        _json_out({"budget": b, "curators": cfg.curators(store.config),
+                   "accept_floor": cfg.accept_floor(store.config), "flag_only": flag_only(store, "rot")})
+        return 0
+    if cfg.accept_floor(store.config):
+        print("rot acceptance floor %g, flag-only mode %s" %
+              (cfg.accept_floor(store.config), "on" if flag_only(store, "rot") else "off"))
+    print("per pass: records %d, source reads %d, proposals %d, tokens %d"
+          % (b["records"], b["source_reads"], b["proposals"], b["tokens"]))
+    return 0
+
+
+class _EvidenceAction(argparse.Action):
+    """--evidence REF, optionally followed by --select JSON for it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        items = getattr(namespace, "evidence", None) or []
+        if option_string == "--select":
+            if not items or items[-1][1] is not None:
+                parser.error("--select must follow an --evidence, once")
+            items[-1] = (items[-1][0], _selector(parser, values))
+        else:
+            items.append((values, None))
+        namespace.evidence = items
+
+
 def cmd_export(args) -> int:
     store = _store(args)
     data = store.export()
@@ -551,9 +997,21 @@ def cmd_export(args) -> int:
 
 def cmd_restore(args) -> int:
     store = _store(args)
+    if args.preview:
+        if args.expect is not None or args.confirm_as_person:
+            raise StoreError("run --preview separately from --expect or --confirm-as-person")
+        from .restore import render_preview
+        report = store.preview_restore(args.bundle)
+        if args.json:
+            _json_out(report)
+        else:
+            print(render_preview(report))
+        return 0
+    if args.json:
+        raise StoreError("use --json with --preview")
     # Restore is tier 3 (DESIGN section 5): a person, shown the scopes
     # involved, types the confirmation.
-    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person)
+    result = store.restore(args.bundle, confirm_as_person=args.confirm_as_person, expect=args.expect)
     print("restored %d records in one commit %s" % (len(result.restored), result.commit[:12]))
     print("checked against the bundle's evidence (basis: export): %d" % len(result.checked))
     if result.not_checked:
@@ -630,14 +1088,68 @@ def _json_arg(text):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="tendmem", description="Agent memory that stays true.")
+    import shutil
+
+    examples = (
+        ("Try a temporary example", "tendmem ui --demo"),
+        ("See what needs attention", "tendmem --store PATH status"),
+        ("Get help with a command", "tendmem COMMAND --help"),
+    )
+    # Keep each example intact even when the terminal needs stacked rows.
+    width = shutil.get_terminal_size().columns
+    layout = "{:<27}{}" if width >= 56 else "{}\n  {}"
+    intro = "Store memories, check their sources and review changes."
+    if width < 56:
+        intro = "Store memories and check sources."
+    groups = (
+        ("Get started", ("init", "ui", "status", "doctor")),
+        ("Add memories", ("capture", "suggest", "import", "inbox")),
+        ("Find and inspect", ("recall", "get", "why", "history", "turns", "hot", "sample")),
+        ("Check sources", ("check", "impact", "renew", "registry", "context", "attest", "bind-json")),
+        ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
+        ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
+        ("Manage the store", ("config", "subjects", "lint", "remote", "migrate", "erase", "scrub")),
+        ("Export and restore", ("export", "restore", "restore-confirm", "restore-recover")),
+    )
+    summaries = {}
+
+    class CommandHelp(argparse.RawDescriptionHelpFormatter):
+        def add_argument(self, action):
+            if action.dest != "cmd":
+                return super().add_argument(action)
+            # Use argparse's own alignment and wrapping for the command list.
+            grouped = {name for _, names in groups for name in names}
+            other = sorted(summaries.keys() - grouped)
+            for title, names in (*groups, ("Other commands", other)):
+                self.start_section(title)
+                for name in names:
+                    if name in summaries:
+                        super().add_argument(argparse.Action([], name, help=summaries[name]))
+                self.end_section()
+
+    p = argparse.ArgumentParser(
+        prog="tendmem", formatter_class=CommandHelp,
+        description=intro + "\n\n" + "\n".join(layout.format(*row) for row in examples))
     p.add_argument("--version", action="version", version="tendmem " + __version__)
     p.add_argument("--store", help="store directory (default: $TENDMEM_STORE or the current directory)")
     p.add_argument("--runtime", help="runtime name for created_by and receipts (default: $TENDMEM_RUNTIME or cli)")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    commands = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="COMMAND")
+
+    class CommandList:
+        # Keep the summaries alongside the individual parser definitions.
+        def add_parser(self, name, **kwargs):
+            summaries[name] = kwargs.get("help")
+            return commands.add_parser(name, **kwargs)
+
+    sub = CommandList()
+
+    from . import status
+    status.add_parser(sub)
 
     s = sub.add_parser("init", help="create a store")
-    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("path", nargs="?", help="default: the current directory; with --demo, a new temporary directory")
+    s.add_argument("--demo", action="store_true",
+                   help="build a scratch store from the vendor-approval eval fixture and walk through it")
     s.add_argument("--profile", choices=cfg.PROFILES, default="standard")
     s.add_argument("--import-mode", choices=cfg.IMPORT_MODES, default="propose")
     s.add_argument("--scope", choices=cfg.SCOPE_LEVELS, default="private")
@@ -679,18 +1191,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--volatility", choices=cfg.VOLATILITY)
     s.add_argument("--consequence", choices=cfg.CONSEQUENCE)
     s.add_argument("--reader", action="append", help="access.readers entry (repeatable)")
+    s.add_argument("--derived-from", action="append", metavar="ID",
+                   help="eligible parent ID (repeatable, requires access-inheritance). A source is still required")
     s.add_argument("--entity", action="append")
     body = s.add_mutually_exclusive_group()
     body.add_argument("--body", help="markdown body for people")
     body.add_argument("--body-file", metavar="PATH", help="--body read from a UTF-8 file, or stdin for -")
     s.add_argument("--run-id")
+    s.add_argument("--hot", action="store_true",
+                   help="give the record a line in the hot set; refused over the hot set budget "
+                        "and for a sensitive record")
     s.add_argument("--sensitive", dest="sensitive", action="store_true", default=None,
                    help="keep the text in the encrypted sidecar, out of git, so it can be erased")
     s.add_argument("--not-sensitive", dest="sensitive", action="store_false",
                    help="keep the text in git even if it holds a personal-data shape")
     s.add_argument("--transcript", metavar="FILE",
                    help="the session transcript as JSONL, from the runtime's adapter; read for "
-                        "restatement taint only, which can only lower a class")
+                        "restatement taint only, which can only lower a class (default: $TENDMEM_TRANSCRIPT)")
+    s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"),
+                   help="the transcript's shape (default: $TENDMEM_TRANSCRIPT_FORMAT, else kernel); "
+                        "codex with no --transcript reads the rollout of $CODEX_THREAD_ID, and is refused "
+                        "without it")
     s.set_defaults(func=cmd_capture)
 
     s = sub.add_parser("attest", help="a person attests a record's session quotes and confirms its claim")
@@ -706,11 +1227,22 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("get", help="read one eligible record by id")
     s.add_argument("id")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--frame", action="store_true", help="check sources and render a recall frame")
+    s.add_argument("--resolve", action="store_true", help="read a pointer target now (implies --frame)")
+    s.add_argument("--fresh", action="store_true",
+                   help="withhold unless sources verify now and any pointer resolves (implies --frame)")
     s.set_defaults(func=cmd_get)
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")
-    s.add_argument("query", nargs="+")
+    s.add_argument("query", nargs="*")
+    s.add_argument("--batch", action="store_true",
+                   help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
+    s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
+    s.add_argument("--match", choices=("any", "all"), default="any", help="match any or all query words")
+    s.add_argument("--hot", action="store_true",
+                   help="load the hot set through the kernel (session start); takes no query")
     s.add_argument("--resolve", action="store_true", help="read pointer targets now")
+    s.add_argument("--fresh", action="store_true", help="withhold unverified matches and read pointer targets now")
     s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
     s.add_argument("--read-budget", type=int, default=10, metavar="READS",
                    help="source reads for read-time checks (default 10)")
@@ -730,9 +1262,25 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_history)
 
+    s = sub.add_parser("turns", help="inspect eligible cited turns in one explicit local transcript")
+    s.add_argument("--session", required=True, help="session ID used in the source locator")
+    s.add_argument("--transcript", required=True, metavar="FILE")
+    s.add_argument("--transcript-format", choices=("kernel", "claude-code", "codex"), default="kernel")
+    mode = s.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--query", help="literal case-insensitive text")
+    mode.add_argument("--list", action="store_true", help="show citations without turn text")
+    mode.add_argument("--first", type=int, help="one-based turn number")
+    s.add_argument("--last", type=int, help="inclusive end of a window, up to 50 turns")
+    s.add_argument("--role", choices=("user", "assistant", "tool"))
+    s.add_argument("--limit", type=int, default=10, help="maximum results, 1 to 50")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_turns)
+
     s = sub.add_parser("check", help="re-read sources and record the last check; changes no record")
     s.add_argument("--since", metavar="REF", help="only records whose span changed since REF")
     s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
+    s.add_argument("--remote", action="store_true",
+                   help="also re-read remote sources through their readers (remote-readers)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_check)
 
@@ -742,6 +1290,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     s.add_argument("--repo", metavar="PATH", help="source repository (default: source_root)")
     s.set_defaults(func=cmd_impact)
+
+    from .ci_cli import add_parsers as _ci_parsers
+    from .drift_cli import add_parsers as _drift_parsers
+
+    _ci_parsers(sub, _store)
+    _drift_parsers(sub, _store)
 
     s = sub.add_parser("renew", help="move review dates forward after an unchanged re-read")
     s.add_argument("ids", nargs="*")
@@ -780,13 +1334,88 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("lint", help="check every record against the schema and file rules")
     s.set_defaults(func=cmd_lint)
     s = sub.add_parser("doctor", help="check the store's layout, git and configuration")
+    s.add_argument("--support", action="store_true",
+                   help="print limited installation and layout checks as JSON, without sending data")
     s.set_defaults(func=cmd_doctor)
+    _add_cli_surface(sub)
+    from . import bind_json, context_store, dependencies, hot_budget, imports, inbox, subject_registry, suggest
+    bind_json.add_parser(sub)
+    hot_budget.add_parser(sub)
+    context_store.add_parser(sub)
+    dependencies.add_parser(sub)
+    imports.add_parser(sub)
+    inbox.add_parser(sub)
+    suggest.add_parser(sub)
+    subject_registry.add_parser(sub)
+
+    s = sub.add_parser("curate", help="run a curator pass; writes proposals, never records")
+    s.add_argument("curator", choices=("lint", "rot", *cfg.CURATORS_BUILT))
+    s.add_argument("--plan", action="store_true", help="print the prompt, its digest and the selection; write nothing")
+    s.add_argument("--conflict-gone", metavar="RUN#ITEM", help="report a due contradiction for human review")
+    s.add_argument("--plan-id", help="current plan digest required with --conflict-gone")
+    s.add_argument("--proposals", help="a JSON list of proposals (file or - for stdin), taken through the gate")
+    s.add_argument("--model", help="the model the runtime reports (recorded, labelled unverified)")
+    s.add_argument("--budget", type=int, help="token cap for this pass (default: curation.tokens; above it "
+                   "needs --confirm-as-person)")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_curate)
+
+    s = sub.add_parser("review", help="show a run's proposals, or record a person's decisions on them")
+    s.add_argument("run", nargs="?")
+    s.add_argument("--queue", action="store_true", help="show pending work and apply failures across runs")
+    s.add_argument("--format", choices=("text", "diff", "json", "html"), default="text")
+    s.add_argument("--outcomes", action="store_true", help="show checked apply outcomes without changing any decision")
+    s.add_argument("--follow-up", metavar="ITEM", help="request a fresh flag for a stale or refused item")
+    s.add_argument("--accept", action="append", default=[], metavar="ITEM")
+    s.add_argument("--reject", action="append", default=[], metavar="ITEM")
+    s.add_argument("--acknowledge", action="append", default=[], metavar="ITEM", help="close a flag, write nothing")
+    s.add_argument("--resolve", action="append", default=[], metavar="ITEM=HOW",
+                   help="resolve a flag: original (no override), retract:never_true, retract:withdrawn, confirm or supersede, "
+                   "optionally @ID of the flag's target or a record it cites")
+    s.add_argument("--successor", action="append", default=[], metavar="ITEM=CLAIM",
+                   help="the successor's claim for a supersede resolution")
+    s.add_argument("--statement", action="append", default=[], metavar="ITEM=TEXT",
+                   help="your statement, in your own words, for an item you accept or resolve; required for "
+                   "an item held for a person and for every resolution")
+    s.add_argument("--confirm-successor", action="append", default=[], metavar="ITEM",
+                   help="confirm the exact wording of an item's successor claim when your statement does not "
+                   "quote it")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.set_defaults(func=cmd_review)
+
+    s = sub.add_parser("apply", help="apply one reviewed decision record, re-running the gate")
+    s.add_argument("run")
+    s.add_argument("--confirm", required=True, metavar="REVIEW_SHA256")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_apply)
+
+    s = sub.add_parser("retract", help="propose retracting a record (review and apply follow)")
+    s.add_argument("id")
+    kind = s.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--withdrawn", action="store_true")
+    kind.add_argument("--never-true", action="store_true")
+    s.add_argument("--reason")
+    s.add_argument("--evidence", action=_EvidenceAction, metavar="REF")
+    s.add_argument("--select", action=_EvidenceAction, metavar="JSON")
+    s.set_defaults(func=cmd_retract, evidence=None)
+
+    s = sub.add_parser("budget", help="the curation budget")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--reset-flag-only", action="store_true", help="restart the acceptance window as a person")
+    s.add_argument("--confirm-as-person", action="store_true")
+    s.add_argument("--usage", action="store_true", help="weekly maintenance estimates from pass receipts")
+    s.add_argument("--intervals", action="store_true", help="suggest review intervals from current local evidence")
+    s.set_defaults(func=cmd_budget)
 
     s = sub.add_parser("export", help="write the store as one bundle")
     s.add_argument("--out", metavar="FILE", help="write to FILE, which must not exist (default: stdout)")
     s.set_defaults(func=cmd_export)
     s = sub.add_parser("restore", help="restore a bundle into an empty store (a person confirms)")
     s.add_argument("bundle", metavar="BUNDLE")
+    s.add_argument("--preview", action="store_true", help="check the bundle and destination without restoring")
+    s.add_argument("--json", action="store_true", help="print preview counts and digests as JSON")
+    s.add_argument("--expect", metavar="SHA256", help="require a matching preview digest before confirmation")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_restore)
     s = sub.add_parser("restore-confirm", help="a person confirms a restored record's confirmation here")
@@ -825,6 +1454,34 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--accept-hand-edit", action="store_true")
     s.set_defaults(func=cmd_config)
     return p
+
+
+def _add_cli_surface(sub) -> None:
+    """Read interfaces, sample, the hot set load, and adapter entry points."""
+
+    s = sub.add_parser("mcp", help="serve MCP over stdio (read-only by default)")
+    s.add_argument("--allow-requests", action="store_true",
+                   help="also accept inbox drafts, gated proposals and protection requests")
+    s.set_defaults(func=cmd_mcp)
+
+    s = sub.add_parser("ui", help="explore memories and source checks in a local browser")
+    s.add_argument("--demo", action="store_true", help="explore a temporary vendor approval store")
+    s.add_argument("--port", type=int, default=0, help="loopback port (default: choose a free port)")
+    s.set_defaults(func=cmd_ui)
+
+    s = sub.add_parser("sample", help="a random sample of eligible records for a person to look at")
+    s.add_argument("-n", type=int, default=10, metavar="N", help="how many (default 10)")
+    s.add_argument("--seed", type=int, help="repeat a draw")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_sample)
+
+    s = sub.add_parser("adapter", help="entry points the runtime adapters in adapters/ call")
+    s.add_argument("adapter_cmd", choices=("claude-code-start", "session-start"))
+    s.set_defaults(func=cmd_adapter)
+
+    s = sub.add_parser("session", help="this session's capture switch: status, or capture-off")
+    s.add_argument("session_cmd", choices=("status", "capture-off"))
+    s.set_defaults(func=cmd_session)
 
 
 def main(argv=None) -> int:

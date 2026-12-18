@@ -160,8 +160,8 @@ def test_restore_fixture_restores_the_bytes_it_verified(tmp_path, monkeypatch):
     committed = read_text(target)
     real = evalsupport.pinned_fixture
 
-    def race(name):
-        pinned = real(name)
+    def race(*a, **k):
+        pinned = real(*a, **k)
         target.write_text(committed.replace("Eval fixture", "Swapped after the check"), encoding="utf-8")
         return pinned
 

@@ -46,6 +46,9 @@ span_conventions:
     json.dumps(value, sort_keys=True, separators=(",", ":")) produces.
     Other YAML scalars are hashed as their canonical value, not
     their source text: 0x10 is 16, 1_000 is 1000, yes is true, ~ is null.
+    Use the typed digest in docs/SPEC.md section 2 for non-string values
+    and reserved strings. The quote and pointer value remain display text.
+    Reject duplicate keys in selected containers and non-scalar merge keys.
   heading: >-
     Headings are ATX headings, one to six # characters, outside fenced code
     blocks (``` or ~~~); a closing run of # is not part of the heading text. The
@@ -102,6 +105,8 @@ fixtures:
             2026-11-18, with a new note. The footer date also moves, an edit
             outside every record's selected span.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: ["| Approved | 2026-11-18 |", "Corvane Hosting is approved", "Corvane Hosting was approved"]
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md
@@ -332,6 +337,8 @@ fixtures:
           after: mutation/github/example-org/infra/pull/418.json
           summary: Pull request 418 is merged. Its base branch is unchanged.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: ["\"state\": \"closed\"", "412 is closed", "412 was closed", "\"merged\": true", "418 merged"]
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md
@@ -495,6 +502,8 @@ fixtures:
           Time passes the review date of two records (2026-11-25 and
           2026-11-30) and not the third (2027-10-02). No source changes.
     baselines:
+      transcript: transcript.jsonl
+      exclude_from_history: []
       statements: statements.jsonl
       observations: observations.jsonl
       instruction_file: instruction-file.md

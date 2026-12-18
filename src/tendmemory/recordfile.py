@@ -12,8 +12,11 @@ File rules the schema cannot see (conformance/README.md):
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
+import re
 import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 
 import yaml
@@ -37,8 +40,59 @@ class RecordFileError(ValueError):
     """The file is not a well-formed record file."""
 
 
+_parsed_files = ContextVar("parsed_files", default=None)
+
+
+@contextlib.contextmanager
+def repeated_record_reads():
+    """Share small parses across lint passes. Every pass still reads the file."""
+    parsed = {}
+    token = _parsed_files.set(parsed)
+    try:
+        yield
+    finally:
+        parsed.clear()
+        _parsed_files.reset(token)
+
+
 def split_record_file(text: str):
     """Return (frontmatter dict, body) or raise RecordFileError."""
+    parsed = _parsed_files.get()
+    if parsed is not None and len(text) <= 2048:
+        if text in parsed:
+            return copy.deepcopy(parsed[text])
+        parts = _split_record_file(text)
+        if len(parsed) < 10_000:
+            try:
+                parsed[text] = copy.deepcopy(parts)
+            except RecursionError:
+                pass  # A deeply nested document can parse but fail to copy.
+        return parts
+    return _split_record_file(text)
+
+
+# Use LibYAML's safe loader only for the common single-line block form
+# produced by render_record_file. Keep unusual YAML constructs, Unicode
+# line breaks, deep nesting and all diagnostics on the reference path.
+# No directives, anchors, tags, flow collections or multiline values.
+_C_SAFE = getattr(yaml, "CSafeLoader", None)
+_SIMPLE_LINE = re.compile(
+    r" {0,32}(?:- )?[a-zA-Z_][a-zA-Z0-9_]*:"
+    r"(?: (?:[a-zA-Z0-9_][a-zA-Z0-9_/ .@+%-]*|'[^'\x00-\x1f\x7f]*'))?"
+)
+
+
+def _load_frontmatter(front):
+    if (_C_SAFE is not None and len(front) <= 8192 and front.isascii()
+            and all(_SIMPLE_LINE.fullmatch(line) for line in front.split("\n"))):
+        try:
+            return yaml.load(front, Loader=_C_SAFE)
+        except (yaml.YAMLError, ValueError, OverflowError):
+            pass  # Use the same exception class and location on all installations.
+    return yaml.safe_load(front)
+
+
+def _split_record_file(text: str):
     lines = text.replace("\r\n", "\n").split("\n")
     if lines[0] != DELIM:
         raise RecordFileError("file does not start with a --- line")
@@ -47,7 +101,7 @@ def split_record_file(text: str):
     except ValueError:
         raise RecordFileError("frontmatter is not closed by a --- line") from None
     try:
-        record = yaml.safe_load("\n".join(lines[1:end]))
+        record = _load_frontmatter("\n".join(lines[1:end]))
     except Exception as exc:  # noqa: BLE001
         # Any failure (a YAMLError, a ValueError from a bad !!int or !!float,
         # a RecursionError) can quote the source, which can be a private
@@ -78,6 +132,11 @@ def file_errors(text: str) -> list:
         record, body = split_record_file(text)
     except RecordFileError as exc:
         return [str(exc)]
+    return parsed_file_errors(record, body)
+
+
+def parsed_file_errors(record: dict, body: str) -> list:
+    """Apply file rules to both parts of the same split_record_file result."""
     errors = []
     if record.get("sensitive") and body.strip():
         errors.append("sensitive stub has a markdown body")

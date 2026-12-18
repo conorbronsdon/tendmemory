@@ -43,6 +43,13 @@ first. No read consults receipts: a record on disk carries no confirmation a
 person has not given in this store, and a lost receipt loses the
 confirmation. Only evalsupport.restore_fixture, whose content is pinned to the
 repository's committed tree, writes confirmations directly.
+
+Fixtures. evalsupport.restore_fixture also restores ``verbatim``: after the
+same checks, each record file is written as the bundled text, which is the
+committed fixture blob, and nothing is rewritten (no ``review.last_verified``,
+no ``scope``; a record with no scope of its own is refused). So the files
+equal the committed blobs the eval-only attestation compares them with
+(choice 65).
 """
 from __future__ import annotations
 
@@ -58,7 +65,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import authority as auth
+from . import audit_json, authority as auth
 from .credentials import credential_findings
 from .export import (
     FORMAT, FORMAT_VERSION, claim_digest, config_problems, evidence_for, exported_from,
@@ -66,7 +73,7 @@ from .export import (
     value_digest,
 )
 from .recordfile import RecordFileError, file_errors, read_text, render_record_file, replace_file, split_record_file
-from .spans import span_digest
+from .spans import quote_matches
 from .store import StoreError
 
 _TOP_KEYS = {"format", "format_version", "manifest", "files", "evidence", "config", "receipts",
@@ -114,6 +121,12 @@ class RestoreResult:
     inert_confirmations: list = field(default_factory=list)
     read: dict = field(default_factory=dict)
     commit: str | None = None
+    # Set by evalsupport.restore_fixture only: the eval-only pinned registry
+    # approval and attestations it ran after the restore, and why any refused.
+    registry_approved: bool | None = None
+    registry_refused: str | None = None
+    attested: list = field(default_factory=list)
+    attest_refused: dict = field(default_factory=dict)
 
     def withheld(self) -> dict:
         return {i: r["reasons"] for i, r in self.read.items() if not r["served"]}
@@ -176,6 +189,13 @@ def unfinished(root) -> str | None:
 
 def read_bundle(data) -> dict:
     """Parse and verify a bundle given as bytes, a file path, or a parsed dict."""
+    try:
+        return _read_bundle(data)
+    except (RecursionError, OverflowError, UnicodeError):
+        _refuse("the bundle exceeds the supported nesting or encoding limits")
+
+
+def _read_bundle(data):
     if isinstance(data, (str, os.PathLike)):
         try:
             data = Path(data).read_bytes()
@@ -183,7 +203,7 @@ def read_bundle(data) -> dict:
             _refuse("could not read the bundle: %s" % (exc.strerror or type(exc).__name__))
     if isinstance(data, (bytes, bytearray)):
         try:
-            data = json.loads(bytes(data).decode("utf-8"))
+            data = audit_json.loads(bytes(data).decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             _refuse("the bundle is not complete JSON (truncated or not a bundle); nothing was written")
     bundle = data
@@ -262,41 +282,26 @@ def bundle_source_class(source, claim, authority_on: bool, confirmed: bool, sens
     return auth.weakest([stored, kernel])
 
 
-def bundle_class(record: dict, lookup, authority_on: bool, _seen=frozenset()) -> str:
+def bundle_class(record: dict, lookup, authority_on: bool, _seen=frozenset(), *, memo=None) -> str:
     """Weakest of a record's bundle source classes and its parents' classes,
     each parent capped by its own stored authority. Fails closed."""
-    rid = record.get("id")
-    if not isinstance(rid, str) or rid in _seen:
-        return "untrusted"
-    seen = _seen | {rid}
-    sources = record.get("sources")
-    if not isinstance(sources, list) or not sources:
-        return "untrusted"
-    confirmed = isinstance(record.get("confirmation"), dict)
-    sensitive = bool(record.get("sensitive"))
-    classes = [bundle_source_class(s, record.get("claim"), authority_on, confirmed, sensitive)
-               for s in sources]
-    parents = record.get("derived_from") or []
-    if not isinstance(parents, list):
-        return "untrusted"
-    for pid in parents:
-        parent = lookup(pid)
-        if not isinstance(parent, dict):
-            classes.append("untrusted")
-            continue
-        pcls = [bundle_class(parent, lookup, authority_on, seen)]
-        stored = parent.get("authority")
-        if stored is not None:
-            pcls.append(stored if stored in auth.RANK else "untrusted")
-        classes.append(auth.weakest(pcls))
-    return auth.weakest(classes)
+    def classes(row):
+        sources = row.get("sources")
+        if not isinstance(sources, list) or not sources:
+            return ["untrusted"]
+        confirmed = isinstance(row.get("confirmation"), dict)
+        sensitive = bool(row.get("sensitive"))
+        return [bundle_source_class(s, row.get("claim"), authority_on, confirmed, sensitive)
+                for s in sources]
+
+    return auth.inherited_class(record, lookup, classes, _seen, memo)
 
 
-def authority_guard(record: dict, lookup, authority_on: bool, declared=None) -> list:
+def authority_guard(record: dict, lookup, authority_on: bool, declared=None, *, memo=None) -> list:
     """Reasons the record's stored authority exceeds its bundled evidence.
     The core schema is the one at ``declared``, the destination store's
     spec version."""
-    recomputed = bundle_class(record, lookup, authority_on)
+    recomputed = bundle_class(record, lookup, authority_on, memo=memo)
     reasons = []
     try:
         auth.check_stored(record.get("authority"), recomputed)
@@ -324,15 +329,16 @@ def _digest_checked(record: dict) -> bool:
     if not isinstance(sources, list) or not sources:
         return False
     for s in sources:
-        if not (isinstance(s, dict) and isinstance(s.get("quote"), str)
-                and isinstance(s.get("sha256"), str) and span_digest(s["quote"]) == s["sha256"]):
+        if not isinstance(s, dict) or not quote_matches(s):
             return False
     return True
 
 
 
-def plan(bundle: dict, config: dict, at: str) -> list:
-    """Check every record and return what restore would write. Writes nothing."""
+def plan(bundle: dict, config: dict, at: str, verbatim: bool = False) -> list:
+    """Check every record and return what restore would write. Writes nothing.
+    ``verbatim`` (evalsupport.restore_fixture only) plans every record as it
+    is, with nothing rewritten, and refuses a record with no scope."""
     store = _store_mod()
     authority_on = bool(config["modules"].get("authority"))
     exported_scope = dict(bundle["manifest"]["scope"])
@@ -424,16 +430,21 @@ def plan(bundle: dict, config: dict, at: str) -> list:
         hit = parsed.get(pid) if isinstance(pid, str) else None
         return hit[1] if hit else None
 
-    out = []
+    out, memo = [], {}
     for rid in sorted(parsed):
         d, record, body = parsed[rid]
         for pid in record.get("derived_from") or []:
             if lookup(pid) is None:
                 _refuse("%s: derived_from parent %s is not in the bundle" % (rid, pid))
-        reasons = authority_guard(record, lookup, authority_on, config.get("spec_version"))
+        reasons = authority_guard(record, lookup, authority_on, config.get("spec_version"), memo=memo)
         if reasons:
             _refuse("%s: %s; nothing was written" % (rid, "; ".join(reasons)))
-        out.append(_rewrite(d, rid, record, body, at, exported_scope))
+        if verbatim:
+            if "scope" not in record:
+                _refuse("%s: a fixture record must carry its own scope; nothing was written" % rid)
+            out.append(Planned(d, rid, record, body, [], _digest_checked(record)))
+        else:
+            out.append(_rewrite(d, rid, record, body, at, exported_scope))
     return out
 
 
@@ -500,6 +511,9 @@ def audience_detail(bundle, config, planned, held=()) -> str:
 def destination_problems(store) -> list:
     """Why the store is not an empty restore target."""
     problems = []
+    for d in ("records", "review", "history", "inbox", "proposals", "receipts"):
+        if store._crosses_a_link(store.root / d / "file"):
+            return ["%s/ is not an ordinary directory" % d]
     for d in ("records", "review", "history"):
         if any((store.root / d).glob("*.md")):
             problems.append("%s/ holds records" % d)
@@ -507,17 +521,17 @@ def destination_problems(store) -> list:
         if any(p.name != ".gitkeep" for p in (store.root / d).iterdir()):
             problems.append("%s/ is not empty" % d)
     for p in sorted((store.root / "receipts").iterdir()):
-        try:
-            kind = json.loads(p.read_text(encoding="utf-8")).get("kind") if p.is_file() else None
-        except (OSError, ValueError, AttributeError):
-            kind = None
+        data = store._read_receipt(p)
+        kind = data.get("kind") if isinstance(data, dict) else None
         if p.name != ".gitkeep" and kind != "config":
             problems.append("receipts/ holds a %s receipt" % (kind or "non-config"))
             break
     dirty = _store_mod()._git(store.root, "status", "--porcelain", "--untracked-files=all", "--",
                               "records", "review", "history", "inbox", "proposals", "receipts",
-                              check=False).stdout.strip()
-    if dirty:
+                              check=False, extra_env={"GIT_OPTIONAL_LOCKS": "0"})
+    if dirty.returncode:
+        problems.append("cannot check the destination with git status")
+    elif dirty.stdout.strip():
         problems.append("the store has uncommitted changes")
     return problems
 
@@ -534,7 +548,85 @@ def _rmtree(path: Path) -> None:
         shutil.rmtree(path, onerror=unlock)
 
 
-def restore(store, data, confirm_as_person: bool = False) -> RestoreResult:
+def _prepare(store, bundle, accept_confirmations=False, verbatim=False):
+    """Run the same checks and transformations for preview and publication."""
+    sm = _store_mod()
+    store._require_receipted_config()
+    config = store.config
+    if not config["modules"].get("import-restore"):
+        _refuse("the import-restore module is off in this store; turn it on with "
+                "`tendmem config set modules.import-restore true`")
+    problems = destination_problems(store)
+    if problems:
+        _refuse("restore writes only into an empty store: %s" % "; ".join(problems))
+    at = sm._ts(store.clock())
+    planned = plan(bundle, config, at, verbatim)
+    inert = {}
+    if not accept_confirmations:
+        for p in planned:
+            if "confirmation" in p.record:
+                inert[p.id] = {"confirmation": p.record.pop("confirmation"),
+                               "claim_sha256": claim_digest(p.record.get("claim"))}
+                p.rewritten.append("confirmation")
+    from . import subject_policy
+    policy = subject_policy.approved(store, config)
+    if policy is not None:
+        for p in planned:
+            if p.record.get("status") == "active":
+                subject_policy.check(policy, p.record)
+    return planned, inert
+
+
+def _binding(store, bundle):
+    return value_digest({
+        "bundle": bundle["payload_sha256"], "config": store._config_digest(),
+        "head": _store_mod()._git(store.root, "rev-parse", "HEAD").stdout.strip(),
+        "destination": str(store.root.resolve()),
+    })
+
+
+def preview(store, data):
+    """Summarize a verified restore without publishing records or calling live readers."""
+    from .hot_budget import estimate_restore
+
+    bundle = read_bundle(data)
+    with store._lock():
+        planned, inert = _prepare(store, bundle)
+        destination = store.config["scope"]
+        return {
+            "preview_sha256": _binding(store, bundle),
+            "bundle_sha256": bundle["payload_sha256"],
+            "records": len(planned),
+            "history": sum(p.dir == "history" for p in planned),
+            "startup_estimate": estimate_restore(store, planned),
+            "different_scope": sum(p.record.get("scope") != destination for p in planned),
+            "evidence_checked": sum(bool(p.checked) for p in planned),
+            "sensitive_stubs": sum(bool(p.record.get("sensitive")) for p in planned),
+            "below_profile": sum(bool(store._validate_for_profile(p.record)) for p in planned),
+            "rewritten": sum(bool(p.rewritten) for p in planned),
+            "held_confirmations": len(inert),
+        }
+
+
+def render_preview(report):
+    from .hot_budget import restore_warning
+
+    startup = report["startup_estimate"]
+    lines = [
+        "Restore preview · no records written",
+        "Records: {records} ({history} historical) · rewritten: {rewritten}",
+        "Evidence checked within export: {evidence_checked} · sensitive stubs: {sensitive_stubs}",
+        "Below destination profile: {below_profile} · held confirmations: {held_confirmations}",
+        "Scope differs from destination: {different_scope}",
+        restore_warning(startup) or "Startup estimate: {startup_estimate[lines]} lines, {startup_estimate[bytes]} bytes",
+        "Anyone with file access can read ordinary records. No live sources were checked.",
+        "Review the destination and scopes before confirming. To require this preview, add",
+        "--expect {preview_sha256} --confirm-as-person",
+    ]
+    return "\n".join(lines).format(**report)
+
+
+def restore(store, data, confirm_as_person: bool = False, *, expect=None) -> RestoreResult:
     """Restore a bundle into an empty store, as one commit, or not at all.
     Tier 3: a person confirms at an interactive terminal."""
     from .person import require_person
@@ -545,37 +637,41 @@ def restore(store, data, confirm_as_person: bool = False) -> RestoreResult:
         require_person(confirm_as_person, "restore",
                        "Restoring %d records into %s" % (count, store.root), detail=detail)
 
-    return _restore(store, bundle, approve, accept_confirmations=False, fixture=None)
+    return _restore(store, bundle, approve, accept_confirmations=False, fixture=None, expect=expect)
 
 
-def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> RestoreResult:
+def _restore(store, bundle, approve, accept_confirmations: bool, fixture, verbatim: bool = False, *, expect=None) -> RestoreResult:
     """The restore itself. ``approve`` is the person check; only
     evalsupport.restore_fixture passes None, for content pinned to the
-    repository. In-process code can always write files directly, so this is
-    a gate on the library and command line surface, not a sandbox."""
-    sm = _store_mod()
+    repository, and only it passes ``verbatim``, which writes each record
+    file as the bundled text. In-process code can always write files
+    directly, so this is a gate on the library and command line surface, not
+    a sandbox."""
     bundle = read_bundle(bundle)
     with store._lock():
-        store._require_receipted_config()
+        from . import subject_policy
+        planned, inert = _prepare(store, bundle, accept_confirmations, verbatim)
         config = store.config
-        if not config["modules"].get("import-restore"):
-            _refuse("the import-restore module is off in this store; turn it on with "
-                    "`tendmem config set modules.import-restore true`")
-        problems = destination_problems(store)
-        if problems:
-            _refuse("restore writes only into an empty store: %s" % "; ".join(problems))
-        at = sm._ts(store.clock())
-        planned = plan(bundle, config, at)
-        inert = {}
-        if not accept_confirmations:
-            for p in planned:
-                if "confirmation" in p.record:
-                    inert[p.id] = {"confirmation": p.record.pop("confirmation"),
-                                   "claim_sha256": claim_digest(p.record.get("claim"))}
-                    p.rewritten.append("confirmation")
+        if expect is not None and _binding(store, bundle) != expect:
+            _refuse("bundle or destination changed since preview. Run restore --preview again")
         if approve is not None:
-            approve(audience_detail(bundle, config, planned, inert), len(planned))
-        texts = [(p, render_record_file(p.record, p.body)) for p in planned]
+            before = store._config_digest()
+            binding = _binding(store, bundle)
+            from .hot_budget import estimate_restore, restore_warning
+
+            detail = audience_detail(bundle, config, planned, inert)
+            warning = restore_warning(estimate_restore(store, planned))
+            approve(detail + ("\n" + warning if warning else ""), len(planned))
+            try:
+                if not store._is_plain_file(store.root / "config.yaml") or store._config_digest() != before:
+                    _refuse("config.yaml changed during restore confirmation. Check it and preview again")
+                subject_policy.approved(store, config)
+                if binding != _binding(store, bundle) or destination_problems(store):
+                    _refuse("destination changed during restore confirmation. Check the empty store again")
+            except OSError:
+                _refuse("cannot recheck the destination during restore confirmation. Preview again")
+        texts = [(p, bundle["files"]["%s/%s.md" % (p.dir, p.id)] if verbatim
+                  else render_record_file(p.record, p.body)) for p in planned]
         _write_all(store, bundle, texts, inert, fixture)
     result = RestoreResult(
         bundle_sha256=bundle["payload_sha256"],
@@ -587,12 +683,22 @@ def _restore(store, bundle, approve, accept_confirmations: bool, fixture) -> Res
         below_profile=[p.id for p in planned if store._validate_for_profile(p.record)],
         inert_confirmations=sorted(inert),
     )
-    for p in planned:
-        got = store.get(p.id)
-        result.read[p.id] = {"served": got.id == p.id, "authority": got.authority,
-                             "labels": got.labels, "reasons": got.reasons}
-    result.commit = sm._git(store.root, "rev-parse", "HEAD").stdout.strip()
+    read_back(store, result)
     return result
+
+
+def read_back(store, result: RestoreResult) -> None:
+    """What a default read does with each restored record now, and HEAD."""
+    # One guarded read for the whole result so a chain of n restored
+    # records does not reopen and verify its ancestors n times.
+    epoch = store._read_begin()
+    memo = store._new_read_memo()
+    for rid in result.restored:
+        got = store._get(rid, memo)
+        result.read[rid] = {"served": got.id == rid, "authority": got.authority,
+                            "labels": got.labels, "reasons": got.reasons}
+    result.commit = _store_mod()._git(store.root, "rev-parse", "HEAD").stdout.strip()
+    store._read_end(epoch)
 
 
 def publish_temp(dst: Path, nonce: str) -> Path:
@@ -653,8 +759,6 @@ def _publish(dst: Path, data: bytes, created: list, nonce: str, record_identity)
         raise StoreError("%s appeared in the store during restore; nothing was overwritten"
                          % dst.name) from None
     created.append(dst)
-    if os.name != "nt":
-        os.remove(tmp)
 
 
 def _write_all(store, bundle, texts, inert, fixture) -> None:
@@ -688,7 +792,7 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
     created, marked = [], False
     try:
         m = bundle["manifest"]
-        seq = len(store._receipt_paths()) + 1
+        seq = store._parsed_receipt_count() + 1
         moment = store.clock()
         receipt_rel = "receipts/%06d-%s-restore.json" % (seq, moment.strftime("%Y%m%dT%H%M%SZ"))
         receipt = {
@@ -762,6 +866,11 @@ def _write_all(store, bundle, texts, inert, fixture) -> None:
             marker_info["published"].append(rel)
             marker_info["publishing"] = None
             replace_file(marker, _marker_bytes(marker_info))
+            # Keep the original inode allocated until the marker no longer
+            # relies on its identity. Otherwise an unlink and recreation
+            # after a crash can reuse the same inode for a user's copy.
+            if os.name != "nt":
+                os.remove(publish_temp(root / rel, nonce))
             _checkpoint("published")
         _checkpoint("commit")
         msg = ("tendmem restore: %d records\n\nrecords: %d\nbundle-sha256: %s\nreceipt: %s\n%s: %s"
