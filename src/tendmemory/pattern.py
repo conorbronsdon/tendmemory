@@ -21,7 +21,9 @@ from datetime import timedelta
 from . import textsafe
 from .proposals import digest
 
-ADD_TYPES = ("semantic", "episodic")
+# Only semantic: an episodic record needs an event stage, and a recurring
+# correction is a standing fact, not an event; procedural is a rule.
+ADD_TYPES = ("semantic",)
 RECORD_KEYS = {"subject", "claim", "type"}
 MIN_EVIDENCE = 2
 MAX_SUBJECT = 200
@@ -89,7 +91,7 @@ def payload_problem(payload) -> str | None:
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             return "record.%s must be text of 1 to %d characters" % (key, limit)
     if payload.get("type", "semantic") not in ADD_TYPES:
-        return "record.type is semantic or episodic: a turn or model inference cannot add a rule"
+        return "record.type is semantic: a correction is a standing fact, and a turn or model inference cannot add a rule"
     return None
 
 

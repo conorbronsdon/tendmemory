@@ -717,16 +717,18 @@ a runtime can tell new friction from friction a record already covers. It
 omits bodies, sources, quotes, reader lists and sensitive records, and it
 reads no source. The runtime proposes a JSON array of `add` items, or `[]`.
 Each add gives a `record` with `subject`, `claim` and optionally `type`
-(`semantic` or `episodic`), its `reasoning`, and `evidence`: at least two
+(only `semantic`), its `reasoning`, and `evidence`: at least two
 spans with selectors, in at least two different files under the source
 root, such as saved session notes. Submit it with
 `tendmem curate pattern --proposals /path/to/adds.json`.
 
 The gate reads every span itself and refuses an add that rests on anything
-it cannot read and select now, on memory content, on one place only, or on
-a span given twice. It refuses a subject an active record already holds, a
-retracted claim, personal-data or credential shapes, a `procedural` type
-and any other field: an add never sets authority, access, hot delivery,
+it cannot read and select now, on memory content, or on one file only. Two
+items in one file count once, even under two names for it, such as a hard
+link; the same text in two files counts as two places. It refuses a subject
+an active record already holds, a retracted claim, personal-data or
+credential shapes anywhere in the payload or evidence (selectors included),
+any type but `semantic`, and any other field: an add never sets authority, access, hot delivery,
 lineage or its own id. The kernel assigns the id. One pass keeps one add
 per subject, and a subject whose add still awaits review in an earlier run
 gets no second one. A rejected add is not proposed again from the same

@@ -17,7 +17,7 @@ Rules:
 1. Your only output is an `add`. Never propose any other action. The kernel
    rejects anything else.
 2. An add has `action` set to `add`, a `record` object with `subject` and
-   `claim` (and `type`, either `semantic` or `episodic`), one or two
+   `claim` (and optionally `type`, which can only be `semantic`), one or two
    sentences of `reasoning`, and `evidence`: at least two items in at least
    two different files. Each item has `ref` (the path under the source
    root) and `select`, a selector that matches the correction exactly once,

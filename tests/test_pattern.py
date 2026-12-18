@@ -94,11 +94,16 @@ def test_scripted_pattern_eval(sstore, src, case):
     assert records_snapshot(sstore) == before
 
 
-def test_an_accepted_add_is_written_by_apply_from_verified_spans_only(pstore, capsys):
-    run = curate.curate(pstore, "pattern", proposals=[add(confidence="high")], model="scripted")
+@pytest.mark.parametrize("typed", [False, True])
+def test_an_accepted_add_is_written_by_apply_from_verified_spans_only(pstore, capsys, typed):
+    proposal = add(confidence="high")
+    if typed:
+        proposal["record"]["type"] = "semantic"
+    run = curate.curate(pstore, "pattern", proposals=[proposal], model="scripted")
     [item] = run.items
     assert item["id"] == "pattern-001" and item["review_tier"] == 2 and item["origin"] == "runtime"
-    assert item["record"] == {"subject": SUBJECT, "claim": CLAIM}
+    assert item["record"] == ({"subject": SUBJECT, "claim": CLAIM, "type": "semantic"} if typed
+                              else {"subject": SUBJECT, "claim": CLAIM})
     assert [e["quote"] if "quote" in e else e["ref"] for e in item["evidence"]] == [
         "notes/session-a.md", "notes/session-b.md"]
     assert all(e["authority"] == "agent_report" and len(e["sha256"]) == 64 for e in item["evidence"])
@@ -185,6 +190,7 @@ def test_gate_refuses_every_add_that_is_not_two_verified_places(pstore, src):
         add(base_sha256="0" * 64),
         add(cites=[{"id": "held", "sha256": record_digest(pstore, "held")}]),
         dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "type": "procedural"}),
+        dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "type": "episodic"}),
         dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "authority": "principal_statement"}),
         dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "retrieval": {"hot": True}}),
         dict(add(), record={"subject": SUBJECT}),
@@ -412,3 +418,68 @@ def test_other_profiles(tmp_path, clock, src, at_terminal, profile):
     else:
         # A strict store refuses a record with no reader list, which an add never sets.
         assert not run.items and "missing access" in run.rejected[0]["reasons"][0]
+
+
+# ------------------------------------------------------------ review fixes
+
+
+EMAIL = "ops@example.com"
+
+
+@pytest.mark.parametrize("selector", [
+    {"kind": "heading", "heading": "Mail " + EMAIL},
+    {"kind": "regex", "pattern": "(" + EMAIL.replace(".", "\\.") + ")"},
+])
+def test_personal_data_in_a_selector_never_reaches_a_proposal_or_record(pstore, src, selector):
+    commit_files(src, {"notes/mail.md": "# M\n\n## Mail %s\n\nWrite to %s first.\n" % (EMAIL, EMAIL)})
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), {"ref": "notes/mail.md", "select": selector}])])
+    assert not result.items and "personal data" in result.rejected[0]["reasons"][0]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert EMAIL not in stored
+    assert all(EMAIL not in text.decode("utf-8") for text in records_snapshot(pstore).values())
+
+
+def test_two_names_for_one_file_are_one_place(pstore, src):
+    import os
+
+    try:
+        os.link(src / "notes/session-a.md", src / "notes/linked.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("this filesystem refuses hard links")
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), heading("notes/linked.md")])])
+    assert not result.items and "already cites" in result.rejected[0]["reasons"][0]
+
+
+def test_the_same_text_in_two_files_is_two_places_but_one_span_twice_is_not(pstore, src):
+    commit_files(src, {"notes/copy.md": NOTES["notes/session-a.md"]})
+    twice = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), heading("notes/session-a.md")])])
+    assert not twice.items and "already cites" in twice.rejected[0]["reasons"][0]
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-a.md"), heading("notes/copy.md")])])
+    [item] = result.items
+    assert item["evidence"][0]["sha256"] == item["evidence"][1]["sha256"]
+    assert accept_and_apply(pstore, result.run).applied == ["pattern-001"]
+
+
+def test_a_well_formed_non_add_in_a_pattern_run_refuses_the_run(pstore):
+    rid = pstore.capture(basic_input(id="known")).id
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    other = {"id": "pattern-002", "action": "down_weight", "target": rid, "base_sha256": record_digest(pstore, rid),
+             "evidence": [], "review_tier": 1, "origin": "runtime", "factor": 0.5, "reason": "Rarely useful."}
+    _tamper(pstore, run, lambda d: d["items"].append(other))
+    with pytest.raises(ProposalError):
+        load_run(pstore, run)
+
+
+def test_an_add_inside_a_contradiction_run_refuses_that_run(pstore):
+    pstore.config_change("curators.contradiction", "on")
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    item = json.loads((pstore.root / "proposals" / run / "proposals.json").read_text(encoding="utf-8"))["items"][0]
+    other = curate.curate(pstore, "contradiction", proposals=[]).run
+    load_run(pstore, other)
+    _tamper(pstore, other, lambda d: d["items"].append(dict(item, id="contradiction-001")))
+    with pytest.raises(ProposalError):
+        load_run(pstore, other)

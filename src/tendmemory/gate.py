@@ -609,9 +609,12 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     from .sidecar import personal_data_shapes
     # What capture looks in: every caller-supplied string the record would
     # keep. An add never becomes a sensitive record, so it is refused.
-    given = list(payload.values()) + [str(e.get(k)) for e in proposal.get("evidence") or []
-                                      if isinstance(e, dict) for k in ("ref", "quote") if k in e]
-    if any(personal_data_shapes(v) for v in given):
+    # Every string the proposal or the record would keep, selectors
+    # included: an evidence item is copied whole into the record's sources.
+    # A regex selector may spell a value with escapes, so each string is
+    # also checked with backslash escapes removed.
+    if any(personal_data_shapes(v) or personal_data_shapes(re.sub(r"\\(.)", r"\1", v))
+           for v in _strings([payload, proposal.get("evidence")])):
         raise _Reject("the proposed record holds personal data; capture it locally instead")
     reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=True)
     item = {"action": "add"}
@@ -641,17 +644,24 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     if not isinstance(raw, list) or len(raw) < pattern.MIN_EVIDENCE:
         raise _Reject("an add rests on at least %d spans in different files (check 1)" % pattern.MIN_EVIDENCE)
     authority = store._authority()
-    evidence, seen = [], set()
+    evidence, files = [], set()
     for n, e in enumerate(raw, 1):
         norm, entry, why_not = _evidence(store, e, n, payload["claim"], {}, ctx, {"subject": payload["subject"]},
                                          authority)
         if entry is None:
             raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
-        if norm["sha256"] in seen:
-            raise _Reject("evidence %d repeats a span; a pattern recurs in separate places" % n)
-        seen.add(norm["sha256"])
+        # One place is one file, whatever its name: a hard link or another
+        # spelling of a path is the same file. The same text in two files
+        # is two places.
+        identity = _file_identity(store, norm["ref"])
+        if identity is None:
+            raise _Reject("evidence %d: the kernel cannot identify the file it read (check 3)" % n)
+        if identity in files:
+            raise _Reject("evidence %d is in a file another item already cites; a pattern recurs in separate "
+                          "places" % n)
+        files.add(identity)
         evidence.append(norm)
-    if len({e["ref"] for e in evidence}) < pattern.MIN_EVIDENCE:
+    if len(files) < pattern.MIN_EVIDENCE:
         raise _Reject("an add rests on spans in at least %d different files; one place is not a pattern"
                       % pattern.MIN_EVIDENCE)
     item["evidence"] = evidence
@@ -666,6 +676,36 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("the new record would be refused: %s" % exc) from None
     item["review_tier"] = review_tier(store, "add", None, [], item.get("confidence"))
     return GateResult(PASS, [], item)
+
+
+def _strings(value):
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _file_identity(store, ref):
+    """(device, inode) of the local file a locator resolves to, or None."""
+    import os
+
+    status, _, path = locate(store, ref)
+    if status != "ok" or path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    if not st.st_ino:
+        # No stable file id on this filesystem: fall back to the resolved path.
+        return ("path", os.path.normcase(str(path)))
+    return (st.st_dev, st.st_ino)
 
 
 def successor_dates(target: dict, item: dict, today) -> tuple:

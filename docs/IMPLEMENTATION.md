@@ -2044,12 +2044,15 @@ Numbered after slice C's 71 to 93.
     only action is `add`, and no other curator may propose one; a run of
     any other curator holding an add, or a pattern run holding anything
     else, is refused whole by the shape table (choice 72). An add carries
-    a `record` of `subject`, `claim` and optional `type` (`semantic` or
-    `episodic`), `reasoning` and evidence; the kernel sets `target` to a
-    fresh id and `base_sha256` to the digest of the canonical record
+    a `record` of `subject`, `claim` and optional `type` (`semantic` only:
+    an episodic record needs an event stage, and a recurring correction is
+    a standing fact), `reasoning` and evidence; the kernel sets `target`
+    to a fresh id and `base_sha256` to the digest of the canonical record
     payload, which binds what a person reviews. The gate refuses an add
     unless it rests on at least two spans the kernel reads and selects now,
-    with distinct digests, in at least two different files; evidence it
+    each in a different file, judged by file identity (device and inode),
+    so two names for one file count once; the same text in two files
+    counts twice; evidence it
     cannot read is refused rather than flagged, since a flag needs an
     existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
     and 5 compare evidence with an existing record and do not. It also

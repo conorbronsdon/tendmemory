@@ -166,7 +166,7 @@ export interface Proposal {
 /** A `pattern` curator's new record. The kernel assigns `target` and `base_sha256`. */
 export interface AddProposal {
   action: "add";
-  record: { subject: string; claim: string; type?: "semantic" | "episodic" };
+  record: { subject: string; claim: string; type?: "semantic" };
   reasoning: string;
   confidence?: "low" | "medium" | "high";
   /** At least two spans in at least two different files under the source root. */

@@ -346,7 +346,7 @@ FIELDS = {
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
     # A pattern curator's new record: only what the runtime may propose. The
     # kernel builds every other field at apply (pattern.build_record).
-    "record": _object({"subject": _text, "claim": _text}, {"type": _one_of("semantic", "episodic")}),
+    "record": _object({"subject": _text, "claim": _text}, {"type": _one_of("semantic")}),
 }
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
