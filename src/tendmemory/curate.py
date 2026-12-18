@@ -5,7 +5,7 @@
 
 A pass writes `proposals/<run>/` and a pass receipt, and nothing else: no
 record changes (invariant 5). The kernel makes no model calls. A curator that
-needs a model (`rot`, `contradiction`, `lineage`) is run by the runtime: `plan()` gives it
+needs a model (`rot`, `contradiction`, `pattern`, `lineage`) is run by the runtime: `plan()` gives it
 the prompt and the kernel's selection, and `curate(..., proposals=...)` takes
 what it proposes through the same gate as the kernel's own proposals. The
 `lint` curator, and `rot`'s digest comparisons, are the kernel's own.
@@ -157,6 +157,9 @@ def select(store, curator: str, budget_tokens=None) -> dict:
     if curator == "lineage":
         from .lineage import select_families
         return select_families(store, dict(budget, tokens=tokens))
+    if curator == "pattern":
+        from .pattern import select_known
+        return select_known(store, dict(budget, tokens=tokens))
     today = store.today()
     queue = set(ChecksFile(store.root).queue)
     rechecks = []
@@ -430,6 +433,27 @@ def _lint_proposals(store) -> list:
     return out
 
 
+def _pending_adds(store) -> dict:
+    """folded subject -> run, for every add no review has decided yet. A
+    run refused whole is not read (choice 72)."""
+    from .pattern import subject_key
+    from .proposals import ProposalError, decided, load_run
+
+    out = {}
+    for run in iter_runs(store):
+        if run.split("-")[1] != "pattern":
+            continue
+        try:
+            data = load_run(store, run)
+            done = decided(store, run, data)
+        except ProposalError:
+            continue
+        for item in data["items"]:
+            if item["action"] == "add" and item["id"] not in done:
+                out.setdefault(subject_key(item["record"]["subject"]), run)
+    return out
+
+
 def _flag_key(item: dict) -> str:
     return digest({"target": item.get("target"), "reasoning": item.get("reasoning"),
                    "cites": item.get("cites"),
@@ -500,6 +524,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         rctx.memory = ctx.memory
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
+        adding = _pending_adds(store) if curator == "pattern" else {}
         items, rejected, skipped = [], [], 0
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
@@ -518,6 +543,16 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 if item["action"] == "flag" and _flag_key(item) in already:
                     skipped += 1
                     continue
+                if item["action"] == "add":
+                    # One change per recurring correction: a second add for
+                    # a subject already proposed and undecided is not kept.
+                    from .pattern import subject_key
+                    key = subject_key(item["record"]["subject"])
+                    if key in adding:
+                        rejected.append(dict(summary, reasons=["an add for this subject awaits review in %s"
+                                                               % adding[key]]))
+                        continue
+                    adding[key] = "this pass"
                 if len(items) >= cap:
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
                     continue

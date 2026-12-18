@@ -415,6 +415,8 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     from .store import RECORD_DIRS
 
     rid = item["target"]
+    if item["action"] == "add":
+        return _add_writes(store, item, run)
     d, path = record_file(store, rid)
     if path is None:
         raise Refused("no record %s that is a regular file reached through no link" % rid)
@@ -507,6 +509,23 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         if text is not None and p != path and p.exists():
             raise Refused("%s exists already; ids are never reused" % p.relative_to(store.root).as_posix())
     return out
+
+
+def _add_writes(store, item, run) -> list:
+    """The one new record an accepted add writes, built by the kernel from
+    the reviewed subject, claim and re-read evidence (pattern.build_record)."""
+    from . import pattern
+
+    problem = pattern.holder_problem(store, item["record"])
+    if problem:
+        raise Refused(problem)
+    rid, record, body = pattern.build_record(store, item, run)
+    if rid in store._taken_ids():
+        raise Refused("id %s is already used in this store; ids are never reused" % rid)
+    path = store.root / "records" / (rid + ".md")
+    if os.path.lexists(path):
+        raise Refused("records/%s.md exists already; ids are never reused" % rid)
+    return [(path, render_record_file(_check_record(store, record, body), body))]
 
 
 def _successor(store, item, record, statement, run, today, at) -> tuple:
@@ -899,6 +918,10 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         lines.append("  " + dependency_preview(record, item))
     if succ and not as_diff:
         lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
+    if item.get("action") == "add" and isinstance(item.get("record"), dict) and not as_diff:
+        lines.append("  new record (the target id is not in the store yet): subject %s"
+                     % item["record"].get("subject"))
+        lines.append("  proposed claim: " + " ".join(str(item["record"].get("claim", "")).split()))
     if as_diff and item.get("action") not in ("flag",):
         lines += _diff(store, item, run)
     return lines

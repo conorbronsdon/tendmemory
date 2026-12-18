@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import type {
-  CheckResult, DiffReport, Curator, DraftDecision, DraftStatus, Explanation, HistoryQuery,
+  AddProposal, CheckResult, DiffReport, Curator, DraftDecision, DraftStatus, Explanation, HistoryQuery,
   HistoryResult, Lookup, Plan, MaintenanceStatus,
   Proposal, ProposalResult, RecallResult, Review, WhatIfResult,
 } from "./types.js";
@@ -225,7 +225,7 @@ export class Memory {
   }
 
   /** Submit to the kernel gate. Partial and full rejections are normal results. */
-  async propose(curator: Exclude<Curator, "lint">, proposals: readonly Proposal[], model?: string): Promise<ProposalResult> {
+  async propose(curator: Exclude<Curator, "lint">, proposals: readonly (Proposal | AddProposal)[], model?: string): Promise<ProposalResult> {
     if (!Array.isArray(proposals)) throw new TypeError("Expected a list of proposals");
     const flags = model === undefined ? [] : ["--model=" + model];
     return this.#json(["curate", "--json", "--proposals", "-", ...flags, "--", curator],

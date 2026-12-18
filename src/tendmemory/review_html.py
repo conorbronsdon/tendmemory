@@ -148,6 +148,8 @@ def _item(store, item, decision, ancestors):
                 'or contains protected content.</p></article>')
     if credential_findings(item) or find_credentials(json.dumps(item)):
         return withheld
+    if item["action"] == "add":
+        return _add_item(store, item, decision)
     refs = [(item["target"], item["base_sha256"])]
     refs.extend((c["id"], c["sha256"]) for c in item.get("cites", []))
     proposed = item.get("original", item)
@@ -193,6 +195,29 @@ def _item(store, item, decision, ancestors):
         lines.append(_evidence(store, evidence))
     if not item["evidence"]:
         lines.append("<p>No source evidence attached.</p>")
+    return "".join(lines) + "</article>"
+
+
+def _add_item(store, item, decision):
+    """A pattern curator's new record: nothing before it, the proposed
+    subject and claim, and the spans it rests on."""
+    payload = item["record"]
+    lines = [
+        f'<article><small>{_text(item["id"])} · Tier {_text(item["review_tier"])} · '
+        f'{_text(item["origin"])}</small>',
+        f'<h2>Add · <code>{_text(item["target"])}</code></h2>',
+        f'<b>{_text(decision or "Open")}</b>',
+    ]
+    if item.get("confidence"):
+        lines.append(f'<p>Curator confidence · {_text(item["confidence"])}</p>')
+    lines.append(f'<div class="grid"><section><h3>Before</h3><p>No record holds this subject.</p></section>'
+                 f'<section><h3>Proposed result</h3><blockquote>{_text(payload["claim"])}</blockquote>'
+                 f'<small>{_text(payload["subject"])} · {_text(payload.get("type", "semantic"))}</small>'
+                 f'</section></div>')
+    if item.get("reasoning"):
+        lines.append(f'<h3>Rationale · not evidence</h3><blockquote>{_text(item["reasoning"])}</blockquote>')
+    for evidence in item["evidence"]:
+        lines.append(_evidence(store, evidence))
     return "".join(lines) + "</article>"
 
 

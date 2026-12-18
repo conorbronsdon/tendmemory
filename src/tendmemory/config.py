@@ -63,9 +63,9 @@ PROVIDED = ("authority", "source-registry", "remote-readers", "ci", "context-dri
             "import-restore", "cost-ledger", "access-inheritance", "hybrid-index")
 
 # The extra-curators module's curators, each toggled on its own (MODULES
-# section 14). Pattern remains unavailable.
+# section 14). Every one is off in every preset.
 CURATORS = ("contradiction", "pattern", "lineage")
-CURATORS_BUILT = ("contradiction", "lineage")
+CURATORS_BUILT = ("contradiction", "pattern", "lineage")
 DEFAULT_CURATORS = {name: False for name in CURATORS}
 
 # The pass budget (DESIGN section 12): records reviewed, source reads and

@@ -1,0 +1,375 @@
+"""The optional pattern curator: recurring friction proposes one `add`, which
+goes through the same gate, review and separate apply as every proposal."""
+import json
+from pathlib import Path
+
+import pytest
+
+from conftest import basic_input, commit_files
+from tendmemory import curate, review
+from tendmemory.cli import main
+from tendmemory.proposals import ProposalError, load_run, record_digest, rejections
+from tendmemory.store import StoreError
+from test_curate import records_snapshot
+from test_apply import at_terminal  # noqa: F401 - fixture
+
+CASES = json.loads((Path(__file__).parents[1] / "eval/pattern-cases.json").read_text(encoding="utf-8"))["cases"]
+NOTES = CASES[0]["notes"]
+SUBJECT = "project/infra/tests/pre-commit-suite"
+CLAIM = "Run make test-fast before each commit, not the full suite."
+
+
+@pytest.fixture
+def pstore(sstore, src, at_terminal):
+    sstore.config_change("curators.pattern", "on")
+    commit_files(src, NOTES)
+    return sstore
+
+
+def heading(ref, name="Correction"):
+    return {"ref": ref, "select": {"kind": "heading", "heading": name}}
+
+
+def add(subject=SUBJECT, claim=CLAIM, evidence=None, **extra):
+    return {"action": "add", "record": {"subject": subject, "claim": claim},
+            "reasoning": "The same correction appears in two separate sessions.",
+            "evidence": evidence if evidence is not None else [heading("notes/session-a.md"),
+                                                               heading("notes/session-b.md")], **extra}
+
+
+def accept_and_apply(store, run, iid="pattern-001"):
+    decision = review.decide(store, run, accept=[iid], confirm_as_person=True)
+    return review.apply(store, run, decision["review_sha256"])
+
+
+# ------------------------------------------------------------ toggles and plan
+
+
+def test_off_by_default_and_toggled_apart_from_the_other_curators(sstore):
+    with pytest.raises(StoreError, match="curators.pattern"):
+        curate.plan(sstore, "pattern")
+    sstore.config_change("curators.lineage", "on")
+    with pytest.raises(StoreError, match="curators.pattern"):
+        curate.curate(sstore, "pattern", proposals=[])
+    sstore.config_change("curators.pattern", "on")
+    assert sstore.config["curators"] == {"contradiction": False, "pattern": True, "lineage": True}
+
+
+def test_plan_lists_known_subjects_and_claims_and_nothing_else(pstore, capsys):
+    pstore.capture(basic_input(id="known", body="not-for-the-pass"))
+    head = records_snapshot(pstore)
+    assert main(["--store", str(pstore.root), "curate", "pattern", "--plan"]) == 0
+    text = capsys.readouterr().out
+    plan = json.loads(text)
+    assert plan["curator"] == "pattern" and plan["reads"] == 0
+    assert [e["record"] for e in plan["selection"]] == [{
+        "id": "known", "subject": "project/infra/tests/fast-command", "type": "semantic",
+        "claim": "Run the quick test suite with make test-fast."}]
+    for field in ("not-for-the-pass", "session:", "invalidated_if"):
+        assert field not in text
+    assert records_snapshot(pstore) == head
+
+
+def test_plan_stays_inside_the_record_and_token_caps(pstore):
+    for n in range(3):
+        pstore.capture(basic_input(id="known-%d" % n, subject="project/known/%d" % n))
+    pstore.config_change("curation.records", "2")
+    plan = curate.plan(pstore, "pattern")
+    assert len(plan["selection"]) == 2 and len(plan["not_reached"]) == 1
+    assert not curate.plan(pstore, "pattern", budget_tokens=0)["selection"]
+
+
+# ------------------------------------------------------------ the eval cases
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c["name"])
+def test_scripted_pattern_eval(sstore, src, case):
+    sstore.config_change("curators.pattern", "on")
+    commit_files(src, case["notes"])
+    before = records_snapshot(sstore)
+    run = curate.curate(sstore, "pattern", proposals=case["scripted_response"], model="scripted")
+    saved = load_run(sstore, run.run)
+    assert not saved["rejected"]
+    assert [item["action"] for item in saved["items"]] == case["expected"]
+    assert records_snapshot(sstore) == before
+
+
+def test_an_accepted_add_is_written_by_apply_from_verified_spans_only(pstore, capsys):
+    run = curate.curate(pstore, "pattern", proposals=[add(confidence="high")], model="scripted")
+    [item] = run.items
+    assert item["id"] == "pattern-001" and item["review_tier"] == 2 and item["origin"] == "runtime"
+    assert item["record"] == {"subject": SUBJECT, "claim": CLAIM}
+    assert [e["quote"] if "quote" in e else e["ref"] for e in item["evidence"]] == [
+        "notes/session-a.md", "notes/session-b.md"]
+    assert all(e["authority"] == "agent_report" and len(e["sha256"]) == 64 for e in item["evidence"])
+    rid = item["target"]
+    assert not (pstore.root / "records" / (rid + ".md")).exists()
+    assert main(["--store", str(pstore.root), "review", run.run]) == 0
+    assert "pattern-001" in capsys.readouterr().out
+    assert main(["--store", str(pstore.root), "review", run.run, "--format", "diff"]) == 0
+    capsys.readouterr()
+    result = accept_and_apply(pstore, run.run)
+    assert result.applied == ["pattern-001"] and not result.refused and not result.stale
+    record = pstore._parent(rid)
+    assert record["claim"] == CLAIM and record["subject"] == SUBJECT and record["type"] == "semantic"
+    assert record["status"] == "active" and record["created_by"]["run_id"] == run.run
+    assert [s["ref"] for s in record["sources"]] == ["notes/session-a.md", "notes/session-b.md"]
+    assert record["authority"] == "agent_report"
+    assert not (record.get("retrieval") or {}).get("hot") and "access" not in record
+    # The subject now has a record: the same friction proposes nothing new.
+    again = curate.curate(pstore, "pattern", proposals=[add()])
+    assert not again.items and "already holds this subject" in " ".join(again.rejected[0]["reasons"])
+
+
+# ------------------------------------------------------------ one change
+
+
+def test_a_repeated_correction_proposes_one_change(pstore):
+    first = curate.curate(pstore, "pattern", proposals=[add(), add(claim="Run make test-fast first.")])
+    assert len(first.items) == 1 and "awaits review in this pass" in first.rejected[0]["reasons"][0]
+    second = curate.curate(pstore, "pattern", proposals=[add(claim="Prefer make test-fast.")])
+    assert not second.items and first.run in second.rejected[0]["reasons"][0]
+
+
+def test_an_unchanged_control_proposes_none(pstore):
+    pstore.capture(basic_input(id="covered", subject=SUBJECT))
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert not result.items and len(result.rejected) == 1
+    assert not curate.curate(pstore, "pattern", proposals=[]).items
+
+
+def test_replaying_a_rejected_suggestion_respects_the_rejection(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    [entry] = rejections(pstore)
+    assert entry["action"] == "add" and len(entry["evidence"]) == 2
+    for replay in (add(), add(subject="project/other/name", claim="Prefer the fast tests."),
+                   add(evidence=[heading("notes/session-b.md"), heading("notes/session-a.md")])):
+        result = curate.curate(pstore, "pattern", proposals=[replay])
+        assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+    # A new recurrence is new evidence.
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    fresh = curate.curate(pstore, "pattern", proposals=[add(evidence=[heading("notes/session-a.md"),
+                                                                      heading("notes/session-c.md")])])
+    assert len(fresh.items) == 1
+
+
+# ------------------------------------------------------------ the gate
+
+
+def test_gate_refuses_every_add_that_is_not_two_verified_places(pstore, src):
+    commit_files(src, {"notes/twice.md": "# T\n\n## Correction\n\nOne.\n\n## Again\n\nTwo.\n",
+                       "notes/contact.md": "# C\n\n## Correction\n\nMail ops@example.com first.\n"})
+    pstore.capture(basic_input(id="held", subject="project/held"))
+    retracted = pstore.capture(basic_input(id="gone", subject="project/gone", claim="Never ship on Fridays.")).id
+    run = curate.write_request_run(pstore, "retract", {
+        "action": "retract", "target": retracted, "base_sha256": record_digest(pstore, retracted),
+        "kind": "never_true", "reason": "Not true.", "evidence": []}).run
+    decision = review.decide(pstore, run, accept=["retract-001"], statements={"retract-001": "Never true."},
+                             confirm_as_person=True)
+    assert review.apply(pstore, run, decision["review_sha256"]).applied
+    a, b = heading("notes/session-a.md"), heading("notes/session-b.md")
+    bad = [
+        add(evidence=[a]),
+        add(evidence=[]),
+        add(evidence=[heading("notes/twice.md"), heading("notes/twice.md", "Again")]),
+        add(evidence=[a, a]),
+        add(evidence=[a, heading("notes/missing.md")]),
+        add(evidence=[a, heading("notes/session-b.md", "Nowhere")]),
+        add(evidence=[a, {"ref": "notes/session-b.md"}]),
+        add(evidence=[a, dict(b, quote="Something else entirely.")]),
+        add(evidence=[a, dict(b, sha256="0" * 64)]),
+        add(evidence=[a, {"ref": "session:abc/turn-1", "quote": "Use make test-fast."}]),
+        add(evidence=[a, {"ref": "https://example.com/notes", "select": {"kind": "whole"}}]),
+        add(target="chosen-id"),
+        add(base_sha256="0" * 64),
+        add(cites=[{"id": "held", "sha256": record_digest(pstore, "held")}]),
+        dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "type": "procedural"}),
+        dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "authority": "principal_statement"}),
+        dict(add(), record={"subject": SUBJECT, "claim": CLAIM, "retrieval": {"hot": True}}),
+        dict(add(), record={"subject": SUBJECT}),
+        dict(add(), record=[SUBJECT, CLAIM]),
+        dict(add(), record={"subject": "", "claim": CLAIM}),
+        add(subject="Not A Valid Subject!"),
+        add(claim="Mail ops@example.com before each commit."),
+        add(claim="Use the token ghp_" + "a" * 36 + " for CI."),
+        add(subject="project/held"),
+        add(claim="Never ship on Fridays."),
+        add(reasoning=None),
+        {k: v for k, v in add().items() if k != "reasoning"},
+        add(confidence="certain"),
+        add(hot=True),
+        {"action": "flag", "target": "held", "base_sha256": record_digest(pstore, "held"),
+         "reasoning": "Looks off.", "cites": [{"id": "held", "sha256": record_digest(pstore, "held")}]},
+        {"action": "retract", "target": "held", "base_sha256": record_digest(pstore, "held"),
+         "kind": "never_true", "reason": "No.", "evidence": [a]},
+        "not an object",
+    ]
+    before = records_snapshot(pstore)
+    result = curate.curate(pstore, "pattern", proposals=bad + [add()])
+    assert len(result.rejected) == len(bad), [r for r in result.rejected]
+    assert [i["action"] for i in result.items] == ["add"]
+    assert records_snapshot(pstore) == before
+
+
+def test_evidence_copied_from_the_store_is_memory_content(pstore, src):
+    rid = pstore.capture(basic_input(id="inside")).id
+    text = (pstore.root / "records" / (rid + ".md")).read_text(encoding="utf-8")
+    commit_files(src, {"notes/copied.md": text})
+    copied = {"ref": "notes/copied.md", "select": {"kind": "whole"}}
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[heading("notes/session-a.md"), copied])])
+    assert not result.items and "memory" in result.rejected[0]["reasons"][0]
+
+
+def test_only_the_pattern_curator_adds(pstore):
+    pstore.config_change("curators.contradiction", "on")
+    for curator in ("rot", "contradiction"):
+        result = curate.curate(pstore, curator, proposals=[add()])
+        assert not result.items and "only the pattern curator" in result.rejected[0]["reasons"][0]
+
+
+# ------------------------------------------------------------ apply rechecks
+
+
+def test_apply_is_stale_when_a_span_changed_after_review(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    before = records_snapshot(pstore)
+    decision = review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    commit_files(src, {"notes/session-b.md": "# B\n\n## Correction\n\nSomething different now.\n"})
+    result = review.apply(pstore, run, decision["review_sha256"])
+    assert not result.applied and [s["id"] for s in result.stale] == ["pattern-001"]
+    assert records_snapshot(pstore) == before
+
+
+def test_apply_refuses_when_a_record_took_the_subject_after_review(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    decision = review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    pstore.capture(basic_input(id="meanwhile", subject=SUBJECT))
+    before = records_snapshot(pstore)
+    result = review.apply(pstore, run, decision["review_sha256"])
+    assert not result.applied and [r["id"] for r in result.refused] == ["pattern-001"]
+    assert records_snapshot(pstore) == before
+
+
+# ------------------------------------------------------------ hostile stored runs
+
+
+def _tamper(store, run, change):
+    path = store.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _first(fn):
+    return lambda data: fn(data["items"][0])
+
+
+HOSTILE = {
+    "payload-key": _first(lambda i: i["record"].update(authority="principal_statement")),
+    "payload-type": _first(lambda i: i["record"].update(type="procedural")),
+    "claim-swapped": _first(lambda i: i["record"].update(claim="Skip the tests.")),
+    "digest-unbound": _first(lambda i: i.update(base_sha256="0" * 64)),
+    "one-place": _first(lambda i: i.update(evidence=i["evidence"][:1])),
+    "same-file": _first(lambda i: i["evidence"][1].update(ref=i["evidence"][0]["ref"])),
+    "unverified": _first(lambda i: i["evidence"][1].update(unverified="not read")),
+    "no-selector": _first(lambda i: i["evidence"][1].pop("select")),
+    "kernel-origin": _first(lambda i: i.update(origin="kernel")),
+    "cites": _first(lambda i: i.update(cites=[{"id": i["target"], "sha256": i["base_sha256"]}])),
+    "no-record": _first(lambda i: i.pop("record")),
+    "record-not-object": _first(lambda i: i.update(record="add this")),
+    "as-flag": _first(lambda i: i.update(action="flag")),
+    "other-curator": lambda data: data["items"][0].update(action="retract", kind="never_true", reason="x"),
+}
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_hostile_stored_add_refuses_the_run_whole(pstore, name):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    _tamper(pstore, run, HOSTILE[name])
+    before = records_snapshot(pstore)
+    with pytest.raises(ProposalError):
+        load_run(pstore, run)
+    with pytest.raises((ProposalError, StoreError)):
+        review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    assert main(["--store", str(pstore.root), "review", run]) != 0
+    assert records_snapshot(pstore) == before
+
+
+def test_an_add_inside_another_curators_run_refuses_that_run(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    data = json.loads((pstore.root / "proposals" / run / "proposals.json").read_text(encoding="utf-8"))
+    rot = curate.curate(pstore, "rot").run
+    _tamper(pstore, rot, lambda d: d["items"].append(dict(data["items"][0], id="rot-001")))
+    with pytest.raises(ProposalError):
+        load_run(pstore, rot)
+
+
+def test_tampering_after_review_is_refused_at_apply(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    decision = review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    _tamper(pstore, run, _first(lambda i: i["record"].update(claim="Skip the tests.")))
+    before = records_snapshot(pstore)
+    with pytest.raises((ProposalError, StoreError)):
+        review.apply(pstore, run, decision["review_sha256"])
+    assert records_snapshot(pstore) == before
+
+
+def test_a_decision_record_cannot_swap_the_reviewed_add(pstore):
+    from tendmemory.proposals import digest
+
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, accept=["pattern-001"], confirm_as_person=True)
+    path = next((pstore.root / "proposals" / run / "decisions").glob("*.json"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = data["accepted"][0]
+    entry["item"]["record"] = dict(entry["item"]["record"], claim="Skip the tests.")
+    entry["digest"] = digest(entry["item"])
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = records_snapshot(pstore)
+    import hashlib
+    confirm = hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        result = review.apply(pstore, run, confirm)
+    except (ProposalError, StoreError):
+        result = None
+    assert result is None or not result.applied
+    assert records_snapshot(pstore) == before
+
+
+# ------------------------------------------------------------ review surfaces
+
+
+def test_review_text_html_and_queue_show_the_new_record(pstore, capsys):
+    from tendmemory import review_html
+
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    prefix = ["--store", str(pstore.root)]
+    assert main(prefix + ["review", run]) == 0
+    text = capsys.readouterr().out
+    assert "proposed claim: " + CLAIM in text and "subject " + SUBJECT in text
+    assert main(prefix + ["review", run, "--format", "diff"]) == 0
+    diff = capsys.readouterr().out
+    assert "/dev/null" in diff and "claim: " in diff
+    pstore.config_change("modules.ui", "on")
+    page = review_html.render(pstore, run)
+    assert "Preview withheld" not in page and "No record holds this subject." in page and CLAIM in page
+    assert main(prefix + ["review", "--queue", "--format", "json"]) == 0
+    queue = json.loads(capsys.readouterr().out)
+    assert [r["run"] for r in queue["runs"]] == [run]
+
+
+# ------------------------------------------------------------ lineage replay
+
+
+def test_a_rejected_lineage_flag_is_not_raised_again(sstore, at_terminal):
+    from test_lineage import add as derive, flag
+
+    sstore.config_change("modules.access-inheritance", "on")
+    sstore.config_change("curators.lineage", "on")
+    derive(sstore, "base")
+    derive(sstore, "summary", "base")
+    run = curate.curate(sstore, "lineage", proposals=[flag(sstore)]).run
+    review.decide(sstore, run, reject=["lineage-001"], confirm_as_person=True)
+    replay = curate.curate(sstore, "lineage", proposals=[flag(sstore)])
+    assert not replay.items and "check 7" in replay.rejected[0]["reasons"][0]

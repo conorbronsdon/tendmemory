@@ -109,7 +109,7 @@ export interface HistoryResult extends Historical {
   notes: string[];
 }
 
-export type Curator = "lint" | "rot" | "contradiction" | "lineage";
+export type Curator = "lint" | "rot" | "contradiction" | "pattern" | "lineage";
 
 export interface Selection {
   id: string;
@@ -161,6 +161,16 @@ export interface Proposal {
   kind?: "never_true" | "withdrawn";
   survivor?: string;
   survivor_sha256?: string;
+}
+
+/** A `pattern` curator's new record. The kernel assigns `target` and `base_sha256`. */
+export interface AddProposal {
+  action: "add";
+  record: { subject: string; claim: string; type?: "semantic" | "episodic" };
+  reasoning: string;
+  confidence?: "low" | "medium" | "high";
+  /** At least two spans in at least two different files under the source root. */
+  evidence: { ref: string; select: Selector; quote?: string }[];
 }
 
 interface Run {

@@ -39,7 +39,7 @@ ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 # The curators whose runs live here: the passes (curate.CURATORS) and a
 # person's or agent's direct request (`tendmem retract` or a client proposal). `migrate` keeps
 # its own batches in proposals/ and reads them itself.
-RUN_CURATORS = ("lint", "rot", "contradiction", "lineage", "retract", "propose")
+RUN_CURATORS = ("lint", "rot", "contradiction", "pattern", "lineage", "retract", "propose")
 # How a person may resolve a flag (review.decide --resolve).
 RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
@@ -344,6 +344,9 @@ FIELDS = {
     "report_digest": _hex,
     "original": lambda v: isinstance(v, dict),
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
+    # A pattern curator's new record: only what the runtime may propose. The
+    # kernel builds every other field at apply (pattern.build_record).
+    "record": _object({"subject": _text, "claim": _text}, {"type": _one_of("semantic", "episodic")}),
 }
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
@@ -355,6 +358,9 @@ ACTION_KEYS = {
     "merge": (("survivor", "survivor_sha256"), ()),
     "down_weight": (("factor", "reason"), ()),
     "flag": (("reasoning",), ("cites", "bound", "downgraded_from", "original", "report_for", "report_digest")),
+    # The target of an add is the id the kernel assigned to the new record,
+    # and base_sha256 binds the proposed record payload (pattern.add_digest).
+    "add": (("record", "reasoning"), ()),
 }
 # What every item of a kind has (required) and may have (optional).
 ITEM_KEYS = {
@@ -383,9 +389,13 @@ def _item_shape(item, kind: str) -> None:
     _need(isinstance(item, dict))
     action = item.get("action")
     _need(action in ACTION_KEYS and (action != "flag" or kind == "run"))
+    _need(action != "add" or kind in ("run", "accepted"))
     required, optional = ITEM_KEYS[kind]
     more, maybe = ACTION_KEYS[action]
     _closed(item, required + more, optional + maybe)
+    if action == "add":
+        from .pattern import add_shape_ok
+        _need(add_shape_ok(item))
     if "demote_hot" in item:
         _need(item.get("origin") == "request" and not item["evidence"] and item.get("held_for_person") is True
               and item.get("review_tier") == 3 and "bind_json" not in item and "depends_on" not in item)
@@ -435,6 +445,8 @@ def _proposals_shape(run: str, data) -> None:
         _item_shape(item, "run")
         if "demote_hot" in item:
             _need(data["curator"] == "propose")
+        # Only the pattern curator adds, and it does nothing else.
+        _need((item["action"] == "add") == (data["curator"] == "pattern"))
         if data["curator"] == "lineage":
             _need(item["action"] == "flag" and not item.get("evidence"))
             _need(len(item.get("cites", [])) == 2 and len(flag_record_ids(item)) == 2)
@@ -691,6 +703,15 @@ def rejection_key(item: dict) -> tuple:
     return action, item.get("target")
 
 
+def _same_rejection(action, target, entry) -> bool:
+    if entry.get("action") != action:
+        return False
+    # An add names an id the kernel assigned for one pass, so a replay gets
+    # another. Any rejected add whose evidence covers it is the same
+    # suggestion, whatever its subject or wording now.
+    return action == "add" or entry.get("target") == target
+
+
 def append_rejection(store, run: str, item: dict) -> Path:
     """One line per declined proposal: ids, the action and evidence digests,
     never any text, so the log can sit in git."""
@@ -731,7 +752,7 @@ def repeats_rejection(store, item: dict):
     action, target = rejection_key(item)
     mine = set(_digests(item))
     for entry in rejections(store):
-        if entry.get("action") == action and entry.get("target") == target:
+        if _same_rejection(action, target, entry):
             theirs = set(entry.get("evidence") or [])
             if mine <= theirs:
                 return entry
