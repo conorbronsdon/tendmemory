@@ -230,6 +230,21 @@ def test_the_audit_does_not_count_a_receipt_committed_as_a_link(sstore):
     assert "link" in problems[path.name]
 
 
+def test_a_link_receipt_beside_a_regular_one_counts_for_nothing_alone(sstore):
+    """_outside_scope reads only regular blobs: a link committed beside a
+    valid receipt in one kernel commit is reported, and its neighbour still
+    counts (issue #50)."""
+    good = _plant(sstore, "000090-20261001T000000Z-renew.json", '{"kind": "renew", "files": {}}')
+    git(sstore.root, "add", "--", "receipts/" + good.name)
+    link = _commit_as_link(sstore, "receipts/000091-20261001T000000Z-renew.json",
+                           '{"kind": "renew", "files": {}}', "tendmem renew: 0 records")
+    store = Store(sstore.root, clock=sstore.clock)
+    counted, problems = store.counted_receipts()
+    names = {p.name for p, _ in counted}
+    assert good.name in names and link.name not in names
+    assert "link" in problems[link.name] and good.name not in problems
+
+
 def test_erase_skips_an_erase_receipt_committed_as_a_link(sstore):
     rid = "0000000000000000000000000a"
     _commit_as_link(sstore, "receipts/000090-20261001T000000Z-erase.json",

@@ -1,5 +1,6 @@
 """Regression tests for the eight findings of the first adversarial review of
 slice A. Each test failed before its fix."""
+from datetime import timedelta
 import subprocess
 
 import pytest
@@ -89,9 +90,12 @@ def test_f3_missing_receipts_mean_unapproved_config(standard):
         store.capture(basic_input())
 
 
-def test_f3_person_can_approve_an_unreceipted_config(standard, monkeypatch):
+def test_f3_person_can_approve_an_unreceipted_config(standard, clock, monkeypatch):
     for p in (standard.root / "receipts").glob("*.json"):
         p.unlink()
+    # A receipt written in the same second as init would take the deleted
+    # receipt's name, which git history shows as an edited receipt.
+    clock.state["now"] += timedelta(minutes=1)
     monkeypatch.setattr(person, "is_interactive", lambda: True)
     monkeypatch.setattr(person, "ask", lambda prompt: "accept")
     Store(standard.root).accept_hand_edit(confirm_as_person=True)
