@@ -777,6 +777,35 @@ def test_no_grammar_accepts_a_trailing_newline():
     assert remote.template_problem("github:o/r/issues/{n}\n") is not None
 
 
+class _Counting:
+    """A transport that serves the recorded responses (good) or one hostile
+    answer to every request, and counts the requests it was asked for."""
+
+    def __init__(self):
+        self.mode, self.calls = "good", 0
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        self.calls += 1
+        echo = b'{"message": "%s"}' % TOKEN.encode()
+        if self.mode == "good":
+            resp = api().get(path, accept, authorized)
+        elif self.mode == "echo-in-extra-field":
+            # A well-formed answer that carries the token in a field the
+            # result never includes: the read succeeds without it.
+            resp = api().get(path, accept, authorized)
+            if resp.status == 200 and resp.body.lstrip().startswith(b"{"):
+                data = json.loads(resp.body)
+                data["severity"] = TOKEN
+                resp = gl.Response(200, json.dumps(data).encode())
+        elif self.mode == "echo-200":
+            resp = gl.Response(200, echo)
+        elif self.mode == "echo-deep":
+            resp = gl.Response(200, b"[" * 40 + echo + b"]" * 40)
+        else:
+            resp = gl.Response(int(self.mode), echo, rate_limited=self.mode == "429")
+        return dataclasses.replace(resp, credentialed=authorized)
+
+
 def test_token_never_reaches_output_receipts_or_derived_data(tmp_path, clock, at_terminal, monkeypatch, capsys):
     from tendmemory.cli import main
 
@@ -787,20 +816,35 @@ def test_token_never_reaches_output_receipts_or_derived_data(tmp_path, clock, at
     req = store.registry_approve()
     at_terminal.phrase = req["request_id"]
     store.config_confirm(req["request_id"], confirm_as_person=True)
-    for status in (200, 401, 403, 404, 0):
-        class T:
-            def get(self, path, accept, authorized=True, status=status):
-                # A hostile body that echoes the token back.
-                return gl.Response(status, b'{"message": "%s"}' % TOKEN.encode(), credentialed=authorized)
-
-        monkeypatch.setattr(remote, "live", lambda timeout=10.0, T=T: remote.Remote(gitlab=gl.GitLabReader(T())))
+    t = _Counting()
+    # First, valid GitLab records read from good responses: a registered
+    # issue state, a registered merge request target, and a pointer.
+    store.remote = remote.Remote(gitlab=gl.GitLabReader(t))
+    ids = [store.capture(blocker_value(claim="opened")).id,
+           store.capture(CaptureInput(
+               claim="release-3.1", subject="project/platform/mrs/9/target",
+               sources=[SourceInput(ref=MR_LOC, select={"kind": "json_path", "path": "$.target_branch"},
+                                    quote="release-3.1")],
+               invalidated_if=[{"kind": "source_changed", "detail": "The target changes."}])).id,
+           store.capture(blocker_pointer(subject=SUBJECT + "/pointer")).id]
+    assert [store.get(i).authority for i in ids[:2]] == ["system_of_record", "system_of_record"]
+    assert t.calls > 0
+    monkeypatch.setattr(remote, "live", lambda timeout=10.0: remote.Remote(gitlab=gl.GitLabReader(t)))
+    for mode in ("echo-in-extra-field", "echo-200", "echo-deep", "401", "403", "404", "429", "500", "0"):
+        t.mode = mode
         for argv in (["recall", "release", "--resolve"], ["recall", "release", "--resolve", "--json"],
-                     ["check", "--remote"], ["doctor"], ["registry"]):
+                     ["check", "--remote"]):
+            before = t.calls
             main(["--store", str(store.root)] + argv)
-        assert main(["--store", str(store.root), "capture", "--claim", "opened", "--subject", SUBJECT,
-                     "--source", ISSUE_LOC, "--select", '{"kind": "json_path", "path": "$.state"}',
-                     "--quote", "opened", "--invalidated-if", "source_changed:The issue changes state."]) != 0
+            # The reader was actually asked: the hostile answer was read.
+            assert t.calls > before, (mode, argv)
+        main(["--store", str(store.root), "doctor"])
+        main(["--store", str(store.root), "registry"])
+        main(["--store", str(store.root), "capture", "--claim", "opened", "--subject", SUBJECT + "-" + mode,
+              "--source", ISSUE_LOC, "--select", '{"kind": "json_path", "path": "$.state"}',
+              "--quote", "opened", "--invalidated-if", "source_changed:The issue changes state."])
     out = capsys.readouterr()
+    assert "release-3.1" in out.out    # recall did print the records
     assert TOKEN not in out.out and TOKEN not in out.err
     for path in store.root.rglob("*"):
         if path.is_file() and ".git" not in path.parts:
