@@ -7,7 +7,11 @@ API's project id (`group%2Fsub%2Fproject`):
 - `gitlab:NAMESPACE/PROJECT/-/issues/N`: `GET /projects/ID/issues/N` and its
   comments (`/issues/N/notes?activity_filter=only_comments&sort=asc&order_by=created_at`,
   100 a page, following GitLab's `x-next-page` header, at most 1,000 comments).
-  The result:
+  A page that has another after it must be full: a short one had notes
+  hidden from the reader filtered out of it, and the order at its boundary
+  cannot be checked, so the read fails. An issue with more than 100
+  comments and any hidden notes before its last page is therefore
+  unreadable. The result:
 
       {"number": 27, "title": "...", "state": "opened", "labels": ["..."],
        "assignees": ["..."], "closed_at": null, "body": "...",
@@ -116,6 +120,8 @@ COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a 
                        "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
 TOO_MANY_COMMENTS = FAIL + "the issue's comments fill more than %d pages of %d" % (MAX_PAGES, PER_PAGE)
 CONFIDENTIAL = FAIL + "the issue is confidential (member-only), so it is never read"
+HIDDEN_AT_BOUNDARY = (FAIL + "the issue has hidden notes at a page boundary, so its comments cannot be "
+                      "read in full")
 NO_NEXT_PAGE = (FAIL + "a page of comments did not say whether another follows (x-next-page), so the "
                 "thread cannot be known to be whole")
 MOVED = FAIL + "the issue was moved to another project; read it where it now is"
@@ -625,6 +631,14 @@ class GitLabReader:
             following = getattr(nresp, "next_page", None)
             if not isinstance(following, str) or not (following == "" or following == str(page + 1)):
                 return Read(None, NO_NEXT_PAGE)
+            # A page with another after it that holds fewer than PER_PAGE
+            # had notes filtered out of it (hidden from this reader), so the
+            # order at its boundary cannot be checked: a hidden note tied
+            # with a visible one could swap across it between requests and
+            # drop a comment silently. That fails the read. A short final
+            # page is only the end of the thread.
+            if following and len(items) < PER_PAGE:
+                return Read(None, HIDDEN_AT_BOUNDARY)
             for n in items:
                 if not isinstance(n, dict) or not _int(n.get("id")) \
                         or not isinstance(n.get("created_at"), str):

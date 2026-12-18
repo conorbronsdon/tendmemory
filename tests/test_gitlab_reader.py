@@ -1585,64 +1585,84 @@ def test_a_junction_in_the_recorded_tree_is_never_followed(tmp_path):
 # ------------------------------------------------------------- round 8
 
 
-def test_a_short_page_is_not_the_end_of_the_thread():
+def test_a_short_page_with_another_after_it_fails_closed():
     # GitLab pages the notes first and drops those the reader may not see
-    # second, so page 1 can hold 99 while page 2 still holds comments. A
-    # short page never ends the read: only an empty one does.
+    # second, so page 1 can hold 99 while page 2 still holds comments. The
+    # order at that boundary cannot be checked, so the read fails rather
+    # than risk a dropped comment; page 2 is never fetched.
     notes = thread(150)
     pages = {ENC + NOTES % 1: (200, json.dumps(notes[:99]).encode()),
-             ENC + NOTES % 2: (200, json.dumps(notes[100:]).encode()),
-             ENC + NOTES % 3: (200, b"[]")}
+             ENC + NOTES % 2: (200, json.dumps(notes[100:]).encode())}
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=150)), **pages})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.HIDDEN_AT_BOUNDARY
+    assert [r[1] for r in t.requests][1:] == [ENC + NOTES % 1]
+    # A short final page is only the end of the thread.
+    pages = {ENC + NOTES % 1: (200, json.dumps(notes[:100]).encode()),
+             ENC + NOTES % 2: (200, json.dumps(notes[100:]).encode())}
     t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=150)), **pages})
     read = gl.GitLabReader(t).read(ISSUE_LOC)
-    assert read.ok
-    comments = json.loads(read.text)["comments"]
-    assert len(comments) == 149
-    assert comments[-1]["created_at"] == notes[149]["created_at"]     # page 2's comments are there
-    assert [r[1] for r in t.requests][1:4] == [ENC + NOTES % n for n in (1, 2, 3)]
+    assert read.ok and len(json.loads(read.text)["comments"]) == 150
 
 
-def test_eleven_pages_holding_comments_are_too_many_even_when_short():
+def test_eleven_short_pages_fail_at_the_first():
     pages = {ENC + NOTES % n: (200, json.dumps(thread(50, 50 * (n - 1))).encode())
              for n in range(1, gl.MAX_PAGES + 2)}
     t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000)), **pages})
-    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
-    # Ten such pages, the tenth naming no next page, read.
-    del pages[ENC + NOTES % (gl.MAX_PAGES + 1)]
-    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=500)), **pages})
-    read = gl.GitLabReader(t).read(ISSUE_LOC)
-    assert read.ok and len(json.loads(read.text)["comments"]) == 500
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.HIDDEN_AT_BOUNDARY
+    assert len(t.requests) == 2
 
 
-def test_ties_and_repeats_are_checked_across_a_short_page_boundary():
-    notes = thread(60)
-    tied = dict(notes[50], created_at=notes[49]["created_at"])
-    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=60)),
-                              ENC + NOTES % 1: (200, json.dumps(notes[:50]).encode()),
-                              ENC + NOTES % 2: (200, json.dumps([tied] + notes[51:]).encode()),
-                              ENC + NOTES % 3: (200, b"[]")})
+def test_ties_and_repeats_are_checked_across_a_page_boundary_before_a_short_final_page():
+    notes = thread(160)
+    tied = dict(notes[100], created_at=notes[99]["created_at"])
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=160)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:100]).encode()),
+                              ENC + NOTES % 2: (200, json.dumps([tied] + notes[101:]).encode())})
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.UNSTABLE_ORDER
-    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=60)),
-                              ENC + NOTES % 1: (200, json.dumps(notes[:50]).encode()),
-                              ENC + NOTES % 2: (200, json.dumps(notes[49:]).encode()),
-                              ENC + NOTES % 3: (200, b"[]")})
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=160)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:100]).encode()),
+                              ENC + NOTES % 2: (200, json.dumps(notes[99:]).encode())})
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
 
+
+def test_a_hidden_note_tied_with_a_public_one_at_a_boundary_fails_closed():
+    # Issue #72. A hidden note H and a public note P share a creation time
+    # at positions 100 and 101. The page 1 request orders H first, so page 1
+    # shows 99 (H filtered out); the page 2 request orders P first, so P
+    # falls on page 1's side and H starts page 2, filtered again. P is in
+    # neither answer, and the counts and ties would all look fine. The short
+    # page with another after it fails the read instead.
+    notes = thread(150)
+    public = notes[99]                                    # in neither answer
+    page1 = notes[:99]
+    page2 = notes[100:]
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=151)),
+                              ENC + NOTES % 1: (200, json.dumps(page1).encode()),
+                              ENC + NOTES % 2: (200, json.dumps(page2).encode())})
+    read = gl.GitLabReader(t).read(ISSUE_LOC)
+    assert read.reason == gl.HIDDEN_AT_BOUNDARY and read.text is None
+    assert public["id"] not in {n["id"] for n in page1 + page2}
 
 
 # ------------------------------------------------------------- round 9
 
 
-def test_an_empty_middle_page_does_not_end_the_thread():
+def test_an_empty_middle_page_fails_closed_and_an_empty_final_page_reads():
     # GitLab filters after paging: a page whose notes the reader may not see
-    # all comes back empty, and x-next-page still names the next one.
-    notes = thread(3)
-    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=3)),
-                              ENC + NOTES % 1: (200, json.dumps(notes[:1]).encode()),
+    # all comes back empty, and x-next-page still names the next one. That
+    # page's boundary cannot be checked, so the read fails.
+    notes = thread(201)
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=201)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:100]).encode()),
                               ENC + NOTES % 2: (200, b"[]"),
-                              ENC + NOTES % 3: (200, json.dumps(notes[1:]).encode())})
+                              ENC + NOTES % 3: (200, json.dumps(notes[100:]).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.HIDDEN_AT_BOUNDARY
+    # An empty last page (every note on it hidden) only ends the thread.
+    t = gl.RecordedTransport({ENC + "/issues/27": (200, _issue_bytes(user_notes_count=201)),
+                              ENC + NOTES % 1: (200, json.dumps(notes[:100]).encode()),
+                              ENC + NOTES % 2: (200, b"[]")})
     read = gl.GitLabReader(t).read(ISSUE_LOC)
-    assert read.ok and len(json.loads(read.text)["comments"]) == 3
+    assert read.ok and len(json.loads(read.text)["comments"]) == 100
 
 
 @pytest.mark.parametrize("header", [None, "abc", " 2", "-1", "3", "2.0"])

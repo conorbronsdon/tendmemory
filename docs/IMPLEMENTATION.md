@@ -2565,7 +2565,15 @@ N+6 (lane gl). **Comments are public user notes, paged by GitLab's
     hold comments, and stopping there would drop them silently (the
     count check accepts fewer comments). Each notes answer must carry the
     header, as the next page's number or empty on the last page; any
-    other value, or none, fails the read. Ten pages is the most read; a
+    other value, or none, fails the read. A page with another after it
+    must also be full: a short or empty one had notes hidden from the
+    reader filtered out of it, and a hidden note tied in creation time
+    with a visible one could swap across its boundary between two
+    requests, dropping a comment no count or tie check would see (issue
+    #72). So such a page fails the read with its own fixed reason; a
+    short or empty final page is only the end of the thread. The limit:
+    an issue with more than 100 comments and any hidden notes before its
+    last page cannot be read. Ten pages is the most read; a
     tenth that names another fails the read as too many comments, so
     exactly 1,000 comments read. A page holding more than 100 is a
     failed read. GitLab orders notes
