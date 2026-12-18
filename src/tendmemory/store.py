@@ -2876,8 +2876,9 @@ class Store:
             entries, problems = reg.parse(data.decode("utf-8"))
         except (OSError, UnicodeDecodeError):
             return reg.State(True, None, approved, (), ("sources.yaml cannot be read as UTF-8",))
-        return reg.State(True, reg.approval_digest(data, self._source_root_binding()), approved,
-                         tuple(entries), tuple(problems))
+        binding = self._source_root_binding()
+        return reg.State(True, reg.approval_digest(data, binding), approved, tuple(entries), tuple(problems),
+                         reg.approved_before_readers(data, binding, approved))
 
     def _registry_mismatch(self, memo=None):
         """REGISTRY_MISMATCH when the source-registry module is on, a

@@ -2545,7 +2545,13 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     carries no headers, so pages are read until one holds fewer than 100;
     ten full pages (more than 1,000 comments) is a failed read, as is a
     page holding more than 100; after ten full pages one more request must
-    come back empty, so exactly 1,000 comments read. After the comments,
+    come back empty, so exactly 1,000 comments read. GitLab orders notes
+    by creation time alone (it documents no tiebreak) and pages by
+    offset, so every note needs an integer id, an id seen twice fails the
+    read with the thread-changed reason, and notes created at the same
+    time that fall either side of a page boundary fail it with their own
+    reason: two requests could order them differently, repeating one and
+    skipping another while the count still matched. After the comments,
     one page or many, the issue is read again and must be identical (its
     comment count and update time with it): a comment deleted or added
     after the issue was read, or between offset pages, would otherwise
@@ -2580,7 +2586,10 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     are a fixed vocabulary that never carries a body, a header or the
     token. A result that holds the token the transport would send (a
     hostile server echoing it into a title, a label or a comment) is never
-    returned, checked both in the rendered text and in every string, keys
+    returned, checked against every token a request of that read went
+    out with (the transport records each one it sends, and the reader
+    takes them per read, so a token rotated in the environment mid-read
+    is still checked) and the current one, both in the rendered text and in every string, keys
     included, decoded from it (JSON escapes a `"` or `\` in a token, and a
     selector decodes it back; the GitHub reader checks a blob's JSON or
     YAML strings the same way, walking each shared container once): the read fails with a fixed reason, so the token cannot reach

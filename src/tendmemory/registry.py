@@ -308,6 +308,16 @@ def approval_digest(data: bytes, source_root: str) -> str:
     return hashlib.sha256(text).hexdigest()
 
 
+def approved_before_readers(data: bytes, source_root: str, approved) -> bool:
+    """Whether the approved digest is this very registry as a version
+    without its later readers hashed it: unedited, but approved before the
+    reader it names existed, so the approval must be given again."""
+    if not readers_named(data) or not isinstance(approved, str):
+        return False
+    old = hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+    return old == approved
+
+
 def witness_fields(entry: Entry, select: dict, text: str):
     """The structured fields a selected span carried its class through, as
     a witness records them (choice 57), or None when it carried none. A
@@ -360,6 +370,7 @@ class State:
     approved_digest: str | None  # source_registry_sha256 in the receipted config
     entries: tuple
     problems: tuple
+    predates_readers: bool = False  # approved unedited, before a reader it names existed
 
     @property
     def approved(self) -> bool:
@@ -380,6 +391,10 @@ class State:
         if not self.approved_digest:
             return ("source registry: sources.yaml is not approved by a person; nothing is a system of "
                     "record until `tendmem registry approve` and `config confirm`")
+        if not self.approved and self.predates_readers:
+            return ("source registry: sources.yaml was approved before this version's %s reader, "
+                    "which it names; approve it again (`tendmem registry approve` and `config confirm`) "
+                    "before it is used; nothing is a system of record until then" % ", ".join(LATER_READERS))
         if not self.approved:
             return ("source registry: sources.yaml does not match the approved digest (edited since a "
                     "person approved it); nothing is a system of record")

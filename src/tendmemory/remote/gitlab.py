@@ -111,6 +111,8 @@ COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a 
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 MOVED = FAIL + "the issue was moved to another project; read it where it now is"
 THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
+UNSTABLE_ORDER = (FAIL + "comments created at the same time fall across a page boundary, and GitLab "
+                  "orders them by time alone, so paging could repeat one and skip another")
 TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
 BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
 NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
@@ -137,9 +139,19 @@ class LiveTransport:
     def __init__(self, timeout: float = 10.0, env=None):
         self.timeout = timeout
         self._env = env
+        # Every token a request went out with since the reader last took
+        # them: the token can change in the environment mid-read, so the
+        # echo check needs the ones actually sent, not the current one.
+        self._sent_tokens = set()
 
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
+
+    def take_sent_tokens(self) -> set:
+        """The tokens sent since the last call, then forgotten. Never
+        printed or stored."""
+        sent, self._sent_tokens = self._sent_tokens, set()
+        return sent
 
     def active_token(self):
         """The token this transport would send, so the reader can refuse a
@@ -168,6 +180,7 @@ class LiveTransport:
         token = self._token() if authorized else None
         sent = bool(token)
         if token:
+            self._sent_tokens.add(token)
             # Unredirected: urllib never copies it to another request.
             req.add_unredirected_header(TOKEN_HEADER, token)
         # No proxy and no redirect, certificate and host checks on and no TLS
@@ -386,7 +399,8 @@ def normalize_issue(data, notes, project: str, number: int):
         return None, MALFORMED
     title, state = data["title"], data["state"]
     if not _int(data["iid"]) or not _int(data["id"]) or not _int(data["project_id"]) \
-            or not isinstance(title, str) or not isinstance(state, str):
+            or not isinstance(title, str) or not isinstance(state, str) \
+            or not isinstance(data["web_url"], str):
         return None, MALFORMED
     if not _names_this(data, project, "issues", number):
         return None, NOT_THIS_OBJECT
@@ -410,7 +424,7 @@ def normalize_issue(data, notes, project: str, number: int):
         return None, MALFORMED
     thread = []
     for n in notes:
-        if not isinstance(n, dict) or not _has(n, "system", "noteable_type", "noteable_iid", "noteable_id",
+        if not isinstance(n, dict) or not _has(n, "id", "system", "noteable_type", "noteable_iid", "noteable_id",
                                                 "project_id", "author", "created_at", "body"):
             return None, MALFORMED
         if not isinstance(n["system"], bool) or not isinstance(n["noteable_type"], str) \
@@ -449,7 +463,8 @@ def normalize_merge_request(data, project: str, number: int):
     target, source, draft = data["target_branch"], data["source_branch"], data["draft"]
     if not _int(data["iid"]) or not isinstance(title, str) or not isinstance(state, str) \
             or not _str_or_none(data["merged_at"]) or not isinstance(target, str) \
-            or not isinstance(source, str) or not isinstance(draft, bool):
+            or not isinstance(source, str) or not isinstance(draft, bool) \
+            or not isinstance(data["web_url"], str):
         return None, MALFORMED
     if not _names_this(data, project, "merge_requests", number):
         return None, NOT_THIS_OBJECT
@@ -479,8 +494,10 @@ class GitLabReader:
     def read(self, locator, authorized: bool = True) -> Read:
         """authorized: whether the transport may send credentials; only for
         a locator an approved registry entry names."""
+        take = getattr(self.transport, "take_sent_tokens", None)
+        if callable(take):
+            take()  # this read's tokens only
         sent = []
-
         def get(path):
             resp = self.transport.get(path, JSON_TYPE, authorized)
             sent.append(getattr(resp, "credentialed", False) is True)
@@ -490,9 +507,12 @@ class GitLabReader:
         # A result that holds the token (a hostile server echoing it into a
         # title, a label or a comment) is never returned: the token would
         # reach output, records and receipts.
+        # Every token a request of this read went out with, and the one the
+        # transport would send now: the environment can change mid-read.
+        tokens = set(take()) if callable(take) else set()
         token_of = getattr(self.transport, "active_token", None)
-        token = token_of() if callable(token_of) else None
-        if result.text is not None and echoes(result.text, token):
+        tokens.add(token_of() if callable(token_of) else None)
+        if result.text is not None and any(echoes(result.text, t) for t in tokens):
             result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
@@ -519,7 +539,7 @@ class GitLabReader:
             return Read(None, MALFORMED)
         # Name the object before reading its thread: a moved project's
         # comments are never fetched.
-        if not _int(data.get("iid")):
+        if not _int(data.get("iid")) or not isinstance(data.get("web_url"), str):
             return Read(None, MALFORMED)
         if not _names_this(data, loc.project, "issues", loc.number):
             return Read(None, NOT_THIS_OBJECT)
@@ -533,6 +553,13 @@ class GitLabReader:
         notes, total = [], len(resp.body)
         # Up to MAX_PAGES full pages, then one more request that must come
         # back empty: exactly PER_PAGE * MAX_PAGES comments is readable.
+        # GitLab orders notes by creation time only (it documents no
+        # tiebreak), and pages by offset. So every note needs an integer
+        # id, no id may come twice, and notes created at the same time may
+        # not straddle a page boundary: an order among them that differs
+        # between two requests could repeat one and skip another while the
+        # count still matched.
+        seen, last_created = set(), None
         for page in range(1, MAX_PAGES + 2):
             nresp = get("%s/issues/%d/notes?activity_filter=only_comments&sort=asc&order_by=created_at"
                         "&per_page=%d&page=%d" % (base, loc.number, PER_PAGE, page))
@@ -553,7 +580,18 @@ class GitLabReader:
                 if items:
                     return Read(None, TOO_MANY_COMMENTS)
                 break
+            for n in items:
+                if not isinstance(n, dict) or not _int(n.get("id")) \
+                        or not isinstance(n.get("created_at"), str):
+                    return Read(None, MALFORMED)
+                if n["id"] in seen:
+                    return Read(None, THREAD_CHANGED)
+                seen.add(n["id"])
+            if items and last_created is not None and items[0]["created_at"] == last_created:
+                return Read(None, UNSTABLE_ORDER)
             notes.extend(items)
+            if items:
+                last_created = items[-1]["created_at"]
             if len(items) < PER_PAGE:
                 break
         # The issue and its comments are separate requests, and paging

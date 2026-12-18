@@ -8,6 +8,7 @@ request fails the test; this file also clears the GitLab token variables.
 """
 import dataclasses
 import json
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -133,22 +134,32 @@ def test_merge_request_result_is_normalized_from_the_api():
 
 # A user note on issue 27 as the API gives it: the identity fields name the
 # issue's type, number, global id and project (tests/data/gitlab-api).
-NOTE = {"body": "x", "author": {"username": "u"}, "created_at": "2026-12-01T00:00:00Z", "system": False,
-        "noteable_type": "Issue", "noteable_iid": 27, "noteable_id": 90127, "project_id": 4410}
+NOTE = {"id": 3101, "body": "x", "author": {"username": "u"}, "created_at": "2026-12-01T00:00:00Z",
+        "system": False, "noteable_type": "Issue", "noteable_iid": 27, "noteable_id": 90127, "project_id": 4410}
+
+
+def thread(count, start=0, **over):
+    """`count` distinct notes from number `start`: each its own id and
+    creation time, as a real thread's would be."""
+    return [dict(NOTE, id=5000 + i, created_at="2026-12-01T%02d:%02d:%02dZ" % (i // 3600, i // 60 % 60, i % 60),
+                 **over) for i in range(start, start + count)]
 
 
 def notes_api(*notes):
-    return api(**{ENC + NOTES % 1: (200, json.dumps(list(notes)).encode())})
+    # One page; each dict note gets its own id, so a test of one field is
+    # never failed by a repeated id instead.
+    notes = [dict(n, id=3101 + i) if isinstance(n, dict) and "id" in n else n for i, n in enumerate(notes)]
+    return api(**{ENC + NOTES % 1: (200, json.dumps(notes).encode())})
 
 
 def test_comments_page_until_a_short_page_and_refuse_past_the_cap():
-    note = dict(NOTE)
-    full = json.dumps([note] * 100).encode()
     two = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
-                 ENC + NOTES % 1: (200, full), ENC + NOTES % 2: (200, json.dumps([note]).encode())})
+                 ENC + NOTES % 1: (200, json.dumps(thread(100)).encode()),
+                 ENC + NOTES % 2: (200, json.dumps(thread(1, 100)).encode())})
     read = gl.GitLabReader(two).read(ISSUE_LOC)
     assert read.ok and len(json.loads(read.text)["comments"]) == 101
-    pages = {ENC + NOTES % n: (200, full) for n in range(1, gl.MAX_PAGES + 2)}
+    pages = {ENC + NOTES % n: (200, json.dumps(thread(100, 100 * (n - 1))).encode())
+             for n in range(1, gl.MAX_PAGES + 2)}
     many = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=5000))}, **pages)
     assert gl.GitLabReader(many).read(ISSUE_LOC).reason == gl.TOO_MANY_COMMENTS
     assert len(many.requests) == 1 + gl.MAX_PAGES + 1
@@ -156,8 +167,8 @@ def test_comments_page_until_a_short_page_and_refuse_past_the_cap():
 
 def test_exactly_the_cap_of_comments_is_readable():
     # Ten full pages and an empty eleventh: 1,000 comments, not "more than".
-    full = json.dumps([dict(NOTE)] * 100).encode()
-    pages = {ENC + NOTES % n: (200, full) for n in range(1, gl.MAX_PAGES + 1)}
+    pages = {ENC + NOTES % n: (200, json.dumps(thread(100, 100 * (n - 1))).encode())
+             for n in range(1, gl.MAX_PAGES + 1)}
     pages[ENC + NOTES % (gl.MAX_PAGES + 1)] = (200, b"[]")
     t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1000))}, **pages)
     read = gl.GitLabReader(t).read(ISSUE_LOC)
@@ -181,7 +192,7 @@ class _Racing(gl.RecordedTransport):
 
 
 def test_a_comment_deleted_between_pages_fails_the_read():
-    notes = [dict(NOTE, body="comment %d" % i) for i in range(101)]
+    notes = thread(101)
     page = lambda items: (200, json.dumps(items).encode())  # noqa: E731
     before = {ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101)),
               ENC + NOTES % 1: page(notes[:100]), ENC + NOTES % 2: page(notes[100:])}
@@ -261,7 +272,7 @@ def test_the_live_transport_names_its_token_only_to_the_reader():
 
 
 def test_a_page_longer_than_asked_for_is_malformed():
-    long = api(**{ENC + NOTES % 1: (200, json.dumps([dict(NOTE)] * 101).encode())})
+    long = api(**{ENC + NOTES % 1: (200, json.dumps(thread(101)).encode())})
     assert gl.GitLabReader(long).read(ISSUE_LOC).reason == gl.MALFORMED
 
 
@@ -343,10 +354,9 @@ def test_oversized_responses_are_unreadable():
     assert gl.GitLabReader(api(**{ENC + "/merge_requests/9": (200, big)})).read(MR_LOC).reason == gl.TOO_LARGE
     assert gl.GitLabReader(api(**{ENC + NOTES % 1: (200, big)})).read(ISSUE_LOC).reason == gl.TOO_LARGE
     # Pages that are each under the cap but together over it.
-    note = dict(NOTE, body="y" * 12000)
-    page = json.dumps([note] * 100).encode()
-    assert len(page) < gl.MAX_BYTES
-    pages = {ENC + NOTES % n: (200, page) for n in range(1, 4)}
+    pages = {ENC + NOTES % n: (200, json.dumps(thread(100, 100 * (n - 1), body="y" * 12000)).encode())
+             for n in range(1, 4)}
+    assert all(len(body) < gl.MAX_BYTES for _, body in pages.values())
     t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=300))}, **pages)
     assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.TOO_LARGE
 
@@ -402,7 +412,10 @@ def test_a_note_missing_any_field_is_malformed(field, system):
 def test_an_issue_that_does_not_name_the_locator_is_unreadable(over):
     t = issue_api(**over)
     read = gl.GitLabReader(t).read(ISSUE_LOC)
-    assert read.reason in (gl.NOT_THIS_OBJECT, gl.MALFORMED)
+    # A well-typed iid and web_url that name another object are that
+    # object; a web_url of the wrong type is malformed.
+    well_typed = isinstance(over.get("web_url", ""), str) and isinstance(over.get("iid", 27), int)
+    assert read.reason == (gl.NOT_THIS_OBJECT if well_typed else gl.MALFORMED)
     # A moved project's thread is never fetched.
     assert len(t.requests) == 1
 
@@ -460,7 +473,7 @@ def test_an_issue_missing_any_result_field_is_unreadable(field):
     data = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
     del data[field]
     read = gl.GitLabReader(api(**{ENC + "/issues/27": (200, json.dumps(data).encode())})).read(ISSUE_LOC)
-    assert not read.ok and read.reason in (gl.MALFORMED, gl.NOT_THIS_OBJECT)
+    assert read.reason == gl.MALFORMED
 
 
 @pytest.mark.parametrize("field", ["iid", "title", "state", "merged_at", "draft", "target_branch", "source_branch",
@@ -469,7 +482,7 @@ def test_a_merge_request_missing_any_result_field_is_unreadable(field):
     data = json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
     del data[field]
     read = gl.GitLabReader(api(**{ENC + "/merge_requests/9": (200, json.dumps(data).encode())})).read(MR_LOC)
-    assert not read.ok and read.reason in (gl.MALFORMED, gl.NOT_THIS_OBJECT)
+    assert read.reason == gl.MALFORMED
 
 
 def test_documented_nulls_are_accepted_and_others_refused():
@@ -1119,7 +1132,11 @@ def test_an_approval_from_before_the_gitlab_reader_does_not_cover_it(tmp_path, c
         assert store.registry().approved
     # Upgraded: the old approval no longer matches.
     state = store.registry()
-    assert not state.approved and "does not match the approved digest" in state.describe()
+    # Unedited, so it says the approval predates the reader, not that the
+    # file was edited.
+    assert not state.approved and state.predates_readers
+    assert "approved before this version's gitlab reader" in state.describe()
+    assert "edited since" not in state.describe()
     assert store.source_root().read(ISSUE_LOC, SUBJECT).ok
     assert spy.reads[-1] == (ISSUE_LOC, False)          # anonymous: no token
     rid = store.capture(blocker_value()).id
@@ -1262,3 +1279,127 @@ def test_the_token_check_walks_yaml_aliases_once():
     start = time.monotonic()
     assert not echoes("\n".join(lines) + "\n", "glpat-SENTINELaliasTOKEN0000000")
     assert time.monotonic() - start < 5
+
+
+# ------------------------------------------------------------- round 5
+
+
+class _RotatingOpener:
+    """Answers each request with the body for its path, then rotates the
+    token in the environment: the server echoes the token it was sent,
+    which by the time the reader checks is no longer the current one."""
+
+    def __init__(self, bodies, env, var, new):
+        self.bodies, self.env, self.var, self.new = bodies, env, var, new
+
+    def open(self, req, timeout=None):
+        url = req.full_url
+        body = self.bodies[urllib.parse.urlsplit(url).path]
+        self.env[self.var] = self.new
+        return _Resp(url, 200, body)
+
+
+@pytest.mark.parametrize("which", ["gitlab", "github"])
+def test_an_echo_of_a_token_rotated_mid_read_is_still_refused(monkeypatch, which):
+    old, new = "glpat-SENTINELoldTOKENoldTOKEN0000", "glpat-SENTINELnewTOKENnewTOKEN0000"
+    if which == "gitlab":
+        env = {"TENDMEM_GITLAB_TOKEN": old}
+        data = json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
+        data["title"] = "leaked " + old
+        path = "/api/v4/projects/example-group%2Fplatform%2Finfra/merge_requests/9"
+        opener = _RotatingOpener({path: json.dumps(data).encode()}, env, "TENDMEM_GITLAB_TOKEN", new)
+        monkeypatch.setattr(gl.urllib.request, "build_opener", lambda *h: opener)
+        reader, loc, mod = gl.GitLabReader(gl.LiveTransport(env=env)), MR_LOC, gl
+    else:
+        old, new = old.replace("glpat-", "ghp_"), new.replace("glpat-", "ghp_")
+        env = {"TENDMEM_GITHUB_TOKEN": old}
+        gh_data = Path(__file__).resolve().parent / "data" / "github-api"
+        data = json.loads((gh_data / "pull-418.json").read_text(encoding="utf-8"))
+        data["title"] = "leaked " + old
+        opener = _RotatingOpener({"/repos/example-org/infra/pulls/418": json.dumps(data).encode()},
+                                 env, "TENDMEM_GITHUB_TOKEN", new)
+        monkeypatch.setattr(gh.urllib.request, "build_opener", lambda *h: opener)
+        reader, loc, mod = gh.GitHubReader(gh.LiveTransport(env=env)), "github:example-org/infra/pull/418", gh
+    read = reader.read(loc)
+    assert env[next(iter(env))] == new                 # it did rotate
+    assert read.reason == mod.TOKEN_ECHOED and read.text is None
+
+
+def test_a_later_read_is_checked_only_against_its_own_tokens(monkeypatch):
+    t = gl.LiveTransport(env={"TENDMEM_GITLAB_TOKEN": TOKEN})
+    t._sent_tokens.add("glpat-SENTINELstaleTOKEN000000000")
+    reader = gl.GitLabReader(t)
+    monkeypatch.setattr(gl.urllib.request, "build_opener", lambda *h: _Opener(
+        _Resp(gl.API + ENC + "/merge_requests/9", 200, (DATA / "mr-9.json").read_bytes())))
+    assert reader.read(MR_LOC).ok
+    assert t.take_sent_tokens() == set()               # taken by the read
+
+
+def _paged(*pages):
+    return {ENC + NOTES % (i + 1): (200, json.dumps(p).encode()) for i, p in enumerate(pages)}
+
+
+def test_notes_tied_across_a_page_boundary_are_refused():
+    # Notes 99 and 100 share a creation time and fall either side of the
+    # boundary: GitLab orders by time alone, so two requests could order
+    # them differently and repeat one while skipping the other.
+    notes = thread(101)
+    notes[100]["created_at"] = notes[99]["created_at"]
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101))}, **_paged(notes[:100], notes[100:]))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.UNSTABLE_ORDER
+    # The race it guards: the second request orders the tie the other way,
+    # so page 2 repeats note 99 (a duplicate id) and note 100 is never seen.
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101))},
+            **_paged(notes[:100], [notes[99]]))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+    # Ties inside one page are fine.
+    tied = thread(3)
+    for n in tied:
+        n["created_at"] = tied[0]["created_at"]
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=3))}, **_paged(tied))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).ok
+
+
+def test_a_repeated_note_id_is_refused_and_every_note_needs_an_integer_id():
+    notes = thread(101)
+    # Across pages, with a different creation time: the count still matches.
+    repeat = dict(notes[100], id=notes[3]["id"])
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=101))}, **_paged(notes[:100], [repeat]))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+    # Within one page.
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=2))},
+            **_paged([notes[0], dict(notes[1], id=notes[0]["id"])]))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
+    for bad in ({"id": None}, {"id": "5000"}, {"id": True}, {"id": 5000.0}):
+        t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1))}, **_paged([dict(notes[0], **bad)]))
+        assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED, bad
+    missing = dict(notes[0])
+    del missing["id"]
+    t = api(**{ENC + "/issues/27": (200, _issue_bytes(user_notes_count=1))}, **_paged([missing]))
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED
+
+
+def test_a_parser_recursion_error_is_malformed(monkeypatch):
+    # The depth scan normally refuses deep bodies first; with it out of the
+    # way the parser's own RecursionError is still a fixed reason.
+    monkeypatch.setattr(gl, "_too_deep", lambda body: False)
+    deep = b"[" * 100000 + b"]" * 100000
+    read = gl.GitLabReader(api(**{ENC + "/merge_requests/9": (200, deep)})).read(MR_LOC)
+    assert read.reason == gl.MALFORMED
+
+
+def test_an_edited_registry_still_says_edited_after_an_old_approval(tmp_path, clock, results, at_terminal,
+                                                                    monkeypatch):
+    src = make_repo(tmp_path / "src", {"README.md": "local\n"})
+    store = store_on(tmp_path, clock, src)
+    store.remote = remote.Remote(gitlab=Spy(results))
+    (store.root / "sources.yaml").write_text(GITLAB_ONLY, encoding="utf-8", newline="\n")
+    with monkeypatch.context() as m:
+        m.setattr(registry, "approval_digest", _old_approval_digest)
+        req = store.registry_approve()
+        at_terminal.phrase = req["request_id"]
+        store.config_confirm(req["request_id"], confirm_as_person=True)
+    (store.root / "sources.yaml").write_text(GITLAB_ONLY + "# edited\n", encoding="utf-8", newline="\n")
+    state = store.registry()
+    assert not state.approved and not state.predates_readers
+    assert "edited since" in state.describe()

@@ -130,9 +130,19 @@ class LiveTransport:
     def __init__(self, timeout: float = 10.0, env=None):
         self.timeout = timeout
         self._env = env
+        # Every token a request went out with since the reader last took
+        # them: the token can change in the environment mid-read, so the
+        # echo check needs the ones actually sent, not the current one.
+        self._sent_tokens = set()
 
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
+
+    def take_sent_tokens(self) -> set:
+        """The tokens sent since the last call, then forgotten. Never
+        printed or stored."""
+        sent, self._sent_tokens = self._sent_tokens, set()
+        return sent
 
     def active_token(self):
         """The token this transport would send, so the reader can refuse a
@@ -155,6 +165,7 @@ class LiveTransport:
         token = self._token() if authorized else None
         sent = bool(token)
         if token:
+            self._sent_tokens.add(token)
             req.add_unredirected_header("Authorization", "Bearer " + token)
         # No proxy: urllib's default handler takes proxies from the
         # environment and the platform, which would route the token through
@@ -373,8 +384,10 @@ class GitHubReader:
     def read(self, locator, authorized: bool = True) -> Read:
         """authorized: whether the transport may send credentials; only for
         a locator an approved registry entry names."""
+        take = getattr(self.transport, "take_sent_tokens", None)
+        if callable(take):
+            take()  # this read's tokens only
         sent = []
-
         def get(path, accept):
             resp = self.transport.get(path, accept, authorized)
             sent.append(getattr(resp, "credentialed", False) is True)
@@ -383,9 +396,12 @@ class GitHubReader:
         result = self._read(locator, get)
         # A result that holds the token (a hostile server echoing it into a
         # title, a comment or a file) is never returned.
+        # Every token a request of this read went out with, and the one the
+        # transport would send now: the environment can change mid-read.
+        tokens = set(take()) if callable(take) else set()
         token_of = getattr(self.transport, "active_token", None)
-        token = token_of() if callable(token_of) else None
-        if result.text is not None and echoes(result.text, token):
+        tokens.add(token_of() if callable(token_of) else None)
+        if result.text is not None and any(echoes(result.text, t) for t in tokens):
             result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.

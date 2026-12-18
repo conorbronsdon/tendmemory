@@ -361,7 +361,8 @@ only with one; a merge request on a public project reads without. A token is
 sent only for a locator an approved registry entry names, so an issue no
 entry names never reads: it is unreadable with a fixed reason. A registry
 that names the GitLab reader is approved together with the reader's name,
-so an approval given before this version must be given again.
+so an approval given before this version must be given again, and
+`registry` status says so rather than calling the file edited.
 Self-managed GitLab instances are not read in this version: the host is
 fixed, as GitHub's is (choice 94). IMPLEMENTATION.md's GitLab reader choices
 give the details.
