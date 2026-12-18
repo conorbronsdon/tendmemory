@@ -151,7 +151,8 @@ def test_merge_request_result_is_normalized_from_the_api():
 # A user note on issue 27 as the API gives it: the identity fields name the
 # issue's type, number, global id and project (tests/data/gitlab-api).
 NOTE = {"id": 3101, "body": "x", "author": {"username": "u"}, "created_at": "2026-12-01T00:00:00Z",
-        "system": False, "noteable_type": "Issue", "noteable_iid": 27, "noteable_id": 90127, "project_id": 4410}
+        "system": False, "noteable_type": "Issue", "noteable_iid": 27, "noteable_id": 90127, "project_id": 4410,
+        "internal": False}
 
 
 def thread(count, start=0, **over):
@@ -1705,3 +1706,36 @@ def test_an_incident_page_is_its_issues_page():
     assert gl.GitLabReader(issue_api(web_url=other)).read(ISSUE_LOC).reason == gl.NOT_THIS_OBJECT
     t = mr_api(web_url="https://gitlab.com/example-group/platform/infra/-/issues/incident/9")
     assert gl.GitLabReader(t).read(MR_LOC).reason == gl.NOT_THIS_OBJECT
+
+
+# ------------------------------------------------------------- round 10
+
+
+def test_a_comment_that_does_not_say_whether_it_is_internal_is_malformed():
+    bare = dict(NOTE)
+    del bare["internal"]
+    assert "confidential" not in bare
+    t = api(**{ENC + NOTES % 1: (200, json.dumps([bare]).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED
+    # Either flag will do, as a boolean (older GitLab sends `confidential`).
+    t = api(**{ENC + NOTES % 1: (200, json.dumps([dict(bare, confidential=False)]).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).ok
+    # A system note is dropped before the flag matters.
+    t = api(**{ENC + NOTES % 1: (200, json.dumps([dict(bare, system=True)]).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).ok
+
+
+def test_a_confidential_issue_is_never_read():
+    t = issue_api(confidential=True)
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.CONFIDENTIAL
+    assert len(t.requests) == 1                          # its comments are never fetched
+    for bad in (None, "false", 0):
+        assert gl.GitLabReader(issue_api(confidential=bad)).read(ISSUE_LOC).reason == gl.MALFORMED, bad
+    data = json.loads((DATA / "issue-27.json").read_text(encoding="utf-8"))
+    del data["confidential"]
+    t = api(**{ENC + "/issues/27": (200, json.dumps(data).encode())})
+    assert gl.GitLabReader(t).read(ISSUE_LOC).reason == gl.MALFORMED
+    assert gl.GitLabReader(issue_api(confidential=False)).read(ISSUE_LOC).ok
+    # A merge request has no such field; it reads as before.
+    assert "confidential" not in json.loads((DATA / "mr-9.json").read_text(encoding="utf-8"))
+    assert gl.GitLabReader(api()).read(MR_LOC).ok

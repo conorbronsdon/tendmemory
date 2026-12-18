@@ -2551,9 +2551,14 @@ N+6 (lane gl). **Comments are public user notes, paged by GitLab's
     next-page header.** Notes are asked for with
     `activity_filter=only_comments`, oldest first, 100 a page; any system
     note that still arrives is dropped, and so is any internal note
-    (`internal`, or `confidential` on older GitLab, true; either field,
-    when given, must be a boolean): a member's token would otherwise copy
-    member-only text into recall output and the store. Pages follow the
+    (`internal`, or `confidential` on older GitLab, true): a member's
+    token would otherwise copy member-only text into recall output and
+    the store. Every comment must carry one of those flags as a boolean;
+    a comment with neither is malformed, never read as public (gitlab.com
+    sends `internal`). For the same reason a confidential issue is a
+    failed read with its own fixed reason, before its comments are
+    fetched; its `confidential` flag must be given, as a boolean. A merge
+    request has no such field, so none is required of it. Pages follow the
     `x-next-page` response header, never a page's length: GitLab pages
     the notes first and drops those the reader may not see second, so a
     short page, or even an empty one, can come before pages that still

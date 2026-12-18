@@ -22,7 +22,9 @@ API's project id (`group%2Fsub%2Fproject`):
   notes (activity such as a label change) are never comments, and neither
   are internal notes (`internal`, or `confidential` on older GitLab): a
   member's token would otherwise copy member-only text into recall output
-  and the store.
+  and the store. Every comment must carry one of those flags, as a
+  boolean. For the same reason a confidential issue (`confidential`, which
+  must be given as a boolean) is a failed read, never served.
 - `gitlab:NAMESPACE/PROJECT/-/merge_requests/N`: `GET /projects/ID/merge_requests/N`.
   The result:
 
@@ -113,6 +115,7 @@ NOT_THIS_OBJECT = FAIL + "the response does not name this project's issue or mer
 COMMENTS_NEED_TOKEN = (FAIL + "gitlab.com reads an issue's comments only with a token (set "
                        "TENDMEM_GITLAB_TOKEN and name the issue in an approved registry entry)")
 TOO_MANY_COMMENTS = FAIL + "the issue's comments fill more than %d pages of %d" % (MAX_PAGES, PER_PAGE)
+CONFIDENTIAL = FAIL + "the issue is confidential (member-only), so it is never read"
 NO_NEXT_PAGE = (FAIL + "a page of comments did not say whether another follows (x-next-page), so the "
                 "thread cannot be known to be whole")
 MOVED = FAIL + "the issue was moved to another project; read it where it now is"
@@ -456,10 +459,12 @@ def normalize_issue(data, notes, project: str, number: int):
         if n["system"]:
             continue   # activity, not a comment
         # An internal note is for project members only: never a comment of
-        # the result, which reaches recall output and the store. Either
-        # field, when given, must be a boolean.
+        # the result, which reaches recall output and the store. A comment
+        # must say whether it is one (gitlab.com sends `internal`; older
+        # versions `confidential`), as a boolean: a missing flag is never
+        # read as public.
         hidden = [n[k] for k in ("internal", "confidential") if k in n]
-        if any(not isinstance(v, bool) for v in hidden):
+        if not hidden or any(not isinstance(v, bool) for v in hidden):
             return None, MALFORMED
         if any(hidden):
             continue
@@ -579,6 +584,13 @@ class GitLabReader:
             return Read(None, MALFORMED)
         if data["moved_to_id"] is not None:
             return Read(None, MOVED)
+        # A confidential issue is for project members only, as an internal
+        # note is: never read, so a member's token never copies it into
+        # recall output or the store. The flag must be given, as a boolean.
+        if not isinstance(data.get("confidential", _MISSING), bool):
+            return Read(None, MALFORMED)
+        if data["confidential"]:
+            return Read(None, CONFIDENTIAL)
         notes, total = [], len(resp.body)
         # Pages follow GitLab's own x-next-page header, never the page's
         # length: GitLab pages the notes first and drops those the reader
