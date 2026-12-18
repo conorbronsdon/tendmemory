@@ -921,7 +921,7 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
     if succ and not as_diff:
         lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
     if item.get("action") == "add" and isinstance(item.get("record"), dict) and not as_diff:
-        lines.append("  new record (the target id is not in the store yet): subject %s"
+        lines.append("  new record (when curated, the target id was not in the store): subject %s"
                      % item["record"].get("subject"))
         lines.append("  proposed claim: " + " ".join(str(item["record"].get("claim", "")).split()))
     if as_diff and item.get("action") not in ("flag",):

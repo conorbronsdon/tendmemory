@@ -230,7 +230,7 @@ def _add_item(store, item, decision):
     ]
     if item.get("confidence"):
         lines.append(f'<p>Curator confidence · {_text(item["confidence"])}</p>')
-    lines.append(f'<div class="grid"><section><h3>Before</h3><p>No record holds this subject.</p></section>'
+    lines.append(f'<div class="grid"><section><h3>Before</h3><p>When curated, no record held this subject.</p></section>'
                  f'<section><h3>Proposed result</h3><blockquote>{_text(payload["claim"])}</blockquote>'
                  f'<small>{_text(payload["subject"])} · {_text(payload.get("type", "semantic"))}</small>'
                  f'</section></div>')

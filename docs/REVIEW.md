@@ -128,13 +128,15 @@ a fresh proposal or supply a resolution of your own.
 ## Review a new record from `pattern`
 
 The optional `pattern` curator proposes `add` items: a recurring
-correction that no record holds yet. **Before** says no record holds the
-subject, and **Proposed result** shows the subject and claim. Terminal
+correction that no record held when the curator ran. **Before** says
+that when curated no record held the subject (review does not look
+again; apply does), and **Proposed result** shows the subject and claim. Terminal
 review prints each evidence selector and the span as it reads now, while
 it still matches the digest the gate recorded; a long span is cut and
 marked, and a whole-file or credential-shaped span is withheld with its
 line count, so open the file. The target ID
-is assigned by the kernel and does not exist until apply. Read each
+is assigned by the kernel and was not in the store when curated; apply
+checks it again. Read each
 evidence span: an add rests on at least two places, in different files.
 Accept it with `--accept ITEM` only if the spans show the same correction
 and the claim says no more than they do. Two files can hold one

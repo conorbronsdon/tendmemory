@@ -650,6 +650,10 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         stem = rid
         while rid in (ctx.reserved or ()):
             rid = "%s-%s" % (stem, _rand(6))
+        # The id is stored in the run and the rejection log; one spelled
+        # from a subject such as 415/555/0123 must not carry that shape.
+        if personal_data_shapes(rid) or find_credentials(rid):
+            raise _Reject("the record id generated from the subject would hold personal data; reword the subject")
         base = pattern.add_digest(payload)
     problem = pattern.holder_problem(store, payload)
     if problem:
@@ -675,8 +679,13 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         # The canonical name passes the same shape checks as the proposal;
         # one that does not is not stored, and the ref stays as given.
         canonical = _canonical_ref(store, norm["ref"])
-        if not (personal_data_shapes(canonical) or find_credentials(canonical)):
-            norm["ref"] = canonical
+        if canonical != norm["ref"] and not (personal_data_shapes(canonical) or find_credentials(canonical)):
+            # Classify the spelling that is stored: registry matching is
+            # exact, so curate, review and apply must see the same ref.
+            norm, entry, why_not = _evidence(store, dict(e, ref=canonical), n, payload["claim"], {}, ctx,
+                                             {"subject": payload["subject"]}, authority)
+            if entry is None:
+                raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
         # One place is one file, whatever its name: a hard link or another
         # spelling of a path is the same file. Several items may share a
         # file, but only distinct files count. The same text in two files

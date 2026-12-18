@@ -385,12 +385,13 @@ def test_review_text_html_and_queue_show_the_new_record(pstore, capsys):
     assert main(prefix + ["review", run]) == 0
     text = capsys.readouterr().out
     assert "proposed claim: " + CLAIM in text and "subject " + SUBJECT in text
+    assert "when curated, the target id was not in the store" in text
     assert main(prefix + ["review", run, "--format", "diff"]) == 0
     diff = capsys.readouterr().out
     assert "/dev/null" in diff and "claim: " in diff
     pstore.config_change("modules.ui", "on")
     page = review_html.render(pstore, run)
-    assert "Preview withheld" not in page and "No record holds this subject." in page and CLAIM in page
+    assert "Preview withheld" not in page and "When curated, no record held this subject." in page and CLAIM in page
     assert main(prefix + ["review", "--queue", "--format", "json"]) == 0
     queue = json.loads(capsys.readouterr().out)
     assert [r["run"] for r in queue["runs"]] == [run]
@@ -977,3 +978,41 @@ def test_refused_adds_count_against_the_cap_so_a_pass_reads_a_bounded_number(pst
     assert not result.items
     assert [("pass cap" in r["reasons"][0]) for r in result.rejected] == [False, True, True]
     assert not any(f in r for r in read for f in ("session-c", "session-d", "session-e", "session-f"))
+
+
+# ------------------------------------------------------------ review round 12
+
+
+def test_a_subject_that_spells_a_phone_id_is_refused_and_never_stored(pstore):
+    result = curate.curate(pstore, "pattern", proposals=[add(subject="415/555/0123")])
+    assert not result.items and "record id generated from the subject" in result.rejected[0]["reasons"][0]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert "415-555-0123" not in stored and "415/555/0123" not in stored
+    log = pstore.root / "rejections.jsonl"
+    assert not log.exists() or "415-555-0123" not in log.read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def registered(pstore):
+    from test_source_registry import REGISTRY
+
+    (pstore.root / "sources.yaml").write_text(REGISTRY, encoding="utf-8", newline="\n")
+    pending = pstore.registry_approve()
+    pstore.config_confirm(pending["request_id"], confirm_as_person=True)
+    return pstore
+
+
+@pytest.mark.parametrize("spelled", ["ops/approvals.md", "OPS/Approvals.md"])
+def test_evidence_authority_is_classified_on_the_stored_spelling(registered, src, spelled):
+    from conftest import ACME_ROW
+
+    if not (src / "OPS" / "Approvals.md").exists():
+        pytest.skip("this file system is case-sensitive")
+    row = {"ref": spelled, "select": dict(ACME_ROW), "quote": "| Acme Hosting | Pending | 2026-10-05 |"}
+    # The claim lies in a structured field of the registered row.
+    result = curate.curate(registered, "pattern", proposals=[add(
+        subject="vendor/acme-hosting/approval-status", claim="Pending",
+        evidence=[row, heading("notes/session-b.md")])])
+    [item] = result.items
+    assert [(e["ref"], e["authority"]) for e in item["evidence"]] == [
+        ("ops/approvals.md", "system_of_record"), ("notes/session-b.md", "agent_report")]
