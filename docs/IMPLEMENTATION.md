@@ -2491,7 +2491,15 @@ N+3 (lane gl). **Each reader has its own token.** `TENDMEM_GITLAB_TOKEN`,
     the other's is inert with the reason, and so is a `gitlab:` ref with
     no `reader`: an entry approved before this reader existed was inert,
     and a new reader never makes it live under the same digest; a person
-    adds `reader: gitlab` and approves the registry again. GitLab's
+    adds `reader: gitlab` and approves the registry again. The same holds
+    for an entry that already said `reader: gitlab` (inert before, as a
+    reader this version did not provide): a registry that names a reader
+    added after GitHub (`registry.LATER_READERS`) is approved together
+    with those readers' names (`approval_digest` binds them), so an
+    approval from before the GitLab reader no longer matches, nothing in
+    that registry is a system of record and no token is sent until a
+    person approves it again. A registry naming no later reader hashes
+    exactly as before, so GitHub-only and local approvals are unchanged. GitLab's
     documented token prefixes (`glpat-`, `gloas-`, `gldt-`, `glrt-`,
     `glrtr-`, `glcbt-`, `gljsrt-`, `glptt-`, `glft-`, `glimt-`, `glagent-`,
     `glwt-`, `glsoat-`, `glffct-`), the legacy runner registration token
@@ -2542,8 +2550,8 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     identical (its comment count and update time with it): offset paging
     would otherwise skip or repeat a comment deleted or added between
     pages while looking complete. More comments than the issue's
-    `user_notes_count` is a failed read (the thread changed between the
-    requests); fewer is accepted, because internal notes a reader without
+    `user_notes_count` is a failed read, with the thread-changed reason
+    (comments were added between the requests); fewer is accepted, because internal notes a reader without
     access cannot see may still be counted.
     gitlab.com answers an anonymous notes request with 401, so an issue
     reads only with a token; a merge request reads anonymously. An

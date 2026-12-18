@@ -262,8 +262,23 @@ def test_a_page_longer_than_asked_for_is_malformed():
     assert gl.GitLabReader(long).read(ISSUE_LOC).reason == gl.MALFORMED
 
 
+def test_a_merge_request_that_renders_over_the_cap_is_too_large(monkeypatch):
+    # The same byte check as the issue path applies to a merge request's
+    # rendered result. (With today's fields a merge request renders smaller
+    # than its response, so the expansion is simulated in render.)
+    real = gl.render
+    t = api()
+    assert len(real(json.loads(gl.GitLabReader(t).read(MR_LOC).text)).encode()) < gl.MAX_BYTES
+    monkeypatch.setattr(gl, "render", lambda result: real(result) + "\u00e9" * (gl.MAX_BYTES // 2))
+    assert gl.GitLabReader(api()).read(MR_LOC).reason == gl.TOO_LARGE
+    assert gl.GitLabReader(api()).read(ISSUE_LOC).reason == gl.TOO_LARGE
+    # At the cap exactly, it reads.
+    monkeypatch.setattr(gl, "render", lambda result: "x" * gl.MAX_BYTES)
+    assert gl.GitLabReader(api()).read(MR_LOC).ok
+
+
 def test_more_comments_than_the_issue_counts_is_unreadable():
-    assert gl.GitLabReader(issue_api(user_notes_count=1)).read(ISSUE_LOC).reason == gl.MALFORMED
+    assert gl.GitLabReader(issue_api(user_notes_count=1)).read(ISSUE_LOC).reason == gl.THREAD_CHANGED
     # Fewer is accepted: internal notes may be counted but hidden.
     assert gl.GitLabReader(issue_api(user_notes_count=3)).read(ISSUE_LOC).ok
 
@@ -818,13 +833,35 @@ def test_comment_text_and_unregistered_locators_are_untrusted(rstore, results):
         sources=[SourceInput(ref=ISSUE_LOC, select={"kind": "json_path", "path": "$.body"}, quote=ISSUE["body"])],
         invalidated_if=[{"kind": "source_changed", "detail": "The body is edited."}]))
     assert rstore.get(result.id).authority == "untrusted"
-    # An issue no entry names is external content: untrusted, read anonymously.
-    other = "gitlab:other-group/tool/-/issues/3"
-    write_result(results, other, dict(ISSUE, number=3))
-    result = rstore.capture(blocker_value(subject="project/tool/issue-3/state", sources=[
-        SourceInput(ref=other, select=dict(STATE), quote="opened")]))
-    assert rstore.get(result.id).authority == "untrusted"
-    assert (other, False) in rstore.remote.gitlab.reads
+
+
+
+class _AnonymousNotes401(gl.RecordedTransport):
+    """gitlab.com as observed: notes answer 401 to a request without a
+    token; with one (authorized, a token configured) they are served."""
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        if "/notes?" in path and not authorized:
+            self.requests.append(("GET", path, accept))
+            return gl.Response(401, b'{"message":"401 Unauthorized"}')
+        return dataclasses.replace(super().get(path, accept, authorized), credentialed=authorized)
+
+
+def test_an_issue_no_registry_entry_names_never_reads(rstore):
+    """A read for a locator no approved entry names is anonymous, and
+    gitlab.com refuses anonymous notes: such an issue is unreadable with
+    the fixed reason (a merge request still reads anonymously)."""
+    t = _AnonymousNotes401({ENC + "/issues/27": (200, DATA / "issue-27.json"),
+                            ENC + NOTES % 1: (200, DATA / "issue-27-notes.json"),
+                            ENC + "/merge_requests/9": (200, DATA / "mr-9.json")})
+    rstore.remote = remote.Remote(gitlab=gl.GitLabReader(t))
+    root = rstore.source_root()
+    read = root.read(ISSUE_LOC, "project/tool/issue-27/state")
+    assert not read.ok and read.reason == gl.COMMENTS_NEED_TOKEN
+    assert root.read(MR_LOC, "project/tool/mr-9/state").ok
+    # The same issue, named by an approved entry for the subject, reads.
+    root = rstore.source_root()
+    assert root.read(ISSUE_LOC, SUBJECT).ok
 
 
 def test_read_state_follows_the_gitlab_source(rstore, results):
@@ -1042,3 +1079,67 @@ def test_the_github_reader_never_returns_a_result_that_echoes_its_token():
     read = gh.GitHubReader(t).read("github:example-org/infra/pull/418")
     assert read.reason == gh.TOKEN_ECHOED and read.text is None
     assert gh.LiveTransport(env={"GITHUB_TOKEN": GH_TOKEN}).active_token() == GH_TOKEN
+
+
+GITLAB_ONLY = (
+    "- subject_prefix: project/platform/release-*/blocker-status\n"
+    "  reader: gitlab\n"
+    "  ref: \"gitlab:example-group/platform/infra/-/issues/{issue}\"\n"
+    "  structured: [state, title]\n"
+)
+
+
+def _old_approval_digest(data, source_root):
+    # How a registry was approved before the GitLab reader existed.
+    import hashlib
+    from tendmemory.spans import lf_bytes
+
+    return hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+
+
+def test_an_approval_from_before_the_gitlab_reader_does_not_cover_it(tmp_path, clock, results, at_terminal,
+                                                                     monkeypatch):
+    """A `reader: gitlab` entry approved by a version without the reader was
+    inert; after the upgrade the same digest is not an approval of it, so
+    nothing it names is a system of record and no token is sent until a
+    person approves the registry again."""
+    src = make_repo(tmp_path / "src", {"README.md": "local\n"})
+    store = store_on(tmp_path, clock, src)
+    spy = Spy(results)
+    store.remote = remote.Remote(gitlab=spy)
+    (store.root / "sources.yaml").write_text(GITLAB_ONLY, encoding="utf-8", newline="\n")
+    with monkeypatch.context() as m:
+        m.setattr(registry, "approval_digest", _old_approval_digest)
+        req = store.registry_approve()
+        at_terminal.phrase = req["request_id"]
+        store.config_confirm(req["request_id"], confirm_as_person=True)
+        assert store.registry().approved
+    # Upgraded: the old approval no longer matches.
+    state = store.registry()
+    assert not state.approved and "does not match the approved digest" in state.describe()
+    assert store.source_root().read(ISSUE_LOC, SUBJECT).ok
+    assert spy.reads[-1] == (ISSUE_LOC, False)          # anonymous: no token
+    rid = store.capture(blocker_value()).id
+    assert store.get(rid).authority == "untrusted"
+    # Approved again, now with the reader in what the person approves.
+    req = store.registry_approve()
+    at_terminal.phrase = req["request_id"]
+    store.config_confirm(req["request_id"], confirm_as_person=True)
+    assert store.registry().approved
+    assert store.source_root().read(ISSUE_LOC, SUBJECT).ok and spy.reads[-1] == (ISSUE_LOC, True)
+
+
+def test_a_registry_naming_no_later_reader_hashes_as_before(tmp_path):
+    github_only = (
+        b"- subject_prefix: project/infra/release-*/blocker-status\n  reader: github\n"
+        b"  ref: \"github:example-org/infra/issues/{issue}\"\n  structured: [state]\n"
+        b"- subject_prefix: vendor/*/status\n  ref: ops/approvals.md\n")
+    assert registry.approval_digest(github_only, ".") == _old_approval_digest(github_only, ".")
+    assert registry.readers_named(github_only) == ()
+    data = GITLAB_ONLY.encode()
+    assert registry.readers_named(data) == ("gitlab",)
+    assert registry.approval_digest(data, ".") != _old_approval_digest(data, ".")
+    # A gitlab: ref with no reader named counts too (it is inert, but named).
+    bare = b'- subject_prefix: a/b\n  ref: "gitlab:g/p/-/issues/1"\n'
+    assert registry.readers_named(bare) == ("gitlab",)
+    assert registry.readers_named(b"not: [valid") == ()

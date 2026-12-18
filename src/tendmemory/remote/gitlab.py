@@ -429,7 +429,7 @@ def normalize_issue(data, notes, project: str, number: int):
         # the requests, so the thread read is not the one the issue
         # describes. (Fewer is accepted: internal notes a reader without
         # access cannot see may still be counted.)
-        return None, MALFORMED
+        return None, THREAD_CHANGED
     return {"number": data["iid"], "title": title, "state": state, "labels": labels, "assignees": assignees,
             "closed_at": data["closed_at"], "body": data["description"] or "", "comments": thread}, None
 
@@ -452,6 +452,15 @@ def normalize_merge_request(data, project: str, number: int):
     return {"number": data["iid"], "title": title, "state": state, "merged": state == "merged",
             "merged_at": data["merged_at"], "draft": draft, "target_branch": target,
             "source_branch": source}, None
+
+
+def _rendered(result) -> Read:
+    """The result as text, under the size cap: indenting and escaping can
+    make a response that was under the cap render over it."""
+    text = render(result)
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        return Read(None, TOO_LARGE)
+    return Read(text, None, fetched_at=_now())
 
 
 class GitLabReader:
@@ -501,7 +510,7 @@ class GitLabReader:
             result, problem = normalize_merge_request(data, loc.project, loc.number)
             if problem:
                 return Read(None, problem)
-            return Read(render(result), None, fetched_at=_now())
+            return _rendered(result)
         if not isinstance(data, dict):
             return Read(None, MALFORMED)
         # Name the object before reading its thread: a moved project's
@@ -562,10 +571,7 @@ class GitLabReader:
         result, problem = normalize_issue(data, notes, loc.project, loc.number)
         if problem:
             return Read(None, problem)
-        text = render(result)
-        if len(text.encode("utf-8")) > MAX_BYTES:
-            return Read(None, TOO_LARGE)
-        return Read(text, None, fetched_at=_now())
+        return _rendered(result)
 
 
 class RecordedResults:

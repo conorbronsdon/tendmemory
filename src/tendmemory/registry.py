@@ -271,12 +271,41 @@ WRITABLE_WARNING = ("a registered file is only as trustworthy as who can write i
                     "don't register files an agent edits")
 
 
+# Remote readers added after the first (GitHub). A registry that names one
+# of them is approved together with that reader's name, so an approval made
+# before the reader existed (when its entries were inert) never covers it:
+# the new reader never makes an approved entry live under the same digest.
+LATER_READERS = (remote.GITLAB,)
+
+
+def readers_named(data: bytes) -> tuple:
+    """The later readers (LATER_READERS) the registry's entries name, by a
+    `reader` field or a ref's prefix, sorted. A file that does not parse
+    names none: it is refused whole anyway."""
+    try:
+        entries, problems = parse(lf_bytes(data).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ()
+    if problems:
+        return ()
+    named = {e.reader for e in entries if e.reader in LATER_READERS}
+    named |= {remote.provider(e.ref) for e in entries if remote.provider(e.ref) in LATER_READERS}
+    return tuple(sorted(named))
+
+
 def approval_digest(data: bytes, source_root: str) -> str:
     """What a person approves: sources.yaml together with the source root it
     is read against, as a path relative to the store root (choice 67). The
     same file over another tree is not the approved registry; the store and
-    its tree copied elsewhere together still are."""
-    return hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+    its tree copied elsewhere together still are. A registry that names a
+    later remote reader also binds that reader's name, so an approval from
+    before the reader existed no longer matches and must be given again; a
+    registry naming none hashes as before."""
+    text = lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")
+    readers = readers_named(data)
+    if readers:
+        text += b"\0readers\0" + ",".join(readers).encode("utf-8")
+    return hashlib.sha256(text).hexdigest()
 
 
 def witness_fields(entry: Entry, select: dict, text: str):

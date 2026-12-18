@@ -357,7 +357,11 @@ Built in 0.4: the GitLab reader, on the same terms. Its token, if any, comes
 from `TENDMEM_GITLAB_TOKEN` or `GITLAB_TOKEN`, is sent only to gitlab.com, and
 needs only the `read_api` scope; each reader reads only its own variables.
 gitlab.com serves an issue's comments only to a token, so an issue reads
-only with one; a merge request on a public project reads without.
+only with one; a merge request on a public project reads without. A token is
+sent only for a locator an approved registry entry names, so an issue no
+entry names never reads: it is unreadable with a fixed reason. A registry
+that names the GitLab reader is approved together with the reader's name,
+so an approval given before this version must be given again.
 Self-managed GitLab instances are not read in this version: the host is
 fixed, as GitHub's is (choice 94). IMPLEMENTATION.md's GitLab reader choices
 give the details.
