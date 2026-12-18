@@ -2514,8 +2514,10 @@ N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
     its new path, and that is a failed read with a fixed reason, as a
     GitHub redirect is: the locator no longer names what the registry
     approved. An issue that fails this is refused before its comments are
-    fetched, and a comment whose `noteable_iid` or `noteable_type` names
-    another object fails the read.
+    fetched. Every note, system notes included, must carry `noteable_type`
+    `Issue`, `noteable_iid` N, the issue's global `id` as `noteable_id`
+    and the issue's `project_id`; a note lacking any of them is malformed,
+    and one naming another object fails the read.
 N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     are asked for with `activity_filter=only_comments`, oldest first, 100 a
     page; any system note that still arrives is dropped. A transport
@@ -2537,8 +2539,15 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     string contents, before the JSON parser runs, so it never reaches the
     parser's recursion limit; a parser RecursionError is also caught (and
     now is in the GitHub reader too). JSON that is not strict (NaN,
-    Infinity) or gives a key twice is malformed. Every field is checked
-    for its type, with a boolean never taken for a number. Failure reasons
+    Infinity), gives a key twice, or holds a string or key with an
+    unpaired surrogate (an escaped `\ud800`, which no UTF-8 text can hold)
+    is malformed; the GitHub reader now refuses such a surrogate too.
+    Every field that defines a result must be present, so a missing label
+    list or draft flag is never read as an empty or false value a registry
+    could make a system-of-record fact; only `closed_at`, `description`
+    and `merged_at`, which GitLab documents as nullable, may be null.
+    Every field is checked for its type, with a boolean never taken for a
+    number. Failure reasons
     are a fixed vocabulary that never carries a body, a header or the
     token; a test sweeps output, receipts and store files for a sentinel
     token returned in the response body across the failure statuses.
