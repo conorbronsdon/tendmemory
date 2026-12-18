@@ -126,12 +126,17 @@ class SourceRoot:
         """One fetch per locator for this root's life: every reader of the
         root sees the same snapshot (choice 100). Credentials are sent only
         when an approved registry entry names this locator for `subject`,
-        decided once, at the first read of the locator through this root;
-        the result is never fetched again, with or without them. A result
+        decided at the first read of the locator through this root; a
+        result is never fetched again, with or without them, except that a
+        failed read sent without credentials never decides for a later
+        subject they are approved for: that subject reads again, with them
+        (an issue's comments, for one, read only with a token). A result
         read with credentials is shown only to a subject they are approved
         for; any other gets the fixed reason, never that content."""
         allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
         cached = self._remote_reads.get(ref)
+        if cached is not None and allowed and not cached.ok and not cached.credentialed:
+            cached = None
         if cached is not None:
             if cached.credentialed and not allowed:
                 return Read(None, CREDENTIALED_FOR_ANOTHER)

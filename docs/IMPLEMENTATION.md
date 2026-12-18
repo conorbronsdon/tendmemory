@@ -2566,7 +2566,12 @@ N+6 (lane gl). **Comments are user notes, paged to a short page.** Notes
     token variable (a 401 to the issue or merge request itself, sent
     without a token, says a token is needed rather than that one was
     refused; the GitHub reader does the same), and is never served as a result without its comments,
-    so an issue's text never depends on whether a token was set.
+    so an issue's text never depends on whether a token was set. A
+    source root fetches each locator once and serves that result to every
+    later reader of it, but a failed read sent without a token never
+    decides for a later subject the token is approved for: that subject
+    reads again, with it, and its result is the one kept. A successful
+    read is still the one snapshot.
 N+7 (lane gl). **Hostile responses are refused before they are parsed or
     used.** Each response is capped at the reader's size limit, and so is
     the issue and all its comment pages together and the rendered result.
@@ -2587,9 +2592,10 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     token. A result that holds the token the transport would send (a
     hostile server echoing it into a title, a label or a comment) is never
     returned, checked against every token a request of that read went
-    out with (the transport records each one it sends, and the reader
-    takes them per read, so a token rotated in the environment mid-read
-    is still checked) and the current one, both in the rendered text and in every string, keys
+    out with (the reader hands each request a list of its own, and the
+    transport adds the token it sends to that list, so a token rotated in
+    the environment mid-read is still checked, and reads that overlap on
+    one transport never see or clear each other's) and the current one, both in the rendered text and in every string, keys
     included, decoded from it (JSON escapes a `"` or `\` in a token, and a
     selector decodes it back; the GitHub reader checks a blob's JSON or
     YAML strings the same way, walking each shared container once): the read fails with a fixed reason, so the token cannot reach

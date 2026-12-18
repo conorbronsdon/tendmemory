@@ -1325,16 +1325,6 @@ def test_an_echo_of_a_token_rotated_mid_read_is_still_refused(monkeypatch, which
     assert read.reason == mod.TOKEN_ECHOED and read.text is None
 
 
-def test_a_later_read_is_checked_only_against_its_own_tokens(monkeypatch):
-    t = gl.LiveTransport(env={"TENDMEM_GITLAB_TOKEN": TOKEN})
-    t._sent_tokens.add("glpat-SENTINELstaleTOKEN000000000")
-    reader = gl.GitLabReader(t)
-    monkeypatch.setattr(gl.urllib.request, "build_opener", lambda *h: _Opener(
-        _Resp(gl.API + ENC + "/merge_requests/9", 200, (DATA / "mr-9.json").read_bytes())))
-    assert reader.read(MR_LOC).ok
-    assert t.take_sent_tokens() == set()               # taken by the read
-
-
 def _paged(*pages):
     return {ENC + NOTES % (i + 1): (200, json.dumps(p).encode()) for i, p in enumerate(pages)}
 
@@ -1403,3 +1393,87 @@ def test_an_edited_registry_still_says_edited_after_an_old_approval(tmp_path, cl
     state = store.registry()
     assert not state.approved and not state.predates_readers
     assert "edited since" in state.describe()
+
+
+class _InterleavingOpener:
+    """The first request (read A, sent with the old token) rotates the
+    token and runs a whole second read (B) on the same transport before
+    answering; then answers A with an echo of the old token."""
+
+    def __init__(self, path, echo, clean, env, var, new, second_read):
+        self.path, self.echo, self.clean = path, echo, clean
+        self.env, self.var, self.new, self.second_read = env, var, new, second_read
+        self.calls, self.inner = 0, None
+
+    def open(self, req, timeout=None):
+        self.calls += 1
+        url = req.full_url
+        assert urllib.parse.urlsplit(url).path == self.path
+        if self.calls == 1:
+            self.env[self.var] = self.new
+            self.inner = self.second_read()
+            return _Resp(url, 200, self.echo)
+        return _Resp(url, 200, self.clean)
+
+
+@pytest.mark.parametrize("which", ["gitlab", "github"])
+def test_overlapping_reads_on_one_transport_keep_their_own_sent_tokens(monkeypatch, which):
+    old, new = "glpat-SENTINELoldTOKENoldTOKEN0000", "glpat-SENTINELnewTOKENnewTOKEN0000"
+    if which == "gitlab":
+        env, var, mod = {"TENDMEM_GITLAB_TOKEN": old}, "TENDMEM_GITLAB_TOKEN", gl
+        clean = (DATA / "mr-9.json").read_bytes()
+        path, loc = "/api/v4/projects/example-group%2Fplatform%2Finfra/merge_requests/9", MR_LOC
+        reader = gl.GitLabReader(gl.LiveTransport(env=env))
+    else:
+        old, new = old.replace("glpat-", "ghp_"), new.replace("glpat-", "ghp_")
+        env, var, mod = {"TENDMEM_GITHUB_TOKEN": old}, "TENDMEM_GITHUB_TOKEN", gh
+        clean = (Path(__file__).resolve().parent / "data" / "github-api" / "pull-418.json").read_bytes()
+        path, loc = "/repos/example-org/infra/pulls/418", "github:example-org/infra/pull/418"
+        reader = gh.GitHubReader(gh.LiveTransport(env=env))
+    data = json.loads(clean)
+    data["title"] = "leaked " + old
+    opener = _InterleavingOpener(path, json.dumps(data).encode(), clean, env, var, new,
+                                 lambda: reader.read(loc))
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *h: opener)
+    first = reader.read(loc)
+    assert opener.calls == 2 and opener.inner.ok        # B ran inside A, and read cleanly
+    assert first.reason == mod.TOKEN_ECHOED and first.text is None
+
+
+class _TokenGated(gl.RecordedTransport):
+    """gitlab.com's answer to the notes request: 401 without a token."""
+
+    def get(self, path, accept=gl.JSON_TYPE, authorized=True):
+        if not authorized and "/notes" in path:
+            return gl.Response(401, b"{}", credentialed=False)
+        return dataclasses.replace(super().get(path, accept, authorized), credentialed=authorized)
+
+
+def test_a_failed_anonymous_read_never_decides_a_later_credentialed_one(tmp_path):
+    from tendmemory.reader import CREDENTIALED_FOR_ANOTHER, SourceRoot
+
+    t = _TokenGated({ENC + "/issues/27": (200, DATA / "issue-27.json"),
+                     ENC + NOTES % 1: (200, DATA / "issue-27-notes.json")})
+    root = SourceRoot(tmp_path, remote=remote.Remote(gitlab=gl.GitLabReader(t)),
+                      credentialed=lambda ref, subject: subject == "approved")
+    # The unapproved subject reads first: anonymous, so no comments.
+    assert root.read_remote(ISSUE_LOC, "other").reason == gl.COMMENTS_NEED_TOKEN
+    # The approved subject reads the same issue with its token.
+    read = root.read_remote(ISSUE_LOC, "approved")
+    assert read.ok and read.credentialed and len(json.loads(read.text)["comments"]) == 2
+    # One snapshot from then on: the credentialed result is cached, and the
+    # unapproved subject still never sees it.
+    n = len(t.requests)
+    assert root.read_remote(ISSUE_LOC, "approved") is read and len(t.requests) == n
+    assert root.read_remote(ISSUE_LOC, "other").reason == CREDENTIALED_FOR_ANOTHER
+
+
+def test_a_successful_anonymous_read_stays_the_one_snapshot(tmp_path):
+    from tendmemory.reader import SourceRoot
+
+    t = _TokenGated({ENC + "/merge_requests/9": (200, DATA / "mr-9.json")})
+    root = SourceRoot(tmp_path, remote=remote.Remote(gitlab=gl.GitLabReader(t)),
+                      credentialed=lambda ref, subject: subject == "approved")
+    first = root.read_remote(MR_LOC, "other")
+    assert first.ok and not first.credentialed
+    assert root.read_remote(MR_LOC, "approved") is first and len(t.requests) == 1

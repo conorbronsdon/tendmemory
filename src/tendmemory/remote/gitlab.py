@@ -139,19 +139,16 @@ class LiveTransport:
     def __init__(self, timeout: float = 10.0, env=None):
         self.timeout = timeout
         self._env = env
-        # Every token a request went out with since the reader last took
-        # them: the token can change in the environment mid-read, so the
-        # echo check needs the ones actually sent, not the current one.
-        self._sent_tokens = set()
+
+    # The reader passes each request a list of its own (one per read), and
+    # the token a request goes out with is added to it: the token can change
+    # in the environment mid-read, so the echo check needs the ones actually
+    # sent. Kept per read, never on the transport, so reads that overlap on
+    # one transport never see or clear each other's.
+    accepts_sent_tokens = True
 
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
-
-    def take_sent_tokens(self) -> set:
-        """The tokens sent since the last call, then forgotten. Never
-        printed or stored."""
-        sent, self._sent_tokens = self._sent_tokens, set()
-        return sent
 
     def active_token(self):
         """The token this transport would send, so the reader can refuse a
@@ -166,7 +163,8 @@ class LiveTransport:
                 return value.strip()
         return None
 
-    def get(self, path: str, accept: str = JSON_TYPE, authorized: bool = True) -> Response:
+    def get(self, path: str, accept: str = JSON_TYPE, authorized: bool = True,
+            sent_tokens: list | None = None) -> Response:
         # Only a project path below the API, never a URL: the host is fixed.
         if not path.startswith(API_PREFIX) or "//" in path or "\\" in path or any(
                 ord(c) <= 32 or ord(c) == 127 for c in path):
@@ -180,7 +178,8 @@ class LiveTransport:
         token = self._token() if authorized else None
         sent = bool(token)
         if token:
-            self._sent_tokens.add(token)
+            if sent_tokens is not None:
+                sent_tokens.append(token)
             # Unredirected: urllib never copies it to another request.
             req.add_unredirected_header(TOKEN_HEADER, token)
         # No proxy and no redirect, certificate and host checks on and no TLS
@@ -494,12 +493,15 @@ class GitLabReader:
     def read(self, locator, authorized: bool = True) -> Read:
         """authorized: whether the transport may send credentials; only for
         a locator an approved registry entry names."""
-        take = getattr(self.transport, "take_sent_tokens", None)
-        if callable(take):
-            take()  # this read's tokens only
+        tokens_sent = []   # this read's own: never shared with another read
+        per_call = getattr(self.transport, "accepts_sent_tokens", False) is True
         sent = []
+
         def get(path):
-            resp = self.transport.get(path, JSON_TYPE, authorized)
+            if per_call:
+                resp = self.transport.get(path, JSON_TYPE, authorized, sent_tokens=tokens_sent)
+            else:
+                resp = self.transport.get(path, JSON_TYPE, authorized)
             sent.append(getattr(resp, "credentialed", False) is True)
             return resp
 
@@ -509,7 +511,7 @@ class GitLabReader:
         # reach output, records and receipts.
         # Every token a request of this read went out with, and the one the
         # transport would send now: the environment can change mid-read.
-        tokens = set(take()) if callable(take) else set()
+        tokens = set(tokens_sent)
         token_of = getattr(self.transport, "active_token", None)
         tokens.add(token_of() if callable(token_of) else None)
         if result.text is not None and any(echoes(result.text, t) for t in tokens):
