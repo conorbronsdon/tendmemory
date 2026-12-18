@@ -217,7 +217,12 @@ def _on_disk(rel_dir: str) -> list:
     found = []
     if not os.path.lexists(root):
         return found
-    for dirpath, dirnames, filenames in os.walk(root):
+    def refuse(_exc):
+        # A directory that cannot be listed could hide an uncommitted file.
+        raise StoreError("the fixture's sources/ cannot be listed in full; restore_fixture "
+                         "loads committed fixtures only")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=refuse):
         linked = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))
                   or getattr(os.path, "isjunction", lambda _p: False)(os.path.join(dirpath, d))]
         dirnames[:] = [d for d in dirnames if d not in linked]

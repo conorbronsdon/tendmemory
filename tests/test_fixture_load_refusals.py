@@ -107,6 +107,18 @@ def test_pinned_sources_refuses_a_file_that_is_not_in_the_commit(fixture_repo, h
         evalsupport.pinned_sources(BASE, commit)
 
 
+def test_pinned_sources_refuses_a_directory_it_cannot_list(fixture_repo, monkeypatch):
+    commit = evalsupport.head_commit()
+
+    def walk(top, onerror=None, **_kw):
+        onerror(PermissionError(13, "denied", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(evalsupport.os, "walk", walk)
+    with pytest.raises(StoreError, match="cannot be listed in full"):
+        evalsupport.pinned_sources(BASE, commit)
+
+
 def test_restore_fixture_refuses_planted_sources_and_leaves_nothing(tmp_path, monkeypatch):
     real = evalsupport._on_disk
     monkeypatch.setattr(evalsupport, "_on_disk",
