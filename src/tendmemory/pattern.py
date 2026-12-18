@@ -58,14 +58,20 @@ def select_known(store, budget) -> dict:
     """The records a runtime compares new friction against: id, subject,
     type and claim of each eligible, non-sensitive record with no reader
     list, inside the pass budget. A record restricted to readers (or to
-    none) is left out: the runtime is not among its readers. No body,
+    none), directly or inherited through access-inheritance, is left out:
+    the runtime is not among its readers. No body,
     source, quote or reader list. Reads no source."""
+    from .access import read_problem
     from .curate import _tokens, priority
 
     today = store.today()
+    lookup, memo = store._lookup(store._new_read_memo()), {}
+    # The kernel's default-read check, as the other curators use, so a
+    # record that inherits a reader list is left out too.
     pool = [(rid, found) for rid, found in store.iter_eligible()
             if "sensitive" not in found.labels and not found.record.get("sensitive")
-            and not (isinstance(found.record.get("access"), dict) and "readers" in found.record["access"])]
+            and not (isinstance(found.record.get("access"), dict) and "readers" in found.record["access"])
+            and not read_problem(store, found.record, lookup=lookup, memo=memo)]
     pool.sort(key=lambda row: priority(row[1].record, False, today))
     selected, not_reached, used = [], [], 0
     for rid, found in pool:

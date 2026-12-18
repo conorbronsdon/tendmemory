@@ -446,15 +446,20 @@ def _lint_proposals(store) -> list:
 def _rejection_summary(origin, n, p) -> dict:
     """What a refused proposal's summary keeps: never a runtime value that
     has not passed a shape check. The action only from the closed set, the
-    target only when it is a usable record id."""
+    target only when it is a usable record id holding no personal-data or
+    credential shape (a phone number can pass the id grammar)."""
+    from .credentials import find_credentials
     from .proposals import ACTIONS
+    from .sidecar import personal_data_shapes
     from .store import unsafe_id, valid_id
 
     action = p.get("action") if isinstance(p, dict) else None
     target = p.get("target") if isinstance(p, dict) else None
+    usable = (isinstance(target, str) and valid_id(target) and not unsafe_id(target)
+              and not personal_data_shapes(target) and not find_credentials(target))
     return {"origin": origin, "index": n,
             "action": action if isinstance(action, str) and action in ACTIONS else None,
-            "target": target if isinstance(target, str) and valid_id(target) and not unsafe_id(target) else None}
+            "target": target if usable else None}
 
 
 def _safe_reasons(reasons) -> list:
@@ -607,6 +612,11 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
                 summary = _rejection_summary(origin, n, p)
+                if curator == "pattern" and origin == "runtime" and len(items) >= cap:
+                    # A full pass refuses further adds unread: the gate
+                    # would read every evidence span first.
+                    rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
+                    continue
                 result = gt.check(store, p, c)
                 if result.outcome == gt.REJECT:
                     rejected.append(dict(summary, reasons=_safe_reasons(result.reasons)))

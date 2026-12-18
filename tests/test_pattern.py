@@ -578,7 +578,7 @@ TOKEN = "ghp_" + "a" * 36
 
 
 @pytest.mark.parametrize("curator", ["pattern", "contradiction"])
-@pytest.mark.parametrize("value", [EMAIL, TOKEN])
+@pytest.mark.parametrize("value", [EMAIL, TOKEN, "415-555-0123"])
 def test_a_refused_proposal_summary_keeps_no_runtime_value_that_failed_its_shape(pstore, curator, value):
     pstore.config_change("curators.contradiction", "on")
     hostile = [{"action": "flag", "target": value, "base_sha256": "0" * 64, "reasoning": "x"},
@@ -856,3 +856,55 @@ def test_a_replay_through_another_selector_over_the_same_text_is_refused(pstore)
     by_lines = [{"ref": "notes/session-%s.md" % f, "select": {"kind": "lines", "from": 5, "to": 5}} for f in "ab"]
     result = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/lines", evidence=by_lines)])
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+# ------------------------------------------------------------ review round 8
+
+
+def test_the_plan_leaves_out_a_record_that_inherits_a_reader_list(pstore, capsys):
+    from conftest import hand_write
+
+    pstore.config_change("modules.access-inheritance", "on")
+    pstore.capture(basic_input(id="open"))
+    parent = pstore.capture(basic_input(id="guarded", subject="project/guarded/base", readers=["agent:x"])).id
+    child = dict(pstore._parent(parent), id="derived-claim", subject="project/guarded/derived",
+                 claim="A claim derived from a guarded record.", derived_from=[parent])
+    child.pop("access", None)
+    hand_write(pstore, "records", child, commit=True)
+    assert "access" not in pstore._parent("derived-claim")
+    assert main(["--store", str(pstore.root), "curate", "pattern", "--plan"]) == 0
+    text = capsys.readouterr().out
+    assert [e["id"] for e in json.loads(text)["selection"]] == ["open"]
+    assert "derived from a guarded" not in text
+
+
+def test_a_canonical_name_with_personal_data_is_never_stored(pstore, monkeypatch):
+    from tendmemory import gate
+
+    real = gate._canonical_ref
+    monkeypatch.setattr(gate, "_canonical_ref", lambda store, ref: "notes/mail-%s.md" % EMAIL
+                        if ref.endswith("session-b.md") else real(store, ref))
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert [e["ref"] for e in result.items[0]["evidence"]] == ["notes/session-a.md", "notes/session-b.md"]
+    stored = (pstore.root / "proposals" / result.run / "proposals.json").read_text(encoding="utf-8")
+    assert EMAIL not in stored
+
+
+def test_an_add_over_the_cap_is_refused_before_its_spans_are_read(pstore, src, monkeypatch):
+    from tendmemory import reader
+
+    pstore.config_change("curation.proposals", "1")
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nAnother.\n",
+                       "notes/session-d.md": "# D\n\n## Correction\n\nAnother.\n"})
+    real, read = reader.SourceRoot.read, []
+
+    def counting(self, ref, *args, **kwargs):
+        read.append(ref)
+        return real(self, ref, *args, **kwargs)
+
+    monkeypatch.setattr(reader.SourceRoot, "read", counting)
+    other = add(subject="project/other/thing", claim="Something else recurs.",
+                evidence=[heading("notes/session-c.md"), heading("notes/session-d.md")])
+    result = curate.curate(pstore, "pattern", proposals=[add(), other])
+    assert len(result.items) == 1 and "pass cap" in result.rejected[0]["reasons"][0]
+    assert not any("session-c" in r or "session-d" in r for r in read)

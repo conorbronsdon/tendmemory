@@ -2042,7 +2042,9 @@ Numbered after slice C's 71 to 93.
     and `lineage`. Its plan lists each eligible, non-sensitive record's id,
     subject, type and claim inside the pass budget and reads no source,
     leaving out any record with an `access.readers` list (restricted or
-    empty), since the runtime is not among its readers. When the store's
+    empty) or, with access-inheritance on, one the kernel's default-read
+    check (`access.read_problem`) withholds, since the runtime is not
+    among its readers. When the store's
     profile requires a reader list on every record (strict), `curate
     pattern` and `--plan` are refused before selection: no add could pass
     there, so a pass could only disclose claims. Its
@@ -2083,7 +2085,9 @@ Numbered after slice C's 71 to 93.
     nothing, and the receipts decide. The kernel-assigned id avoids ids
     the store holds, ids open adds in earlier runs hold, and ids adds kept
     earlier in the pass hold. One pass keeps one add per subject, counted only among
-    adds the pass keeps (one over the pass cap holds nothing), and a
+    adds the pass keeps (one over the pass cap holds nothing, and once the
+    cap is reached a further runtime add is refused before the gate reads
+    any of its spans), and a
     subject with an open add in an earlier run gets no second. A rejection of an add
     refuses any later add whose evidence it covers, or that shares a span
     with it and cites no file it did not (padding a replay with more spans
@@ -2096,7 +2100,8 @@ Numbered after slice C's 71 to 93.
     binds the rejection on Windows and macOS alike. Inode and device are
     never used: the rejection log is in git and they do not survive a
     clone. Hard links have no portable canonical name and count as new
-    paths.
+    paths. A canonical name holding a personal-data or credential shape
+    is not stored; the ref stays as given.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
     (no selector), and a digest of each cited locator. Accepted limits:
@@ -2110,7 +2115,8 @@ Numbered after slice C's 71 to 93.
     the person reviewing judges whether the correction really recurs.
     A refused proposal's summary in `proposals.json`, for every curator,
     keeps the action only from the closed action set and the target only
-    when it is a usable record id; a gate reason holding a personal-data
+    when it is a usable record id holding no personal-data or credential
+    shape (a phone number can pass the id grammar); a gate reason holding a personal-data
     or credential shape is replaced by a fixed notice.
     Apply re-reads every span, checks the id is unused and the subject still
     free, and writes `records/ID.md`: the reviewed subject and claim,

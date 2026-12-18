@@ -609,6 +609,7 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     if problem:
         raise _Reject(problem)
     payload = {k: payload[k] for k in ("subject", "claim", "type") if k in payload}
+    from .credentials import find_credentials
     from .sidecar import personal_data_shapes
     # A regex can spell any value through escapes, so no shape check can
     # clear one: an add's evidence uses another selector kind.
@@ -666,7 +667,11 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         # The locator as the file system spells it, relative to the source
         # root, so another spelling (case on a case-insensitive disk) binds
         # a rejection and counts as the same file.
-        norm["ref"] = _canonical_ref(store, norm["ref"])
+        # The canonical name passes the same shape checks as the proposal;
+        # one that does not is not stored, and the ref stays as given.
+        canonical = _canonical_ref(store, norm["ref"])
+        if not (personal_data_shapes(canonical) or find_credentials(canonical)):
+            norm["ref"] = canonical
         # One place is one file, whatever its name: a hard link or another
         # spelling of a path is the same file. Several items may share a
         # file, but only distinct files count. The same text in two files
