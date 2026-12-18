@@ -3,7 +3,27 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from conftest import ACME_ROW, REGISTER, selected_input, write_files
+
+
+@pytest.fixture
+def clock():
+    """These tests read through a child process, which runs at the wall
+    clock. Build the store at the wall clock too, fixed at the start of the
+    test, so its review dates are due relative to today and not to the
+    shared NOW (issue #50)."""
+    import tendmemory.store as store_mod
+
+    # Runs before conftest points store.utcnow at this clock.
+    state = {"now": store_mod.utcnow()}
+
+    def now():
+        return state["now"]
+
+    now.state = state
+    return now
 
 
 def invoke(store, *args, stdin=b""):

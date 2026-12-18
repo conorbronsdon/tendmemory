@@ -744,9 +744,12 @@ reviewed actions can be verified. It adds no tracking. Missing estimates
 stay unknown and the figures cannot establish provider charges. See
 [Cost estimates](COSTS.md) for the calculations and coverage limits.
 
-With this module off, new passes omit the token breakdown and the report
-is unavailable. `tendmem budget` still shows limits. Suggestions for
-review intervals and pointer conversions remain planned.
+With the cost ledger enabled, [`tendmem budget --intervals`](INTERVALS.md)
+checks current local evidence. It suggests shorter review schedules and
+flags groups where a pointer may help. It never changes a record.
+
+With this module off, new passes omit the token breakdown and neither
+report is available. `tendmem budget` still shows limits.
 
 ## 15. mcp-server and ui
 

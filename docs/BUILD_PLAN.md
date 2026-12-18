@@ -29,6 +29,29 @@ authorize an external action.
 | Scale and rollout | Run [scale checks](SCALE.md) against the release candidate. Measure optional indexing and startup cues separately. Keep expanded readers and paid ranking opt-in. | Publish the benchmark method, observed budgets and paired outcomes. Triage pilot regressions into compatible 0.4.x patches. |
 | Teams | Start [backend parity](BACKEND_PARITY.md) alongside the pilot. Preserve store eligibility and read states while separating persistence. Decide database and server identity together before implementing shared approvals. | Repeat the file scenarios against the database plus access revocation, concurrent review, atomic receipts, erase and export to file restore. Only then test signed exports. |
 
+## From evidence to a reviewed change
+
+1. Use [project suggestions](SELECTOR_HINTS.md) to find the definition
+   that belongs to the project. Check the proposed selector and capture
+   it explicitly. A matching name in another project is not evidence.
+2. Before sending the reminder, use `get --fresh` or `recall --fresh`.
+   Withhold the reminder when evidence has changed or cannot be checked.
+   Read the current source to find out what changed.
+3. Use [interval advice](INTERVALS.md) to see which groups of values
+   changed. A person can choose a shorter schedule or replace a value
+   with a pointer. A group count cannot justify editing a particular claim.
+4. Keep the old decision and apply result in [review history](REVIEW.md).
+   Test a rejected replacement and a failed apply before moving this
+   workflow into shared storage.
+
+For teams, first replay the [restore experiment](SQLITE_RESTORE.md) with
+identity supplied by the server. Bind the reviewer, proposal digest and
+base revision in one transaction. Revoke a reviewer between proposal and
+commit and verify that neither the record nor a receipt changes. Restore
+into an empty store, compare eligible reads under both identities, then
+exercise the same cases through file export and restore. The current
+experiment covers synthetic identities and SQLite snapshots only.
+
 ## Release decisions
 
 - **0.4.x** prioritizes the individual workflow. Ship verified improvements

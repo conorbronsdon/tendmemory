@@ -187,3 +187,20 @@ def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):
     assert any("recorded added elsewhere" in i for i in report.info)
     assert [e["name"] for e in remotes.ledger_state(standard)] == ["elsewhere"]
     assert git(standard.root, "status", "--porcelain").strip() == ""
+
+
+def test_scrub_with_a_symbolic_remote_head_deletes_both_refs(standard, leaked, person):
+    # git clone and git remote set-head create refs/remotes/origin/HEAD as a
+    # symbolic ref. Deleting it must not delete origin/main under it, or the
+    # next ref's deletion fails partway through the rewrite.
+    git(standard.root, "remote", "set-head", "origin", "main")
+    assert git(standard.root, "symbolic-ref", "refs/remotes/origin/HEAD").strip() == "refs/remotes/origin/main"
+    result = standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert {"refs/remotes/origin/HEAD", "refs/remotes/origin/main"} <= set(result.refs_deleted)
+    assert git(standard.root, "for-each-ref", "refs/remotes").strip() == ""
+    assert PHONE_CLAIM.encode() not in objects(standard.root)
+    assert git(standard.root, "status", "--porcelain").strip() == ""
+
+
+def test_ledger_strips_userinfo_whose_password_contains_an_at_sign():
+    assert remotes.sanitize_url("https://deploy:s3cr3tP@ssw0rd@example.com/r.git") == "https://example.com/r.git"
