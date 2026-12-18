@@ -1024,3 +1024,21 @@ def test_every_documented_gitlab_token_shape_is_a_credential(token, shape):
     from tendmemory.credentials import find_credentials
 
     assert shape in find_credentials("value " + token)
+
+
+def test_the_github_reader_never_returns_a_result_that_echoes_its_token():
+    gh_data = Path(__file__).resolve().parent / "data" / "github-api"
+
+    class WithToken(gh.RecordedTransport):
+        def active_token(self):
+            return GH_TOKEN
+
+    data = json.loads((gh_data / "pull-418.json").read_text(encoding="utf-8"))
+    path = "/repos/example-org/infra/pulls/418"
+    clean = WithToken({path: (200, gh_data / "pull-418.json")})
+    assert gh.GitHubReader(clean).read("github:example-org/infra/pull/418").ok
+    data["title"] = "leaked " + GH_TOKEN
+    t = WithToken({path: (200, json.dumps(data).encode())})
+    read = gh.GitHubReader(t).read("github:example-org/infra/pull/418")
+    assert read.reason == gh.TOKEN_ECHOED and read.text is None
+    assert gh.LiveTransport(env={"GITHUB_TOKEN": GH_TOKEN}).active_token() == GH_TOKEN

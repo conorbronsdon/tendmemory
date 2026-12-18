@@ -82,6 +82,7 @@ IS_PULL = FAIL + "the issue number names a pull request; use the pull form"
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 BAD_LOCATOR = FAIL + "not a GitHub locator this reader accepts"
 NOT_TEXT = FAIL + "the file is not UTF-8 text"
+TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
 NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
@@ -130,6 +131,11 @@ class LiveTransport:
 
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
+
+    def active_token(self):
+        """The token this transport would send, so the reader can refuse a
+        result that echoes it. Never printed or stored."""
+        return self._token()
 
     def _token(self):
         env = os.environ if self._env is None else self._env
@@ -330,6 +336,12 @@ class GitHubReader:
             return resp
 
         result = self._read(locator, get)
+        # A result that holds the token (a hostile server echoing it into a
+        # title, a comment or a file) is never returned.
+        token_of = getattr(self.transport, "active_token", None)
+        token = token_of() if callable(token_of) else None
+        if result.text is not None and isinstance(token, str) and token and token in result.text:
+            result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
         return Read(result.text, result.reason, result.fetched_at, any(sent))
