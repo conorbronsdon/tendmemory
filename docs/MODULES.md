@@ -732,7 +732,9 @@ per subject, and a subject whose add still awaits review in an earlier run
 gets no second one. A rejected add is not proposed again from the same
 spans, whatever its new subject or wording (check 7). A person reviews each
 add, and a separate apply rechecks every span and the subject before it
-writes the record, stamped by the kernel from its sources.
+writes the record, stamped by the kernel from its sources. An add sets no
+reader list, so a strict store, which requires one, refuses every add at
+the gate; capture the record yourself there.
 
 **cost-ledger.** Run `tendmem budget --usage` to see weekly selection
 estimates, estimated input tokens per applied correction and an estimate

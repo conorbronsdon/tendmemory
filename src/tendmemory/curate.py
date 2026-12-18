@@ -434,10 +434,12 @@ def _lint_proposals(store) -> list:
 
 
 def _pending_adds(store) -> dict:
-    """folded subject -> run, for every add no review has decided yet. A
-    run refused whole is not read (choice 72)."""
+    """folded subject -> run, for every add no person has decided on yet.
+    An add a person accepted that went stale or was refused at apply is
+    decided: the curator may propose it again from fresh spans. A run
+    refused whole is not read (choice 72)."""
     from .pattern import subject_key
-    from .proposals import ProposalError, decided, load_run
+    from .proposals import ProposalError, load_run
 
     out = {}
     for run in iter_runs(store):
@@ -445,9 +447,11 @@ def _pending_adds(store) -> dict:
             continue
         try:
             data = load_run(store, run)
-            done = decided(store, run, data)
         except ProposalError:
             continue
+        done = {entry["id"] if isinstance(entry, dict) else entry
+                for _, _, decision in data["decisions"]
+                for key in ("accepted", "rejected", "acknowledged") for entry in decision[key]}
         for item in data["items"]:
             if item["action"] == "add" and item["id"] not in done:
                 out.setdefault(subject_key(item["record"]["subject"]), run)

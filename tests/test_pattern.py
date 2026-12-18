@@ -192,6 +192,7 @@ def test_gate_refuses_every_add_that_is_not_two_verified_places(pstore, src):
         dict(add(), record={"subject": "", "claim": CLAIM}),
         add(subject="Not A Valid Subject!"),
         add(claim="Mail ops@example.com before each commit."),
+        add(evidence=[a, dict(heading("notes/contact.md"), quote="Mail ops@example.com first.")]),
         add(claim="Use the token ghp_" + "a" * 36 + " for CI."),
         add(subject="project/held"),
         add(claim="Never ship on Fridays."),
@@ -239,6 +240,9 @@ def test_apply_is_stale_when_a_span_changed_after_review(pstore, src):
     result = review.apply(pstore, run, decision["review_sha256"])
     assert not result.applied and [s["id"] for s in result.stale] == ["pattern-001"]
     assert records_snapshot(pstore) == before
+    # A stale add is decided: the curator proposes it again from the new spans.
+    again = curate.curate(pstore, "pattern", proposals=[add()])
+    assert [i["action"] for i in again.items] == ["add"] and not again.rejected
 
 
 def test_apply_refuses_when_a_record_took_the_subject_after_review(pstore):
@@ -373,3 +377,38 @@ def test_a_rejected_lineage_flag_is_not_raised_again(sstore, at_terminal):
     review.decide(sstore, run, reject=["lineage-001"], confirm_as_person=True)
     replay = curate.curate(sstore, "lineage", proposals=[flag(sstore)])
     assert not replay.items and "check 7" in replay.rejected[0]["reasons"][0]
+
+
+# ------------------------------------------------------------ bookkeeping and profiles
+
+
+def test_an_applied_add_leaves_the_audit_and_queue_clean(pstore, capsys):
+    from tendmemory.review_queue import audit_history
+
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    assert accept_and_apply(pstore, run).applied == ["pattern-001"]
+    assert not audit_history(pstore).bad
+    prefix = ["--store", str(pstore.root)]
+    capsys.readouterr()
+    assert main(prefix + ["review", "--queue", "--format", "json"]) == 0
+    queue = json.loads(capsys.readouterr().out)
+    assert not queue["partial"] and run not in [r["run"] for r in queue["runs"]]
+    assert main(prefix + ["review", run, "--outcomes"]) == 0
+    assert "applied" in capsys.readouterr().out
+    assert main(prefix + ["doctor"]) == 0
+
+
+@pytest.mark.parametrize("profile", ["minimal", "strict"])
+def test_other_profiles(tmp_path, clock, src, at_terminal, profile):
+    from conftest import store_on
+
+    store = store_on(tmp_path, clock, src, profile=profile)
+    store.config_change("curators.pattern", "on")
+    commit_files(src, NOTES)
+    run = curate.curate(store, "pattern", proposals=[add()])
+    if profile == "minimal":
+        assert [i["action"] for i in run.items] == ["add"]
+        assert accept_and_apply(store, run.run).applied == ["pattern-001"]
+    else:
+        # A strict store refuses a record with no reader list, which an add never sets.
+        assert not run.items and "missing access" in run.rejected[0]["reasons"][0]

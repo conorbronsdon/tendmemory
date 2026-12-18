@@ -2054,8 +2054,13 @@ Numbered after slice C's 71 to 93.
     existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
     and 5 compare evidence with an existing record and do not. It also
     refuses a subject an active or sensitive record holds, a retracted
-    claim, personal-data shapes and a record the store's profile would
-    refuse. One pass keeps one add per subject, and a subject with an
+    claim, a claim an erase blocked from recapture, personal-data shapes in
+    the payload or an evidence locator or quote (an add never becomes a
+    sensitive record), and a record the store's profile would refuse: the
+    strict profile's required reader list, which an add never sets,
+    refuses every add there. An add a person accepted that went stale or
+    was refused at apply counts as decided, so a later pass may propose it
+    again from fresh spans. One pass keeps one add per subject, and a subject with an
     undecided add in an earlier run gets no second. A rejection of an add
     refuses any later add whose evidence digests it covers, whatever the
     subject (`rejections.jsonl` keeps the kernel-assigned id as its target).

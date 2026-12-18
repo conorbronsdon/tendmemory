@@ -104,6 +104,10 @@ def holder_problem(store, payload) -> str | None:
         return "an active record already holds this subject; curate that record instead"
     if store.retracted_claim(payload["claim"]):
         return "a retracted record held this claim; it is not added again"
+    from .erase import recaptured
+
+    if recaptured(store, payload["claim"])[0] is not None:
+        return "this claim was erased and that erase blocked recapture"
     return None
 
 

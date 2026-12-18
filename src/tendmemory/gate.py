@@ -607,7 +607,11 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject(problem)
     payload = {k: payload[k] for k in ("subject", "claim", "type") if k in payload}
     from .sidecar import personal_data_shapes
-    if any(personal_data_shapes(v) for v in payload.values()):
+    # What capture looks in: every caller-supplied string the record would
+    # keep. An add never becomes a sensitive record, so it is refused.
+    given = list(payload.values()) + [str(e.get(k)) for e in proposal.get("evidence") or []
+                                      if isinstance(e, dict) for k in ("ref", "quote") if k in e]
+    if any(personal_data_shapes(v) for v in given):
         raise _Reject("the proposed record holds personal data; capture it locally instead")
     reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=True)
     item = {"action": "add"}
