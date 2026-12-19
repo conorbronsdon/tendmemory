@@ -705,7 +705,13 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("an add rests on spans in at least %d different files; one place is not a pattern"
                       % pattern.MIN_EVIDENCE)
     item["evidence"] = evidence
-    if ctx.phase == "curate" and repeats_rejection(store, item):
+    # Check 7 again at apply: a rejection recorded since curation (a twin
+    # of this add, under another subject) stops it too. Its own rejection,
+    # if a later review overruled it, is not compared.
+    own = None
+    if ctx.phase == "apply":
+        own = ((ctx.review or {}).get("run"), item.get("id"))
+    if repeats_rejection(store, item, skip=own):
         raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
     # The record the apply would write must pass the store's profile now.
     from .review import Refused, _check_record

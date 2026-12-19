@@ -148,10 +148,14 @@ from those files. The same text elsewhere in the same file counts as the
 same passage. A replay that cites a narrower or wider span (different
 text) is new and comes back to you; reject it again. An add about
 something else in the same files is still proposed. A copy or link of those files under another path comes
-back for a new review.
+back for a new review. One correction is one change whatever its
+subject: an add whose spans repeat another add still awaiting review, or
+one whose record is active, is refused under a reworded subject too.
 
 Apply reads every span again. A span that changed returns the item as
-stale. A record that took the subject in the meantime refuses it. Run the
+stale. A record that took the subject in the meantime refuses it, and so
+does a rejection recorded since curation that covers its spans: rejecting
+one of two open twins refuses the other. Run the
 curator again for a fresh proposal; a follow-up flag needs an existing
 record, so `--follow-up` does not apply to an add.
 

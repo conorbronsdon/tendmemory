@@ -27,7 +27,9 @@ Rules:
    kernel assigns them.
 3. Use a new subject no record in the plan holds. State the claim plainly,
    without personal details. Do not propose a rule: a person decides what
-   becomes one.
+   becomes one. Propose each correction once: an add citing the same
+   spans as one awaiting review, rejected, or written to a still-active
+   record is refused, whatever its subject.
 4. If nothing recurs, return `[]`.
 
 Output a JSON list of adds and pass it back with

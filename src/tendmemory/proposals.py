@@ -756,22 +756,38 @@ def rejections(store) -> list:
     return out
 
 
-def repeats_rejection(store, item: dict):
-    """The rejection entry this item repeats with no new evidence, or None."""
-    action, target = rejection_key(item)
+def evidence_key(item: dict) -> tuple:
+    """(spans, files): the digests check 7 compares, split into the span
+    digests and, for an add, the digest of each cited file."""
+    action, _ = rejection_key(item)
     mine = set(_digests(item))
     files = set()
     if action == "add":
-        # An add that shares a span with a rejected add and cites no file
-        # it did not is a padded replay. One sharing no span is about
-        # something else, even in the same files.
         files = {digest({"file": e.get("ref")}) for e in item.get("evidence") or [] if isinstance(e, dict)}
-    spans = mine - files
+    return mine - files, files
+
+
+def repeats(key: tuple, theirs) -> bool:
+    """Check 7's rule: an earlier proposal's digests (theirs, as
+    `_digests` lists them) cover every span of this one, or this one is an
+    add that shares a span with it and cites no file it did not. An add
+    sharing a span and citing no new file is a padded replay; one sharing
+    no span is about something else, even in the same files."""
+    spans, files = key
+    theirs = set(theirs)
+    return bool(spans <= theirs or (files and files <= theirs and spans & theirs))
+
+
+def repeats_rejection(store, item: dict, skip=None):
+    """The rejection entry this item repeats with no new evidence, or None.
+    `skip` is a (run, item id) whose own rejection is not compared."""
+    action, target = rejection_key(item)
+    key = evidence_key(item)
     for entry in rejections(store):
-        if _same_rejection(action, target, entry):
-            theirs = set(entry.get("evidence") or [])
-            if spans <= theirs or (files and files <= theirs and spans & theirs):
-                return entry
+        if skip is not None and (entry.get("run"), entry.get("item")) == tuple(skip):
+            continue
+        if _same_rejection(action, target, entry) and repeats(key, entry.get("evidence") or []):
+            return entry
     return None
 
 

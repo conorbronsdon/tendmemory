@@ -2105,7 +2105,18 @@ Numbered after slice C's 71 to 93.
     refuses any later add whose evidence it covers, or that shares a span
     with it and cites no file it did not (padding a replay with more spans
     from the same files is still a repeat), whatever the subject. An add
-    sharing no span with it is new. Each kept evidence ref is rewritten to
+    sharing no span with it is new. The same span rule (check 7's, one
+    shared helper) also refuses, whatever the subject, an add that repeats
+    an open add in an earlier run, an add kept earlier in the pass, or an
+    add that applied and whose record (stamped with that run's id) is
+    still active, so one recurring correction is one change however its
+    subject is worded. The applied adds come from the record read the open
+    check already makes for each accepted add, so the rule reads no extra
+    run or record; an applied add whose record was retracted, superseded
+    or erased holds nothing, and a run refused whole holds nothing either.
+    Apply runs check 7 again for an add, against rejections recorded since
+    curation but not the add's own, so rejecting one of two twins already
+    open refuses the other at apply. Each kept evidence ref is rewritten to
     the resolved path under the source root with every part matched
     against its directory listing (an exact name, else the one name equal
     under casefold; none or several keep the ref as given), because

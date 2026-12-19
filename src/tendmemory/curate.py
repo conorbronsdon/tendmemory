@@ -473,20 +473,25 @@ def _safe_reasons(reasons) -> list:
             for r in reasons]
 
 
-def _written_by(store, rid, run) -> bool:
-    """True when the record file at rid exists and names this run as its
-    creator: only then did this run's add write it."""
+def _written_by(store, rid, run):
+    """None unless the record file at rid exists and names this run as its
+    creator: only then did this run's add write it. Otherwise whether that
+    record is still active (in an active directory with status active, as
+    Store.active_holder reads it)."""
     from .proposals import record_file
+    from .store import ACTIVE_DIRS
 
-    _, path = record_file(store, rid)
+    d, path = record_file(store, rid)
     if path is None:
-        return False
+        return None
     try:
         record, _ = split_record_file(read_text(path))
     except (OSError, UnicodeDecodeError, RecordFileError):
-        return False
+        return None
     made = record.get("created_by") if isinstance(record, dict) else None
-    return isinstance(made, dict) and made.get("run_id") == run
+    if not (isinstance(made, dict) and made.get("run_id") == run):
+        return None
+    return d in ACTIVE_DIRS and record.get("status") == "active"
 
 
 def _pending_adds(store) -> tuple:
@@ -497,19 +502,30 @@ def _pending_adds(store) -> tuple:
     one that applied or failed at apply: once applied, the record (and
     holder_problem) governs the subject, so a retracted record frees it;
     after a failure the curator may propose it again from fresh spans. A
-    run refused whole is not read (choice 72). Returns that map and the
-    kernel-assigned ids the open adds hold, which a new add may not take.
+    run refused whole is not read (choice 72). Returns that map, the
+    kernel-assigned ids the open adds hold, which a new add may not take,
+    and a list of (run, digests, applied) for check 7's span rule
+    (proposals.repeats): each open add's span and file digests, applied
+    False, and each add this run applied whose record is still active,
+    applied True. A new add repeating either is refused whatever its
+    subject. An applied add whose record was retracted, superseded or
+    erased holds nothing: the record no longer stands, and a retracted
+    claim is refused on its own.
 
     Cost: a pass reads every pattern run, but verifies receipts only for a
     run with an accepted add whose record is not on disk stamped with this
     run's id (created_by.run_id). A record written by that run means its
     add applied, so it is closed without a receipt walk; a record at the
-    same id from anywhere else proves nothing, and the receipts decide."""
+    same id from anywhere else proves nothing, and the receipts decide.
+    The applied adds come from that same read of each accepted add's
+    record (one record-file read per accepted add, made already), so the
+    span rule adds no run or record read. A run refused whole holds
+    nothing here either."""
     from .pattern import subject_key
-    from .proposals import ProposalError, load_run
+    from .proposals import ProposalError, _digests, load_run
     from .review_queue import audit_history, verified
 
-    out, held, audit = {}, set(), None
+    out, held, spans, audit = {}, set(), [], None
     for run in iter_runs(store):
         if run.split("-")[1] != "pattern":
             continue
@@ -521,8 +537,9 @@ def _pending_adds(store) -> tuple:
                   for key in ("rejected", "acknowledged") for iid in decision[key]}
         targets = {item["id"]: item.get("target") for item in data["items"]}
         accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
-        unwritten = {iid for iid in accepted
-                     if not (isinstance(targets.get(iid), str) and _written_by(store, targets[iid], run))}
+        written = {iid: _written_by(store, targets[iid], run) for iid in accepted
+                   if isinstance(targets.get(iid), str)}
+        unwritten = {iid for iid in accepted if written.get(iid) is None}
         closed |= accepted - unwritten
         if unwritten:
             audit = audit or audit_history(store)
@@ -531,10 +548,15 @@ def _pending_adds(store) -> tuple:
                 # Accepted with an apply outcome, applied or not, is decided.
                 closed |= unwritten - set(checked.awaiting)
         for item in data["items"]:
-            if item["action"] == "add" and item["id"] not in closed:
+            if item["action"] != "add":
+                continue
+            if item["id"] not in closed:
                 out.setdefault(subject_key(item["record"]["subject"]), run)
                 held.add(item["target"])
-    return out, held
+                spans.append((run, set(_digests(item)), False))
+            elif written.get(item["id"]) is True:
+                spans.append((run, set(_digests(item)), True))
+    return out, held, spans
 
 
 def _flag_key(item: dict) -> str:
@@ -607,7 +629,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         rctx.memory = ctx.memory
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
-        adding, rctx.reserved = _pending_adds(store) if curator == "pattern" else ({}, set())
+        adding, rctx.reserved, holding = _pending_adds(store) if curator == "pattern" else ({}, set(), [])
         items, rejected, skipped = [], [], 0
         for origin, batch, c in (("kernel", kernel, ctx), ("runtime", proposals or [], rctx)):
             for n, p in enumerate(batch, 1):
@@ -641,6 +663,17 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                         rejected.append(dict(summary, reasons=["an add for this subject awaits review in %s"
                                                                % adding[key]]))
                         continue
+                    # ...nor under another subject: check 7's span rule
+                    # against open adds, adds kept earlier in this pass and
+                    # applied adds whose record is still active.
+                    from .proposals import _digests, evidence_key, repeats
+                    mine = evidence_key(item)
+                    twin = next(((run, applied) for run, theirs, applied in holding if repeats(mine, theirs)), None)
+                    if twin is not None:
+                        why = ("an add with the same evidence applied in %s and its record is active" if twin[1]
+                               else "an add with the same evidence awaits review in %s")
+                        rejected.append(dict(summary, reasons=[why % twin[0]]))
+                        continue
                 if len(items) >= cap:
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
                     continue
@@ -648,6 +681,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     # Only a kept add holds its subject for the rest of the pass.
                     adding[key] = "this pass"
                     rctx.reserved.add(item["target"])
+                    holding.append(("this pass", set(_digests(item)), False))
                 item.pop("id", None)
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), **item}
                 if result.outcome == gt.FLAG:
