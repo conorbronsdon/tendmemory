@@ -2114,9 +2114,16 @@ Numbered after slice C's 71 to 93.
     check already makes for each accepted add, so the rule reads no extra
     run or record; an applied add whose record was retracted, superseded
     or erased holds nothing, and a run refused whole holds nothing either.
-    Apply runs check 7 again for an add, against rejections recorded since
-    curation but not the add's own, so rejecting one of two twins already
-    open refuses the other at apply. Each kept evidence ref is rewritten to
+    Rejections are compared at curate only, so a rejected twin never
+    overrides a person's acceptance of the other, and a stale add rejected
+    after its fresh replacement was curated does not stop the replacement.
+    At apply the gate refuses an add whose evidence repeats, by the same
+    rule, an add that already applied and whose record is still active,
+    never comparing the item with itself: twins both accepted, or a failed
+    add re-accepted after its replacement applied, write one record. Apply
+    reads that list once (`curate.applied_adds`: every pattern run, and the
+    record of each accepted add in one, both reads apply already makes; no
+    receipt walk) and adds each add it writes to it. Each kept evidence ref is rewritten to
     the resolved path under the source root with every part matched
     against its directory listing (an exact name, else the one name equal
     under casefold; none or several keep the ref as given), because

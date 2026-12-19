@@ -494,6 +494,48 @@ def _written_by(store, rid, run):
     return d in ACTIVE_DIRS and record.get("status") == "active"
 
 
+def _pattern_runs(store):
+    """(run, data, accepted ids, written) for every pattern run that loads;
+    a run refused whole is skipped (choice 72). written maps each accepted
+    add with a usable target to _written_by: None unless its record is on
+    disk stamped with this run's id, else whether that record is active."""
+    from .proposals import ProposalError, load_run
+
+    for run in iter_runs(store):
+        if run.split("-")[1] != "pattern":
+            continue
+        try:
+            data = load_run(store, run)
+        except ProposalError:
+            continue
+        targets = {item["id"]: item.get("target") for item in data["items"]}
+        accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
+        written = {iid: _written_by(store, targets[iid], run) for iid in accepted
+                   if isinstance(targets.get(iid), str)}
+        yield run, data, accepted, written
+
+
+def applied_adds(store) -> list:
+    """(run, item id, digests) for every add that applied and whose record
+    is still active: the record at its target is stamped with that run's
+    id (created_by.run_id) and is active. Apply refuses a new add repeating
+    one (check 7's span rule), whatever its subject, so one correction is
+    never written twice.
+
+    Cost: one apply reads every pattern run and, for each accepted add in
+    one, its record file, once per apply (the gate context keeps the list).
+    Both are reads apply already makes of its own run and records; no
+    receipt is walked."""
+    from .proposals import _digests
+
+    out = []
+    for run, data, _, written in _pattern_runs(store):
+        for item in data["items"]:
+            if item["action"] == "add" and written.get(item["id"]) is True:
+                out.append((run, item["id"], set(_digests(item))))
+    return out
+
+
 def _pending_adds(store) -> tuple:
     """folded subject -> run, for every add still open: undecided, or
     accepted with no apply outcome recorded by a counted apply receipt (as
@@ -522,23 +564,13 @@ def _pending_adds(store) -> tuple:
     span rule adds no run or record read. A run refused whole holds
     nothing here either."""
     from .pattern import subject_key
-    from .proposals import ProposalError, _digests, load_run
+    from .proposals import _digests
     from .review_queue import audit_history, verified
 
     out, held, spans, audit = {}, set(), [], None
-    for run in iter_runs(store):
-        if run.split("-")[1] != "pattern":
-            continue
-        try:
-            data = load_run(store, run)
-        except ProposalError:
-            continue
+    for run, data, accepted, written in _pattern_runs(store):
         closed = {iid for _, _, decision in data["decisions"]
                   for key in ("rejected", "acknowledged") for iid in decision[key]}
-        targets = {item["id"]: item.get("target") for item in data["items"]}
-        accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
-        written = {iid: _written_by(store, targets[iid], run) for iid in accepted
-                   if isinstance(targets.get(iid), str)}
         unwritten = {iid for iid in accepted if written.get(iid) is None}
         closed |= accepted - unwritten
         if unwritten:

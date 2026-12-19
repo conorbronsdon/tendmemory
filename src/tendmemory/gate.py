@@ -173,6 +173,7 @@ class GateContext:
     memory: MemoryIndex | None = None
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
     reserved: set | None = None      # at curate: ids open adds already hold (pattern)
+    applied: list | None = None      # at apply: (run, item, digests) of applied adds, loaded once
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -705,14 +706,22 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("an add rests on spans in at least %d different files; one place is not a pattern"
                       % pattern.MIN_EVIDENCE)
     item["evidence"] = evidence
-    # Check 7 again at apply: a rejection recorded since curation (a twin
-    # of this add, under another subject) stops it too. Its own rejection,
-    # if a later review overruled it, is not compared.
-    own = None
-    if ctx.phase == "apply":
-        own = ((ctx.review or {}).get("run"), item.get("id"))
-    if repeats_rejection(store, item, skip=own):
+    if ctx.phase == "curate" and repeats_rejection(store, item):
         raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
+    if ctx.phase == "apply":
+        # One correction is one record: an add whose evidence repeats (check
+        # 7's span rule) an add that already applied, under any subject,
+        # while its record is still active is refused. The item itself is
+        # never compared with its own entry.
+        from .curate import applied_adds
+        from .proposals import evidence_key, repeats
+
+        if ctx.applied is None:
+            ctx.applied = applied_adds(store)
+        mine, own = evidence_key(item), ((ctx.review or {}).get("run"), item.get("id"))
+        for run, iid, theirs in ctx.applied:
+            if (run, iid) != own and repeats(mine, theirs):
+                raise _Reject("an add with the same evidence applied in %s and its record is active" % run)
     # The record the apply would write must pass the store's profile now.
     from .review import Refused, _check_record
     _, record, body = pattern.build_record(store, item, "check")

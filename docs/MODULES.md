@@ -779,15 +779,16 @@ not. An add sharing no span with it is judged on its own. A span is its text in 
 The same span rule keeps one recurring correction to one change whatever
 its subject: an add that repeats an add kept earlier in the pass, one
 still open in an earlier run, or one that applied and whose record is
-still active is refused, under any subject. Apply checks rejections again,
-so rejecting one of two twins that were both open refuses the other.
+still active is refused, under any subject. Rejections are checked at
+curate; at apply an add is refused if a twin's record is already active,
+so two twins accepted together write one record.
 Paths are compared as the file system spells them under the source root,
 so another case spelling is the same path; a copy or hard link under
 another path is new evidence and needs a new review. The kernel assigns
 each add an id no record and no open add holds. The gate checks that two readable places
 exist; the person reviewing judges whether the correction really recurs,
 since copying a file can manufacture a second place. A person reviews each
-add, and a separate apply rechecks every span, the subject and the rejections before it
+add, and a separate apply rechecks every span, the subject and any twin's active record before it
 writes the record, stamped by the kernel from its sources. An add sets no
 reader list, so on a strict store, which requires one, `curate pattern`
 and its `--plan` are refused up front and show the runtime nothing;

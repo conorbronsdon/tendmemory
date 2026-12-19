@@ -154,8 +154,9 @@ one whose record is active, is refused under a reworded subject too.
 
 Apply reads every span again. A span that changed returns the item as
 stale. A record that took the subject in the meantime refuses it, and so
-does a rejection recorded since curation that covers its spans: rejecting
-one of two open twins refuses the other. Run the
+does an active record written by another add with the same spans under any
+subject: accepting both of two twins writes one record. Rejecting one twin
+does not stop the other you accepted. Run the
 curator again for a fresh proposal; a follow-up flag needs an existing
 record, so `--follow-up` does not apply to an add.
 

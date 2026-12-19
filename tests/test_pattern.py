@@ -1089,23 +1089,30 @@ def test_a_reworded_subject_is_one_change_after_the_first_applied(pstore):
         "an add with the same evidence applied in %s and its record is active" % first.run]
 
 
-def test_a_rejected_twin_stops_the_open_one_at_apply(pstore, monkeypatch):
-    first = curate.curate(pstore, "pattern", proposals=[add()])
-    # A twin curated before the span rule existed: with it off for the
-    # second pass, the same spans are kept under another subject.
+def _twin(store, monkeypatch, subject=OTHER):
+    """A twin curated before the span rule existed: with it off for one
+    pass, the same spans are kept under another subject."""
     from tendmemory import proposals
 
     with monkeypatch.context() as m:
         m.setattr(proposals, "repeats", lambda *args: False, raising=False)
-        twin = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER)])
-    assert [i["record"]["subject"] for i in twin.items] == [OTHER]
-    decision = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
-    review.decide(pstore, twin.run, reject=["pattern-001"], confirm_as_person=True)
-    result = review.apply(pstore, first.run, decision["review_sha256"])
-    assert not result.applied and "check 7" in result.refused[0]["reasons"][0]
+        twin = curate.curate(store, "pattern", proposals=[add(subject=subject)])
+    assert [i["record"]["subject"] for i in twin.items] == [subject], twin.rejected
+    return twin
 
 
-def test_a_rejected_wider_add_stops_an_open_one_it_covers_at_apply(pstore, src):
+def test_two_accepted_twins_write_one_record(pstore, monkeypatch):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    twin = _twin(pstore, monkeypatch)
+    one = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    two = review.decide(pstore, twin.run, accept=["pattern-001"], confirm_as_person=True)
+    assert review.apply(pstore, first.run, one["review_sha256"]).applied == ["pattern-001"]
+    result = review.apply(pstore, twin.run, two["review_sha256"])
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+
+
+def test_rejecting_a_wider_twin_does_not_stop_the_accepted_add(pstore, src):
     commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
     first = curate.curate(pstore, "pattern", proposals=[add()])
     wider = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
@@ -1114,19 +1121,40 @@ def test_a_rejected_wider_add_stops_an_open_one_it_covers_at_apply(pstore, src):
     assert [i["record"]["subject"] for i in wider.items] == [OTHER], wider.rejected
     decision = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
     review.decide(pstore, wider.run, reject=["pattern-001"], confirm_as_person=True)
-    result = review.apply(pstore, first.run, decision["review_sha256"])
-    assert not result.applied and "check 7" in result.refused[0]["reasons"][0]
+    assert review.apply(pstore, first.run, decision["review_sha256"]).applied == ["pattern-001"]
 
 
-def test_apply_does_not_compare_an_add_with_its_own_rejection(pstore):
-    from tendmemory import gate
+def test_rejecting_a_stale_add_does_not_stop_its_fresh_replacement(pstore, src):
+    stale = curate.curate(pstore, "pattern", proposals=[add()])
+    decision = review.decide(pstore, stale.run, accept=["pattern-001"], confirm_as_person=True)
+    commit_files(src, {"notes/session-b.md": "# B\n\n## Correction\n\nStill make test-fast, now said again.\n"})
+    assert [s["id"] for s in review.apply(pstore, stale.run, decision["review_sha256"]).stale] == ["pattern-001"]
+    # A fresh span in one file, the first add's unchanged span in the other.
+    fresh = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER)])
+    assert [i["record"]["subject"] for i in fresh.items] == [OTHER], fresh.rejected
+    review.decide(pstore, stale.run, reject=["pattern-001"], confirm_as_person=True)
+    accepted = review.decide(pstore, fresh.run, accept=["pattern-001"], confirm_as_person=True)
+    assert review.apply(pstore, fresh.run, accepted["review_sha256"]).applied == ["pattern-001"]
 
-    run = curate.curate(pstore, "pattern", proposals=[add()])
-    review.decide(pstore, run.run, reject=["pattern-001"], confirm_as_person=True)
-    item = {k: v for k, v in run.items[0].items() if k not in ("gate", "origin", "held_for_person", "review_tier")}
-    for owner, outcome in ((run.run, gate.PASS), ("another-run", gate.REJECT)):
-        ctx = gate.GateContext.for_apply(pstore, "pattern", {"run": owner, "seq": 1, "by": "x", "statements": {}})
-        assert gate.check(pstore, item, ctx).outcome == outcome
+
+def test_a_reopened_add_and_its_replacement_write_one_record(pstore, monkeypatch):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    decision = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    holder = pstore.capture(basic_input(id="holder", subject=SUBJECT)).id
+    assert review.apply(pstore, first.run, decision["review_sha256"]).refused
+    twin = _twin(pstore, monkeypatch)
+    retract = curate.write_request_run(pstore, "retract", {
+        "action": "retract", "target": holder, "base_sha256": record_digest(pstore, holder),
+        "kind": "never_true", "reason": "Not true.", "evidence": []}).run
+    done = review.decide(pstore, retract, accept=["retract-001"], statements={"retract-001": "Never true."},
+                         confirm_as_person=True)
+    assert review.apply(pstore, retract, done["review_sha256"]).applied
+    # The failed add is open to a new decision; both are accepted now.
+    again = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    other = review.decide(pstore, twin.run, accept=["pattern-001"], confirm_as_person=True)
+    applied = [review.apply(pstore, first.run, again["review_sha256"]).applied,
+               review.apply(pstore, twin.run, other["review_sha256"]).applied]
+    assert applied == [["pattern-001"], []]
 
 
 @pytest.mark.parametrize("state", ["this pass", "open", "applied"])

@@ -778,14 +778,11 @@ def repeats(key: tuple, theirs) -> bool:
     return bool(spans <= theirs or (files and files <= theirs and spans & theirs))
 
 
-def repeats_rejection(store, item: dict, skip=None):
-    """The rejection entry this item repeats with no new evidence, or None.
-    `skip` is a (run, item id) whose own rejection is not compared."""
+def repeats_rejection(store, item: dict):
+    """The rejection entry this item repeats with no new evidence, or None."""
     action, target = rejection_key(item)
     key = evidence_key(item)
     for entry in rejections(store):
-        if skip is not None and (entry.get("run"), entry.get("item")) == tuple(skip):
-            continue
         if _same_rejection(action, target, entry) and repeats(key, entry.get("evidence") or []):
             return entry
     return None
