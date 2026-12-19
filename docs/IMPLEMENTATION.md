@@ -56,7 +56,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/verify.py` | What a read or write can verify now: a registered source re-read, a person's attestation, a receipt-bound confirmation (stage 2) |
 | `src/tendmemory/restatement.py` | Restatement taint from the transcript an adapter hands over (stage 2) |
 | `src/tendmemory/evidence.py` | Gate check 4: the kernel's stamp on each evidence item, and whether one qualifies (stage 2) |
-| `src/tendmemory/remote/` | Remote readers (stage 3): the locator grammar and wiring in `__init__.py`, the GitHub reader, its transports and recorded results in `github.py` |
+| `src/tendmemory/remote/` | Remote readers (stage 3, stage 8): the locator grammars and wiring in `__init__.py`, the GitHub reader, its transports and recorded results in `github.py`, and the GitLab reader in `gitlab.py` |
 | `src/tendmemory/ci.py`, `ci_cli.py` | The `ci` module (stage 3): `ci report`, the pre-push hook and `install-hook` |
 | `ci/github-action/action.yml` | The reusable composite GitHub Action around `ci report` (docs/CI.md) |
 | `src/tendmemory/drift.py`, `drift_cli.py` | The `context-drift` integration (stage 3): source candidates, change events, budgets, lint |
@@ -1958,7 +1958,14 @@ Numbered after slice C's 71 to 93.
     result read with credentials (a token actually attached, as the
     transport reports, not merely allowed) is shown only to a subject they
     are approved for; any other subject gets a fixed unreadable reason, never
-    that content. An anonymous result is shared.
+    that content. An anonymous result is shared. (Amended 2026-12-18, lane
+    gl N+6: a failed read made with credentials not allowed, for a subject
+    no approved entry names, never decides for a later subject they are
+    approved for; that subject reads again, once, with them allowed, and
+    its result is the one kept. A read made with credentials allowed is
+    never repeated, whether it succeeded or failed and whether or not a
+    token was configured or sent, so an outage costs at most two fetches
+    per locator (one anonymous, one with credentials allowed). A successful read is still the one result.)
 101. **(lane s3) Git paths never fetch.** `impact` and `check --since`
     compare local spans between commits; a remote source is in no diff, so
     they skip it, and a record that also rests on a remote source gets no
@@ -2197,7 +2204,8 @@ kept elsewhere. Also deferred: a person-approved transcript
 location for principal turns, the per-session capture cap,
 the imperative-language tripwire, relative-date checks, near-duplicate
 subject warnings, and a subject check across inbox
-proposals. From stage 3: readers other than GitHub, blob refs whose branch name holds a
+proposals. From stage 3: readers other than GitHub and GitLab (CI status, package
+registries), self-managed GitLab instances, GitLab file content, blob refs whose branch name holds a
 `/`, proposal diffs in `ci report --with-text`, a comment posted by the Action,
 and context-drift facts in other repositories.
 
@@ -2454,3 +2462,180 @@ N+6 (lane iss). **Every receipt read goes through one helper (issue 48).**
     a receipt widens its commit's scope by nothing; erase skips one too.
     `restore-confirm` and `attest` refuse a record file that is a link or
     not a regular file, as renewal does, before they read or replace it.
+
+## GitLab reader choices (lane gl)
+
+Stage 8 (0.4): the second remote reader. Choices 94 to 102 hold for it
+unchanged; these add what differs. The orchestrator renumbers these at merge.
+
+N+1 (lane gl). **Locators name the project path and end it with `/-/`.**
+    `gitlab:NAMESPACE/PROJECT/-/issues/N` and
+    `gitlab:NAMESPACE/PROJECT/-/merge_requests/N`. The namespace may hold
+    up to 18 subgroups, so the project path has 2 to 20 segments, each
+    letters, digits, `_`, `-` and `.`, starting with a letter, a digit or
+    `_`, and not ending in `.`, `.git` or `.atom`; `.` and `..` never
+    match. The `/-/` separator is GitLab's own, so a nested path is never
+    ambiguous. N is the project-scoped number (the API's `iid`). Every
+    locator and template pattern, GitHub's included, is anchored at the
+    very end of the string (`\Z`, not `$`, which also matches before a
+    final newline). A registry ref may template only the number: a
+    templated group or project would widen where a token goes.
+N+2 (lane gl). **The host is gitlab.com, fixed.** As for GitHub (choice
+    94), nothing points the reader at another host, so self-managed
+    instances are not read in this version; reading one needs a
+    person-approved host list, which is deferred. The transport builds
+    every request from `/api/v4/projects/` plus the URL-encoded project
+    path, and refuses any other path, a `//`, a backslash or a control
+    character before a connection is made. A response whose final URL is
+    not https on gitlab.com is a redirect. No redirect is followed, no
+    proxy is used, and the TLS context is the GitHub reader's.
+N+3 (lane gl). **Each reader has its own token.** `TENDMEM_GITLAB_TOKEN`,
+    then `GITLAB_TOKEN`, read at each request, sent only to gitlab.com as an
+    unredirected `PRIVATE-TOKEN` header, and only for a locator an approved
+    registry entry names for the record's subject (choice 95). The GitLab
+    reader never reads a GitHub variable, nor the GitHub reader a GitLab
+    one. A registry entry whose `reader` names one host and whose ref is
+    the other's is inert with the reason, and so is a `gitlab:` ref with
+    no `reader`: an entry approved before this reader existed was inert,
+    and a new reader never makes it live under the same digest; a person
+    adds `reader: gitlab` and approves the registry again. The same holds
+    for an entry that already said `reader: gitlab` (inert before, as a
+    reader this version did not provide): a registry that names a reader
+    added after GitHub (`registry.LATER_READERS`) is approved together
+    with those readers' names (`approval_digest` binds them), so an
+    approval from before the GitLab reader no longer matches, nothing in
+    that registry is a system of record and no token is sent until a
+    person approves it again. A registry naming no later reader hashes
+    exactly as before, so GitHub-only and local approvals are unchanged. GitLab's
+    documented token prefixes (`glpat-`, `gloas-`, `gldt-`, `glrt-`,
+    `glrtr-`, `glcbt-`, `gljsrt-`, `glptt-`, `glft-`, `glimt-`, `glagent-`,
+    `glwt-`, `glsoat-`, `glffct-`), the legacy runner registration token
+    (`GR1348941...`) and the session cookie are credential shapes at
+    capture. The transport also refuses a path with a `.` or `..` segment,
+    spelled out or percent-encoded. A registry selector's `{N}` template is
+    anchored at the very end too.
+N+4 (lane gl). **The result is the contract.** An issue reads as `{number,
+    title, state, labels, assignees, closed_at, body, comments}`, the same
+    keys as a GitHub issue: labels as names, assignees as usernames,
+    `body` from the description, comments as `{author, created_at, body}`
+    oldest first. A merge request reads as `{number, title, state, merged,
+    merged_at, draft, target_branch, source_branch}`, in GitLab's own terms;
+    `merged` is derived from the state, since the API has no such flag.
+    `state` keeps GitLab's words (`opened`, `closed`, `merged`, `locked`),
+    so a claim quotes what the source says. The reader declares
+    `number, title, state, labels, assignees, closed_at` for an issue and
+    every merge request field as structured; the description and comments
+    are never structured (choice 98). Recorded results live at
+    `gitlab/NAMESPACE/PROJECT/-/issues/N.json` and
+    `.../-/merge_requests/N.json` under the recording directory, and
+    `tests/data/gitlab-api` holds raw API responses a test normalizes.
+N+5 (lane gl). **Every object must name the locator.** Its `iid` must equal
+    N, and its `web_url` must be `https://gitlab.com/PATH/-/KIND/N` exactly
+    (path letter case aside, as GitLab's routes are; no port, user name,
+    query or fragment). For an issue KIND is `issues`, `work_items` or
+    `issues/incident`: gitlab.com now gives an issue's page as its work
+    item, as a response fetched while building this reader showed, and an
+    incident's as its incident page. The API answers a renamed or moved project under
+    its new path, and that is a failed read with a fixed reason, as a
+    GitHub redirect is: the locator no longer names what the registry
+    approved. An issue that fails this is refused before its comments are
+    fetched. Every note, system notes included, must carry `noteable_type`
+    `Issue`, `noteable_iid` N, the issue's global `id` as `noteable_id`
+    and the issue's `project_id`; a note lacking any of them is malformed,
+    and one naming another object fails the read. An issue must give
+    `moved_to_id`: a moved issue is a closed stub under its old URL, so a
+    non-null value is a failed read (with its own reason) before any
+    comment is fetched, never a closed state served as the system of
+    record.
+N+6 (lane gl). **Comments are public user notes, paged by GitLab's
+    next-page header.** Notes are asked for with
+    `activity_filter=only_comments`, oldest first, 100 a page; any system
+    note that still arrives is dropped, and so is any internal note
+    (`internal`, or `confidential` on older GitLab, true): a member's
+    token would otherwise copy member-only text into recall output and
+    the store. Every comment must carry one of those flags as a boolean;
+    a comment with neither is malformed, never read as public (gitlab.com
+    sends `internal`). For the same reason a confidential issue is a
+    failed read with its own fixed reason, before its comments are
+    fetched; its `confidential` flag must be given, as a boolean. A merge
+    request has no such field, so none is required of it. Pages follow the
+    `x-next-page` response header, never a page's length: GitLab pages
+    the notes first and drops those the reader may not see second, so a
+    short page, or even an empty one, can come before pages that still
+    hold comments, and stopping there would drop them silently (the
+    count check accepts fewer comments). Each notes answer must carry the
+    header, as the next page's number or empty on the last page; any
+    other value, or none, fails the read. A page with another after it
+    must also be full: a short or empty one had notes hidden from the
+    reader filtered out of it, and a hidden note tied in creation time
+    with a visible one could swap across its boundary between two
+    requests, dropping a comment no count or tie check would see (issue
+    #72). So such a page fails the read with its own fixed reason; a
+    short or empty final page is only the end of the thread. The limit:
+    an issue with more than 100 comments and any hidden notes before its
+    last page cannot be read. Ten pages is the most read; a
+    tenth that names another fails the read as too many comments, so
+    exactly 1,000 comments read. A page holding more than 100 is a
+    failed read. GitLab orders notes
+    by creation time alone (it documents no tiebreak) and pages by
+    offset, so every note needs an integer id, an id seen twice fails the
+    read with the thread-changed reason, and notes created at the same
+    time that fall either side of a page boundary fail it with their own
+    reason: two requests could order them differently, repeating one and
+    skipping another while the count still matched. After the comments,
+    one page or many, the issue is read again and must be identical (its
+    comment count and update time with it): a comment deleted or added
+    after the issue was read, or between offset pages, would otherwise
+    leave a thread that looks complete but is not the one the issue
+    describes. More comments than the issue's
+    `user_notes_count` is a failed read, with the thread-changed reason
+    (comments were added between the requests); fewer is accepted, because internal notes a reader without
+    access cannot see may still be counted.
+    gitlab.com answers an anonymous notes request with 401, so an issue
+    reads only with a token; a merge request reads anonymously. An
+    anonymous issue read fails with its own fixed reason, which names the
+    token variable (a 401 to the issue or merge request itself, sent
+    without a token, says a token is needed rather than that one was
+    refused; the GitHub reader does the same), and is never served as a result without its comments,
+    so an issue's text never depends on whether a token was set. A
+    source root fetches each locator once and serves that result to every
+    later reader of it, but a failed read made with the token not allowed
+    never decides for a later subject it is approved for: that subject
+    reads again, once, with it allowed, and its result is the one kept. A
+    read made with the token allowed is never repeated, failed or not (as
+    choice 100's amendment says), and a successful read is still the one
+    snapshot. The recorded readers refuse a symbolic link or, on Windows,
+    any reparse point (a directory junction too) anywhere on a locator's
+    path, checked with lstat, so a valid locator never reaches a file
+    outside the recorded tree.
+N+7 (lane gl). **Hostile responses are refused before they are parsed or
+    used.** Each response is capped at the reader's size limit, and so is
+    the issue and all its comment pages together and the rendered result.
+    A body nested more than 32 levels deep is refused by a scan that skips
+    string contents, before the JSON parser runs, so it never reaches the
+    parser's recursion limit; a parser RecursionError is also caught (and
+    now is in the GitHub reader too). JSON that is not strict (NaN,
+    Infinity), gives a key twice, or holds a string or key with an
+    unpaired surrogate (an escaped `\ud800`, which no UTF-8 text can hold)
+    is malformed; the GitHub reader now refuses such a surrogate too.
+    Every field that defines a result must be present, so a missing label
+    list or draft flag is never read as an empty or false value a registry
+    could make a system-of-record fact; only `closed_at`, `description`
+    and `merged_at`, which GitLab documents as nullable, may be null.
+    Every field is checked for its type, with a boolean never taken for a
+    number. Failure reasons
+    are a fixed vocabulary that never carries a body, a header or the
+    token. A result that holds the token the transport would send (a
+    hostile server echoing it into a title, a label or a comment) is never
+    returned, checked against every token a request of that read went
+    out with (the reader hands each request a list of its own, and the
+    transport adds the token it sends to that list, so a token rotated in
+    the environment mid-read is still checked, and reads that overlap on
+    one transport never see or clear each other's) and the current one, both in the rendered text and in every string, keys
+    included, decoded from it (JSON escapes a `"` or `\` in a token, and a
+    selector decodes it back; the GitHub reader checks a blob's JSON or
+    YAML strings the same way, walking each shared container once): the read fails with a fixed reason, so the token cannot reach
+    a pointer's output, a record or a receipt. A test captures valid
+    records first, then sweeps output, receipts and store files for a
+    sentinel token across hostile answers, asserting each command reached
+    the reader.

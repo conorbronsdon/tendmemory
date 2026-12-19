@@ -55,7 +55,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..reader import MAX_BYTES, Read, decode
+from ..reader import MAX_BYTES, Read, _is_link, decode
 from . import parse
 
 API_HOST = "api.github.com"
@@ -73,6 +73,8 @@ FAIL = "GitHub read failed: "
 NO_NETWORK = FAIL + "no network, or the request did not complete"
 REDIRECTED = FAIL + "the API answered with a redirect, which is not followed"
 UNAUTHORIZED = FAIL + "the token was refused (401)"
+NO_TOKEN = (FAIL + "a token is needed (401 to a request sent without one; a token is sent only for a "
+            "locator an approved registry entry names)")
 FORBIDDEN = FAIL + "access denied (403)"
 RATE_LIMITED = FAIL + "rate limited"
 NOT_FOUND = FAIL + "not found, or not visible with the credentials given (404)"
@@ -82,6 +84,7 @@ IS_PULL = FAIL + "the issue number names a pull request; use the pull form"
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 BAD_LOCATOR = FAIL + "not a GitHub locator this reader accepts"
 NOT_TEXT = FAIL + "the file is not UTF-8 text"
+TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
 NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
@@ -128,8 +131,20 @@ class LiveTransport:
         self.timeout = timeout
         self._env = env
 
+    # The reader passes each request a list of its own (one per read), and
+    # the token a request goes out with is added to it: the token can change
+    # in the environment mid-read, so the echo check needs the ones actually
+    # sent. Kept per read, never on the transport, so reads that overlap on
+    # one transport never see or clear each other's.
+    accepts_sent_tokens = True
+
     def __repr__(self) -> str:
         return "LiveTransport(%s)" % API_HOST
+
+    def active_token(self):
+        """The token this transport would send, so the reader can refuse a
+        result that echoes it. Never printed or stored."""
+        return self._token()
 
     def _token(self):
         env = os.environ if self._env is None else self._env
@@ -139,7 +154,8 @@ class LiveTransport:
                 return value.strip()
         return None
 
-    def get(self, path: str, accept: str, authorized: bool = True) -> Response:
+    def get(self, path: str, accept: str, authorized: bool = True,
+            sent_tokens: list | None = None) -> Response:
         if not path.startswith("/repos/"):
             return Response(0)
         req = urllib.request.Request(API + path, method="GET", headers={
@@ -147,6 +163,8 @@ class LiveTransport:
         token = self._token() if authorized else None
         sent = bool(token)
         if token:
+            if sent_tokens is not None:
+                sent_tokens.append(token)
             req.add_unredirected_header("Authorization", "Bearer " + token)
         # No proxy: urllib's default handler takes proxies from the
         # environment and the platform, which would route the token through
@@ -209,7 +227,9 @@ def _failure(resp: Response) -> str | None:
     if 300 <= resp.status < 400:
         return REDIRECTED
     if resp.status == 401:
-        return UNAUTHORIZED
+        # Refused without a token: none was configured, or none was sent
+        # because no approved registry entry names the locator.
+        return UNAUTHORIZED if resp.credentialed else NO_TOKEN
     if resp.status == 429 or (resp.status == 403 and resp.rate_limited):
         return RATE_LIMITED
     if resp.status == 403:
@@ -219,11 +239,73 @@ def _failure(resp: Response) -> str | None:
     return FAIL + "unexpected status %d" % resp.status
 
 
+def _strings(value):
+    """Every string in a parsed value, keys included, without recursion.
+    Each container is walked once: YAML aliases share one, and a file of
+    nested aliases would otherwise take exponential time."""
+    stack, seen = [value], set()
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, (list, dict)):
+            if id(v) in seen:
+                continue
+            seen.add(id(v))
+            stack.extend(v.keys() if isinstance(v, dict) else v)
+            if isinstance(v, dict):
+                stack.extend(v.values())
+
+
+def echoes(text: str, token) -> bool:
+    """Whether a result holds the token: in its text as rendered, or in any
+    string a selector would decode from it. Rendering as JSON escapes a `"`
+    or a `\\` in the token (and a YAML file can spell it with escapes), and
+    a json_path selector decodes it back, so the decoded strings are checked
+    too."""
+    if not isinstance(token, str) or not token or not isinstance(text, str):
+        return False
+    if token in text:
+        return True
+    parsed = []
+    try:
+        parsed.append(json.loads(text))
+    except (ValueError, RecursionError):
+        try:
+            import yaml
+
+            parsed.append(yaml.safe_load(text))
+        except Exception:  # noqa: BLE001 - not YAML either: nothing decodes from it
+            pass
+    return any(token in s for p in parsed for s in _strings(p))
+
+
+def _lone_surrogate(value) -> bool:
+    """Whether a parsed value holds a string (or key) with an unpaired
+    UTF-16 surrogate, which a JSON escape such as `\\ud800` produces and
+    no UTF-8 text can hold: such a result would fail to encode later."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if any("\ud800" <= c <= "\udfff" for c in v):
+                return True
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+    return False
+
+
 def _json(resp: Response):
     try:
-        return json.loads(resp.body.decode("utf-8")), None
-    except (UnicodeDecodeError, ValueError):
+        data = json.loads(resp.body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None, MALFORMED
+    if _lone_surrogate(data):
+        return None, MALFORMED
+    return data, None
 
 
 def _str_or_none(v) -> bool:
@@ -301,14 +383,28 @@ class GitHubReader:
     def read(self, locator, authorized: bool = True) -> Read:
         """authorized: whether the transport may send credentials; only for
         a locator an approved registry entry names."""
+        tokens_sent = []   # this read's own: never shared with another read
+        per_call = getattr(self.transport, "accepts_sent_tokens", False) is True
         sent = []
 
         def get(path, accept):
-            resp = self.transport.get(path, accept, authorized)
+            if per_call:
+                resp = self.transport.get(path, accept, authorized, sent_tokens=tokens_sent)
+            else:
+                resp = self.transport.get(path, accept, authorized)
             sent.append(getattr(resp, "credentialed", False) is True)
             return resp
 
         result = self._read(locator, get)
+        # A result that holds the token (a hostile server echoing it into a
+        # title, a comment or a file) is never returned.
+        # Every token a request of this read went out with, and the one the
+        # transport would send now: the environment can change mid-read.
+        tokens = set(tokens_sent)
+        token_of = getattr(self.transport, "active_token", None)
+        tokens.add(token_of() if callable(token_of) else None)
+        if result.text is not None and any(echoes(result.text, t) for t in tokens):
+            result = Read(None, TOKEN_ECHOED)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
         return Read(result.text, result.reason, result.fetched_at, any(sent))
@@ -423,10 +519,17 @@ class RecordedResults:
         path = self.path_for(locator)
         if path is None:
             return Read(None, BAD_LOCATOR)
+        # No link anywhere on the way: a symbolic link, or on Windows any
+        # reparse point (a directory junction too), could send a valid
+        # locator to a file outside the recorded tree.
         probe = self.root
         for part in path.relative_to(self.root).parts:
             probe = probe / part
-            if probe.is_symlink():
+            try:
+                st = os.lstat(probe)
+            except OSError:
+                return Read(None, NOT_FOUND)
+            if _is_link(st):
                 return Read(None, NOT_FOUND)
         try:
             if not path.is_file():

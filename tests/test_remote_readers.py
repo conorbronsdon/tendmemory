@@ -113,7 +113,7 @@ def test_an_issue_number_that_is_a_pull_request_is_unreadable():
 
 
 @pytest.mark.parametrize("status,limited,reason", [
-    (0, False, gh.NO_NETWORK), (301, False, gh.REDIRECTED), (401, False, gh.UNAUTHORIZED),
+    (0, False, gh.NO_NETWORK), (301, False, gh.REDIRECTED), (401, False, gh.NO_TOKEN),
     (403, False, gh.FORBIDDEN), (403, True, gh.RATE_LIMITED), (429, False, gh.RATE_LIMITED),
     (404, False, gh.NOT_FOUND), (500, False, gh.FAIL + "unexpected status 500")])
 def test_failures_are_unreadable_with_a_fixed_reason(status, limited, reason):
@@ -601,23 +601,28 @@ def test_an_outage_keeps_a_registered_remote_value_at_its_class(rstore, results)
 
 
 def test_a_root_reads_each_locator_once_whatever_the_credentials(rstore):
-    """No anonymous-then-credentialed retry: the first read through a root
-    decides credentials for the locator, and every later read gets that one
-    result, so one recall never sees two snapshots."""
+    """The first successful read through a root is the one result every
+    later read gets, so one recall never sees two snapshots. A failed read
+    sent without credentials is no snapshot: a later subject credentials
+    are approved for reads again, with them, once."""
     class NeedsToken:
         def __init__(self):
             self.reads = []
 
         def read(self, locator, authorized=True):
             self.reads.append(authorized)
-            return Read("{}", None) if authorized else Read(None, gh.NOT_FOUND)
+            return Read("{}", None, None, True) if authorized else Read(None, gh.NOT_FOUND)
 
     reader = NeedsToken()
     rstore.remote = remote.Remote(github=reader)
     root = rstore.source_root()
     first = root.read("github:example-org/infra/issues/431")
     second = root.read("github:example-org/infra/issues/431", "project/infra/deploy-freeze/status")
-    assert reader.reads == [False] and not first.ok and second is first
+    assert reader.reads == [False, True] and not first.ok and second.ok
+    third = root.read("github:example-org/infra/issues/431", "project/infra/deploy-freeze/status")
+    assert third is second and reader.reads == [False, True]
+    # A subject without the approval still gets nothing read for another.
+    assert not root.read("github:example-org/infra/issues/431").ok and reader.reads == [False, True]
 
 
 def test_a_tls_context_that_cannot_be_built_is_no_network(monkeypatch, tmp_path):

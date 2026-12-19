@@ -49,17 +49,17 @@ def isolated_git(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """CI never calls GitHub (remote-readers). The live reader is switched
-    off for every process a test starts, and an in-process live request
-    fails the test."""
+    """CI never calls GitHub or GitLab (remote-readers). The live readers
+    are switched off for every process a test starts, and an in-process
+    live request fails the test."""
     from tendmemory.remote import github
 
     monkeypatch.setenv("TENDMEM_REMOTE_OFFLINE", "1")
-    for name in ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+    for name in ("TENDMEM_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "TENDMEM_GITLAB_TOKEN", "GITLAB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
 
     def refuse(*handlers):
-        raise AssertionError("a test tried to open a live connection to GitHub")
+        raise AssertionError("a test tried to open a live connection to a remote host")
 
     monkeypatch.setattr(github.urllib.request, "build_opener", refuse)
 

@@ -15,8 +15,8 @@ Matching (choices 54 and 55):
   segments, so a prefix covers the subjects under it.
 - `ref` must equal the source's locator exactly. A ref with a `{...}`
   template is for remote readers: a GitHub ref may template whole segments
-  after the repository (`{N}` is the subject's Nth segment, `{name}` any
-  value), and a local ref with one is inert.
+  after the repository, and a GitLab ref its number (`{N}` is the subject's
+  Nth segment, `{name}` any value); a local ref with one is inert.
 - `select`, when the entry gives one, must equal the source's selector in
   every field but `columns` (which narrows what a pointer returns, never
   which span is read). A field written `"{N}"` binds to the subject's Nth
@@ -40,7 +40,7 @@ from .spans import lf_bytes
 REGISTRY_FILE = "sources.yaml"
 
 _FIELDS = {"subject_prefix", "ref", "select", "structured", "reader"}
-_SEGMENT_TEMPLATE = re.compile(r"^\{([1-9][0-9]?)\}$")
+_SEGMENT_TEMPLATE = re.compile(r"^\{([1-9][0-9]?)\}\Z")
 # Selector kinds whose span has named fields. For these, `structured` names
 # the fields whose values carry the source's class. The other kinds select
 # free text, and only a span the entry pins with its own selector does.
@@ -60,14 +60,17 @@ class Entry:
     dropped: tuple = ()
 
 
+REMOTE_READERS = (remote.GITHUB, remote.GITLAB)
+
+
 def is_remote_entry(entry) -> bool:
-    return entry.reader == "github" or remote.is_remote_form(entry.ref)
+    return entry.reader in REMOTE_READERS or remote.is_remote_form(entry.ref)
 
 
 def ref_matches(entry, ref, subject) -> bool:
     """Whether the entry names this locator for this subject: the same
-    local locator, or a GitHub locator its ref (templates included) names
-    (remote.template_matches)."""
+    local locator, or a GitHub or GitLab locator its ref (templates
+    included) names (remote.template_matches)."""
     if is_remote_entry(entry):
         return remote.template_matches(entry.ref, ref, subject)
     return entry.ref == ref
@@ -91,9 +94,16 @@ def prefix_matches(prefix, subject) -> bool:
 
 def _inert(entry: dict) -> str | None:
     reader = entry.get("reader")
-    if reader == "github" or (reader is None and remote.is_remote_form(entry["ref"])):
-        if not remote.is_remote_form(entry["ref"]):
-            return "the github reader takes github: locators"
+    if reader in REMOTE_READERS or (reader is None and remote.is_remote_form(entry["ref"])):
+        # A reader named must be the one the locator's prefix names: a
+        # `reader: github` entry with a gitlab: ref (or the reverse) is inert.
+        if reader is not None and remote.provider(entry["ref"]) != reader:
+            return "the %s reader takes %s: locators" % (reader, reader)
+        # A gitlab: ref had no reader before the GitLab reader existed, so an
+        # entry approved then was inert. It stays inert until a person names
+        # the reader: a new reader never makes an approved entry live.
+        if reader is None and remote.provider(entry["ref"]) == remote.GITLAB:
+            return "a gitlab: ref needs `reader: gitlab` before it is read"
         problem = remote.template_problem(entry["ref"])
         if problem:
             return problem
@@ -261,12 +271,51 @@ WRITABLE_WARNING = ("a registered file is only as trustworthy as who can write i
                     "don't register files an agent edits")
 
 
+# Remote readers added after the first (GitHub). A registry that names one
+# of them is approved together with that reader's name, so an approval made
+# before the reader existed (when its entries were inert) never covers it:
+# the new reader never makes an approved entry live under the same digest.
+LATER_READERS = (remote.GITLAB,)
+
+
+def readers_named(data: bytes) -> tuple:
+    """The later readers (LATER_READERS) the registry's entries name, by a
+    `reader` field or a ref's prefix, sorted. A file that does not parse
+    names none: it is refused whole anyway."""
+    try:
+        entries, problems = parse(lf_bytes(data).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ()
+    if problems:
+        return ()
+    named = {e.reader for e in entries if e.reader in LATER_READERS}
+    named |= {remote.provider(e.ref) for e in entries if remote.provider(e.ref) in LATER_READERS}
+    return tuple(sorted(named))
+
+
 def approval_digest(data: bytes, source_root: str) -> str:
     """What a person approves: sources.yaml together with the source root it
     is read against, as a path relative to the store root (choice 67). The
     same file over another tree is not the approved registry; the store and
-    its tree copied elsewhere together still are."""
-    return hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+    its tree copied elsewhere together still are. A registry that names a
+    later remote reader also binds that reader's name, so an approval from
+    before the reader existed no longer matches and must be given again; a
+    registry naming none hashes as before."""
+    text = lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")
+    readers = readers_named(data)
+    if readers:
+        text += b"\0readers\0" + ",".join(readers).encode("utf-8")
+    return hashlib.sha256(text).hexdigest()
+
+
+def approved_before_readers(data: bytes, source_root: str, approved) -> bool:
+    """Whether the approved digest is this very registry as a version
+    without its later readers hashed it: unedited, but approved before the
+    reader it names existed, so the approval must be given again."""
+    if not readers_named(data) or not isinstance(approved, str):
+        return False
+    old = hashlib.sha256(lf_bytes(data) + b"\0source_root\0" + source_root.encode("utf-8")).hexdigest()
+    return old == approved
 
 
 def witness_fields(entry: Entry, select: dict, text: str):
@@ -321,6 +370,7 @@ class State:
     approved_digest: str | None  # source_registry_sha256 in the receipted config
     entries: tuple
     problems: tuple
+    predates_readers: bool = False  # approved unedited, before a reader it names existed
 
     @property
     def approved(self) -> bool:
@@ -341,6 +391,10 @@ class State:
         if not self.approved_digest:
             return ("source registry: sources.yaml is not approved by a person; nothing is a system of "
                     "record until `tendmem registry approve` and `config confirm`")
+        if not self.approved and self.predates_readers:
+            return ("source registry: sources.yaml was approved before this version's %s reader, "
+                    "which it names; approve it again (`tendmem registry approve` and `config confirm`) "
+                    "before it is used; nothing is a system of record until then" % ", ".join(LATER_READERS))
         if not self.approved:
             return ("source registry: sources.yaml does not match the approved digest (edited since a "
                     "person approved it); nothing is a system of record")

@@ -118,6 +118,10 @@ class SourceRoot:
         self.remote_off = remote_off or "no remote reader is wired in this process"
         self.credentialed = credentialed
         self._remote_reads = {}
+        # Locators whose cached result is a failed read made without
+        # credentials allowed (authorized=False): the only result a later
+        # subject approved for them may read past.
+        self._unauthorized_failures = set()
 
     def has_reader(self, ref) -> bool:
         return has_reader(ref)
@@ -126,12 +130,19 @@ class SourceRoot:
         """One fetch per locator for this root's life: every reader of the
         root sees the same snapshot (choice 100). Credentials are sent only
         when an approved registry entry names this locator for `subject`,
-        decided once, at the first read of the locator through this root;
-        the result is never fetched again, with or without them. A result
+        decided at the first read of the locator through this root; a
+        result is never fetched again, with or without them, except that a
+        failed read made with credentials not allowed never decides for a
+        later subject they are approved for: that subject reads again, with
+        them allowed, once (an issue's comments, for one, read only with a
+        token). A read made with them allowed is never repeated, whether it
+        succeeded or failed and whether or not a token was configured. A result
         read with credentials is shown only to a subject they are approved
         for; any other gets the fixed reason, never that content."""
         allowed = bool(self.credentialed(ref, subject)) if self.credentialed is not None else False
         cached = self._remote_reads.get(ref)
+        if cached is not None and allowed and ref in self._unauthorized_failures:
+            cached = None
         if cached is not None:
             if cached.credentialed and not allowed:
                 return Read(None, CREDENTIALED_FOR_ANOTHER)
@@ -147,6 +158,10 @@ class SourceRoot:
         # sent, not whether one was allowed, so a public result read with
         # no token configured is shared with every subject.
         self._remote_reads[ref] = found
+        if reader is not None and not allowed and not found.ok:
+            self._unauthorized_failures.add(ref)
+        else:
+            self._unauthorized_failures.discard(ref)
         return found
 
     @property
