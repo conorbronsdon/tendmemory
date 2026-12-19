@@ -104,7 +104,9 @@ def test_cli_budget_shows_the_caps(mstore, capsys):
 
 def test_cli_curate_refuses_an_unknown_curator(mstore, capsys):
     with pytest.raises(SystemExit):
-        run("--store", str(mstore.root), "curate", "pattern")
+        run("--store", str(mstore.root), "curate", "nonsense")
+    assert run("--store", str(mstore.root), "curate", "pattern") == 1
+    assert "curators.pattern" in capsys.readouterr().err
     assert run("--store", str(mstore.root), "curate", "contradiction") == 1
     assert "curators.contradiction" in capsys.readouterr().err
 

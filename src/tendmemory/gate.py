@@ -28,6 +28,8 @@ The gate reads sources and the store; it writes nothing.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -46,13 +48,13 @@ PASS, FLAG, REJECT, STALE = "pass", "flag", "reject", "stale"
 
 # Actions that change what the store believes (DESIGN section 5, Propose).
 BELIEF_CHANGES = ("supersede", "retract", "repoint", "add")
-# Actions this version can apply. `add` passes no gate yet (IMPLEMENTATION,
-# slice C choices).
-APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "flag")
+# Actions this version can apply. Only the optional `pattern` curator may
+# propose an `add` (_check_add).
+APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight", "flag", "add")
 
 KEYS = {"id", "action", "target", "base_sha256", "reasoning", "evidence", "confidence", "review_tier",
         "valid_to", "valid_from", "successor", "survivor", "survivor_sha256", "kind", "reason", "factor",
-        "cites", "depends_on", "bind_json", "demote_hot"}
+        "cites", "depends_on", "bind_json", "demote_hot", "record"}
 EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
 SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
 MAX_EVIDENCE = 10
@@ -64,7 +66,7 @@ FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "rea
                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
                "demote_hot": bool, "depends_on": list, "bind_json": dict, "cites": list, "review_source": dict,
                "resolved_from": str, "downgraded_from": str,
-               "held_for_person": bool}
+               "held_for_person": bool, "record": dict}
 MAX_FIELD_TEXT = 2000
 MAX_BODY = 65536
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -170,6 +172,7 @@ class GateContext:
     selection: set | None = None     # ids a runtime's proposals may target in this pass
     memory: MemoryIndex | None = None
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
+    reserved: set | None = None      # at curate: ids open adds already hold (pattern)
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -428,6 +431,12 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("unknown action")
     if action not in APPLIED:
         raise _Reject("%s is not applied by this version" % action)
+    if (action == "add") != (ctx.curator == "pattern"):
+        raise _Reject("only the pattern curator adds a record, and it proposes nothing else")
+    if action == "add":
+        return _check_add(store, proposal, ctx)
+    if "record" in proposal:
+        raise _Reject("only an add proposes a record")
     if ctx.curator == "contradiction" and ctx.phase == "curate" and action != "flag":
         # At apply, a person's resolution of its flag is the change.
         raise _Reject("the contradiction curator only flags")
@@ -577,6 +586,196 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         return GateResult(FLAG, [downgrade], flag)
     item["review_tier"] = 3 if "demote_hot" in item else review_tier(store, action, target, classes, confidence)
     return GateResult(PASS, reasons, item)
+
+
+def _check_add(store, proposal, ctx: GateContext) -> GateResult:
+    """A new record from the pattern curator. It rests on spans the kernel
+    reads and digests now, in at least two distinct files; anything it
+    cannot read is refused, never turned into a flag, since there is no
+    record a flag could be about. The subject must have no active record,
+    and the claim must not be a retracted one. Checks 4 and 5 compare
+    evidence with an existing record, so they do not apply: the kernel
+    stamps the new record's class from its sources at apply."""
+    from . import pattern
+
+    allowed = {"action", "record", "evidence", "reasoning", "confidence", "id"}
+    if ctx.phase == "apply":
+        allowed |= {"target", "base_sha256"}
+    extra = set(proposal) - allowed
+    if extra:
+        raise _Reject("an add takes no %s" % ", ".join(sorted(extra)))
+    payload = proposal.get("record")
+    problem = pattern.payload_problem(payload)
+    if problem:
+        raise _Reject(problem)
+    payload = {k: payload[k] for k in ("subject", "claim", "type") if k in payload}
+    from .credentials import find_credentials
+    from .sidecar import personal_data_shapes
+    # A regex can spell any value through escapes, so no shape check can
+    # clear one: an add's evidence uses another selector kind.
+    for e in proposal.get("evidence") or []:
+        select = e.get("select") if isinstance(e, dict) else None
+        if isinstance(select, dict) and select.get("kind") == "regex":
+            raise _Reject("an add's evidence may not use a regex selector; use a heading or line range")
+        # A json_path step decodes JSON escapes, so a backslash anywhere in
+        # a selector can spell a value the shape scan below never sees.
+        if any("\\" in v for v in _strings(select)):
+            raise _Reject("an add's selector may not contain a backslash: an escape can spell a value "
+                          "no shape check reads")
+    # Every string the proposal keeps, reasoning and selectors included: the
+    # run stores it, review prints it, and an evidence item is copied whole
+    # into the record's sources. An add never becomes a sensitive record, so
+    # personal data refuses it. Credential shapes are refused for every
+    # proposal before this branch (_check).
+    if any(personal_data_shapes(v) for v in _strings(proposal)):
+        raise _Reject("the proposed record holds personal data; capture it locally instead")
+    reasoning = _text(proposal.get("reasoning"), MAX_REASONING, "reasoning", required=True)
+    item = {"action": "add"}
+    if isinstance(proposal.get("id"), str):
+        item["id"] = proposal["id"]
+    if ctx.phase == "apply":
+        from .store import unsafe_id, valid_id
+        rid, base = proposal.get("target"), proposal.get("base_sha256")
+        if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
+            raise _Reject("the target is not a usable record id")
+        if base != pattern.add_digest(payload):
+            raise _Reject("the proposed record differs from the one reviewed (base_sha256 differs)")
+        if rid in store._taken_ids():
+            raise _Reject("id %s is already used in this store; ids are never reused" % rid)
+    else:
+        # The id must be free in the store and not held by an open add,
+        # earlier or kept in this pass, or two adds would race for one file.
+        from .store import _rand
+        rid = store._generate_id(payload["subject"])
+        stem = rid
+        while rid in (ctx.reserved or ()):
+            rid = "%s-%s" % (stem, _rand(6))
+        # The id is stored in the run and the rejection log; one spelled
+        # from a subject such as 415/555/0123 must not carry that shape.
+        if personal_data_shapes(rid) or find_credentials(rid):
+            raise _Reject("the record id generated from the subject would hold personal data; reword the subject")
+        base = pattern.add_digest(payload)
+    problem = pattern.holder_problem(store, payload)
+    if problem:
+        raise _Reject(problem)
+    item.update(target=rid, base_sha256=base, record=payload, reasoning=reasoning)
+    if "confidence" in proposal:
+        if proposal["confidence"] not in ("high", "medium", "low"):
+            raise _Reject("confidence is high, medium or low")
+        item["confidence"] = proposal["confidence"]
+    raw = proposal.get("evidence")
+    if not isinstance(raw, list) or len(raw) < pattern.MIN_EVIDENCE:
+        raise _Reject("an add rests on at least %d spans in different files (check 1)" % pattern.MIN_EVIDENCE)
+    authority = store._authority()
+    evidence, files, spans = [], set(), set()
+    for n, e in enumerate(raw, 1):
+        norm, entry, why_not = _evidence(store, e, n, payload["claim"], {}, ctx, {"subject": payload["subject"]},
+                                         authority)
+        if entry is None:
+            raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
+        # The locator as the file system spells it, relative to the source
+        # root, so another spelling (case on a case-insensitive disk) binds
+        # a rejection and counts as the same file.
+        # The canonical name passes the same shape checks as the proposal;
+        # one that does not is not stored, and the ref stays as given.
+        canonical = _canonical_ref(store, norm["ref"])
+        if canonical != norm["ref"] and not (personal_data_shapes(canonical) or find_credentials(canonical)):
+            # Classify the spelling that is stored: registry matching is
+            # exact, so curate, review and apply must see the same ref.
+            norm, entry, why_not = _evidence(store, dict(e, ref=canonical), n, payload["claim"], {}, ctx,
+                                             {"subject": payload["subject"]}, authority)
+            if entry is None:
+                raise _Reject("an add rests only on spans the kernel reads now: %s (check 3)" % why_not)
+        # One place is one file, whatever its name: a hard link or another
+        # spelling of a path is the same file. Several items may share a
+        # file, but only distinct files count. The same text in two files
+        # is two places, and so is the same text at two places in one file
+        # (one file still counts once); the very same span, the same file
+        # and selector, given twice is refused.
+        identity = _file_identity(store, norm["ref"])
+        if identity is None:
+            raise _Reject("evidence %d: the kernel cannot identify the file it read (check 3)" % n)
+        span_key = (identity, json.dumps(norm.get("select"), sort_keys=True), norm["sha256"])
+        if span_key in spans:
+            raise _Reject("evidence %d repeats a span another item already cites" % n)
+        spans.add(span_key)
+        files.add(identity)
+        evidence.append(norm)
+    if len(files) < pattern.MIN_EVIDENCE:
+        raise _Reject("an add rests on spans in at least %d different files; one place is not a pattern"
+                      % pattern.MIN_EVIDENCE)
+    item["evidence"] = evidence
+    if ctx.phase == "curate" and repeats_rejection(store, item):
+        raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
+    # The record the apply would write must pass the store's profile now.
+    from .review import Refused, _check_record
+    _, record, body = pattern.build_record(store, item, "check")
+    try:
+        _check_record(store, record, body)
+    except Refused as exc:
+        raise _Reject("the new record would be refused: %s" % exc) from None
+    item["review_tier"] = review_tier(store, "add", None, [], item.get("confidence"))
+    return GateResult(PASS, [], item)
+
+
+def _canonical_ref(store, ref):
+    """A local ref as the resolved path under the source root, each part in
+    its on-disk spelling. Path.resolve keeps the given case on POSIX, so
+    every part is matched against its directory listing: an exact name
+    wins, else the one name equal under casefold; none or several keep the
+    ref as given. Never keyed on inode or device: the rejection log is in
+    git, and those do not survive a clone. Hard links have no portable
+    canonical name; within one proposal, file identity catches them."""
+    status, _, path = locate(store, ref)
+    if status != "ok":
+        return ref
+    try:
+        top = store.source_root().root.resolve()
+        parts = path.relative_to(top).parts
+        here, spelled = top, []
+        for part in parts:
+            names = os.listdir(here)
+            if part not in names:
+                folded = [n for n in names if n.casefold() == part.casefold()]
+                if len(folded) != 1:
+                    return ref
+                part = folded[0]
+            spelled.append(part)
+            here = here / part
+    except (ValueError, OSError, RuntimeError):
+        return ref
+    rel = "/".join(spelled)
+    return rel if rel and is_local_ref(rel) else ref
+
+
+def _strings(value):
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _file_identity(store, ref):
+    """(device, inode) of the local file a locator resolves to, or None."""
+    import os
+
+    status, _, path = locate(store, ref)
+    if status != "ok" or path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    if not st.st_ino:
+        # No stable file id on this filesystem: fall back to the resolved path.
+        return ("path", os.path.normcase(str(path)))
+    return (st.st_dev, st.st_ino)
 
 
 def successor_dates(target: dict, item: dict, today) -> tuple:

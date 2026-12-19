@@ -402,11 +402,11 @@ def test_a_procedural_record_has_no_successor_in_this_version(tmp_path, clock, s
     assert res.outcome == REJECT and "rule" in " ".join(res.reasons)
 
 
-def test_add_is_refused_at_the_gate(setup):
+def test_add_is_refused_at_the_gate_outside_the_pattern_curator(setup):
     store, _, rid = setup
     res = run(store, {"action": "add", "target": rid, "base_sha256": record_digest(store, rid),
                       "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]})
-    assert res.outcome == REJECT and "not applied by this version" in " ".join(res.reasons)
+    assert res.outcome == REJECT and "only the pattern curator" in " ".join(res.reasons)
 
 
 def test_a_record_in_records_that_is_not_active_is_not_a_target(setup):

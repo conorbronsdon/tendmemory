@@ -63,9 +63,9 @@ PROVIDED = ("authority", "source-registry", "remote-readers", "ci", "context-dri
             "import-restore", "cost-ledger", "access-inheritance", "hybrid-index")
 
 # The extra-curators module's curators, each toggled on its own (MODULES
-# section 14). Pattern remains unavailable.
+# section 14). Every one is off in every preset.
 CURATORS = ("contradiction", "pattern", "lineage")
-CURATORS_BUILT = ("contradiction", "lineage")
+CURATORS_BUILT = ("contradiction", "pattern", "lineage")
 DEFAULT_CURATORS = {name: False for name in CURATORS}
 
 # The pass budget (DESIGN section 12): records reviewed, source reads and
@@ -368,7 +368,7 @@ def apply_change(config: dict, key: str, value) -> tuple:
             raise ConfigError("unknown curator: %s" % name)
         on = _parse_bool(value)
         if on and name not in CURATORS_BUILT:
-            raise ConfigError("the %s curator is not provided by this version (it arrives in v1.5)" % name)
+            raise ConfigError("the %s curator is not provided by this version" % name)
         new["curators"] = curators(new)
         new["curators"][name] = on
         if on and not new["modules"].get("extra-curators"):

@@ -705,7 +705,7 @@ a possible future signal.
 | Curator | Question | Output |
 |---|---|---|
 | `contradiction` | Do two active records give guidance that cannot both be followed? | Always `flag`, citing the two records' ids and digests, which the gate accepts for flags only. A person decides which is right. |
-| `pattern` | What recurring friction across sessions has no record yet? | Planned, unavailable. |
+| `pattern` | What recurring friction across sessions has no record yet? | `add` only, for human review. |
 | `lineage` | Does a derived claim conflict with a current direct parent? | `flag` for human review. |
 
 Enable each curator separately. To compare a [derived
@@ -733,6 +733,60 @@ the child and cites exactly the child and one conflicting direct parent.
 The gate rechecks selection and digests. The pass writes proposals and a
 receipt. A person can inspect the run with `tendmem review RUN`. There is
 no automatic regeneration.
+
+To look for a correction that keeps coming back, turn on `pattern` on its
+own and start in the store directory.
+
+```sh
+tendmem config set curators.pattern on
+tendmem curate pattern --plan
+```
+
+The plan lists the id, subject, type and claim of each eligible record, so
+a runtime can tell new friction from friction a record already covers. It
+omits bodies, sources, quotes, reader lists, sensitive records and any
+record with a reader list (restricted or empty), and it
+reads no source. The runtime proposes a JSON array of `add` items, or `[]`.
+Each add gives a `record` with `subject`, `claim` and optionally `type`
+(only `semantic`), its `reasoning`, and `evidence`: at least two
+spans with selectors, in at least two different files under the source
+root, such as saved session notes. Submit it with
+`tendmem curate pattern --proposals /path/to/adds.json`.
+
+The gate reads every span itself and refuses an add that rests on anything
+it cannot read and select now, on memory content, or on one file only. Two
+items in one file count once, even under two names for it, such as a hard
+link; the same text in two files counts as two places. The very same
+span (one file, one selector) given twice is refused; the same text at two
+places in one file is not, though that file still counts once. It refuses a subject
+an active record already holds, a retracted claim, personal-data or
+credential shapes anywhere in the proposal (reasoning and selectors
+included), any `regex` selector or any backslash in a selector (a
+pattern or a `json_path` escape can spell a value no shape check reads),
+any type but `semantic`, and any other field: an add never sets authority, access, hot delivery,
+lineage or its own id. The kernel assigns the id. One pass keeps one add
+per subject, and a subject whose add is still undecided in an earlier run
+gets no second one, including one a person accepted that has not been
+applied yet. An add whose apply went stale or was refused is closed for
+this rule, so a later pass may propose the subject again from fresh
+spans while the stale item also stays in the review queue; apply's
+subject check means at most one of them is ever written. Once an add is applied, the record governs its subject: if
+the record is later retracted, a new add may propose the subject again. A
+rejected add is not proposed again from the same spans, whatever its new
+subject, wording or selector, nor padded with extra spans from the same
+files (check 7): an add sharing a span with it must cite a file it did
+not. An add sharing no span with it is judged on its own. A span is its text in its file: the same text at another place in the same file is the same passage, and reaching the same text through another selector is still a replay. A replay citing a narrower or wider span (different text) is a new suggestion that a person sees again; that is an accepted limit.
+Paths are compared as the file system spells them under the source root,
+so another case spelling is the same path; a copy or hard link under
+another path is new evidence and needs a new review. The kernel assigns
+each add an id no record and no open add holds. The gate checks that two readable places
+exist; the person reviewing judges whether the correction really recurs,
+since copying a file can manufacture a second place. A person reviews each
+add, and a separate apply rechecks every span and the subject before it
+writes the record, stamped by the kernel from its sources. An add sets no
+reader list, so on a strict store, which requires one, `curate pattern`
+and its `--plan` are refused up front and show the runtime nothing;
+capture the record yourself there.
 
 **cost-ledger.** Run `tendmem budget --usage` to see weekly selection
 estimates, estimated input tokens per applied correction and an estimate

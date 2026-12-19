@@ -125,6 +125,36 @@ The original evidence and base digest still have to pass the gate. If the
 source could not be verified or the flag predates saved proposals, request
 a fresh proposal or supply a resolution of your own.
 
+## Review a new record from `pattern`
+
+The optional `pattern` curator proposes `add` items: a recurring
+correction that no record held when the curator ran. **Before** says
+that when curated no record held the subject (review does not look
+again; apply does), and **Proposed result** shows the subject and claim. Terminal
+review prints each evidence selector and the span as it reads now, while
+it still matches the digest the gate recorded; a long span is cut and
+marked, and a whole-file or credential-shaped span is withheld with its
+line count, so open the file. The target ID
+is assigned by the kernel and was not in the store when curated; apply
+checks it again. Read each
+evidence span: an add rests on at least two places, in different files.
+Accept it with `--accept ITEM` only if the spans show the same correction
+and the claim says no more than they do. Two files can hold one
+correction only because one was copied from the other: the gate checks
+that two places exist, and you judge whether the correction really
+recurs. Reject it otherwise; the same spans cannot propose it again
+under another subject, wording or selector, or padded with more spans
+from those files. The same text elsewhere in the same file counts as the
+same passage. A replay that cites a narrower or wider span (different
+text) is new and comes back to you; reject it again. An add about
+something else in the same files is still proposed. A copy or link of those files under another path comes
+back for a new review.
+
+Apply reads every span again. A span that changed returns the item as
+stale. A record that took the subject in the meantime refuses it. Run the
+curator again for a fresh proposal; a follow-up flag needs an existing
+record, so `--follow-up` does not apply to an add.
+
 ## Recheck a conflict
 
 A forced pass can replace a stale flag by raising another flag covering
@@ -157,9 +187,13 @@ a person's identity against another process with write access.
 The optional acceptance floor defaults to off. A floor of 0.25 means one
 accepted change in four. The rot curator counts proposals across three
 fully reviewed passes with changes and verified review receipts. Flags
-and incomplete reviews do not count. Other built-in curators already
-only flag. Below the floor, rot produces flags until a person resets the
-window. Check the budget or look for `flag_only` in the plan.
+and incomplete reviews do not count. The contradiction and lineage
+curators only flag. The optional `pattern` curator is outside the floor:
+its adds can create beliefs, but each needs a person's acceptance and a
+separate apply, and a flag-only add would have no record to flag. To slow
+it, reject its adds or turn it off with
+`tendmem config set curators.pattern off`. Below the floor, rot produces
+flags until a person resets the window. Check the budget or look for `flag_only` in the plan.
 
 ```sh
 tendmem config set curation.accept_floor 0.25

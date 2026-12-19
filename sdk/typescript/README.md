@@ -124,8 +124,10 @@ if (target) {
 ```
 
 The kernel also runs its own checks and can combine duplicate flags.
-`plan()` accepts `lint`, `rot` and `contradiction`. Only the latter two take
-runtime proposals. Pass an optional model name as the third argument to
+`plan()` accepts `lint`, `rot`, `contradiction`, `pattern` and `lineage`. All
+but `lint` take runtime proposals. A `pattern` proposal is an `AddProposal`:
+a new record's subject and claim resting on spans in at least two files
+(a `regex` selector is refused). Pass an optional model name as the third argument to
 `propose`. The SDK sends JSON over stdin. A pass commits a proposal run and
 receipt even if the gate refuses every item. Check `counts` and `rejected`.
 Review decisions, applying changes, confirmation, erasure, scrub and renewal

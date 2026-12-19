@@ -72,12 +72,13 @@ can be saved before the memory changes.
 
 ## Review changes
 
-Use the [review queue](REVIEW.md) for corrections to existing memories.
-Use the inbox for new captures.
+Use the [review queue](REVIEW.md) for corrections to existing memories and
+for new records the optional `pattern` curator proposes. Use the inbox for
+new captures.
 
 | Command | Use it to | Effect |
 | --- | --- | --- |
-| `curate` | Find stale evidence or conflicting claims. | Writes proposals by default |
+| `curate` | Find stale evidence, conflicting claims or recurring corrections. | Writes proposals by default |
 | `review` | Inspect proposals, decisions and outcomes. | Read. A person records decisions. |
 | `apply` | Recheck and carry out accepted changes. | Write using the reviewed decision digest |
 | `whatif` | Forecast [which memories a retraction affects](DEPENDENCIES.md). | Read |

@@ -74,7 +74,7 @@ def test_35_every_pass_receipt_names_curator_prompt_digest_runtime_and_unverifie
 
 
 def test_the_prompt_digest_is_the_kernels_own_and_changes_with_the_prompt():
-    for name in ("lint", "rot", "contradiction"):
+    for name in ("lint", "rot", "contradiction", "pattern", "lineage"):
         text = curate.prompt_text(name)
         assert text.strip()
         import hashlib
@@ -82,7 +82,7 @@ def test_the_prompt_digest_is_the_kernels_own_and_changes_with_the_prompt():
 
 
 def test_unknown_curator_is_refused(sstore):
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError, match="curators.pattern"):
         curate.curate(sstore, "pattern")
     with pytest.raises(StoreError):
         curate.curate(sstore, "nonsense")

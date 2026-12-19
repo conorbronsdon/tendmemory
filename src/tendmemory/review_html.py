@@ -60,29 +60,49 @@ def _text(value):
     return escape(visible(value).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
-def _span(store, evidence):
-    """Show a selected local span only if it still matches the gated digest."""
+def span_view(store, evidence):
+    """(status, span) for a selected local span, re-read now. The span comes
+    back only when it still matches the gated digest; status is one of
+    unavailable, legacy, changed, quoted, withheld or match. Shared by the
+    HTML viewer and the terminal review of an add."""
     ref, selector = evidence["ref"], evidence.get("select")
     if not _SELECTOR.is_valid(selector) or not evidence.get("sha256") or "unverified" in evidence:
-        return "<p>Selected span unavailable.</p>"
+        return "unavailable", None
     root = store.source_root(remote_sources=False)
     if (gate.locate(store, ref)[0] != "ok" or root.link_problem(ref)
             or selectors.validate(selector)):
-        return "<p>Selected span unavailable.</p>"
+        return "unavailable", None
     read = root.read(ref)
     selected = selectors.select(read.text, selector, ref) if read.ok else None
     if not selected or not selected.ok:
-        return "<p>Selected span unavailable.</p>"
+        return "unavailable", None
     if selected.legacy_digest(evidence["sha256"]):
-        return '<p class="warn">Unverifiable. ' + _text(selectors.LEGACY_TYPE) + '.</p>'
+        return "legacy", None
     if (selected.sha256 != evidence["sha256"]
             or ("quote" in evidence and selected.span != evidence["quote"])):
-        return '<p class="warn">Source changed. Run the curator again before deciding.</p>'
+        return "changed", None
     if "quote" in evidence:
-        return "<p>The selected span matches the quote above.</p>"
+        return "quoted", selected.span
     if selector.get("kind") == "whole" or len(selected.span) > 2000 or find_credentials(selected.span):
+        # Withheld text still reports its size, never its content.
+        return "withheld", selected.span
+    return "match", selected.span
+
+
+def _span(store, evidence):
+    """Show a selected local span only if it still matches the gated digest."""
+    status, span = span_view(store, evidence)
+    if status == "unavailable":
+        return "<p>Selected span unavailable.</p>"
+    if status == "legacy":
+        return '<p class="warn">Unverifiable. ' + _text(selectors.LEGACY_TYPE) + '.</p>'
+    if status == "changed":
+        return '<p class="warn">Source changed. Run the curator again before deciding.</p>'
+    if status == "quoted":
+        return "<p>The selected span matches the quote above.</p>"
+    if status == "withheld":
         return "<p>Digest matches. Span text withheld.</p>"
-    return f"<p>Selected span matches</p><blockquote>{_text(selected.span)}</blockquote>"
+    return f"<p>Selected span matches</p><blockquote>{_text(span)}</blockquote>"
 
 
 def _evidence(store, evidence):
@@ -148,6 +168,8 @@ def _item(store, item, decision, ancestors):
                 'or contains protected content.</p></article>')
     if credential_findings(item) or find_credentials(json.dumps(item)):
         return withheld
+    if item["action"] == "add":
+        return _add_item(store, item, decision)
     refs = [(item["target"], item["base_sha256"])]
     refs.extend((c["id"], c["sha256"]) for c in item.get("cites", []))
     proposed = item.get("original", item)
@@ -193,6 +215,29 @@ def _item(store, item, decision, ancestors):
         lines.append(_evidence(store, evidence))
     if not item["evidence"]:
         lines.append("<p>No source evidence attached.</p>")
+    return "".join(lines) + "</article>"
+
+
+def _add_item(store, item, decision):
+    """A pattern curator's new record: nothing before it, the proposed
+    subject and claim, and the spans it rests on."""
+    payload = item["record"]
+    lines = [
+        f'<article><small>{_text(item["id"])} · Tier {_text(item["review_tier"])} · '
+        f'{_text(item["origin"])}</small>',
+        f'<h2>Add · <code>{_text(item["target"])}</code></h2>',
+        f'<b>{_text(decision or "Open")}</b>',
+    ]
+    if item.get("confidence"):
+        lines.append(f'<p>Curator confidence · {_text(item["confidence"])}</p>')
+    lines.append(f'<div class="grid"><section><h3>Before</h3><p>When curated, no record held this subject.</p></section>'
+                 f'<section><h3>Proposed result</h3><blockquote>{_text(payload["claim"])}</blockquote>'
+                 f'<small>{_text(payload["subject"])} · {_text(payload.get("type", "semantic"))}</small>'
+                 f'</section></div>')
+    if item.get("reasoning"):
+        lines.append(f'<h3>Rationale · not evidence</h3><blockquote>{_text(item["reasoning"])}</blockquote>')
+    for evidence in item["evidence"]:
+        lines.append(_evidence(store, evidence))
     return "".join(lines) + "</article>"
 
 

@@ -50,6 +50,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
+| `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
 | `src/tendmemory/review.py` | `review` (show and decide) and `apply` |
 | `src/tendmemory/registry.py` | The source registry: parsing `sources.yaml`, subject prefixes, selector templates, structured fields (stage 2) |
@@ -1541,7 +1542,10 @@ Numbered after export and restore's 40 to 52.
     Anything but a flag citing exactly two active records, each bound by
     its digest, is rejected at curate; a flag with no citations, or
     evidence and no citations, is refused.
-    `pattern` and `lineage` are refused as not provided by this version.
+    `pattern` and `lineage` follow the same rule, each with its own
+    toggle, all three off in every preset. `lineage` only flags a child and
+    one direct parent by citation. `pattern` only proposes `add`
+    (choice 106).
 75. **Gate.** Every proposal is checked at curate and again in full at
     apply: shape and known fields (choice 88), credential shapes, an active
     non-sensitive target, `base_sha256` equal to the target's file now
@@ -1646,8 +1650,8 @@ Numbered after export and restore's 40 to 52.
     class), NFKC, case folded, whitespace collapsed (DESIGN test 2).
 82. **What apply writes in this version.** confirm, amend (adds sources or
     repairs a selector on the same locator; never the claim), supersede,
-    repoint, merge, retract, down_weight. The gate refuses `add` as not
-    applied by this version.
+    repoint, merge, retract, down_weight, and `add` from the `pattern`
+    curator only (choice 106).
     Supersede of a `procedural` record is refused (its successor would need
     a confirmation only a person can give).
 83. **Rejections.** `rejections.jsonl` holds the run, item id, action,
@@ -2040,6 +2044,107 @@ Numbered after slice C's 71 to 93.
     counting is `infra` in `project/infra/issues/412/title`. They now say
     `{4}`, the segment holding the number (eval/README.md, Fixture
     corrections).
+106. **The `pattern` curator and `add`.** `pattern` runs only with
+    `extra-curators` and `curators.pattern` on, apart from `contradiction`
+    and `lineage`. Its plan lists each eligible, non-sensitive record's id,
+    subject, type and claim inside the pass budget and reads no source,
+    leaving out any record with an `access.readers` list (restricted or
+    empty) or, with access-inheritance on, one the kernel's default-read
+    check (`access.read_problem`) withholds, since the runtime is not
+    among its readers. When the store's
+    profile requires a reader list on every record (strict), `curate
+    pattern` and `--plan` are refused before selection: no add could pass
+    there, so a pass could only disclose claims. Its
+    only action is `add`, and no other curator may propose one; a run of
+    any other curator holding an add, or a pattern run holding anything
+    else, is refused whole by the shape table (choice 72). An add carries
+    a `record` of `subject`, `claim` and optional `type` (`semantic` only:
+    an episodic record needs an event stage, and a recurring correction is
+    a standing fact), `reasoning` and evidence; the kernel sets `target`
+    to a fresh id and `base_sha256` to the digest of the canonical record
+    payload, which binds what a person reviews. The gate refuses an add
+    unless it rests on at least two spans the kernel reads and selects now,
+    in at least two distinct files, judged by file identity (device and
+    inode), so two names for one file count once and several items may
+    share a file; the same text in two files counts twice, the same text
+    at two places in one file is two spans of one file, and the same span
+    (file identity, selector and digest) given twice within one add is
+    refused; evidence it
+    cannot read is refused rather than flagged, since a flag needs an
+    existing record. Checks 2, 3 and 7 apply as to any proposal; checks 4
+    and 5 compare evidence with an existing record and do not. It also
+    refuses a subject an active or sensitive record holds, a retracted
+    claim, a claim an erase blocked from recapture, personal-data shapes in
+    any string the proposal keeps, `reasoning` and selectors included
+    (credential shapes are refused for every proposal), any `regex`
+    selector at all (an add never becomes a sensitive record, and a
+    pattern can spell an address through escapes such as `\x40` that no
+    shape check reads, so the rule fails closed), any backslash in any
+    string of a selector (a double-quoted `json_path` step decodes JSON
+    escapes such as `\u0040`; heading and table-row text match exactly
+    after trimming, with no decoding), and a record the store's profile would refuse: the
+    strict profile's required reader list, which an add never sets
+    (the curator is refused there up front). An add a person accepted holds its subject
+    until a counted apply receipt records an outcome (as the review queue
+    derives it). After a stale or refused apply a later pass may propose it
+    again from fresh spans; after an applied one the record and the holder
+    check govern the subject, so a retracted record frees it. A pass
+    verifies receipts only for a pattern run with an accepted add whose
+    record is not on disk stamped with that run's id
+    (`created_by.run_id`); a record at the id from anywhere else proves
+    nothing, and the receipts decide. The kernel-assigned id avoids ids
+    the store holds, ids open adds in earlier runs hold, and ids adds kept
+    earlier in the pass hold. One pass keeps one add per subject, counted only among
+    adds the pass keeps (one over the pass cap holds nothing, and a pattern
+    pass gate-checks at most `curation.proposals` runtime proposals, kept
+    or refused; every later one is refused as over the pass cap before the
+    gate reads any of its spans, so a pass makes at most 2 x that many x
+    `MAX_EVIDENCE` evidence checks, the factor 2 because a respelled ref
+    is checked again under its canonical name), and a
+    subject with an open add in an earlier run gets no second. A rejection of an add
+    refuses any later add whose evidence it covers, or that shares a span
+    with it and cites no file it did not (padding a replay with more spans
+    from the same files is still a repeat), whatever the subject. An add
+    sharing no span with it is new. Each kept evidence ref is rewritten to
+    the resolved path under the source root with every part matched
+    against its directory listing (an exact name, else the one name equal
+    under casefold; none or several keep the ref as given), because
+    `Path.resolve` keeps the given case on POSIX. A case respelling then
+    binds the rejection on Windows and macOS alike. Inode and device are
+    never used: the rejection log is in git and they do not survive a
+    clone. Hard links have no portable canonical name and count as new
+    paths. A canonical name holding a personal-data or credential shape
+    is not stored; the ref stays as given.
+    For an add, `rejections.jsonl` keeps the kernel-assigned id as its
+    target, a digest of each span's canonical locator and text digest
+    (no selector), and a digest of each cited locator. Accepted limits:
+    (a) the same text at another place in the same file is the same
+    passage, so the rejection covers it; (b) reaching the same text
+    through another selector form is still a replay, since the text
+    digest is unchanged; (c) a replay citing a narrower or wider span,
+    which is different text, is a new suggestion the person sees again.
+    The same text cited from new paths, copies or links included, is new
+    evidence for a new review; the gate checks that two readable places exist, and
+    the person reviewing judges whether the correction really recurs.
+    A refused proposal's summary in `proposals.json`, for every curator,
+    keeps the action only from the closed action set and the target only
+    when it is a usable record id holding no personal-data or credential
+    shape (a phone number can pass the id grammar); a gate reason holding a personal-data
+    or credential shape is replaced by a fixed notice.
+    Apply re-reads every span, checks the id is unused and the subject still
+    free, and writes `records/ID.md`: the reviewed subject and claim,
+    `mode: value`, the store's scope, the evidence as sources, one
+    `source_changed` condition per file, a `slow`/`low` review date and the
+    pass's run id, stamped by the kernel. Nothing else comes from the
+    runtime. Terminal review (`review`, and `--format diff`) prints each
+    add's selector and the span re-read now, only while its digest still
+    matches, capped at 1200 characters with the cut marked; a whole-file,
+    over-2000-character or credential-shaped span is withheld with its
+    line count, as in the HTML viewer, and a changed span shows the
+    failure instead. `review --follow-up` refuses an add explicitly: a
+    record at its id afterwards was not written by it and is not its
+    target. A stale or refused add cannot take a `review --follow-up`
+    flag, which needs an existing target; run the curator again.
 
 ## CLI surface choices (lane cli)
 
@@ -2192,11 +2297,10 @@ Set `CHROMIUM_PATH` to use a system binary.
 ## Not in this slice
 
 Importers (export and restore are here), `export --with-sensitive`, the
-in-browser review actions. The `pattern` and `lineage` curators and
-`model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
+in-browser review actions. `model-reviewers`. From slice B's area: the `imported, not yet reviewed` label, and maintenance moving
 records into `review/`. From slice C's area: `impact --ci` still counts
 every affected record, without matching accepted proposals; review cannot
-edit a proposal (reject it and propose again); `add` is not applied; check
+edit a proposal (reject it and propose again); `add` comes only from `pattern`; check
 4's successor from the same authority holder needs an identity this version
 does not have; the memory-content check covers this store's git objects and
 stores found on the evidence path, not other configured stores or exports

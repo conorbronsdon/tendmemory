@@ -415,6 +415,8 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     from .store import RECORD_DIRS
 
     rid = item["target"]
+    if item["action"] == "add":
+        return _add_writes(store, item, run)
     d, path = record_file(store, rid)
     if path is None:
         raise Refused("no record %s that is a regular file reached through no link" % rid)
@@ -507,6 +509,23 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         if text is not None and p != path and p.exists():
             raise Refused("%s exists already; ids are never reused" % p.relative_to(store.root).as_posix())
     return out
+
+
+def _add_writes(store, item, run) -> list:
+    """The one new record an accepted add writes, built by the kernel from
+    the reviewed subject, claim and re-read evidence (pattern.build_record)."""
+    from . import pattern
+
+    problem = pattern.holder_problem(store, item["record"])
+    if problem:
+        raise Refused(problem)
+    rid, record, body = pattern.build_record(store, item, run)
+    if rid in store._taken_ids():
+        raise Refused("id %s is already used in this store; ids are never reused" % rid)
+    path = store.root / "records" / (rid + ".md")
+    if os.path.lexists(path):
+        raise Refused("records/%s.md exists already; ids are never reused" % rid)
+    return [(path, render_record_file(_check_record(store, record, body), body))]
 
 
 def _successor(store, item, record, statement, run, today, at) -> tuple:
@@ -880,6 +899,8 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         span = e.get("quote")
         if span:
             lines += ["    > " + line for line in span.split("\n")]
+        if item.get("action") == "add" and isinstance(e, dict):
+            lines += _add_span_lines(store, e)
     for c in item.get("cites") or []:
         lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
     if "original" in item:
@@ -899,8 +920,51 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         lines.append("  " + dependency_preview(record, item))
     if succ and not as_diff:
         lines.append("  successor claim: " + " ".join(succ.get("claim", "").split()))
+    if item.get("action") == "add" and isinstance(item.get("record"), dict) and not as_diff:
+        lines.append("  new record (when curated, the target id was not in the store): subject %s"
+                     % item["record"].get("subject"))
+        lines.append("  proposed claim: " + " ".join(str(item["record"].get("claim", "")).split()))
     if as_diff and item.get("action") not in ("flag",):
         lines += _diff(store, item, run)
+    return lines
+
+
+TERMINAL_SPAN_CHARS = 1200
+
+
+def _add_span_lines(store, evidence) -> list:
+    """An add's evidence as a person must judge it: the selector and the
+    span the kernel reads now, shown only while it matches the digest the
+    gate recorded. The HTML viewer's rules apply: a whole-file, very long
+    or credential-shaped span is withheld (its line count is shown)."""
+    from . import selectors
+    from .review_html import _SELECTOR, span_view
+
+    lines = []
+    if _SELECTOR.is_valid(evidence.get("select")):
+        lines.append("    selector: " + selectors.describe(evidence["select"]))
+    try:
+        status, span = span_view(store, evidence)
+    except (OSError, ValueError, RuntimeError):
+        status, span = "unavailable", None
+    if status == "unavailable":
+        return lines + ["    span: unavailable now; do not accept on this evidence"]
+    if status == "legacy":
+        return lines + ["    span: unverifiable (%s)" % selectors.LEGACY_TYPE]
+    if status == "changed":
+        return lines + ["    span: the source changed since the gate read it; run the curator again"]
+    if status == "quoted":
+        return lines + ["    span: re-read now; it matches the quote above"]
+    if status == "withheld":
+        return lines + ["    span: digest matches; text withheld (whole file, over 2000 characters or "
+                        "credential-shaped), %d lines; open %s to read it" % (len(span.splitlines()), evidence["ref"])]
+    text, cut = span, False
+    if len(text) > TERMINAL_SPAN_CHARS:
+        text, cut = text[:TERMINAL_SPAN_CHARS], True
+    lines.append("    span (re-read now, digest matches):")
+    lines += ["    | " + line for line in text.split("\n")]
+    if cut:
+        lines.append("    | [truncated at %d of %d characters]" % (TERMINAL_SPAN_CHARS, len(span)))
     return lines
 
 

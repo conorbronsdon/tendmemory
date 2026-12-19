@@ -39,7 +39,7 @@ ACTIONS = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 # The curators whose runs live here: the passes (curate.CURATORS) and a
 # person's or agent's direct request (`tendmem retract` or a client proposal). `migrate` keeps
 # its own batches in proposals/ and reads them itself.
-RUN_CURATORS = ("lint", "rot", "contradiction", "lineage", "retract", "propose")
+RUN_CURATORS = ("lint", "rot", "contradiction", "pattern", "lineage", "retract", "propose")
 # How a person may resolve a flag (review.decide --resolve).
 RESOLUTIONS = ("original", "retract:never_true", "retract:withdrawn", "confirm", "supersede")
 
@@ -242,8 +242,8 @@ def _need(ok) -> None:
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 FLAG_REF_RE = re.compile(r"^\d{8}T\d{6}Z-[a-z]+-[a-z0-9]{6}#[a-z]+-%s$" % ITEM_NUMBER)
-# Changes the kernel applies; `add` passes no gate in this version, so no
-# stored item carries it.
+# Changes a flag may have been downgraded from. An `add` never is: the gate
+# refuses an add it cannot pass, since a flag needs an existing record.
 CHANGES = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down_weight")
 
 
@@ -344,6 +344,9 @@ FIELDS = {
     "report_digest": _hex,
     "original": lambda v: isinstance(v, dict),
     "review_source": _REVIEW_SOURCE, "resolved_from": _item_id,
+    # A pattern curator's new record: only what the runtime may propose. The
+    # kernel builds every other field at apply (pattern.build_record).
+    "record": _object({"subject": _text, "claim": _text}, {"type": _one_of("semantic")}),
 }
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
@@ -355,6 +358,9 @@ ACTION_KEYS = {
     "merge": (("survivor", "survivor_sha256"), ()),
     "down_weight": (("factor", "reason"), ()),
     "flag": (("reasoning",), ("cites", "bound", "downgraded_from", "original", "report_for", "report_digest")),
+    # The target of an add is the id the kernel assigned to the new record,
+    # and base_sha256 binds the proposed record payload (pattern.add_digest).
+    "add": (("record", "reasoning"), ()),
 }
 # What every item of a kind has (required) and may have (optional).
 ITEM_KEYS = {
@@ -383,9 +389,13 @@ def _item_shape(item, kind: str) -> None:
     _need(isinstance(item, dict))
     action = item.get("action")
     _need(action in ACTION_KEYS and (action != "flag" or kind == "run"))
+    _need(action != "add" or kind in ("run", "accepted"))
     required, optional = ITEM_KEYS[kind]
     more, maybe = ACTION_KEYS[action]
     _closed(item, required + more, optional + maybe)
+    if action == "add":
+        from .pattern import add_shape_ok
+        _need(add_shape_ok(item))
     if "demote_hot" in item:
         _need(item.get("origin") == "request" and not item["evidence"] and item.get("held_for_person") is True
               and item.get("review_tier") == 3 and "bind_json" not in item and "depends_on" not in item)
@@ -435,6 +445,8 @@ def _proposals_shape(run: str, data) -> None:
         _item_shape(item, "run")
         if "demote_hot" in item:
             _need(data["curator"] == "propose")
+        # Only the pattern curator adds, and it does nothing else.
+        _need((item["action"] == "add") == (data["curator"] == "pattern"))
         if data["curator"] == "lineage":
             _need(item["action"] == "flag" and not item.get("evidence"))
             _need(len(item.get("cites", [])) == 2 and len(flag_record_ids(item)) == 2)
@@ -677,7 +689,16 @@ def _digests(item: dict) -> list:
     out = []
     for e in item.get("evidence") or []:
         if isinstance(e, dict) and isinstance(e.get("sha256"), str):
-            out.append(e["sha256"])
+            if item.get("action") == "add":
+                # The same text in another file is another place (pattern
+                # adds), so an add's rejection binds each span's text to its
+                # (canonical) file, whatever selector reached it, and
+                # records each cited file on its own (see repeats_rejection).
+                # The same text elsewhere in one file is the same passage.
+                out.append(digest({"ref": e.get("ref"), "sha256": e["sha256"]}))
+                out.append(digest({"file": e.get("ref")}))
+            else:
+                out.append(e["sha256"])
     for c in item.get("cites") or []:
         if isinstance(c, dict) and isinstance(c.get("sha256"), str):
             out.append(c["sha256"])
@@ -689,6 +710,15 @@ def rejection_key(item: dict) -> tuple:
         return "demote_hot", item.get("target")
     action = item.get("downgraded_from") or item.get("action")
     return action, item.get("target")
+
+
+def _same_rejection(action, target, entry) -> bool:
+    if entry.get("action") != action:
+        return False
+    # An add names an id the kernel assigned for one pass, so a replay gets
+    # another. Any rejected add whose evidence covers it is the same
+    # suggestion, whatever its subject or wording now.
+    return action == "add" or entry.get("target") == target
 
 
 def append_rejection(store, run: str, item: dict) -> Path:
@@ -730,10 +760,17 @@ def repeats_rejection(store, item: dict):
     """The rejection entry this item repeats with no new evidence, or None."""
     action, target = rejection_key(item)
     mine = set(_digests(item))
+    files = set()
+    if action == "add":
+        # An add that shares a span with a rejected add and cites no file
+        # it did not is a padded replay. One sharing no span is about
+        # something else, even in the same files.
+        files = {digest({"file": e.get("ref")}) for e in item.get("evidence") or [] if isinstance(e, dict)}
+    spans = mine - files
     for entry in rejections(store):
-        if entry.get("action") == action and entry.get("target") == target:
+        if _same_rejection(action, target, entry):
             theirs = set(entry.get("evidence") or [])
-            if mine <= theirs:
+            if spans <= theirs or (files and files <= theirs and spans & theirs):
                 return entry
     return None
 
