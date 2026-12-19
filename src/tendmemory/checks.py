@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,6 +137,18 @@ def combine(outcomes) -> str:
     return VERIFIED
 
 
+def _read_retrying(path) -> str:
+    """read_text, waiting out a sharing conflict. On Windows a file that
+    another process is replacing briefly refuses to open; taken as empty,
+    the next save would drop every entry and the curator queue with them."""
+    for _ in range(20):
+        try:
+            return read_text(path)
+        except PermissionError:
+            time.sleep(0.01)
+    return read_text(path)
+
+
 class ChecksFile:
     """`.derived/checks.json`: the last completed check per record.
 
@@ -158,7 +171,7 @@ class ChecksFile:
         if not plain_file_under(self.path.parent.parent, path):
             return empty
         try:
-            data = audit_json.loads(read_text(path))
+            data = audit_json.loads(_read_retrying(path))
         except (OSError, ValueError, RecursionError):
             return empty
         return data if isinstance(data, dict) else empty
