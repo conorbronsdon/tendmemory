@@ -29,7 +29,9 @@ Rules:
    without personal details. Do not propose a rule: a person decides what
    becomes one. Propose each correction once: an add citing the same
    spans as one awaiting review, rejected, or written to a still-active
-   record is refused, whatever its subject.
+   record is refused, whatever its subject. Adds are compared by spans,
+   not claims, so select only the lines of each correction: two
+   corrections cited through one shared section count as one.
 4. If nothing recurs, return `[]`.
 
 Output a JSON list of adds and pass it back with

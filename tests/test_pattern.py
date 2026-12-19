@@ -1157,6 +1157,42 @@ def test_a_reopened_add_and_its_replacement_write_one_record(pstore, monkeypatch
     assert applied == [["pattern-001"], []]
 
 
+def _narrow_and_wide(store, src):
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    narrow = curate.curate(store, "pattern", proposals=[add()])
+    wide = curate.curate(store, "pattern", proposals=[add(subject=OTHER, evidence=[
+        heading("notes/session-a.md"), heading("notes/session-b.md"), heading("notes/session-c.md")])])
+    # Kept at curate: it cites a file the open add does not.
+    assert [i["record"]["subject"] for i in wide.items] == [OTHER], wide.rejected
+    reviews = {run.run: review.decide(store, run.run, accept=["pattern-001"], confirm_as_person=True)
+               for run in (narrow, wide)}
+    return narrow.run, wide.run, reviews
+
+
+@pytest.mark.parametrize("wide_first", [False, True])
+def test_a_wider_twin_and_its_narrower_one_write_one_record_in_either_order(pstore, src, wide_first):
+    narrow, wide, reviews = _narrow_and_wide(pstore, src)
+    first, second = (wide, narrow) if wide_first else (narrow, wide)
+    assert review.apply(pstore, first, reviews[first]["review_sha256"]).applied == ["pattern-001"]
+    result = review.apply(pstore, second, reviews[second]["review_sha256"])
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first]
+
+
+def test_twins_accepted_in_one_review_write_one_record(pstore, monkeypatch):
+    from tendmemory import proposals
+
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False, raising=False)
+        both = curate.curate(pstore, "pattern", proposals=[add(), add(subject=OTHER)])
+    assert [i["record"]["subject"] for i in both.items] == [SUBJECT, OTHER], both.rejected
+    decision = review.decide(pstore, both.run, accept=["pattern-001", "pattern-002"], confirm_as_person=True)
+    result = review.apply(pstore, both.run, decision["review_sha256"])
+    assert result.applied == ["pattern-001"]
+    assert [r["id"] for r in result.refused] == ["pattern-002"] and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % both.run]
+
+
 @pytest.mark.parametrize("state", ["this pass", "open", "applied"])
 def test_other_evidence_under_any_subject_is_still_its_own_change(pstore, src, state):
     commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n",

@@ -516,7 +516,7 @@ def _pattern_runs(store):
 
 
 def applied_adds(store) -> list:
-    """(run, item id, digests) for every add that applied and whose record
+    """(run, item id, (spans, files)) for every add that applied and whose record
     is still active: the record at its target is stamped with that run's
     id (created_by.run_id) and is active. Apply refuses a new add repeating
     one (check 7's span rule), whatever its subject, so one correction is
@@ -526,13 +526,13 @@ def applied_adds(store) -> list:
     one, its record file, once per apply (the gate context keeps the list).
     Both are reads apply already makes of its own run and records; no
     receipt is walked."""
-    from .proposals import _digests
+    from .proposals import evidence_key
 
     out = []
     for run, data, _, written in _pattern_runs(store):
         for item in data["items"]:
             if item["action"] == "add" and written.get(item["id"]) is True:
-                out.append((run, item["id"], set(_digests(item))))
+                out.append((run, item["id"], evidence_key(item)))
     return out
 
 

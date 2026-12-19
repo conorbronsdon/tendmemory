@@ -780,8 +780,13 @@ The same span rule keeps one recurring correction to one change whatever
 its subject: an add that repeats an add kept earlier in the pass, one
 still open in an earlier run, or one that applied and whose record is
 still active is refused, under any subject. Rejections are checked at
-curate; at apply an add is refused if a twin's record is already active,
-so two twins accepted together write one record.
+curate. At apply an add is refused if an add whose record is still active
+covers it by that rule, or cited only spans it cites (a wider twin), so
+twins accepted together write one record whatever the apply order; two adds
+that each cite a span the other does not can both be written. Adds are
+compared by spans, not claims: two different corrections selected through
+the same section count as one, so the runtime should select only the lines
+of each correction.
 Paths are compared as the file system spells them under the source root,
 so another case spelling is the same path; a copy or hard link under
 another path is new evidence and needs a new review. The kernel assigns

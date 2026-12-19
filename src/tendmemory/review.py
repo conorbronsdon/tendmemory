@@ -714,8 +714,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 result.applied.append(iid)
                 if item.get("action") == "add" and ctx.applied is not None:
                     # A later add in this apply compares with this one too.
-                    from .proposals import _digests
-                    ctx.applied.append((run, iid, set(_digests(item))))
+                    from .proposals import evidence_key
+                    ctx.applied.append((run, iid, evidence_key(item)))
             paths = list(before)
             receipt = store._write_receipt({
                 "kind": "apply", "run": run, "review_seq": seq, "review_sha256": confirm, "by": store.runtime,

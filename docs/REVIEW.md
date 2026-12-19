@@ -147,7 +147,10 @@ under another subject, wording or selector, or padded with more spans
 from those files. The same text elsewhere in the same file counts as the
 same passage. A replay that cites a narrower or wider span (different
 text) is new and comes back to you; reject it again. An add about
-something else in the same files is still proposed. A copy or link of those files under another path comes
+something else in the same files is still proposed when its spans differ.
+Adds are compared by spans, not claims: two different corrections cited
+through the same section count as one, so the curator should select only
+the lines of each correction. A copy or link of those files under another path comes
 back for a new review. One correction is one change whatever its
 subject: an add whose spans repeat another add still awaiting review, or
 one whose record is active, is refused under a reworded subject too.
@@ -155,8 +158,14 @@ one whose record is active, is refused under a reworded subject too.
 Apply reads every span again. A span that changed returns the item as
 stale. A record that took the subject in the meantime refuses it, and so
 does an active record written by another add with the same spans under any
-subject: accepting both of two twins writes one record. Rejecting one twin
-does not stop the other you accepted. Run the
+subject, or by one whose spans it covers: accepting both of two twins
+writes one record, whichever applies first. Two adds that each cite a span
+the other does not are different corrections and can both be written.
+Rejecting one twin does not stop the other you accepted. To replace an
+undecided add whose source changed, accept and apply it first so apply
+records it as stale; rejecting it instead makes check 7 refuse the
+replacement too, since the replacement still cites its unchanged spans
+(#71). Run the
 curator again for a fresh proposal; a follow-up flag needs an existing
 record, so `--follow-up` does not apply to an add.
 
