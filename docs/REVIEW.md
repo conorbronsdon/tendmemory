@@ -157,10 +157,11 @@ one whose record is active, is refused under a reworded subject too.
 
 Apply reads every span again. A span that changed returns the item as
 stale. A record that took the subject in the meantime refuses it, and so
-does an active record written by another add with the same spans under any
-subject, or by one whose spans it covers: accepting both of two twins
-writes one record, whichever applies first. Two adds that each cite a span
-the other does not are different corrections and can both be written.
+does an active record written by another add, under any subject, when the
+two repeat each other by the span rule either way: accepting both of two
+twins writes one record, whichever applies first. Two adds can both be
+written only if they share no span, or each cites a file the other does
+not and neither covers all of the other's spans.
 Rejecting one twin does not stop the other you accepted. To replace an
 undecided add whose source changed, accept and apply it first so apply
 records it as stale; rejecting it instead makes check 7 refuse the

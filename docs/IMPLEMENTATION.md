@@ -2117,14 +2117,16 @@ Numbered after slice C's 71 to 93.
     Rejections are compared at curate only, so a rejected twin never
     overrides a person's acceptance of the other, and a stale add rejected
     after its fresh replacement was curated does not stop the replacement.
-    At apply the gate refuses an add whose evidence repeats, by the same
-    rule, an add that already applied and whose record is still active, or
-    whose spans include every span that add cited (a wider twin applied
-    after the narrower one), never comparing the item with itself: twins
-    both accepted, in either apply order, or a failed add re-accepted
-    after its replacement applied, write one record. Two adds that each
-    cite a span the other does not can both be written; adds are compared
-    by spans, not claims. Apply
+    At apply the gate refuses an add when it and an add that already
+    applied, whose record is still active, repeat each other by the same
+    rule in either direction (one covers all of the other's spans, or they
+    share a span and one cites no file the other does not), never
+    comparing the item with itself. The relation is symmetric, so apply
+    order does not matter: twins both accepted, or a failed add
+    re-accepted after its replacement applied, write one record. Two adds
+    can both be written only if they share no span, or each cites a file
+    the other does not and neither covers all of the other's spans; adds
+    are compared by spans, not claims. Apply
     reads that list once (`curate.applied_adds`: every pattern run, and the
     record of each accepted add in one, both reads apply already makes; no
     receipt walk) and adds each add it writes to it. Each kept evidence ref is rewritten to

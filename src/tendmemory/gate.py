@@ -711,9 +711,10 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     if ctx.phase == "apply":
         # One correction is one record: an add is refused when an add that
         # already applied, under any subject, still has an active record and
-        # either covers this one by check 7's span rule, or this one covers
-        # every span it cited (a wider twin applied after it). The test runs
-        # both ways, so the outcome does not depend on apply order. The item
+        # the two repeat each other by check 7's span rule in either
+        # direction (one covers every span of the other, or they share a
+        # span and one cites no file the other does not). The relation is
+        # symmetric, so the outcome does not depend on apply order. The item
         # itself is never compared with its own entry.
         from .curate import applied_adds
         from .proposals import evidence_key, repeats
@@ -722,7 +723,7 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
             ctx.applied = applied_adds(store)
         mine, own = evidence_key(item), ((ctx.review or {}).get("run"), item.get("id"))
         for run, iid, (spans, files) in ctx.applied:
-            if (run, iid) != own and (repeats(mine, spans | files) or spans <= mine[0]):
+            if (run, iid) != own and (repeats(mine, spans | files) or repeats((spans, files), mine[0] | mine[1])):
                 raise _Reject("an add with the same evidence applied in %s and its record is active" % run)
     # The record the apply would write must pass the store's profile now.
     from .review import Refused, _check_record

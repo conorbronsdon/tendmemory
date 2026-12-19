@@ -1193,6 +1193,51 @@ def test_twins_accepted_in_one_review_write_one_record(pstore, monkeypatch):
         "an add with the same evidence applied in %s and its record is active" % both.run]
 
 
+B2 = {"ref": "notes/session-b.md", "select": {"kind": "lines", "from": 1, "to": 1}}
+
+
+def _accept_both(store, first, second):
+    return {run: review.decide(store, run, accept=["pattern-001"], confirm_as_person=True)
+            for run in (first, second)}
+
+
+def _apply_in_order(store, runs, reviews):
+    return [review.apply(store, run, reviews[run]["review_sha256"]) for run in runs]
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_an_add_sharing_a_span_with_one_citing_a_new_file_writes_one_record(pstore, src, b_first):
+    # A cites a1, b1; B (reworded) cites a1, b2 and c1. Curate keeps B for
+    # its new file; apply writes one of them whichever applies first.
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    a = curate.curate(pstore, "pattern", proposals=[add()])
+    b = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
+        heading("notes/session-a.md"), B2, heading("notes/session-c.md")])])
+    assert [i["record"]["subject"] for i in b.items] == [OTHER], b.rejected
+    order = [b.run, a.run] if b_first else [a.run, b.run]
+    first, second = _apply_in_order(pstore, order, _accept_both(pstore, a.run, b.run))
+    assert first.applied == ["pattern-001"] and not second.applied
+    assert second.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % order[0]]
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_adds_sharing_a_span_in_the_same_files_write_one_record(pstore, monkeypatch, b_first):
+    from tendmemory import proposals
+
+    a = curate.curate(pstore, "pattern", proposals=[add()])
+    with monkeypatch.context() as m:
+        # Curate would refuse B against the open A; made as a pre-existing twin.
+        m.setattr(proposals, "repeats", lambda *args: False, raising=False)
+        b = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
+            heading("notes/session-a.md"), B2])])
+    assert [i["record"]["subject"] for i in b.items] == [OTHER], b.rejected
+    order = [b.run, a.run] if b_first else [a.run, b.run]
+    first, second = _apply_in_order(pstore, order, _accept_both(pstore, a.run, b.run))
+    assert first.applied == ["pattern-001"] and not second.applied
+    assert "applied in %s" % order[0] in second.refused[0]["reasons"][0]
+
+
 @pytest.mark.parametrize("state", ["this pass", "open", "applied"])
 def test_other_evidence_under_any_subject_is_still_its_own_change(pstore, src, state):
     commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n",
