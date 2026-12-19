@@ -70,3 +70,22 @@ def test_concurrent_snapshots_use_separate_staging_files(sstore):
     assert "before" in json.loads(cache.queue_path.read_bytes())
     assert scratch.read_bytes() == b"unrelated"
     assert not list(cache.path.parent.rglob(".tendmem-*.tmp"))
+
+
+def test_a_momentary_sharing_conflict_does_not_empty_the_cache(sstore, monkeypatch):
+    """Windows refuses to open a file while another process replaces it. Read
+    as empty, the next save would drop the other entries and the queue."""
+    saved(sstore, "before")
+    real, refused = checks.read_text, set()
+
+    def busy_once(path):
+        if path not in refused:
+            refused.add(path)
+            raise PermissionError("being replaced")
+        return real(path)
+
+    monkeypatch.setattr(checks, "read_text", busy_once)
+    cache = saved(sstore, "after")
+    assert refused == {cache.path, cache.queue_path}
+    assert set(json.loads(cache.path.read_bytes())["records"]) == {"before", "after"}
+    assert set(json.loads(cache.queue_path.read_bytes())) == {"before", "after"}
