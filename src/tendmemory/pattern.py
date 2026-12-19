@@ -39,7 +39,9 @@ def add_shape_ok(item: dict) -> bool:
     """Stored-shape rules between an add's fields (proposals._item_shape)."""
     payload = item.get("record")
     evidence = item.get("evidence") or []
-    refs = {e.get("ref") for e in evidence if isinstance(e, dict)}
+    # Only string refs count: a list or dict ref fails the shape check
+    # instead of raising, so one malformed run is refused, not fatal.
+    refs = {e["ref"] for e in evidence if isinstance(e, dict) and isinstance(e.get("ref"), str)}
     return (isinstance(payload, dict) and item.get("base_sha256") == add_digest(payload)
             and item.get("origin") == "runtime" and "cites" not in item
             and len(evidence) >= MIN_EVIDENCE and len(refs) >= MIN_EVIDENCE

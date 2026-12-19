@@ -41,10 +41,15 @@ def render(data):
     lines = ["Recorded apply outcomes for " + data["run"]]
     for row in data["items"]:
         lines.append("  review {review_seq}  {id}  {action}  {target}  {outcome}".format(**row))
-    if any(row["outcome"] != "applied" for row in data["items"]):
-        lines.extend(["A retry needs a new decision. Check the latest evidence before proposing a correction.",
-                      "To request a fresh flag, run tendmem review %s --follow-up ITEM --confirm-as-person"
-                      % data["run"]])
+    failed = [row for row in data["items"] if row["outcome"] != "applied"]
+    if failed:
+        lines.append("A retry needs a new decision. Check the latest evidence before proposing a correction.")
+    if any(row["action"] != "add" for row in failed):
+        lines.append("To request a fresh flag, run tendmem review %s --follow-up ITEM --confirm-as-person"
+                     % data["run"])
+    if any(row["action"] == "add" for row in failed):
+        # A follow-up flag needs an existing target, which an add never has.
+        lines.append("For an add that was not applied, run the pattern curator again; --follow-up does not apply")
     return "\n".join(lines)
 
 

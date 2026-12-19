@@ -1016,3 +1016,36 @@ def test_evidence_authority_is_classified_on_the_stored_spelling(registered, src
     [item] = result.items
     assert [(e["ref"], e["authority"]) for e in item["evidence"]] == [
         ("ops/approvals.md", "system_of_record"), ("notes/session-b.md", "agent_report")]
+
+
+# ------------------------------------------------------------ review round 13
+
+
+@pytest.mark.parametrize("bad_ref", [["x"], {"ref": "notes/session-a.md"}])
+def test_a_non_string_stored_ref_refuses_that_run_and_later_passes_still_run(pstore, bad_ref):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    _tamper(pstore, run, _first(lambda i: i["evidence"][1].update(ref=bad_ref)))
+    with pytest.raises(ProposalError):
+        load_run(pstore, run)
+    later = curate.curate(pstore, "pattern", proposals=[add(subject="project/other/after", claim="Another one.")])
+    assert [i["action"] for i in later.items] == ["add"]
+
+
+def test_outcomes_for_a_refused_add_point_to_the_curator_not_a_follow_up(pstore):
+    from tendmemory import follow_up
+
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    decision = review.decide(pstore, run.run, accept=["pattern-001"], confirm_as_person=True)
+    pstore.capture(basic_input(id=run.items[0]["target"], subject="project/elsewhere"))
+    assert review.apply(pstore, run.run, decision["review_sha256"]).refused
+    text = follow_up.render(follow_up.outcomes(pstore, run.run))
+    assert "run the pattern curator again" in text and "--follow-up ITEM" not in text
+
+
+@pytest.mark.parametrize("bad_ref", [["x"], {"ref": "notes/session-a.md"}])
+def test_the_add_shape_check_refuses_a_non_string_ref_without_raising(pstore, bad_ref):
+    from tendmemory.pattern import add_shape_ok
+
+    item = curate.curate(pstore, "pattern", proposals=[add()]).items[0]
+    item["evidence"][1]["ref"] = bad_ref
+    assert add_shape_ok(item) is False

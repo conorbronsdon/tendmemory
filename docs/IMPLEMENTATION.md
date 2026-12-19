@@ -2091,8 +2091,9 @@ Numbered after slice C's 71 to 93.
     adds the pass keeps (one over the pass cap holds nothing, and a pattern
     pass gate-checks at most `curation.proposals` runtime proposals, kept
     or refused; every later one is refused as over the pass cap before the
-    gate reads any of its spans, so a pass reads at most that many times
-    `MAX_EVIDENCE` spans), and a
+    gate reads any of its spans, so a pass makes at most 2 x that many x
+    `MAX_EVIDENCE` evidence checks, the factor 2 because a respelled ref
+    is checked again under its canonical name), and a
     subject with an open add in an earlier run gets no second. A rejection of an add
     refuses any later add whose evidence it covers, or that shares a span
     with it and cites no file it did not (padding a replay with more spans

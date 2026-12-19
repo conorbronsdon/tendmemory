@@ -615,7 +615,9 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                 if curator == "pattern" and origin == "runtime" and n > cap:
                     # The gate reads every evidence span of an add, kept or
                     # refused, so a pass gate-checks at most `cap` runtime
-                    # proposals: at most cap x MAX_EVIDENCE reads (#73).
+                    # proposals. A respelled ref is checked again under its
+                    # canonical name, so at most 2 x cap x MAX_EVIDENCE
+                    # evidence checks (#73).
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
                     continue
                 result = gt.check(store, p, c)
