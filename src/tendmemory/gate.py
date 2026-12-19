@@ -173,6 +173,7 @@ class GateContext:
     memory: MemoryIndex | None = None
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
     reserved: set | None = None      # at curate: ids open adds already hold (pattern)
+    applied: list | None = None      # at apply: (run, item, digests) of applied adds, loaded once
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -707,6 +708,23 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     item["evidence"] = evidence
     if ctx.phase == "curate" and repeats_rejection(store, item):
         raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
+    if ctx.phase == "apply":
+        # One correction is one record: an add is refused when an add that
+        # already applied, under any subject, still has an active record and
+        # the two repeat each other by check 7's span rule in either
+        # direction (one covers every span of the other, or they share a
+        # span and one cites no file the other does not). The relation is
+        # symmetric, so the outcome does not depend on apply order. The item
+        # itself is never compared with its own entry.
+        from .curate import applied_adds
+        from .proposals import evidence_key, repeats
+
+        if ctx.applied is None:
+            ctx.applied = applied_adds(store)
+        mine, own = evidence_key(item), ((ctx.review or {}).get("run"), item.get("id"))
+        for run, iid, (spans, files) in ctx.applied:
+            if (run, iid) != own and (repeats(mine, spans | files) or repeats((spans, files), mine[0] | mine[1])):
+                raise _Reject("an add with the same evidence applied in %s and its record is active" % run)
     # The record the apply would write must pass the store's profile now.
     from .review import Refused, _check_record
     _, record, body = pattern.build_record(store, item, "check")

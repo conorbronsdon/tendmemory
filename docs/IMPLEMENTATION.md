@@ -2105,7 +2105,31 @@ Numbered after slice C's 71 to 93.
     refuses any later add whose evidence it covers, or that shares a span
     with it and cites no file it did not (padding a replay with more spans
     from the same files is still a repeat), whatever the subject. An add
-    sharing no span with it is new. Each kept evidence ref is rewritten to
+    sharing no span with it is new. The same span rule (check 7's, one
+    shared helper) also refuses, whatever the subject, an add that repeats
+    an open add in an earlier run, an add kept earlier in the pass, or an
+    add that applied and whose record (stamped with that run's id) is
+    still active, so one recurring correction is one change however its
+    subject is worded. The applied adds come from the record read the open
+    check already makes for each accepted add, so the rule reads no extra
+    run or record; an applied add whose record was retracted, superseded
+    or erased holds nothing, and a run refused whole holds nothing either.
+    Rejections are compared at curate only, so a rejected twin never
+    overrides a person's acceptance of the other, and a stale add rejected
+    after its fresh replacement was curated does not stop the replacement.
+    At apply the gate refuses an add when it and an add that already
+    applied, whose record is still active, repeat each other by the same
+    rule in either direction (one covers all of the other's spans, or they
+    share a span and one cites no file the other does not), never
+    comparing the item with itself. The relation is symmetric, so apply
+    order does not matter: twins both accepted, or a failed add
+    re-accepted after its replacement applied, write one record. Two adds
+    can both be written only if they share no span, or each cites a file
+    the other does not and neither covers all of the other's spans; adds
+    are compared by spans, not claims. Apply
+    reads that list once (`curate.applied_adds`: every pattern run, and the
+    record of each accepted add in one, both reads apply already makes; no
+    receipt walk) and adds each add it writes to it. Each kept evidence ref is rewritten to
     the resolved path under the source root with every part matched
     against its directory listing (an exact name, else the one name equal
     under casefold; none or several keep the ref as given), because
