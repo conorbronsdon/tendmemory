@@ -12,19 +12,33 @@ Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
 **Pre-release.** The local file store, CLI, review tools and explorer
-are available from source. The Python and TypeScript clients are provisional.
-See the [release checklist](docs/RELEASE.md) for the remaining 1.0 gates.
-Already have a store? [Check compatibility before upgrading](docs/UPGRADE.md).
+work today and install from GitHub. Nothing is on PyPI or npm yet, and the
+Python and TypeScript clients are provisional. CI runs the suite on Linux,
+macOS and Windows. See the [release checklist](docs/RELEASE.md) for the
+remaining 1.0 gates. Already have a store?
+[Check compatibility before upgrading](docs/UPGRADE.md).
 
-## Try it locally
+## Try it in a minute
 
-You'll need Python 3.10 or newer and Git.
-Run these commands in a virtual environment from a checkout of this repository.
+You'll need Python 3.10 or newer and Git. With
+[uv](https://docs.astral.sh/uv/) installed, you can skip the clone:
 
 ```sh
+uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo
+```
+
+Or clone the repository and install it into a virtual environment:
+
+```sh
+git clone https://github.com/conorbronsdon/tendmemory.git
+cd tendmemory
 python -m pip install .
 python -m tendmemory.demo
 ```
+
+To keep the `tendmem` command without a clone, run
+`pipx install git+https://github.com/conorbronsdon/tendmemory`.
+None of these steps needs a model or an API key.
 
 Should the agent send an approval reminder? The short demo checks a
 saved claim and reads the updated vendor register through a pointer.
@@ -119,7 +133,7 @@ The `tendmem` command can:
 - one-file export and restore;
 - adapters for Claude Code and Codex;
 - the correction-eval harness and the attack-suite runner;
-- an `npx` launcher.
+- an `npx` launcher, built and tested but not yet published to npm.
 
 [The curator loop](docs/REVIEW.md) separates proposing, deciding and applying.
 Run `curate` to prepare corrections, `review` to inspect them and `apply`
@@ -137,7 +151,8 @@ ineligible. Nothing is published to a package registry yet.
 [ROADMAP.md](docs/ROADMAP.md) has the build list and
 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
 the [design doc](docs/DESIGN.md) and open an issue where you think it is
-wrong.
+wrong. [CONTRIBUTING.md](CONTRIBUTING.md) covers bug reports, running the
+tests and sending a change.
 
 ## The problem
 
@@ -337,6 +352,7 @@ results are.
 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) | The code layout, how to run the tests, and the choices the code made |
 | [`src/tendmemory/`](src/tendmemory/) and [`tests/`](tests/) | The kernel and its tests: the `tendmem` command and every merged module |
 | [`AGENTS.md`](AGENTS.md) | Instructions for coding agents working in this repository |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to report a problem, run the tests and send a change |
 | [`SECURITY.md`](SECURITY.md) | The security stance and how to report a problem |
 | [`conformance/record-cases.json`](conformance/record-cases.json) | Accept and reject cases for the record format. Most need only a JSON Schema validator. [`conformance/check.py`](conformance/check.py) runs all of them and the examples. |
 | [`docs/record-schema.json`](docs/record-schema.json) | JSON Schema for a memory record, per profile |

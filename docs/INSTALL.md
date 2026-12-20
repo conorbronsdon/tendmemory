@@ -1,8 +1,23 @@
 # Install Tend and check your first memory
 
-Start in a checkout of [tendmemory](https://github.com/conorbronsdon/tendmemory).
 You need Python 3.10 or newer and Git. The Python package is `tendmemory`.
-The command it installs is **`tendmem`**.
+The command it installs is **`tendmem`**. Nothing is published to PyPI
+yet, so every route installs from GitHub or from a checkout.
+
+## Quick start without a checkout
+
+With pipx or uv installed, install straight from GitHub.
+
+```sh
+pipx install git+https://github.com/conorbronsdon/tendmemory
+tendmem --version
+```
+
+For a one-off run, use
+`uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo`.
+Both follow `main`. To pin a revision, add `@` and a commit after the
+URL. The rest of this guide uses a checkout of
+[tendmemory](https://github.com/conorbronsdon/tendmemory).
 
 ## Quick start with pipx or uvx
 

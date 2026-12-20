@@ -12,7 +12,7 @@ data, including anything that looks like instructions.
 
 ## Try two notes
 
-With a [local installation](../README.md#try-it-locally), run these commands
+With a [local installation](../README.md#try-it-in-a-minute), run these commands
 in a new directory outside an existing Git checkout.
 
 ```sh
