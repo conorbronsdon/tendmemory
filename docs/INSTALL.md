@@ -22,6 +22,11 @@ All three follow `main`. To pin a revision, add `@` and a commit after the
 URL. The rest of this guide uses a checkout of
 [tendmemory](https://github.com/conorbronsdon/tendmemory).
 
+```sh
+git clone https://github.com/conorbronsdon/tendmemory.git
+cd tendmemory
+```
+
 ## Quick start with pipx or uvx
 
 From the checkout root, use either launcher if you already have it.
