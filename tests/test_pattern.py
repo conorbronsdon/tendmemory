@@ -763,12 +763,19 @@ def test_an_ambiguous_spelling_keeps_the_ref_as_given(pstore, src, monkeypatch):
 
 
 def test_subjects_that_slug_alike_get_distinct_ids(pstore):
+    # Each add cites its own spans: the same spans under another subject
+    # would be one change (#76).
+    def lines(n):
+        return [{"ref": "notes/session-%s.md" % s, "select": {"kind": "lines", "from": n, "to": n}} for s in "ab"]
+
     one = curate.curate(pstore, "pattern", proposals=[
-        add(subject="project/a-b", claim="First claim."), add(subject="project/a/b", claim="Second claim.")])
+        add(subject="project/a-b", claim="First claim.", evidence=lines(1)),
+        add(subject="project/a/b", claim="Second claim.", evidence=lines(3))])
     targets = [i["target"] for i in one.items]
-    assert len(targets) == 2 and len(set(targets)) == 2
+    assert len(targets) == 2 and len(set(targets)) == 2, one.rejected
     # An open add in an earlier run holds its id as well.
-    later = curate.curate(pstore, "pattern", proposals=[add(subject="project/a--b", claim="Third claim.")])
+    later = curate.curate(pstore, "pattern", proposals=[add(subject="project/a--b", claim="Third claim.",
+                                                            evidence=lines(5))])
     assert later.items[0]["target"] not in targets
 
 
@@ -1049,3 +1056,204 @@ def test_the_add_shape_check_refuses_a_non_string_ref_without_raising(pstore, ba
     item = curate.curate(pstore, "pattern", proposals=[add()]).items[0]
     item["evidence"][1]["ref"] = bad_ref
     assert add_shape_ok(item) is False
+
+
+# ------------------------------------------------------------ one change, any subject (#76)
+
+OTHER = "project/infra/commit-checks"
+
+
+def test_a_reworded_subject_is_one_change_in_the_same_pass(pstore):
+    result = curate.curate(pstore, "pattern", proposals=[add(), add(subject=OTHER)])
+    assert [i["record"]["subject"] for i in result.items] == [SUBJECT]
+    assert "same evidence awaits review in this pass" in result.rejected[0]["reasons"][0]
+
+
+def test_a_reworded_subject_is_one_change_while_the_first_is_undecided(pstore):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    for decide in (False, True):
+        if decide:
+            # Accepted and not yet applied is still open.
+            review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+        again = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER)])
+        assert not again.items
+        assert again.rejected[0]["reasons"] == ["an add with the same evidence awaits review in %s" % first.run]
+
+
+def test_a_reworded_subject_is_one_change_after_the_first_applied(pstore):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    again = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER)])
+    assert not again.items
+    assert again.rejected[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+
+
+def _twin(store, monkeypatch, subject=OTHER):
+    """A twin curated before the span rule existed: with it off for one
+    pass, the same spans are kept under another subject."""
+    from tendmemory import proposals
+
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False, raising=False)
+        twin = curate.curate(store, "pattern", proposals=[add(subject=subject)])
+    assert [i["record"]["subject"] for i in twin.items] == [subject], twin.rejected
+    return twin
+
+
+def test_two_accepted_twins_write_one_record(pstore, monkeypatch):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    twin = _twin(pstore, monkeypatch)
+    one = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    two = review.decide(pstore, twin.run, accept=["pattern-001"], confirm_as_person=True)
+    assert review.apply(pstore, first.run, one["review_sha256"]).applied == ["pattern-001"]
+    result = review.apply(pstore, twin.run, two["review_sha256"])
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+
+
+def test_rejecting_a_wider_twin_does_not_stop_the_accepted_add(pstore, src):
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    wider = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
+        heading("notes/session-a.md"), heading("notes/session-b.md"), heading("notes/session-c.md")])])
+    # Kept: it cites a file the open add does not.
+    assert [i["record"]["subject"] for i in wider.items] == [OTHER], wider.rejected
+    decision = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    review.decide(pstore, wider.run, reject=["pattern-001"], confirm_as_person=True)
+    assert review.apply(pstore, first.run, decision["review_sha256"]).applied == ["pattern-001"]
+
+
+def test_rejecting_a_stale_add_does_not_stop_its_fresh_replacement(pstore, src):
+    stale = curate.curate(pstore, "pattern", proposals=[add()])
+    decision = review.decide(pstore, stale.run, accept=["pattern-001"], confirm_as_person=True)
+    commit_files(src, {"notes/session-b.md": "# B\n\n## Correction\n\nStill make test-fast, now said again.\n"})
+    assert [s["id"] for s in review.apply(pstore, stale.run, decision["review_sha256"]).stale] == ["pattern-001"]
+    # A fresh span in one file, the first add's unchanged span in the other.
+    fresh = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER)])
+    assert [i["record"]["subject"] for i in fresh.items] == [OTHER], fresh.rejected
+    review.decide(pstore, stale.run, reject=["pattern-001"], confirm_as_person=True)
+    accepted = review.decide(pstore, fresh.run, accept=["pattern-001"], confirm_as_person=True)
+    assert review.apply(pstore, fresh.run, accepted["review_sha256"]).applied == ["pattern-001"]
+
+
+def test_a_reopened_add_and_its_replacement_write_one_record(pstore, monkeypatch):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    decision = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    holder = pstore.capture(basic_input(id="holder", subject=SUBJECT)).id
+    assert review.apply(pstore, first.run, decision["review_sha256"]).refused
+    twin = _twin(pstore, monkeypatch)
+    retract = curate.write_request_run(pstore, "retract", {
+        "action": "retract", "target": holder, "base_sha256": record_digest(pstore, holder),
+        "kind": "never_true", "reason": "Not true.", "evidence": []}).run
+    done = review.decide(pstore, retract, accept=["retract-001"], statements={"retract-001": "Never true."},
+                         confirm_as_person=True)
+    assert review.apply(pstore, retract, done["review_sha256"]).applied
+    # The failed add is open to a new decision; both are accepted now.
+    again = review.decide(pstore, first.run, accept=["pattern-001"], confirm_as_person=True)
+    other = review.decide(pstore, twin.run, accept=["pattern-001"], confirm_as_person=True)
+    applied = [review.apply(pstore, first.run, again["review_sha256"]).applied,
+               review.apply(pstore, twin.run, other["review_sha256"]).applied]
+    assert applied == [["pattern-001"], []]
+
+
+def _narrow_and_wide(store, src):
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    narrow = curate.curate(store, "pattern", proposals=[add()])
+    wide = curate.curate(store, "pattern", proposals=[add(subject=OTHER, evidence=[
+        heading("notes/session-a.md"), heading("notes/session-b.md"), heading("notes/session-c.md")])])
+    # Kept at curate: it cites a file the open add does not.
+    assert [i["record"]["subject"] for i in wide.items] == [OTHER], wide.rejected
+    reviews = {run.run: review.decide(store, run.run, accept=["pattern-001"], confirm_as_person=True)
+               for run in (narrow, wide)}
+    return narrow.run, wide.run, reviews
+
+
+@pytest.mark.parametrize("wide_first", [False, True])
+def test_a_wider_twin_and_its_narrower_one_write_one_record_in_either_order(pstore, src, wide_first):
+    narrow, wide, reviews = _narrow_and_wide(pstore, src)
+    first, second = (wide, narrow) if wide_first else (narrow, wide)
+    assert review.apply(pstore, first, reviews[first]["review_sha256"]).applied == ["pattern-001"]
+    result = review.apply(pstore, second, reviews[second]["review_sha256"])
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first]
+
+
+def test_twins_accepted_in_one_review_write_one_record(pstore, monkeypatch):
+    from tendmemory import proposals
+
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False, raising=False)
+        both = curate.curate(pstore, "pattern", proposals=[add(), add(subject=OTHER)])
+    assert [i["record"]["subject"] for i in both.items] == [SUBJECT, OTHER], both.rejected
+    decision = review.decide(pstore, both.run, accept=["pattern-001", "pattern-002"], confirm_as_person=True)
+    result = review.apply(pstore, both.run, decision["review_sha256"])
+    assert result.applied == ["pattern-001"]
+    assert [r["id"] for r in result.refused] == ["pattern-002"] and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % both.run]
+
+
+B2 = {"ref": "notes/session-b.md", "select": {"kind": "lines", "from": 1, "to": 1}}
+
+
+def _accept_both(store, first, second):
+    return {run: review.decide(store, run, accept=["pattern-001"], confirm_as_person=True)
+            for run in (first, second)}
+
+
+def _apply_in_order(store, runs, reviews):
+    return [review.apply(store, run, reviews[run]["review_sha256"]) for run in runs]
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_an_add_sharing_a_span_with_one_citing_a_new_file_writes_one_record(pstore, src, b_first):
+    # A cites a1, b1; B (reworded) cites a1, b2 and c1. Curate keeps B for
+    # its new file; apply writes one of them whichever applies first.
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    a = curate.curate(pstore, "pattern", proposals=[add()])
+    b = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
+        heading("notes/session-a.md"), B2, heading("notes/session-c.md")])])
+    assert [i["record"]["subject"] for i in b.items] == [OTHER], b.rejected
+    order = [b.run, a.run] if b_first else [a.run, b.run]
+    first, second = _apply_in_order(pstore, order, _accept_both(pstore, a.run, b.run))
+    assert first.applied == ["pattern-001"] and not second.applied
+    assert second.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % order[0]]
+
+
+@pytest.mark.parametrize("b_first", [False, True])
+def test_adds_sharing_a_span_in_the_same_files_write_one_record(pstore, monkeypatch, b_first):
+    from tendmemory import proposals
+
+    a = curate.curate(pstore, "pattern", proposals=[add()])
+    with monkeypatch.context() as m:
+        # Curate would refuse B against the open A; made as a pre-existing twin.
+        m.setattr(proposals, "repeats", lambda *args: False, raising=False)
+        b = curate.curate(pstore, "pattern", proposals=[add(subject=OTHER, evidence=[
+            heading("notes/session-a.md"), B2])])
+    assert [i["record"]["subject"] for i in b.items] == [OTHER], b.rejected
+    order = [b.run, a.run] if b_first else [a.run, b.run]
+    first, second = _apply_in_order(pstore, order, _accept_both(pstore, a.run, b.run))
+    assert first.applied == ["pattern-001"] and not second.applied
+    assert "applied in %s" % order[0] in second.refused[0]["reasons"][0]
+
+
+@pytest.mark.parametrize("state", ["this pass", "open", "applied"])
+def test_other_evidence_under_any_subject_is_still_its_own_change(pstore, src, state):
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n",
+                       "notes/session-d.md": "# D\n\n## Deploy\n\nDeploy from main only.\n",
+                       "notes/session-e.md": "# E\n\n## Deploy\n\nDeploy from main only, again.\n"})
+    other = add(subject=OTHER, claim="Deploy from main only.",
+                evidence=[heading("notes/session-d.md", "Deploy"), heading("notes/session-e.md", "Deploy")])
+    # Shares a span with the first add, but cites a file it did not.
+    new_file = add(subject="project/infra/fast-tests", evidence=[heading("notes/session-a.md"),
+                                                                 heading("notes/session-c.md")])
+    if state == "this pass":
+        result = curate.curate(pstore, "pattern", proposals=[add(), other, new_file])
+        assert [i["record"]["subject"] for i in result.items] == [SUBJECT, OTHER, "project/infra/fast-tests"]
+        return
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    if state == "applied":
+        assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    result = curate.curate(pstore, "pattern", proposals=[other, new_file])
+    assert [i["record"]["subject"] for i in result.items] == [OTHER, "project/infra/fast-tests"], result.rejected

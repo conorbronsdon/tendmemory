@@ -776,13 +776,25 @@ rejected add is not proposed again from the same spans, whatever its new
 subject, wording or selector, nor padded with extra spans from the same
 files (check 7): an add sharing a span with it must cite a file it did
 not. An add sharing no span with it is judged on its own. A span is its text in its file: the same text at another place in the same file is the same passage, and reaching the same text through another selector is still a replay. A replay citing a narrower or wider span (different text) is a new suggestion that a person sees again; that is an accepted limit.
+The same span rule keeps one recurring correction to one change whatever
+its subject: an add that repeats an add kept earlier in the pass, one
+still open in an earlier run, or one that applied and whose record is
+still active is refused, under any subject. Rejections are checked at
+curate. At apply an add is refused if it and an add whose record is still
+active repeat each other by that rule in either direction, so twins
+accepted together write one record whatever the apply order. Two adds can
+both be written only if they share no span, or each cites a file the other
+does not and neither covers all of the other's spans. Adds are
+compared by spans, not claims: two different corrections selected through
+the same section count as one, so the runtime should select only the lines
+of each correction.
 Paths are compared as the file system spells them under the source root,
 so another case spelling is the same path; a copy or hard link under
 another path is new evidence and needs a new review. The kernel assigns
 each add an id no record and no open add holds. The gate checks that two readable places
 exist; the person reviewing judges whether the correction really recurs,
 since copying a file can manufacture a second place. A person reviews each
-add, and a separate apply rechecks every span and the subject before it
+add, and a separate apply rechecks every span, the subject and any twin's active record before it
 writes the record, stamped by the kernel from its sources. An add sets no
 reader list, so on a strict store, which requires one, `curate pattern`
 and its `--plan` are refused up front and show the runtime nothing;
