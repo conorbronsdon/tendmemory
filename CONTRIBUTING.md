@@ -11,10 +11,11 @@ Say what you ran, what you expected and what happened, with the output of
 
 **Never attach a store, an export, a terminal transcript or a real source
 file.** A store's records and Git history can hold private text. Rebuild the
-problem with made-up data instead. `tendmem init --demo NAME` gives you a
-scratch store to start from. If you need installation details, run
-`tendmem --store PATH doctor --support`, read its JSON and remove anything
-you would not post publicly.
+problem with made-up data instead. Outside any Git checkout,
+`tendmem init --demo NAME` gives you scratch stores at `NAME/store` and
+`NAME/pointer-store` to start from. If you need installation details, run
+`tendmem --store NAME/store doctor --support` against that scratch store,
+read its JSON and remove anything you would not post publicly.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 Do not open a public issue for them.

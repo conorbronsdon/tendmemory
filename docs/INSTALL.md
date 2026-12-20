@@ -14,7 +14,9 @@ tendmem --version
 ```
 
 With uv, `uv tool install git+https://github.com/conorbronsdon/tendmemory`
-does the same. For a one-off run that installs nothing, use
+does the same. If `tendmem` is not found afterwards, run `pipx ensurepath`
+or `uv tool update-shell` and open a new terminal. For a one-off run that
+leaves nothing on your PATH, use
 `uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo`.
 All three follow `main`. To pin a revision, add `@` and a commit after the
 URL. The rest of this guide uses a checkout of

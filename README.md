@@ -27,9 +27,13 @@ You'll need Python 3.10 or newer and Git. With
 uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo
 ```
 
-That runs the browser demo once and leaves nothing installed. The guides
-and the commands below expect `tendmem` on your PATH. To keep it without a
-clone, run `pipx install git+https://github.com/conorbronsdon/tendmemory`.
+That runs the browser demo once without putting `tendmem` on your PATH
+(uv keeps a download cache). The guides and the commands below expect
+`tendmem` on your PATH. To keep it without a clone, run
+`pipx install git+https://github.com/conorbronsdon/tendmemory` or
+`uv tool install git+https://github.com/conorbronsdon/tendmemory`. These
+URLs follow `main`; [the install guide](docs/INSTALL.md#quick-start-without-a-checkout)
+shows how to pin a commit and what to do if the command is not found.
 Or clone the repository and install it into a virtual environment:
 
 ```sh
@@ -78,7 +82,9 @@ It uses a sample Git identity and runs locally without a model or API key.
 [Read the design](docs/DESIGN.md)
 
 Prefer a demo you can keep? Configure your [Git identity](docs/INSTALL.md)
-and use a new directory name. The first
+and use a new directory name outside any Git checkout. If you just cloned
+this repository, run `cd ..` first and keep the virtual environment active.
+A store is its own Git repository and refuses to live inside another. The first
 query finds the original approval claim and compares it with the changed
 register. The second reads a live value through a pointer. Inspect the
 source and its trust label before using either answer.
