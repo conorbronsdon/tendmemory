@@ -8,7 +8,7 @@ counts as a change, even though both display as `true`.
 ## Try a type change
 
 Start in a new directory outside a Git checkout with
-[`tendmem` installed](../README.md#try-it-in-a-minute). In a POSIX shell, create
+[`tendmem` installed](INSTALL.md). In a POSIX shell, create
 a project and a separate memory store.
 
 ```sh

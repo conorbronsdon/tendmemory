@@ -27,18 +27,22 @@ You'll need Python 3.10 or newer and Git. With
 uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo
 ```
 
+That runs the browser demo once and leaves nothing installed. The guides
+and the commands below expect `tendmem` on your PATH. To keep it without a
+clone, run `pipx install git+https://github.com/conorbronsdon/tendmemory`.
 Or clone the repository and install it into a virtual environment:
 
 ```sh
 git clone https://github.com/conorbronsdon/tendmemory.git
 cd tendmemory
+python -m venv .venv
+. .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 python -m pip install .
 python -m tendmemory.demo
 ```
 
-To keep the `tendmem` command without a clone, run
-`pipx install git+https://github.com/conorbronsdon/tendmemory`.
 None of these steps needs a model or an API key.
+[The install guide](docs/INSTALL.md) has more detail for each platform.
 
 Should the agent send an approval reminder? The short demo checks a
 saved claim and reads the updated vendor register through a pointer.
