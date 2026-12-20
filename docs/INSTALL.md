@@ -6,16 +6,17 @@ yet, so every route installs from GitHub or from a checkout.
 
 ## Quick start without a checkout
 
-With pipx or uv installed, install straight from GitHub.
+With pipx, install the command straight from GitHub.
 
 ```sh
 pipx install git+https://github.com/conorbronsdon/tendmemory
 tendmem --version
 ```
 
-For a one-off run, use
+With uv, `uv tool install git+https://github.com/conorbronsdon/tendmemory`
+does the same. For a one-off run that installs nothing, use
 `uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo`.
-Both follow `main`. To pin a revision, add `@` and a commit after the
+All three follow `main`. To pin a revision, add `@` and a commit after the
 URL. The rest of this guide uses a checkout of
 [tendmemory](https://github.com/conorbronsdon/tendmemory).
 

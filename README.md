@@ -35,8 +35,19 @@ Or clone the repository and install it into a virtual environment:
 ```sh
 git clone https://github.com/conorbronsdon/tendmemory.git
 cd tendmemory
-python -m venv .venv
-. .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+python -m tendmemory.demo
+```
+
+On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/conorbronsdon/tendmemory.git
+cd tendmemory
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install .
 python -m tendmemory.demo
 ```

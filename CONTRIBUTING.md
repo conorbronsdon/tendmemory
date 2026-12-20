@@ -29,8 +29,18 @@ You need Python 3.10 or newer and Git.
 ```sh
 git clone https://github.com/conorbronsdon/tendmemory.git
 cd tendmemory
-python -m venv .venv
-. .venv/bin/activate        # Windows: .\.venv\Scripts\Activate.ps1
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[test]"
+```
+
+On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/conorbronsdon/tendmemory.git
+cd tendmemory
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[test]"
 ```
 
