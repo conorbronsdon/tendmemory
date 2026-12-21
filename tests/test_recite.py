@@ -252,3 +252,10 @@ def test_a_source_root_that_holds_repositories(tmp_path, clock):
     commit_files(repo, {"goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
     assert store.recite(rid, ref, dict(LABEL))["id"] == rid
     assert _state(store, rid) == "verified"
+
+
+def test_a_crlf_checkout_of_an_lf_history_is_the_same_text(gstore, goals):
+    rid = _pointer(gstore)
+    grown = GOALS.replace("10,470 |", "10,470 | 10,557 |").replace("\n", "\r\n")
+    (goals / "goals.md").write_bytes(grown.encode("utf-8"))
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid

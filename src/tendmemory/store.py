@@ -892,7 +892,9 @@ def _recite_continuity(root, ref, old, text, new_span, new_at):
         return "the new span is not part of the text the record first cited"
     then_line = then_text.count("\n", 0, span_at + inner)
     now_line = text.count("\n", 0, new_at)
-    matcher = difflib.SequenceMatcher(None, then_text.split("\n"), text.split("\n"), autojunk=False)
+    # A checkout with CRLF line endings against LF in git is the same text.
+    lines = [[ln.removesuffix("\r") for ln in t.split("\n")] for t in (then_text, text)]
+    matcher = difflib.SequenceMatcher(None, lines[0], lines[1], autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if i1 <= then_line < i2:
             same = tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1)
