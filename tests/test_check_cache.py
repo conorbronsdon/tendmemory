@@ -70,3 +70,55 @@ def test_concurrent_snapshots_use_separate_staging_files(sstore):
     assert "before" in json.loads(cache.queue_path.read_bytes())
     assert scratch.read_bytes() == b"unrelated"
     assert not list(cache.path.parent.rglob(".tendmem-*.tmp"))
+
+
+def test_a_momentary_sharing_conflict_does_not_empty_the_cache(sstore, monkeypatch):
+    """Windows refuses to open a file while another process replaces it. Read
+    as empty, the next save would drop the other entries and the queue."""
+    saved(sstore, "before")
+    real, refused = checks.read_text, set()
+
+    def busy_once(path):
+        if path not in refused:
+            refused.add(path)
+            raise PermissionError("being replaced")
+        return real(path)
+
+    monkeypatch.setattr(checks, "read_text", busy_once)
+    cache = saved(sstore, "after")
+    assert refused == {cache.path, cache.queue_path}
+    assert set(json.loads(cache.path.read_bytes())["records"]) == {"before", "after"}
+    assert set(json.loads(cache.queue_path.read_bytes())) == {"before", "after"}
+
+
+def test_a_link_swapped_in_during_the_wait_is_not_followed(sstore, monkeypatch):
+    """The link check holds for every attempt, not only the first."""
+    from tendmemory import store
+
+    saved(sstore, "before")
+    real, reads = store.plain_file_under, []
+
+    def refused(path):
+        reads.append(path)
+        raise PermissionError("being replaced")
+
+    monkeypatch.setattr(checks, "read_text", refused)
+    monkeypatch.setattr(store, "plain_file_under", lambda root, path: path not in reads and real(root, path))
+    cache = checks.ChecksFile(sstore.root)
+    assert reads == [cache.path, cache.queue_path]
+    assert cache.last("before", KEY) is None and not cache.queue
+
+
+def test_a_lock_that_outlasts_the_retries_does_not_empty_the_cache(sstore, monkeypatch):
+    before = saved(sstore, "before")
+    old = [p.read_bytes() for p in (before.path, before.queue_path)]
+
+    def locked(path):
+        raise PermissionError("still being replaced")
+
+    with monkeypatch.context() as held:
+        held.setattr(checks, "read_text", locked)
+        cache = checks.ChecksFile(sstore.root)
+    cache.record("after", KEY, checks.CHANGED, AT)
+    cache.save()
+    assert old == [p.read_bytes() for p in (cache.path, cache.queue_path)]
