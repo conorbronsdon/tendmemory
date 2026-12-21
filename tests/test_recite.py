@@ -297,3 +297,36 @@ def test_a_missing_source_is_refused(gstore, goals):
     with pytest.raises(StoreError):
         gstore.recite(rid, "goals.md", dict(LABEL))
 
+
+
+def test_context_changes_around_an_unchanged_span_already_read_verified(gstore, goals):
+    # The boundary of decision 52: a re-cite never verifies more than the
+    # stored digest already does. A row moved unchanged under a new heading,
+    # or a heading written above it, still matches the stored digest, so the
+    # record reads verified with no re-cite; narrowing it adds nothing.
+    rid = _pointer(gstore)
+    moved = GOALS.replace("| Followers | 14,000 | 10,378 | 10,470 |\n", "") + \
+        "\n## Archived\n\n| Followers | 14,000 | 10,378 | 10,470 |\n"
+    commit_files(goals, {"goals.md": moved})
+    assert _state(gstore, rid) == "verified"
+
+
+@pytest.mark.parametrize("kind", ["value", "high"])
+def test_refusals_come_before_any_source_read(gstore, monkeypatch, kind):
+    from tendmemory import reader
+
+    if kind == "value":
+        rid = gstore.capture(selected_input(
+            subject="metrics/followers-target", claim="The followers target is 14,000.",
+            sources=[SourceInput(ref="goals.md", select=dict(ROW))],
+            invalidated_if=[{"kind": "event", "detail": "The target moves."}])).id
+    else:
+        rid = _pointer(gstore, consequence="high")
+
+    def no_read(*a, **k):
+        raise AssertionError("the source was read before a refusal")
+
+    monkeypatch.setattr(reader.SourceRoot, "read", no_read)
+    monkeypatch.setattr(reader.SourceRoot, "read_at", no_read)
+    with pytest.raises(StoreError):
+        gstore.recite(rid, "goals.md", dict(LABEL))
