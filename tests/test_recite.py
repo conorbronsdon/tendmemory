@@ -259,3 +259,41 @@ def test_a_crlf_checkout_of_an_lf_history_is_the_same_text(gstore, goals):
     grown = GOALS.replace("10,470 |", "10,470 | 10,557 |").replace("\n", "\r\n")
     (goals / "goals.md").write_bytes(grown.encode("utf-8"))
     assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+
+
+def test_a_heading_written_over_the_line_above_is_not_the_same_place(gstore, goals):
+    rid = _pointer(gstore)
+    archived = GOALS.replace("|---|---|---|---|\n| Followers | 14,000 | 10,378 | 10,470 |",
+                             "## Archived\n| Followers | 14,000 | 10,378 | 10,470 | 10,557 |")
+    commit_files(goals, {"goals.md": archived})
+    with pytest.raises(StoreError, match="rewritten"):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_neighbouring_rows_that_grow_with_it_are_the_same_place(gstore, goals):
+    rid = _pointer(gstore)
+    commit_files(goals, {"goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")
+                         .replace("3,150 |", "3,150 | 3,200 |").replace("| Feb |", "| Feb | Mar |")
+                         .replace("|---|---|---|---|", "|---|---|---|---|---|")})
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+
+
+def test_a_source_outside_git_is_refused(tmp_path, clock):
+    from conftest import write_files
+
+    plain = tmp_path / "plain"
+    write_files(plain, {"goals.md": GOALS})
+    store = store_on(tmp_path, clock, plain)
+    rid = _pointer(store)
+    write_files(plain, {"goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
+    with pytest.raises(StoreError, match="not in a git repository"):
+        store.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_a_missing_source_is_refused(gstore, goals):
+    rid = _pointer(gstore)
+    git(goals, "rm", "-q", "goals.md")
+    git(goals, "commit", "-q", "-m", "drop")
+    with pytest.raises(StoreError):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+

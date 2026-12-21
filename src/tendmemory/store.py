@@ -846,6 +846,9 @@ def _sole_offset(text: str, span: str):
 
 
 RECITE_HISTORY = 200
+# How alike two lines paired by a line diff must be to count as one line
+# changed in place (difflib ratio).
+RECITE_SAME_LINE = 0.6
 
 
 def _recite_continuity(root, ref, old, text, new_span, new_at):
@@ -898,9 +901,18 @@ def _recite_continuity(root, ref, old, text, new_span, new_at):
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if i1 <= then_line < i2:
             same = tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1)
-            if same and j1 + (then_line - i1) == now_line:
-                return None
-            break
+            if not same or j1 + (then_line - i1) != now_line:
+                break
+            # Lines in a changed block are paired by position, which proves
+            # nothing on its own: a heading written over the line above the
+            # row pairs as well as a new cell does. Every pair must still be
+            # recognisably the same line.
+            pairs = zip(lines[0][i1:i2], lines[1][j1:j2])
+            if tag == "replace" and any(
+                    difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() < RECITE_SAME_LINE
+                    for a, b in pairs):
+                return ("the lines around the cited line were rewritten, so it may not be in the same place")
+            return None
     return "the line the record cited has moved or was replaced, so it may not be the same place"
 
 

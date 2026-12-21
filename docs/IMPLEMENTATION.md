@@ -2616,7 +2616,10 @@ N+7 (lane iss). **Re-citing a pointer record (DESIGN decision 52).**
     old selector's span has the stored digest is the baseline. The new span
     must occur once inside that baseline span, and a line diff from the
     baseline to the current text must carry the line it starts on to the
-    line it starts on now, as an unchanged or a one-for-one changed line.
+    line it starts on now, as an unchanged or a one-for-one changed line,
+    and in a changed block every pair of lines must stay alike (difflib
+    ratio 0.6 or more), so a heading written over the line above is refused.
+    Line endings are compared without CR.
     A citation never committed, or a row deleted and an identical row added
     elsewhere, is refused and goes to a reviewed amend.
     The check cache records `verified` only when every source of the
