@@ -1,0 +1,40 @@
+name: Bug report
+description: Something tendmem did that it should not, or did not do that it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not attach a store, an export, a terminal transcript or a real source file.**
+        Records and Git history can hold private text. Rebuild the problem with made-up
+        data, for example in a scratch store from `tendmem init --demo NAME`.
+        Security problems go through private reporting instead: see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `tendmem --version`, plus your OS and Python version.
+      placeholder: tendmem 0.1.0.dev0, Windows 11, Python 3.12
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you ran
+      description: The commands, using fictional data. Shorter is better.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The output or error. Remove anything you would not post publicly.
+    validations:
+      required: true

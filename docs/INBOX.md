@@ -20,7 +20,7 @@ metadata. None of these three commands displays claims or evidence.
 ## Try it with a local source
 
 In a new directory outside a Git checkout, use a POSIX shell and a
-[local install](../README.md#try-it-locally).
+[local install](INSTALL.md).
 
 ```sh
 mkdir project

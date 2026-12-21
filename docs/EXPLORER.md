@@ -2,7 +2,7 @@
 
 Run `tendmem ui --demo`, then open the loopback URL printed in your terminal.
 The example creates an isolated store, records three vendor decisions, then
-changes the register. It needs Git and the [local install](../README.md#try-it-locally).
+changes the register. It needs Git and the [local install](INSTALL.md).
 No model, GitHub account or API key is required.
 
 1. Select **Source changed**. On a narrow screen, tap **Corvane Hosting**
