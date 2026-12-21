@@ -161,12 +161,14 @@ class ChecksFile:
 
     {"version": 3, "records": {id: {"key": {"source_root": ..., "sources": [[ref, selector, sha256], ...]},
                                     "outcome": ..., "at": ...}}}
-    A corrupt or unreadable file counts as empty. Writes are atomic.
+    A corrupt or unreadable file counts as empty. Writes are atomic. A file
+    that stayed locked is left alone by save: its entries are still good.
     """
 
     def __init__(self, store_root: Path):
         self.path = Path(store_root) / ".derived" / "checks.json"
         self.queue_path = Path(store_root) / ".derived" / "queue" / "source-changed.json"
+        self._locked = set()
         self.data = self._load(self.path, {"version": 3, "records": {}})
         if self.data.get("version") != 3 or not isinstance(self.data.get("records"), dict):
             self.data = {"version": 3, "records": {}}
@@ -178,6 +180,9 @@ class ChecksFile:
             if text is None:
                 return empty
             data = audit_json.loads(text)
+        except PermissionError:
+            self._locked.add(path)
+            return empty
         except (OSError, ValueError, RecursionError):
             return empty
         return data if isinstance(data, dict) else empty
@@ -201,8 +206,9 @@ class ChecksFile:
         from .store import derived_write_problem
 
         for path, data in ((self.path, self.data), (self.queue_path, self.queue)):
-            if derived_write_problem(self.path.parent.parent, path):
-                continue  # derived data: skipped, never written through a link or onto a tracked file
+            if path in self._locked or derived_write_problem(self.path.parent.parent, path):
+                continue  # derived data: skipped, never written over entries that could not be
+                # read, through a link, or onto a tracked file
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # Concurrent readers must never share a staging filename.

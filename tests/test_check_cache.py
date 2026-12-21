@@ -107,3 +107,18 @@ def test_a_link_swapped_in_during_the_wait_is_not_followed(sstore, monkeypatch):
     cache = checks.ChecksFile(sstore.root)
     assert reads == [cache.path, cache.queue_path]
     assert cache.last("before", KEY) is None and not cache.queue
+
+
+def test_a_lock_that_outlasts_the_retries_does_not_empty_the_cache(sstore, monkeypatch):
+    before = saved(sstore, "before")
+    old = [p.read_bytes() for p in (before.path, before.queue_path)]
+
+    def locked(path):
+        raise PermissionError("still being replaced")
+
+    with monkeypatch.context() as held:
+        held.setattr(checks, "read_text", locked)
+        cache = checks.ChecksFile(sstore.root)
+    cache.record("after", KEY, checks.CHANGED, AT)
+    cache.save()
+    assert old == [p.read_bytes() for p in (cache.path, cache.queue_path)]
