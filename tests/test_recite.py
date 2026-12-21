@@ -157,3 +157,98 @@ def test_the_cli_recites(gstore, goals, capsys):
     assert "re-cited %s" % rid in capsys.readouterr().out
     assert main(["--store", str(gstore.root), "recite", rid, "--source", "goals.md",
                  "--select", "not json"]) == 1
+
+
+# ------------------------------------------------------------ review findings
+
+
+def test_overlapping_text_cannot_stretch_past_the_old_span(tmp_path, clock):
+    repo = make_repo(tmp_path / "ov", {"f.md": "start\n| baaaa |\nend\n"})
+    store = store_on(tmp_path, clock, repo)
+    sel = {"kind": "regex", "pattern": r"(baaa)a"}
+    rid = store.capture(selected_input(
+        mode="pointer", subject="t/overlap", claim="Read the baaaa cell in f.md.",
+        sources=[SourceInput(ref="f.md", select=dict(sel))], pointer={"ref": "f.md", "select": dict(sel)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    with pytest.raises(StoreError, match="more than once|inside"):
+        store.recite(rid, "f.md", {"kind": "regex", "pattern": r"ba(aaa)"})
+
+
+def test_a_row_moved_elsewhere_is_not_the_same_place(gstore, goals):
+    rid = _pointer(gstore)
+    moved = GOALS.replace("| Followers | 14,000 | 10,378 | 10,470 |\n", "") + \
+        "\n## Archived\n\n| Followers | 14,000 | 10,378 | 10,470 | 10,557 |\n"
+    commit_files(goals, {"goals.md": moved})
+    with pytest.raises(StoreError, match="moved or was replaced"):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_a_citation_never_committed_cannot_be_tied_to_history(tmp_path, clock, goals):
+    from conftest import write_files
+
+    # The cited row as captured exists only in the working tree.
+    write_files(goals, {"goals.md": GOALS.replace("10,470 |", "10,470 | 10,500 |")})
+    store = store_on(tmp_path, clock, goals)
+    rid = _pointer(store)
+    with pytest.raises(StoreError, match="not in the last"):
+        store.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_the_new_span_must_have_been_part_of_the_cited_text(gstore, goals):
+    rid = _pointer(gstore)
+    # The row gains a new label cell at its start; the narrowed span covers
+    # text that was never cited.
+    commit_files(goals, {"goals.md": GOALS.replace("| Followers | 14,000 |", "| Followers | 14,000 | new |")})
+    with pytest.raises(StoreError, match="not part of the text"):
+        gstore.recite(rid, "goals.md", {"kind": "regex", "pattern": r"(\| Followers \| 14,000 \| new \|)"})
+
+
+def test_a_span_inside_the_old_one_but_outside_the_pointer_is_refused(gstore):
+    rid = _pointer(gstore, pointer={"ref": "goals.md", "select": {"kind": "regex",
+                                                                    "pattern": r"(\| 10,378 \| 10,470 \|)"}})
+    with pytest.raises(StoreError, match="inside"):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+
+
+def _target(**over):
+    record = {"mode": "pointer", "type": "semantic", "scope": {"level": "private", "name": "owner"},
+              "review": {"consequence": "low"}, "pointer": {"ref": "goals.md", "select": dict(ROW)},
+              "sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64}]}
+    record.update(over)
+    return record
+
+
+@pytest.mark.parametrize("over, selector, message", [
+    ({"type": "procedural"}, LABEL, "rule or a hot set"),
+    ({"retrieval": {"hot": True}}, LABEL, "rule or a hot set"),
+    ({"scope": {"level": "shared", "name": "team"}}, LABEL, "shared or high-consequence"),
+    ({"review": {"consequence": "high"}}, LABEL, "shared or high-consequence"),
+    ({"mode": "value"}, LABEL, "only a pointer record"),
+    ({"sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64, "quote": "q"}]}, LABEL,
+     "stored quote"),
+    ({"sources": [{"ref": "goals.md", "select": dict(ROW)}]}, LABEL, "no selector and stored digest"),
+    ({"sources": []}, LABEL, "exactly one source"),
+    ({"sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64}] * 2}, LABEL, "exactly one source"),
+    ({}, {"kind": "regex"}, "cannot run"),
+    ({}, "not a mapping", "must be a mapping"),
+])
+def test_every_refusal_before_a_read(over, selector, message):
+    from tendmemory.store import _recite_target_problem
+
+    assert message in _recite_target_problem(_target(**over), "goals.md", selector)
+    assert _recite_target_problem(_target(), "goals.md", dict(LABEL)) is None
+    assert "locator" in _recite_target_problem(_target(), "../goals.md", dict(LABEL))
+
+
+def test_a_source_root_that_holds_repositories(tmp_path, clock):
+    holder = tmp_path / "sources"
+    repo = make_repo(holder / "team" / "metrics", {"goals.md": GOALS})
+    store = store_on(tmp_path, clock, holder)
+    ref = "team/metrics/goals.md"
+    rid = store.capture(selected_input(
+        mode="pointer", subject="metrics/followers", claim="Read the Followers row in goals.md.",
+        sources=[SourceInput(ref=ref, select=dict(ROW))], pointer={"ref": ref, "select": dict(ROW)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    commit_files(repo, {"goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
+    assert store.recite(rid, ref, dict(LABEL))["id"] == rid
+    assert _state(store, rid) == "verified"

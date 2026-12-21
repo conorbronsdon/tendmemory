@@ -2607,8 +2607,18 @@ N+7 (lane iss). **Re-citing a pointer record (DESIGN decision 52).**
     Then the kernel reads the local file once and runs three selectors on
     it: the new one, the old one and the pointer's, each of which must match
     exactly once. The new span must be strictly shorter than the old span
-    as it reads now, must lie inside both the old span and the pointer's,
-    and its text must occur once in the file, so it is the same place.
+    as it reads now. Each span's text must occur once in the file,
+    overlapping occurrences counted, so its offset is where its selector
+    matched, and the new span's offsets must lie inside the old span's and
+    the pointer's. Continuity comes from the source's git history, run
+    from the file's own directory so a source root holding several
+    repositories works: the newest of the file's last 200 commits where the
+    old selector's span has the stored digest is the baseline. The new span
+    must occur once inside that baseline span, and a line diff from the
+    baseline to the current text must carry the line it starts on to the
+    line it starts on now, as an unchanged or a one-for-one changed line.
+    A citation never committed, or a row deleted and an identical row added
+    elsewhere, is refused and goes to a reviewed amend.
     The check cache records `verified` only when every source of the
     result re-reads unchanged. Doctor's history audit counts the receipt
     because `recite` is a kernel commit subject whose receipts name their

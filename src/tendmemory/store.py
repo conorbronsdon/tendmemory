@@ -836,6 +836,72 @@ def _recite_target_problem(record: dict, ref, selector) -> str | None:
     return None
 
 
+def _sole_offset(text: str, span: str):
+    """The offset of span in text when it occurs exactly once, overlapping
+    occurrences counted; else None."""
+    first = text.find(span)
+    if first < 0 or text.find(span, first + 1) >= 0:
+        return None
+    return first
+
+
+RECITE_HISTORY = 200
+
+
+def _recite_continuity(root, ref, old, text, new_span, new_at):
+    """Why the new span cannot be shown to be part of what the record first
+    cited, at the same place, or None (decision 52).
+
+    The baseline is the newest commit of the source file, among its last
+    RECITE_HISTORY, where the old selector's span still has the stored
+    digest. The new span must lie inside that span once, and the line it
+    starts on there must be the line it starts on now: a line-level diff
+    from the baseline to the current text must carry one onto the other as
+    an unchanged or a one-for-one changed line. A row deleted and an
+    identical row added elsewhere does not map, so it stays with review."""
+    import difflib
+
+    from .reader import GitError, is_work_tree, read_at
+
+    # Git runs from the file's own directory, so a source root that holds
+    # several repositories works as one that is a repository.
+    path, _ = root.path_for(ref)
+    if path is None or not is_work_tree(path.parent):
+        return "the source is not in a git repository, so its cited text cannot be found"
+    repo, name = path.parent, path.name
+    log = _git(repo, "log", "--format=%H", "-n", str(RECITE_HISTORY), "--", name, check=False, store=False)
+    baseline = None
+    for commit in log.stdout.split():
+        try:
+            then = read_at(repo, commit, name)
+        except (GitError, OSError):
+            continue
+        if not then.ok:
+            continue
+        found = selectors.select(then.text, old["select"], ref)
+        if found.ok and found.sha256 == old["sha256"]:
+            baseline = (then.text, found.span)
+            break
+    if baseline is None:
+        return ("the text the record cites is not in the last %d commits of the source, so the new span "
+                "cannot be tied to it" % RECITE_HISTORY)
+    then_text, then_span = baseline
+    span_at = _sole_offset(then_text, then_span)
+    inner = _sole_offset(then_span, new_span)
+    if span_at is None or inner is None:
+        return "the new span is not part of the text the record first cited"
+    then_line = then_text.count("\n", 0, span_at + inner)
+    now_line = text.count("\n", 0, new_at)
+    matcher = difflib.SequenceMatcher(None, then_text.split("\n"), text.split("\n"), autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if i1 <= then_line < i2:
+            same = tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1)
+            if same and j1 + (then_line - i1) == now_line:
+                return None
+            break
+    return "the line the record cited has moved or was replaced, so it may not be the same place"
+
+
 def _has_traversal(ref: str) -> bool:
     return ".." in re.split(r"[\\/]", ref or "")
 
@@ -2609,12 +2675,23 @@ class Store:
             if not new_span or len(new_span) >= len(spans["old"].span):
                 raise StoreError("cannot re-cite %s: the new span must be strictly smaller than what the "
                                  "old selector selects now" % rid)
-            if new_span not in spans["old"].span or new_span not in spans["pointer"].span:
-                raise StoreError("cannot re-cite %s: the new span must lie inside what both the old selector "
-                                 "and the pointer select now" % rid)
-            if read.text.count(new_span) != 1:
+            # Places by offset: each span's text must occur once in the file,
+            # overlapping occurrences counted, so its offset is where the
+            # selector matched.
+            at = {name: _sole_offset(read.text, sel.span) for name, sel in spans.items()}
+            if at["new"] is None:
                 raise StoreError("cannot re-cite %s: the new span's text appears more than once in the source, "
                                  "so it cannot be tied to the same place" % rid)
+            if at["old"] is None or at["pointer"] is None:
+                raise StoreError("cannot re-cite %s: the old or pointer span's text repeats in the source, so "
+                                 "the new span cannot be placed inside it" % rid)
+            end = at["new"] + len(new_span)
+            if any(not (at[k] <= at["new"] and end <= at[k] + len(spans[k].span)) for k in ("old", "pointer")):
+                raise StoreError("cannot re-cite %s: the new span must lie inside what both the old selector "
+                                 "and the pointer select now" % rid)
+            problem = _recite_continuity(root, ref, old, read.text, new_span, at["new"])
+            if problem:
+                raise StoreError("cannot re-cite %s: %s; use a reviewed amend" % (rid, problem))
             now = self.clock()
             sources[index] = dict(old, select=copy.deepcopy(selector), sha256=spans["new"].sha256,
                                   observed_at=_ts(now))
