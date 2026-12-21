@@ -2313,7 +2313,26 @@ current spans and review digest before a person integrates it. The explorer
 projects records through `explorer.py` without remote readers or sidecar
 access. It checks all comparable sources independently of the recall budget.
 
-Run `pytest -q tests/test_explorer.py tests/test_ui.py tests/test_mcp.py`.
+With `ui --approve` (DESIGN decision 53), `serve` first runs
+`person.require_person` with the phrase `approve`, so it binds nothing
+without an interactive terminal and the typed phrase. It then prints a
+one-time sign-in link holding a random code. `GET /approve-login?code=`
+redeems the code once, under a lock and with a constant-time compare, for an
+HttpOnly, SameSite=Strict cookie named for the port; a wrong code does not
+use it up. Neither the code nor the cookie value appears in a page or an API
+body. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
+`Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
+a body of at most 16 KiB and the cookie; anything else is 403 before the
+body is read. `GET /api/review/RUN` (the `--format diff` text) needs the
+cookie too. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
+with a `person` callable in place of the terminal prompt: the first request
+gets 409 with the warnings the terminal would print and their digest, and
+only a request that echoes that digest and types the run ID is recorded, so
+a warning that changed since it was shown is asked again. `review.decide`
+refuses a JSON value type through this path. Snapshot adds `approve: true`
+only for a request with the cookie.
+
+Run `pytest -q tests/test_explorer.py tests/test_ui.py tests/test_ui_approve.py tests/test_mcp.py`.
 For an optional end-to-end check, put the installed `tendmem` on PATH and
 run `node ci/explorer-smoke.cjs` with Playwright and Chromium installed.
 Set `CHROMIUM_PATH` to use a system binary.

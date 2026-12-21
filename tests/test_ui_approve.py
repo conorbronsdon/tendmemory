@@ -1,0 +1,250 @@
+"""Browser approval (DESIGN decision 53): `tendmem ui --approve`.
+
+Wire-format requests against the handler, as test_ui.py does. Approval is
+off unless the server was started at an interactive terminal; the page
+signs in once with a one-time code and then needs its HttpOnly cookie,
+its own origin and the run ID typed after seeing the warnings, for every
+decision."""
+from http.client import HTTPResponse
+from io import BytesIO
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from tendmemory import curate, person, review, ui
+from tendmemory.person import PersonRequired
+from tendmemory.proposals import load_run, record_digest
+
+from conftest import ACME_ROW, REGISTER, selected_input, store_on, write_files
+
+PORT = 46123
+HOST = "127.0.0.1:%d" % PORT
+ORIGIN = "Origin: http://" + HOST
+SAME = "Sec-Fetch-Site: same-origin"
+API = "X-Tendmem: 1"
+JSON = "Content-Type: application/json"
+APPROVED = REGISTER.replace("| Acme Hosting | Pending | 2026-10-05 |", "| Acme Hosting | Approved | 2026-11-30 |")
+
+
+def call(path, *headers, method="GET", body=None, server):
+    data = b"" if body is None else json.dumps(body).encode("utf-8")
+    lines = ["%s %s HTTP/1.1" % (method, path), "Host: " + HOST, *headers]
+    if body is not None:
+        lines.append("Content-Length: %d" % len(data))
+    wire = ("\r\n".join([*lines, "", ""])).encode("ascii") + data
+    sock = Mock()
+    sock.makefile.return_value = BytesIO(wire)
+    reply = BytesIO()
+    sock.sendall.side_effect = reply.write
+    ui._Handler(sock, ("127.0.0.1", 12345), server)
+    reply.seek(0)
+    sock.makefile.return_value = reply
+    response = HTTPResponse(sock)
+    response.begin()
+    return response, response.read()
+
+
+def server_for(store, approve=True):
+    return SimpleNamespace(server_port=PORT, store=store, approval=ui._Approval(PORT) if approve else None)
+
+
+def sign_in(server):
+    response, body = call("/approve-login?code=" + server.approval.code, server=server)
+    assert response.status == 303 and body == b""
+    cookie = response.headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    return "Cookie: " + cookie.split(";", 1)[0]
+
+
+def post(server, path, body, *headers):
+    response, data = call(path, *(headers or (ORIGIN, SAME, API, JSON, sign_in_cookie(server))),
+                          method="POST", body=body, server=server)
+    return response.status, (json.loads(data) if response.headers.get_content_type() == "application/json"
+                             else None)
+
+
+def sign_in_cookie(server):
+    if not hasattr(server, "cookie"):
+        server.cookie = sign_in(server)
+    return server.cookie
+
+
+@pytest.fixture
+def mstore(tmp_path, clock, src):
+    return store_on(tmp_path, clock, src, "minimal")
+
+
+def supersede_run(store, src):
+    rid = store.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    proposal = {"action": "supersede", "target": rid, "base_sha256": record_digest(store, rid),
+                "reasoning": "The register shows Approved.", "confidence": "high",
+                "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW),
+                              "quote": "| Acme Hosting | Approved | 2026-11-30 |"}],
+                "valid_to": "2026-12-07",
+                "successor": {"claim": "The Acme Hosting migration was approved on 2026-11-30."}}
+    run = curate.curate(store, "rot", proposals=[proposal]).run
+    [sid] = [i["id"] for i in load_run(store, run)["items"] if i["action"] == "supersede"]
+    return rid, run, sid
+
+
+# ------------------------------------------------------------ sign-in
+
+
+def test_the_code_works_once_and_never_appears_in_a_body(mstore):
+    server = server_for(mstore)
+    cookie = sign_in(server)
+    assert server.approval.secret in cookie and server.approval.code not in cookie
+    again, _ = call("/approve-login?code=" + server.approval.code, server=server)
+    assert again.status == 403
+
+
+@pytest.mark.parametrize("path", ["/approve-login?code=wrong", "/approve-login?code=", "/approve-login?x=1"])
+def test_a_wrong_code_signs_nobody_in(mstore, path):
+    server = server_for(mstore)
+    response, _ = call(path, server=server)
+    assert response.status == 403 and "Set-Cookie" not in response.headers
+    ok, _ = call("/approve-login?code=" + server.approval.code, server=server)
+    assert ok.status == 303  # a wrong guess does not burn the real code
+
+
+def test_without_approve_there_is_no_sign_in_and_no_write(mstore):
+    server = server_for(mstore, approve=False)
+    assert call("/approve-login?code=x", server=server)[0].status == 404
+    status, _ = post(server, "/api/decide", {"run": "x"}, ORIGIN, SAME, API, JSON)
+    assert status == 403
+    assert call("/api/review/20261207T120000Z-rot-abcdef", API, server=server)[0].status == 403
+
+
+# ------------------------------------------------------------ request checks
+
+
+@pytest.mark.parametrize("drop", [ORIGIN, SAME, API, JSON, "Cookie"])
+def test_every_post_needs_origin_fetch_site_header_type_and_cookie(mstore, drop):
+    server = server_for(mstore)
+    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_cookie(server)) if not h.startswith(drop)]
+    status, _ = post(server, "/api/decide", {"run": "x"}, *headers)
+    assert status == 403
+
+
+@pytest.mark.parametrize("bad", [
+    "Origin: http://localhost:%d" % PORT, "Origin: null", "Sec-Fetch-Site: same-site",
+    "Sec-Fetch-Site: none", "Cookie: tendmem_approve_%d=guess" % PORT,
+])
+def test_a_wrong_origin_fetch_site_or_cookie_is_refused(mstore, bad):
+    server = server_for(mstore)
+    name = bad.split(":", 1)[0]
+    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_cookie(server)) if not h.startswith(name)] + [bad]
+    status, _ = post(server, "/api/decide", {"run": "x"}, *headers)
+    assert status == 403
+
+
+def test_snapshot_says_whether_this_page_may_approve(mstore, monkeypatch):
+    from tendmemory import explorer
+
+    monkeypatch.setattr(explorer, "snapshot", Mock(side_effect=lambda store: {"records": []}))
+    server = server_for(mstore)
+    plain = json.loads(call("/api/snapshot", API, SAME, server=server)[1])
+    signed = json.loads(call("/api/snapshot", API, SAME, sign_in_cookie(server), server=server)[1])
+    assert plain["approve"] is False and signed["approve"] is True
+    assert server.approval.secret not in json.dumps(signed)
+
+
+# ------------------------------------------------------------ decide and apply
+
+
+def test_accept_shows_the_warnings_then_needs_the_run_typed_then_applies(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    shown, _ = call("/api/review/" + run, API, SAME, sign_in_cookie(server), server=server)
+    assert shown.status == 200
+    body = {"run": run, "item": sid, "decision": "accept"}
+    status, ask = post(server, "/api/decide", body)
+    assert status == 409 and ask["phrase"] == run and "detail_sha256" in ask
+    assert not list((mstore.root / "proposals" / run).glob("decisions/*.json"))
+    status, wrong = post(server, "/api/decide", dict(body, confirm="nope", detail_sha256=ask["detail_sha256"]))
+    assert status == 400 and "did not match" in wrong["error"]
+    status, stale = post(server, "/api/decide", dict(body, confirm=run, detail_sha256="0" * 64))
+    assert status == 409
+    status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200 and len(done["review_sha256"]) == 64
+    status, applied = post(server, "/api/apply", {"run": run, "review_sha256": done["review_sha256"]})
+    assert status == 200 and applied["applied"] == [sid]
+    assert not (mstore.root / "records" / (rid + ".md")).exists()
+
+
+def test_reject_records_through_the_same_check(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    body = {"run": run, "item": sid, "decision": "reject"}
+    status, ask = post(server, "/api/decide", body)
+    assert status == 409
+    status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200
+    assert (mstore.root / "records" / (rid + ".md")).exists()
+
+
+@pytest.mark.parametrize("body", [
+    {"run": "not a run", "item": "rot-001", "decision": "accept"},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "../x", "decision": "accept"},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "resolve"},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "accept", "statement": 5},
+])
+def test_only_accept_or_reject_of_one_valid_item(mstore, body):
+    status, _ = post(server_for(mstore), "/api/decide", body)
+    assert status == 400
+
+
+def test_the_terminal_path_is_unchanged(mstore, src, monkeypatch):
+    _, run, sid = supersede_run(mstore, src)
+    monkeypatch.setattr(person, "is_interactive", lambda: False)
+    with pytest.raises(PersonRequired):
+        review.decide(mstore, run, accept=[sid], confirm_as_person=True)
+
+
+# ------------------------------------------------------------ starting it
+
+
+def test_approve_needs_a_person_at_a_terminal_before_anything_binds(monkeypatch):
+    bind = Mock()
+    monkeypatch.setattr(ui.ThreadingHTTPServer, "__init__", bind)
+    monkeypatch.setattr(person, "is_interactive", lambda: False)
+    with pytest.raises(PersonRequired):
+        ui.serve(None, approve=True)
+    bind.assert_not_called()
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: "no")
+    with pytest.raises(PersonRequired):
+        ui.serve(None, approve=True)
+    bind.assert_not_called()
+
+
+def test_approve_prints_a_one_time_link_after_the_typed_confirmation(monkeypatch, capsys):
+    monkeypatch.setattr(ui.ThreadingHTTPServer, "__init__", Mock())
+    monkeypatch.setattr(ui._Server, "server_port", PORT, raising=False)
+    monkeypatch.setattr(ui._Server, "serve_forever", Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(ui._Server, "server_close", Mock())
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", lambda prompt: ui.APPROVE_PHRASE)
+    assert ui.serve(None, approve=True) == 0
+    out = capsys.readouterr().out
+    assert "http://%s/approve-login?code=" % HOST in out
+
+
+def test_a_flag_can_be_acknowledged_but_not_accepted_in_the_page(tmp_path, clock, src):
+    from conftest import store_on as standard_store
+
+    store = standard_store(tmp_path, clock, src)
+    rid = store.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    run = curate.curate(store, "rot").run
+    [fid] = [i["id"] for i in load_run(store, run)["items"] if i["action"] == "flag"]
+    server = server_for(store)
+    body = {"run": run, "item": fid, "decision": "acknowledge"}
+    status, ask = post(server, "/api/decide", body)
+    assert status == 409
+    status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200
+    assert (store.root / "records" / (rid + ".md")).exists()

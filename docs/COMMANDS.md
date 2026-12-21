@@ -33,7 +33,7 @@ can be saved before the memory changes.
 | Command | Use it to | Effect |
 | --- | --- | --- |
 | `init` | Create a separate Git store beside your project. | Write |
-| `ui` | Compare saved claims and current sources in the [local explorer](EXPLORER.md). | Read via a local server |
+| `ui` | Compare saved claims and current sources in the [local explorer](EXPLORER.md). Add `--approve` to accept or reject review items in the page. | Read via a local server. With `--approve`, a person started at a terminal records decisions. |
 | `status` | Find [deadlines and pending work](STATUS.md) without fetching sources. | Read |
 | `doctor` | Diagnose setup, Git and configuration problems. | Read |
 

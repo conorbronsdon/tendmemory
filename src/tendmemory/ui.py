@@ -1,17 +1,35 @@
-"""Read-only, loopback-only explorer. No file serving from the store.
+"""Loopback-only explorer. No file serving from the store.
+
+Without --approve the explorer is read-only and no action in it counts as
+a person check. With --approve (DESIGN decision 53) a person who started it
+at an interactive terminal, and typed the confirmation there, can accept or
+reject review items and apply the result from the page. The page signs in
+once with a one-time code printed to that terminal and gets an HttpOnly,
+SameSite=Strict cookie; neither the code nor the cookie value is ever in a
+page or an API body. Every decision shows the same warnings the terminal
+would and needs the run id typed, as `tendmem review` does.
 
 The origin checks protect against other websites in the browser. A process
-on this machine can read the same data, so run only on a trusted machine.
-No action here counts as a person check.
+on this machine can read the same data, and one that controls the terminal
+or the browser can approve. Like the terminal check, this is a tripwire,
+not authentication. Run it only on a trusted machine.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
+import threading
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from urllib.parse import parse_qs, urlsplit
 
 from . import explorer
+from .person import PersonRequired
 from .store import Store, StoreError, unsafe_id, valid_id
+from .textsafe import visible
 
 _HOST = "127.0.0.1"
 _ASSETS = {
@@ -23,6 +41,63 @@ _ASSETS = {
 _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'none'")
+_MAX_BODY = 16 * 1024
+APPROVE_PHRASE = "approve"
+
+
+class _Approval:
+    """A one-time sign-in code and the session secret it trades for."""
+
+    def __init__(self, port: int):
+        self.code = secrets.token_urlsafe(32)
+        self.secret = secrets.token_urlsafe(32)
+        self.cookie = "tendmem_approve_%d" % port
+        self._used = False
+        self._lock = threading.Lock()
+
+    def redeem(self, code) -> bool:
+        with self._lock:
+            if self._used or not isinstance(code, str) or not hmac.compare_digest(code, self.code):
+                return False
+            self._used = True
+            return True
+
+    def holds(self, header) -> bool:
+        if not header:
+            return False
+        try:
+            jar = SimpleCookie()
+            jar.load(header)
+        except CookieError:
+            return False
+        morsel = jar.get(self.cookie)
+        return morsel is not None and hmac.compare_digest(morsel.value, self.secret)
+
+
+class _ConfirmFirst(Exception):
+    """The person has not yet seen this detail and typed the phrase."""
+
+    def __init__(self, phrase, what, detail):
+        super().__init__(what)
+        self.phrase, self.what, self.detail = phrase, what, detail or ""
+
+
+def _detail_digest(detail) -> str:
+    return hashlib.sha256((detail or "").encode("utf-8")).hexdigest()
+
+
+def browser_person(typed, shown_sha256):
+    """review.decide's person check for one browser request: the page must
+    have shown the detail (its digest echoes back) and the person must have
+    typed the phrase, as the terminal asks."""
+
+    def check(phrase, what, detail):
+        if typed is None or shown_sha256 != _detail_digest(detail):
+            raise _ConfirmFirst(phrase, what, detail)
+        if not isinstance(typed, str) or typed.strip() != phrase:
+            raise PersonRequired("confirmation text did not match; nothing changed")
+
+    return check
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -54,12 +129,25 @@ class _Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _json(self, status, payload):
+        self._reply(status, "application/json", json.dumps(payload, allow_nan=False).encode("utf-8"))
+
     def send_error(self, code, message=None, explain=None):
         # Never reflect a request, a path, or the text of a store exception.
         self._reply(code, "text/plain", self.responses[code][0].encode("ascii"))
 
+    def _host(self):
+        return f"{_HOST}:{self.server.server_port}"
+
+    def _approval(self):
+        return getattr(self.server, "approval", None)
+
+    def _signed_in(self) -> bool:
+        approval = self._approval()
+        return approval is not None and approval.holds(self.headers.get("Cookie"))
+
     def do_GET(self):
-        host = f"{_HOST}:{self.server.server_port}"
+        host = self._host()
         if (self.headers.get_all("Host") != [host]
                 or self.headers.get_all("Origin", []) not in ([], ["http://" + host])
                 or self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin")):
@@ -73,14 +161,20 @@ class _Handler(BaseHTTPRequestHandler):
                 return self.send_error(500)
             return self._reply(200, kind, data)
 
+        if self.path.startswith("/approve-login?"):
+            return self._sign_in()
+
         if not self.path.startswith("/api/"):
             return self.send_error(404)
         # Requires a preflight cross-origin. We never grant CORS permission.
         if self.headers.get_all("X-Tendmem") != ["1"]:
             return self.send_error(403)
+        if self.path.startswith("/api/review/"):
+            return self._show_run(self.path.removeprefix("/api/review/"))
         try:
             if self.path == "/api/snapshot":
                 payload = explorer.snapshot(self.server.store)
+                payload["approve"] = self._signed_in()
             elif self.path.startswith("/api/history/"):
                 rid = self.path.removeprefix("/api/history/")
                 if not valid_id(rid) or unsafe_id(rid):
@@ -97,23 +191,143 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(500)
         self._reply(200, "application/json", data)
 
+    def _sign_in(self):
+        approval = self._approval()
+        if approval is None:
+            return self.send_error(404)
+        code = parse_qs(urlsplit(self.path).query).get("code", [None])
+        if len(code) != 1 or not approval.redeem(code[0]):
+            return self.send_error(403)
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", "%s=%s; HttpOnly; SameSite=Strict; Path=/"
+                         % (approval.cookie, approval.secret))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _show_run(self, run):
+        from . import proposals, review
+
+        if not self._signed_in():
+            return self.send_error(403)
+        if not proposals.RUN_RE.fullmatch(run):
+            return self.send_error(404)
+        try:
+            text = review.show(self.server.store, run, fmt="diff")
+        except StoreError:
+            return self.send_error(404)
+        except Exception:
+            return self.send_error(500)
+        self._json(200, {"run": run, "text": text})
+
+    def do_POST(self):
+        """Approval only. Every request must come from the signed-in page."""
+        host = self._host()
+        if (self._approval() is None
+                or self.headers.get_all("Host") != [host]
+                or self.headers.get_all("Origin") != ["http://" + host]
+                or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]
+                or self.headers.get_all("X-Tendmem") != ["1"]
+                or self.headers.get_content_type() != "application/json"
+                or not self._signed_in()):
+            return self.send_error(403)
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.send_error(411)
+        if not 0 < size <= _MAX_BODY:
+            return self.send_error(413)
+        try:
+            body = json.loads(self.rfile.read(size).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self.send_error(400)
+        if not isinstance(body, dict):
+            return self.send_error(400)
+        if self.path == "/api/decide":
+            return self._decide(body)
+        if self.path == "/api/apply":
+            return self._apply(body)
+        return self.send_error(404)
+
+    def _decide(self, body):
+        from . import proposals, review
+
+        run, item, choice = body.get("run"), body.get("item"), body.get("decision")
+        statement = body.get("statement")
+        if (not isinstance(run, str) or not proposals.RUN_RE.fullmatch(run) or not isinstance(item, str)
+                or not proposals.ITEM_RE.fullmatch(item) or choice not in ("accept", "reject", "acknowledge")
+                or statement is not None and not isinstance(statement, str)):
+            return self.send_error(400)
+        check = browser_person(body.get("confirm"), body.get("detail_sha256"))
+        try:
+            out = review.decide(self.server.store, run,
+                                accept=[item] if choice == "accept" else [],
+                                reject=[item] if choice == "reject" else [],
+                                acknowledge=[item] if choice == "acknowledge" else [],
+                                statements={item: statement} if statement else None, person=check)
+        except _ConfirmFirst as ask:
+            return self._json(409, {"phrase": visible(ask.phrase), "what": visible(ask.what),
+                                    "detail": visible(ask.detail), "detail_sha256": _detail_digest(ask.detail)})
+        except (StoreError, PersonRequired) as exc:
+            return self._json(400, {"error": visible(str(exc))})
+        except Exception:
+            return self.send_error(500)
+        return self._json(200, {"seq": out["seq"], "review_sha256": out["review_sha256"],
+                                "report": bool(out.get("report"))})
+
+    def _apply(self, body):
+        from . import proposals, review
+
+        run, digest = body.get("run"), body.get("review_sha256")
+        if (not isinstance(run, str) or not proposals.RUN_RE.fullmatch(run) or not isinstance(digest, str)
+                or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+            return self.send_error(400)
+        try:
+            result = review.apply(self.server.store, run, digest)
+        except StoreError as exc:
+            return self._json(400, {"error": visible(str(exc))})
+        except Exception:
+            return self.send_error(500)
+        return self._json(200, {
+            "applied": [visible(i) for i in result.applied if isinstance(i, str)],
+            "stale": [visible(" ".join(map(str, s.get("reasons") or []))) for s in result.stale],
+            "refused": [visible(" ".join(map(str, s.get("reasons") or []))) for s in result.refused]})
+
 
 class _Server(ThreadingHTTPServer):
     def __init__(self, store: Store, port: int):
         if not 0 <= port <= 65535:
             raise StoreError("choose a port from 0 to 65535 (0 chooses a free port)")
         self.store = store
+        self.approval = None
         super().__init__((_HOST, port), _Handler)
 
 
-def serve(store: Store, port: int = 0) -> int:
-    """Print the chosen URL and serve until Ctrl-C."""
+def serve(store: Store, port: int = 0, approve: bool = False) -> int:
+    """Print the chosen URL and serve until Ctrl-C. With approve, first
+    require a person at an interactive terminal (person.require_person),
+    then print a one-time sign-in link for the browser."""
+    if approve:
+        from .person import require_person
+
+        require_person(True, APPROVE_PHRASE, "Approving review items in the browser",
+                       consequence="lets the page you sign in to record review decisions as yours")
     try:
         server = _Server(store, port)
     except OSError as exc:
         raise StoreError(f"cannot start the local explorer on {_HOST}: {exc}") from exc
     with server:
-        print(f"Read-only explorer at http://{_HOST}:{server.server_port}/", flush=True)
+        base = f"http://{_HOST}:{server.server_port}/"
+        if approve:
+            server.approval = _Approval(server.server_port)
+            print(f"Explorer with approval at {base}", flush=True)
+            print("Open this link once in your browser to sign in. It stops working after one use:",
+                  flush=True)
+            print(f"{base}approve-login?code={server.approval.code}", flush=True)
+        else:
+            print(f"Read-only explorer at {base}", flush=True)
         print("Press Ctrl-C to stop.", flush=True)
         try:
             server.serve_forever()

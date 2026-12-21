@@ -129,7 +129,7 @@ def test_cli_demo_exposes_changed_source_then_cleans_up(monkeypatch):
 
     roots = []
 
-    def inspect(store, port):
+    def inspect(store, port, approve=False):
         assert port == 0
         roots.append(store.root)
         response, body = request("/api/snapshot", API, store=store)
@@ -154,7 +154,7 @@ def test_temporary_demo_alone_supplies_a_sample_git_identity(tmp_path, monkeypat
     for key in keys + ["EMAIL"]:
         monkeypatch.delenv(key, raising=False)
 
-    def inspect(store, port):
+    def inspect(store, port, approve=False):
         assert all(k not in os.environ for k in keys)
         log = _git(store.root, "log", "--format=%an <%ae> %cn <%ce>").stdout.splitlines()
         assert set(log) == {"Tend Demo <demo@example.invalid> Tend Demo <demo@example.invalid>"}

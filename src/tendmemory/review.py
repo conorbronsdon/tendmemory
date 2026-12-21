@@ -136,9 +136,15 @@ def _verify_report(store, report):
 
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
-           confirm_as_person=False, successors=None, confirm_successors=()) -> dict:
+           confirm_as_person=False, successors=None, confirm_successors=(), person=None) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
-    "review_sha256", "path"}: the digest `apply --confirm` takes."""
+    "review_sha256", "path"}: the digest `apply --confirm` takes.
+
+    person, when given, replaces the terminal check: a callable
+    (phrase, what, detail) that returns only once the person has seen
+    detail and typed phrase somewhere else, and raises PersonRequired
+    otherwise. The browser approval page passes one (ui.py, DESIGN
+    decision 53). A JSON binding still needs the terminal."""
     from .person import require_person
 
     accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
@@ -222,8 +228,13 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
         detail = "\n".join(filter(None, notices))
-        require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
-                       detail or None)
+        if person is not None and any("bind_json" in items[iid] for iid in accept):
+            raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
+        if person is None:
+            require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
+                           detail or None)
+        else:
+            person(run, "Recording review decisions on run %s" % run, detail or None)
         if reports or "original" in resolve.values():
             _require_verified(store, run, data)
         for iid in reports:

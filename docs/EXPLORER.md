@@ -59,6 +59,23 @@ Run `tendmem --store PATH ui`. To choose a port, add `--port 8765`. The
 standard and strict profiles enable the UI. For a minimal store, run
 `tendmem --store PATH config set modules.ui on` first.
 
+### Approve reviews in the browser
+
+Run `tendmem --store PATH ui --approve` in your own terminal. It asks you to
+type `approve` there, then prints a sign-in link that works once. Open it in
+your browser. **Pending review** now shows **Read the proposal**, a box for
+your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
+which closes it and changes no memory. Before anything is recorded the
+page shows the same warnings `tendmem review` would and asks you to type the
+run ID, as the terminal does. After you accept, **Apply now** applies exactly
+the decision you recorded. A JSON value type and resolving a flag still use
+the terminal.
+
+`--approve` refuses to start without an interactive terminal, so an agent's
+ordinary tool call cannot start it. It is a tripwire like the terminal check,
+not a login: a program that controls your terminal or your browser can
+still approve. Leave it off when you only want to look.
+
 ### Start with an empty store
 
 In a new store, the explorer offers a command to try in a second terminal.
@@ -170,5 +187,6 @@ keeps a snapshot until you refresh or close the tab. Close it after use,
 especially before erasing a record. Avoid storing secrets in ordinary records
 or source files. Pattern matching cannot identify every secret.
 
-This explorer is read-only. It does not update check caches, approve
-proposals or change review dates. To connect an agent, see [MCP](MCP.md).
+Without `--approve` this explorer is read-only. It does not update check
+caches, approve proposals or change review dates. With `--approve` it
+records review decisions and applies them, and nothing else. To connect an agent, see [MCP](MCP.md).

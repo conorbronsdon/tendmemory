@@ -517,12 +517,107 @@ function reviews(r) {
   const box = element("details", "pending");
   box.append(element("summary", "", "Pending review · " + r.reviews.length));
   box.open = active === "queue";
-  box.append(element("p","muted","Inspect the proposed changes in your store directory. A flag leaves the memory unchanged."));
+  box.append(element("p","muted", store.approve ?
+    "Read the proposed change, then accept or reject it here. A flag leaves the memory unchanged." :
+    "Inspect the proposed changes in your store directory. A flag leaves the memory unchanged."));
   for (const item of r.reviews) {
     box.append(element("strong","",readable(item.action) + " · " + item.id),
-      command("tendmem review " + item.run + " --format diff"));
+      store.approve ? approval(item) : command("tendmem review " + item.run + " --format diff"));
   }
   return box;
+}
+
+// Browser approval (tendmem ui --approve). Every server text goes in as
+// textContent; the run and item IDs are kernel-validated.
+async function post(path, body) {
+  const response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
+    headers:{"X-Tendmem":"1","Content-Type":"application/json"}, body:JSON.stringify(body)});
+  let data = {};
+  try { data = await response.json(); } catch { data = {}; }
+  return {status:response.status, data};
+}
+
+function approval(item) {
+  const box = element("div","approval");
+  const status = element("p","muted");
+  status.setAttribute("aria-live","polite");
+  const show = button("", async () => {
+    show.disabled = true;
+    try {
+      const run = await request("review/" + item.run);
+      box.replaceChildren(element("pre","proposal",run.text), form(item, status), status);
+    } catch {
+      status.textContent = "The proposal could not be read. Refresh and try again.";
+      show.disabled = false;
+    }
+  }, "Read the proposal");
+  box.append(show, status);
+  return box;
+}
+
+function form(item, status) {
+  const wrap = element("div","decide");
+  if (item.action === "flag") {
+    // Acknowledging closes the flag and writes nothing. Resolving one needs
+    // a successor or a retraction, which the terminal asks for.
+    wrap.append(element("p","muted","Acknowledge closes this flag and changes no memory. To resolve it, use the terminal."),
+      command("tendmem review " + item.run + " --resolve " + item.id + "=..."),
+      element("div","actions", button("", () => decide(item, "acknowledge", "", wrap, status), "Acknowledge")));
+    return wrap;
+  }
+  const label = element("label","","Your statement, in your own words (needed to accept most changes)");
+  const statement = element("textarea","");
+  statement.maxLength = 500;
+  statement.rows = 3;
+  label.append(statement);
+  const accept = button("", () => decide(item, "accept", statement.value.trim(), wrap, status), "Accept");
+  const reject = button("", () => decide(item, "reject", "", wrap, status), "Reject");
+  wrap.append(label, element("div","actions", accept, reject));
+  return wrap;
+}
+
+async function decide(item, decision, statement, wrap, status, confirm) {
+  const body = {run:item.run, item:item.id, decision};
+  if (statement && decision === "accept") body.statement = statement;
+  if (confirm) Object.assign(body, confirm);
+  wrap.querySelectorAll("button").forEach(b => b.disabled = true);
+  const {status:code, data} = await post("decide", body);
+  wrap.querySelectorAll("button").forEach(b => b.disabled = false);
+  if (code === 409) {
+    const typed = element("input","");
+    typed.autocomplete = "off";
+    const go = button("", () => decide(item, decision, statement, wrap, status,
+      {confirm:typed.value, detail_sha256:data.detail_sha256}), "Confirm");
+    const label = element("label","","Type " + data.phrase + " to confirm");
+    label.append(typed);
+    wrap.replaceChildren(element("p","",data.what + "."),
+      data.detail ? element("pre","proposal",data.detail) : "", label, element("div","actions",go));
+    typed.focus();
+    return;
+  }
+  if (code !== 200) {
+    status.textContent = data.error || "The decision was not recorded.";
+    return;
+  }
+  if (data.report || decision !== "accept") {
+    wrap.replaceChildren(element("p","","Recorded. Nothing to apply."));
+    return refresh();
+  }
+  const apply = button("", async () => {
+    apply.disabled = true;
+    const {status:done, data:result} = await post("apply", {run:item.run, review_sha256:data.review_sha256});
+    if (done !== 200) {
+      status.textContent = result.error || "Nothing was applied.";
+      apply.disabled = false;
+      return;
+    }
+    const notes = [...(result.stale || []), ...(result.refused || [])];
+    wrap.replaceChildren(element("p","",(result.applied || []).length ?
+      "Applied " + result.applied.join(", ") + "." : "Nothing was applied."),
+      ...notes.map(n => element("p","muted",n)));
+    refresh();
+  }, "Apply now");
+  wrap.replaceChildren(element("p","","Recorded your decision."), apply);
 }
 
 function evidence(r, panel) {
@@ -783,6 +878,7 @@ async function refresh() {
         sourceCounts.set(ref, (sourceCounts.get(ref) || 0) + 1);
     }
     $("scope").textContent = store.scope;
+    $("mode").textContent = store.approve ? "Approving reviews" : "Read only";
     $("checked").textContent = "Checked " + new Date(store.checked_at).toLocaleTimeString();
     $("notice").textContent = "Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.";
     $("inbox").hidden = false;

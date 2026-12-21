@@ -93,7 +93,10 @@ constrained" and avoids "enforced" for that reason.
   forging them is out of scope, as forging a receipt is.
 - **Not authentication of a person.** The person gate checks for an
   interactive terminal and a typed phrase, so an agent that controls a TTY
-  can satisfy it. It is a speed bump, not authentication.
+  can satisfy it. It is a speed bump, not authentication. Browser approval
+  (`tendmem ui --approve`) is the same strength: it starts only from an
+  interactive terminal with a typed phrase, and an agent that controls the
+  terminal or drives the user's browser can still approve through it.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach. A key
