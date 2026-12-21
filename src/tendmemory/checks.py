@@ -137,16 +137,23 @@ def combine(outcomes) -> str:
     return VERIFIED
 
 
-def _read_retrying(path) -> str:
-    """read_text, waiting out a sharing conflict. On Windows a file that
-    another process is replacing briefly refuses to open; taken as empty,
-    the next save would drop every entry and the curator queue with them."""
-    for _ in range(20):
+def _read_retrying(root, path) -> str | None:
+    """read_text, waiting out a sharing conflict; None when path is not an
+    ordinary file under root. On Windows a file that another process is
+    replacing briefly refuses to open; taken as empty, the next save would
+    drop every entry and the curator queue with them. The link check runs
+    before every attempt, since the path can change during the wait."""
+    from .store import plain_file_under
+
+    for attempt in range(21):
+        if not plain_file_under(root, path):
+            return None
         try:
             return read_text(path)
         except PermissionError:
+            if attempt == 20:
+                raise
             time.sleep(0.01)
-    return read_text(path)
 
 
 class ChecksFile:
@@ -166,12 +173,11 @@ class ChecksFile:
         self.queue = self._load(self.queue_path, {})
 
     def _load(self, path, empty):
-        from .store import plain_file_under
-
-        if not plain_file_under(self.path.parent.parent, path):
-            return empty
         try:
-            data = audit_json.loads(_read_retrying(path))
+            text = _read_retrying(self.path.parent.parent, path)
+            if text is None:
+                return empty
+            data = audit_json.loads(text)
         except (OSError, ValueError, RecursionError):
             return empty
         return data if isinstance(data, dict) else empty
