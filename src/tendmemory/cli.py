@@ -406,6 +406,17 @@ def cmd_renew(args) -> int:
     return 0
 
 
+def cmd_recite(args) -> int:
+    try:
+        selector = json.loads(args.select)
+    except ValueError:
+        print("--select must be JSON", file=sys.stderr)
+        return EXIT_REFUSED
+    result = _store(args).recite(args.id, args.source, selector)
+    print("re-cited %s: %s now cites a narrower span (sha256 %s)" % (result["id"], result["ref"], result["sha256"][:12]))
+    return 0
+
+
 def cmd_get(args) -> int:
     store = _store(args)
     if args.frame or args.resolve or args.fresh:
@@ -1105,7 +1116,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("Get started", ("init", "ui", "status", "doctor")),
         ("Add memories", ("capture", "suggest", "import", "inbox")),
         ("Find and inspect", ("recall", "get", "why", "history", "turns", "hot", "sample")),
-        ("Check sources", ("check", "impact", "renew", "registry", "context", "attest", "bind-json")),
+        ("Check sources", ("check", "impact", "renew", "recite", "registry", "context", "attest", "bind-json")),
         ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
         ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
         ("Manage the store", ("config", "subjects", "lint", "remote", "migrate", "erase", "scrub")),
@@ -1302,6 +1313,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--until", metavar="DATE", help="a person sets this review date for one record")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_renew)
+
+    s = sub.add_parser("recite", help="narrow a pointer record's source span inside the place it "
+                                      "points to, after a kernel re-read")
+    s.add_argument("id")
+    s.add_argument("--source", required=True, metavar="REF", help="the source locator, which is the pointer's")
+    s.add_argument("--select", required=True, metavar="JSON", help="the narrower selector")
+    s.set_defaults(func=cmd_recite)
 
     s = sub.add_parser("erase", help="destroy a sensitive record's text and key (a person confirms)")
     s.add_argument("id")

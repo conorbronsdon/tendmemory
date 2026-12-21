@@ -65,6 +65,7 @@ can be saved before the memory changes.
 | `check` | Compare evidence again. Use `--json` for reasons per source. | Read and update check results |
 | `impact` | Find selected passages affected by a Git change. | Read |
 | `renew` | Extend review dates after checking unchanged evidence. | Write. A person can set a date. |
+| `recite` | Narrow a pointer record's source span to a smaller part of the place it points to, such as a row's label instead of a row that gains a cell every month. | Write, after the kernel re-reads the source. Value records go through review. |
 | `context` | Draft [workspace source entries](CONTEXT_STORE.md) for review. | Print suggestions |
 | `registry` | Inspect or request approval of [trusted sources](MODULES.md#5-source-registry). | Read or write a request. A person confirms. |
 | `attest` | Stand behind a claim or session quotation. | Person |
