@@ -153,11 +153,37 @@ def remove(store, name: str) -> None:
         _commit_ledger(store, "tendmem remote: remove %s" % name)
 
 
+def private_problem(store) -> str | None:
+    """Why a `private` store may not stay on this machine, or None. The
+    scope says no remote (DESIGN section 8), but plain git can push any
+    repository, so the kernel can only report one. A list git cannot give
+    is reported too, never read as no remotes."""
+    from .store import _git
+
+    if store.config["scope"]["level"] != "private":
+        return None
+    # Not configured(): this also lists a remote with only a push URL, and
+    # one from the older .git/remotes files.
+    proc = _git(store.root, "remote", check=False)
+    if proc.returncode != 0:
+        return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
+    names = proc.stdout.splitlines()
+    if not names:
+        return None
+    return ("this store's scope is private, but it has a git remote (%s). A git push sends every record and "
+            "its history there, and tendmem cannot stop one. Remove it with `tendmem remote remove NAME`, or "
+            "keep it only if you alone can read it" % ", ".join(names))
+
+
 def doctor(store, report) -> None:
-    """Compare the ledger with git's remotes and add what it lacks (DESIGN
-    section 6). When the store cannot be written now, report instead."""
+    """Report a remote on a private store, then compare the ledger with
+    git's remotes and add what it lacks (DESIGN section 6). When the store
+    cannot be written now, report instead."""
     from .store import StoreError
 
+    problem = private_problem(store)
+    if problem:
+        report.warnings.append(problem)
     try:
         pending = differences(store, "doctor")
     except StoreError as exc:

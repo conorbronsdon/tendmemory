@@ -1162,9 +1162,15 @@ model families working the same repositories.
 
 | Scope | Holds | Lives | Remote | Who applies |
 |---|---|---|---|---|
-| `private` | One person's preferences, working rules, environment quirks | A user-level directory on one machine | None. The tool refuses to push it. | The owner |
+| `private` | One person's preferences, working rules, environment quirks | A user-level directory on one machine | None. The tool has no push command and reports a remote, but cannot block one. | The owner |
 | `project` | Facts about one repository or workspace | Its own repository beside the project | Optional, dedicated, for the owner's own machines | The owner |
 | `shared` | Team decisions and conventions | A dedicated repository, or a database backend | Yes | Named people (`shared-scope` module) |
+
+The `private` scope's no-remote rule is advice the tool checks but cannot
+enforce: a store is an ordinary Git repository, so an owner can add a remote
+and run `git push`. `tendmem doctor` warns while a private store has a remote,
+and `tendmem remote add` warns when it adds one. A push straight to a URL
+leaves no remote to report.
 
 Recall reads every store the session is configured for and labels each result
 with its scope. When records in different scopes conflict, recall returns both

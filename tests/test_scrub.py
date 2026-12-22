@@ -189,6 +189,43 @@ def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):
     assert git(standard.root, "status", "--porcelain").strip() == ""
 
 
+def test_doctor_warns_while_a_private_store_has_a_remote(standard):
+    def warned():
+        return [w for w in standard.doctor().warnings if "scope is private" in w]
+
+    assert not warned()
+    git(standard.root, "remote", "add", "backup", "https://example.com/mem.git")
+    assert len(warned()) == 1 and "(backup)" in warned()[0] and "example.com" not in warned()[0]
+    assert warned()  # still said once the ledger holds the remote
+    git(standard.root, "remote", "remove", "backup")
+    assert not warned()
+    # A remote with only a push URL can still receive the store.
+    git(standard.root, "config", "remote.out.pushurl", "https://example.com/mem.git")
+    assert "(out)" in warned()[0]
+
+
+def test_remotes_git_cannot_list_are_reported_not_assumed_absent(standard, monkeypatch):
+    from types import SimpleNamespace
+
+    from tendmemory import store as store_module
+
+    real = store_module._git
+    monkeypatch.setattr(store_module, "_git", lambda root, *args, **kw: (
+        SimpleNamespace(returncode=128, stdout="", stderr="") if args == ("remote",) else real(root, *args, **kw)))
+    assert "cannot list its remotes" in remotes.private_problem(standard)
+
+
+@pytest.mark.parametrize("scope", ["private", "project"])
+def test_remote_add_warns_only_on_a_private_store(tmp_path, capsys, scope):
+    store = str(tmp_path / "mem")
+    assert main(["init", store, "--scope", scope]) == 0
+    capsys.readouterr()
+    assert main(["--store", store, "remote", "add", "origin", "https://example.com/mem.git"]) == 0
+    assert ("scope is private" in capsys.readouterr().err) == (scope == "private")
+    assert main(["--store", store, "doctor"]) == 0
+    assert ("scope is private" in capsys.readouterr().out) == (scope == "private")
+
+
 def test_scrub_with_a_symbolic_remote_head_deletes_both_refs(standard, leaked, person):
     # git clone and git remote set-head create refs/remotes/origin/HEAD as a
     # symbolic ref. Deleting it must not delete origin/main under it, or the

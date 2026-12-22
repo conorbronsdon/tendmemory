@@ -1076,7 +1076,10 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     credential. `doctor` appends what git's remotes show and the ledger
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
-    store unchanged. A failure after the rewrite (gc, the check that the
+    store unchanged. On a store whose scope is `private`, `doctor` and
+    `tendmem remote add` warn while git lists any remote, and `doctor`
+    warns when git cannot list them (issue 86). It is a warning, so an
+    owner's own backup remote does not fail the check. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are

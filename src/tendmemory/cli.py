@@ -552,6 +552,9 @@ def cmd_remote(args) -> int:
     if args.action == "add":
         remotes.add(store, args.name, args.url)
         print("added remote %s and recorded it in remotes.jsonl" % args.name)
+        problem = remotes.private_problem(store)
+        if problem:
+            print("warning: " + problem, file=sys.stderr)
     elif args.action == "remove":
         remotes.remove(store, args.name)
         print("removed remote %s; remotes.jsonl keeps it as a former remote" % args.name)
