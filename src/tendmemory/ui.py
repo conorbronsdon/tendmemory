@@ -73,6 +73,9 @@ class _Approval:
         # ones its apply may run.
         self._recorded = set()
         self._lock = threading.Lock()
+        # Held for a whole decide or apply, and by end(): a write that started
+        # before sign-out finishes first, and none starts after it.
+        self._write = threading.Lock()
 
     def recorded(self, run, digest):
         with self._lock:
@@ -92,20 +95,33 @@ class _Approval:
             return True
 
     def end(self):
-        with self._lock:
+        with self._write, self._lock:
             self._ended = True
+
+    def _live(self, now) -> bool:
+        if (self._ended or self._started is None or now - self._seen > IDLE_SECONDS
+                or now - self._started > SESSION_SECONDS):
+            self._ended = True
+            return False
+        return True
 
     def holds(self, token) -> bool:
         if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.secret):
             return False
         with self._lock:
             now = self._clock()
-            if (self._ended or self._started is None or now - self._seen > IDLE_SECONDS
-                    or now - self._started > SESSION_SECONDS):
-                self._ended = True
+            if not self._live(now):
                 return False
             self._seen = now
             return True
+
+    def write(self, run):
+        """Run one decide or apply, checking again after the body was read
+        that the session has not ended; sign-out waits for it to finish."""
+        with self._write:
+            with self._lock:
+                live = self._live(self._clock())
+            return run() if live else None
 
 
 class _ConfirmFirst(Exception):
@@ -289,10 +305,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         if self.path == "/api/sign-in":
             return self._sign_in(body)
-        if self.path == "/api/decide":
-            return self._decide(body)
-        if self.path == "/api/apply":
-            return self._apply(body)
+        if self.path in ("/api/decide", "/api/apply"):
+            handler = self._decide if self.path == "/api/decide" else self._apply
+            if self._approval().write(lambda: handler(body) or True) is None:
+                return self.send_error(403)
+            return None
         if self.path == "/api/sign-out":
             self._approval().end()
             return self._json(200, {"signed_out": True})

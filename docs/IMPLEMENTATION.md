@@ -2353,7 +2353,12 @@ constant-time compare. `decide` accepts, rejects or acknowledges one item. It ca
 with a `person` callable in place of the terminal prompt: the first request
 gets 409 with the warnings the terminal would print and their digest, and
 only a request that echoes that digest and types the run ID is recorded, so
-a warning that changed since it was shown is asked again. `review.decide`
+a warning that changed since it was shown is asked again. The digest
+guards against stale warnings, not against the session holder: a client
+holding the token can compute it, so the token is the boundary, as the
+terminal itself is for `tendmem review`. A decide or apply runs under a lock
+that sign-out also takes, and checks the session again after reading the
+body, so none starts after the session ends. `review.decide`
 refuses a JSON value type through this path. Snapshot adds `approve: true`
 only for a request with the session header. The session ends after 30 minutes
 without a signed-in request, after 8 hours in all, or at `POST

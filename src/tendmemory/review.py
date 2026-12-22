@@ -782,11 +782,13 @@ def show(store, run: str, fmt: str = "text", only=None):
     """only: render that one item and nothing else of the run (no other
     item, no gate rejections), for a page that may show only some records."""
     data = load_run(store, run)
+    # Decision state comes from the whole run: verified() compares against it.
+    done = decided(store, run, data)
     if only is not None:
         data = dict(data, items=[i for i in data["items"] if i["id"] == only], rejected=[])
         if not data["items"]:
             raise _err("no item %s in run %s" % (only, run))
-    done = decided(store, run, data)
+        done = {k: v for k, v in done.items() if k == only}
     if any(i["action"] == "flag" for i in data["items"]):
         attempts = recheck_attempts(store)
         for item in data["items"]:

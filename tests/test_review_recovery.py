@@ -212,3 +212,11 @@ def test_acceptance_floor_does_not_count_unreviewed_passes(mstore):
         result = curate.curate(mstore, "rot", proposals=[down(mstore, rid, n)])
         assert result.items[0]["action"] == "down_weight"
     assert mstore.config_change("curation.accept_floor", "0")["status"] == "pending"
+
+
+def test_one_item_show_uses_the_whole_run_s_decision_state(mstore, src, at_terminal):
+    """The page shows one item; a decision cleared by a counted stale apply
+    must not reappear as accepted because the run was filtered first."""
+    rid, run, iid, first = stale(mstore, src)
+    assert review.show(mstore, run, "json", only=iid)["decided"] == {}
+    assert iid not in proposals.decided(mstore, run)

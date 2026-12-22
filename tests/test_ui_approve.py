@@ -533,3 +533,38 @@ def test_credential_findings_flags_a_key_in_bare_text():
 
     assert credential_findings("reason given: ghp_" + "a1B2c3D4e5" * 4, "")
     assert not credential_findings("reason given: The vendor asked us to drop it.", "")
+
+
+def test_sign_out_waits_for_a_write_in_flight_and_none_starts_after_it():
+    import threading
+
+    approval = ui._Approval(0)
+    assert approval.redeem(approval.code)
+    inside, release, ended = threading.Event(), threading.Event(), threading.Event()
+
+    def slow():
+        inside.set()
+        release.wait(5)
+        return "done"
+
+    results = []
+    writer = threading.Thread(target=lambda: results.append(approval.write(slow)))
+    writer.start()
+    assert inside.wait(5)
+    signer = threading.Thread(target=lambda: (approval.end(), ended.set()))
+    signer.start()
+    assert not ended.wait(0.2), "sign-out must wait for the write that started first"
+    release.set()
+    writer.join(5)
+    signer.join(5)
+    assert results == ["done"] and ended.is_set()
+    assert approval.write(lambda: "late") is None
+    assert not approval.holds(approval.secret)
+
+
+def test_a_write_after_the_session_expires_does_not_run():
+    now = [0.0]
+    approval = ui._Approval(0, clock=lambda: now[0])
+    assert approval.redeem(approval.code)
+    now[0] = ui.IDLE_SECONDS + 1
+    assert approval.write(lambda: "late") is None
