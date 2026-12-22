@@ -333,6 +333,13 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     assert not memory.recall("Build").entries
 
 
+def link(new, target):
+    try:
+        new.hardlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("no hard links here")
+
+
 def note(kind=None, nested=False, body="Text.", name="a-note", description="What it says."):
     front = "name: %s\ndescription: %s\n" % (name, description)
     if kind:
@@ -383,6 +390,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
     ("bytes.md", b"\xff\xfe"),
+    ("open.md", "---\nname: a\ntype: feedback\nText.\n"),
 ])
 def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypatch, capsys, name, content):
     folder = src / "memory"
@@ -393,6 +401,32 @@ def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypat
     assert report["counts"]["withheld"] == 1 and report["counts"]["fact"] == 1
     text = json.dumps(report)
     assert name not in text and "dana" not in text and "AKIA" not in text
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    shown = capsys.readouterr()
+    assert "1 withheld." in shown.out and "Their names are not shown." in shown.out
+    assert not [private for private in (name, "dana", "AKIA") if private in shown.out + shown.err]
+
+
+def test_by_note_refuses_a_private_folder_name_without_repeating_it(sstore, src, monkeypatch, capsys):
+    (src / "dana@example.com").mkdir()
+    (src / "dana@example.com" / "one.md").write_text(note("project"), encoding="utf-8")
+    monkeypatch.chdir(sstore.root)
+    assert cli.main(["import", "dana@example.com", "--by-note"]) != 0
+    shown = capsys.readouterr()
+    assert "import withheld" in shown.err and "dana" not in shown.out + shown.err
+
+
+def test_by_note_withholds_a_file_swapped_for_a_link_during_the_read(sstore, src, monkeypatch):
+    (src / "memory").mkdir()
+    (src / "memory" / "one.md").write_text(note("project"), encoding="utf-8")
+    real = imports.gate._history_class
+
+    def swapped(text):  # runs right after the read
+        link(src / "other.md", src / "memory" / "one.md")
+        return real(text)
+
+    monkeypatch.setattr(imports.gate, "_history_class", swapped)
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
 
 
 @pytest.mark.parametrize("opening, closing", [("---", "---  "), ("--- ", "...")])
@@ -424,7 +458,7 @@ def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, mo
     folder = src / "memory"
     folder.mkdir()
     (folder / "one.md").write_text(note("project"), encoding="utf-8")
-    (folder / "two.md").hardlink_to(folder / "one.md")
+    link(folder / "two.md", folder / "one.md")
     assert imports.survey(sstore, "memory")["counts"]["withheld"] == 2
     for ref in ("../memory", "memory/one.md", str(folder)):
         with pytest.raises(StoreError):

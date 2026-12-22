@@ -93,9 +93,10 @@ under `metadata`). Rules come first. It writes and stages nothing.
 | `fact` | Types `project`, `reference` and `user`. |
 | `untyped` | No frontmatter, or any other type. |
 | `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
-| `withheld` | A link, a file over 2 MiB or not UTF-8, or one that matches a credential, email address or phone number check. Counted without its name. |
+| `withheld` | A link, a file over 2 MiB or not UTF-8, one whose frontmatter never closes, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
 
-The limit is 2,000 files and 16 MiB. A note's type is what the old memory
+A folder whose own path matches one of those checks is refused, without
+repeating the path. The limit is 2,000 files and 16 MiB. A note's type is what the old memory
 said about it, so use it to sort your reading. It gives the note no
 authority here. Plain `import` still turns each paragraph into a claim and
 does not read these types, so **it can stage text from a `feedback` note as

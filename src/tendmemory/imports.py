@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import stat
 
 import yaml
 
@@ -277,10 +278,12 @@ def _front(text):
     loads them: loading expands merge keys without limit and drops all but
     the last value of a repeated key."""
     lines = text.split("\n")
-    # The same delimiters _markdown accepts.
-    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in {"---", "..."}), None)
-    if lines[0].strip() != "---" or end is None:
+    if lines[0].strip() != "---":
         return {}
+    # The same delimiters _markdown accepts, and the same refusal.
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in {"---", "..."}), None)
+    if end is None:
+        raise StoreError("unterminated Markdown frontmatter")
     try:
         root = yaml.compose("\n".join(lines[1:end]), yaml.SafeLoader)
     except yaml.YAMLError:
@@ -320,17 +323,25 @@ def _string(node):
     return None
 
 
-def _note(store, root, name, info):
-    """One row of the survey. Its text fields are shown only when the whole
-    file passes the importer's checks, decoded frontmatter included. A file
-    that does not is counted, with no name and no text."""
+def _single_file(path):
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_BYTES
+
+
+def _note(store, root, name):
+    """One row of the survey. The file's own name and its text are shown only
+    when the name and the whole file pass the importer's checks, decoded
+    frontmatter included. Any failure below, the name's included, returns the
+    one `withheld` row, which carries neither: the file is only counted."""
     withheld = {"source": None, "kind": "withheld", "type": None, "name": None, "description": None}
     try:
+        _check_text(name)
         path = _local(store, root, name)
-        if not path.is_file() or info.st_nlink != 1 or info.st_size > MAX_BYTES:
+        if not _single_file(path):
             return withheld
         read = root.read(name)
-        if not read.ok or gate._history_class(read.text):
+        # Again after the read: the file could have been swapped for a link.
+        if not read.ok or gate._history_class(read.text) or not _single_file(path):
             return withheld
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")
@@ -358,15 +369,14 @@ def _survey(store, ref):
     for child in folder.iterdir():
         if child.suffix.lower() != ".md" or child.name.startswith("."):
             continue
-        info = child.lstat()
-        total += info.st_size
-        found.append((child.name, info))
+        total += child.lstat().st_size
+        found.append(child.name)
         if len(found) > _MAX_NOTES or total > _MAX_NOTES_BYTES:
             raise StoreError("use a directory with at most %d Markdown files and %d MiB in total"
                              % (_MAX_NOTES, _MAX_NOTES_BYTES // (1024 * 1024)))
     if not found:
         raise StoreError("no Markdown files in this directory")
-    notes = [_note(store, root, ref + "/" + name, info) for name, info in sorted(found, key=lambda row: row[0])]
+    notes = [_note(store, root, ref + "/" + name) for name in sorted(found)]
     kinds = ("rule", "fact", "untyped", "index", "withheld")
     notes.sort(key=lambda note: kinds.index(note["kind"]))  # stable: by file name within a kind
     counts = {kind: sum(n["kind"] == kind for n in notes) for kind in kinds}
@@ -453,8 +463,8 @@ def _command(args):
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:
-            print("Withheld files are unreadable, links, over 2 MiB, or look like they hold personal data "
-                  "or credentials. Check them yourself.")
+            print("Withheld files are unreadable, links, over 2 MiB, have frontmatter that never closes, or have a "
+                  "name or text that looks like personal data or a credential. Their names are not shown.")
         print("Types come from each note and prove nothing. Nothing was staged.")
         return 0
     if args.stage is None:
