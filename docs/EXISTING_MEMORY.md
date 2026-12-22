@@ -166,9 +166,19 @@ with open(ledger, encoding="utf-8") as lines:
             sys.exit("Stopped at line %d. Earlier lines were saved." % number)
 ```
 
+**Check each subject you type after `ledger.jsonl` before you press Enter.**
+Those are the ones you listed as your own work. A wrong one that is also in
+the ledger turns an outside fact into your own report (`agent_report`), and
+nothing warns you. One that matches no line is ignored, also without a
+message, and its fact stays `untrusted`.
+
 ```sh
 python load_ledger.py memory ledger.jsonl project/build/command
 ```
+
+Afterwards, recall each fact you listed, for example with
+`tendmem --store memory recall build`. The label of your own work says
+`agent_report`, and an outside fact says `UNTRUSTED SOURCE`.
 
 - `--stance reported` records that someone said this, not that the agent
   established it. Leave it out only for a claim you checked against a

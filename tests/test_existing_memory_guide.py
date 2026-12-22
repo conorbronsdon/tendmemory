@@ -69,6 +69,19 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
         bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
         assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
     ledger.write_text(block("json"), encoding="utf-8")
+    # A wrong subject on the command line changes a fact's label and prints nothing about it, as the guide warns.
+    for name, listed, label, shown in (("wrong", "vendor/acme/rate-limit", "agent_report", "agent_report"),
+                                       ("typo", "vendor/acme/rate-limits", "untrusted", "UNTRUSTED SOURCE")):
+        Store.init(tmp_path / name, source_root=str(src))
+        quiet = subprocess.run([sys.executable, str(script), str(tmp_path / name), str(ledger), listed],
+                               capture_output=True, text=True)
+        assert (quiet.returncode, quiet.stdout, quiet.stderr) == (0, done.stdout, done.stderr)
+        acme, = [r.record for _, r in Store(tmp_path / name, clock=store.clock).iter_eligible()
+                 if r.record["subject"].startswith("vendor/")]
+        assert acme["authority"] == label
+        recalled = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(tmp_path / name), "recall",
+                                   "acme"], capture_output=True, text=True).stdout
+        assert shown in recalled and shown in GUIDE.split("Check each subject you type")[1]
     # A minimal store takes the script as written, with the same labels.
     minimal, _ = Store.init(tmp_path / "minimal", source_root=str(src), profile="minimal")
     loaded = subprocess.run([sys.executable, str(script), str(minimal.root), str(ledger), *own], capture_output=True,
@@ -88,11 +101,13 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     script.write_text(original.replace(after_word, after_word + " " + reader), encoding="utf-8")
     loaded = subprocess.run(run, capture_output=True, text=True)
     assert loaded.returncode == 0, loaded.stderr
+    assert {r.record["subject"]: r.record["authority"] for _, r in Store(strict, clock=store.clock).iter_eligible()} == {
+        "project/build/command": "agent_report", "vendor/acme/rate-limit": "untrusted"}
     script.write_text(original, encoding="utf-8")
     # Running it again stops on the held subject and changes nothing.
     head = git(memory, "rev-parse", "HEAD")
     again = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
-    assert "Stopped at line 1" in again.stderr and git(memory, "rev-parse", "HEAD") == head
+    assert "already hold" in again.stderr and "Stopped at line 1" in again.stderr and git(memory, "rev-parse", "HEAD") == head
     # The guide's own follow-up commands, from the folder the load ran in.
     # The curator is off until the first of them.
     monkeypatch.chdir(tmp_path)
