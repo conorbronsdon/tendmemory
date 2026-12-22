@@ -49,25 +49,36 @@ Have the agent read the notes and write one JSON object per line to a file
 outside the store. Nothing is captured yet.
 
 ```json
-{"subject": "project/build/command", "claim": "The project builds with make.", "source": "notes/build.md", "select": {"kind": "lines", "from": 3, "to": 3}}
-{"subject": "vendor/acme/rate-limit", "claim": "Acme allows 60 requests a minute.", "source": "notes/acme.md", "select": {"kind": "heading", "heading": "Limits"}, "external": true}
+{"subject": "project/build/command", "claim": "The project builds with make.", "source": "notes/build.md", "select": {"kind": "lines", "from": 3, "to": 3}, "own": true}
+{"subject": "vendor/acme/rate-limit", "claim": "Acme allows 60 requests a minute.", "source": "notes/acme.md", "select": {"kind": "heading", "heading": "Limits"}}
 ```
 
 - `source` is a path under the store's `source_root`. `select` picks the
   [lines, heading or table row](SELECTORS.md) that support the claim.
-- Set `external` when the note repeats something from outside your own work,
-  such as a web page, an email or another person's report. **Stage 2 cannot
-  work this out**, because it has no record of where the note came from.
+- The agent leaves `own` out. You add `"own": true` in review, and only when
+  you know the note is your own or your agent's work. Every other line is
+  captured as outside content and labelled `untrusted`. **Stage 2 cannot
+  work this out**, because it has no record of where a note came from.
 
-Read the ledger yourself. Remove lines you don't need, and check that each
-claim says what its source says. Look for claims that contradict each other:
-old notes often keep both the first decision and its replacement.
+Read the ledger yourself, beside the notes it cites. For each line:
+
+1. Check that the claim says what its source says, and remove lines you
+   don't need.
+2. Read **all the text the selector covers**, not only the claim. Stage 2
+   commits the claim, that text and the source path to Git, where a later
+   retraction does not remove them. All three must be safe for everyone who
+   can read the store and its history. Take out any line that holds a
+   credential. Take out private details too, and capture them by hand with
+   `--sensitive` if you need them: that keeps the claim and quotes outside
+   Git, in an encrypted file you can erase.
+3. Look for claims that contradict each other. Old notes often keep both
+   the first decision and its replacement.
 
 ## Stage 2: capture from the ledger
 
 Run this step yourself, in a terminal your agent didn't open. A terminal
 like that has no transcript, so the restatement check can't run. Your review
-of the ledger takes its place, which is why `external` has to be right.
+of the ledger takes its place, which is why `own` has to be right.
 
 Save this script outside the store as `load_ledger.py`.
 
@@ -82,7 +93,7 @@ with open(ledger, encoding="utf-8") as lines:
         if not line.strip():
             continue
         note = json.loads(line)
-        source = "--external-source" if note.get("external") else "--source"
+        source = "--source" if note.get("own") is True else "--external-source"
         done = subprocess.run([
             "tendmem", "--store", store, "capture",
             "--subject", note["subject"], "--claim", note["claim"],
@@ -114,15 +125,16 @@ the check exists to prevent.
 
 ## After the load
 
-1. Run `tendmem lint` and `tendmem check`, and fix what they report.
+1. Run `tendmem --store memory lint` and `tendmem --store memory check`, and
+   fix what they report.
 2. Look for memories that disagree. Recall returns both sides, and each can
    read as verified because each one's own source is unchanged. The
    `contradiction` curator looks for these pairs, but it is **off by
    default**. Turn it on and run it once.
 
    ```sh
-   tendmem config set curators.contradiction on
-   tendmem curate contradiction --plan
+   tendmem --store memory config set curators.contradiction on
+   tendmem --store memory curate contradiction --plan
    ```
 
    The kernel runs no model. Give the plan to an agent you trust with these

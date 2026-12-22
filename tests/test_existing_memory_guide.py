@@ -45,10 +45,16 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     head = git(memory, "rev-parse", "HEAD")
     again = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
     assert "Stopped at line 1" in again.stderr and git(memory, "rev-parse", "HEAD") == head
-    # The curator is off until the guide's first command, then it plans.
-    assert main(["--store", str(memory), "curate", "contradiction", "--plan"]) == 1
-    assert main(["--store", str(memory), "config", "set", "curators.contradiction", "on"]) == 0
-    assert main(["--store", str(memory), "curate", "contradiction", "--plan"]) == 0
+    # The guide's own follow-up commands, from the folder the load ran in.
+    # The curator is off until the first of them.
+    monkeypatch.chdir(tmp_path)
+    after = GUIDE.split("## After the load")[1]
+    turn_on, plan = re.search(r"```sh\n(.*?)```", after, re.S).group(1).split("\n")[:2]
+    checks = re.findall(r"`tendmem (--store memory [a-z]+)`", after)
+    assert checks == ["--store memory lint", "--store memory check"]
+    assert main(plan.split()[1:]) == 1
+    for command in [turn_on.split()[1:], plan.split()[1:]] + [c.split() for c in checks]:
+        assert main(command) == 0, command
 
 
 def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_path, monkeypatch, capsys):
