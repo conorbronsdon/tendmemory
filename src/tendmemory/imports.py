@@ -275,9 +275,9 @@ def _preview(store, ref):
 
 def _front(text):
     """The frontmatter's {key: node}, once every scalar in it passes the
-    text checks, alone and beside every key it sits under. Reads the parsed nodes and never
-    loads them: loading expands merge keys without limit and drops all but
-    the last value of a repeated key."""
+    text checks, alone and beside the text of every key it sits under. Reads
+    the parsed nodes and never loads them: loading expands merge keys without
+    limit and drops all but the last value of a repeated key."""
     lines = text.split("\n")
     if lines[0].strip() != "---":
         return {}
@@ -300,20 +300,22 @@ def _front(text):
             _check_text(node.value)
         elif isinstance(node, yaml.MappingNode):
             for key, value in node.value:
-                for name in _nodes(key):
-                    for part in _nodes(value):
-                        left -= 1
-                        if isinstance(name, yaml.ScalarNode) and isinstance(part, yaml.ScalarNode):
-                            left -= len(name.value) + len(part.value)
-                            if left >= 0:
-                                _check_text("%s: %s" % (name.value, part.value))
+                names = [part.value for part in _nodes(key) if isinstance(part, yaml.ScalarNode)]
+                if not isinstance(key, yaml.ScalarNode):  # YAML allows [api, key] as a key
+                    names.append("-".join(names))
+                for part in _nodes(value):
+                    text = part.value if isinstance(part, yaml.ScalarNode) else None
+                    for name in names:
+                        left -= 1 if text is None else 1 + len(name) + len(text)
                         if left < 0:
                             raise StoreError("import withheld: frontmatter is too large to check")
+                        if text is not None:
+                            _check_text("%s: %s" % (name, text))
     return _mapping(root)
 
 
 def _nodes(root):
-    """Every node at or under root, once: an alias shares its node."""
+    """Every node at or under root, once and in order: an alias shares its node."""
     stack, seen = [root], set()
     while stack:
         node = stack.pop()
@@ -322,10 +324,10 @@ def _nodes(root):
         seen.add(id(node))
         yield node
         if isinstance(node, yaml.MappingNode):
-            for pair in node.value:
-                stack += pair
+            for key, value in reversed(node.value):
+                stack += (value, key)
         elif isinstance(node, yaml.SequenceNode):
-            stack += node.value
+            stack += reversed(node.value)
 
 
 def _mapping(node):

@@ -1,5 +1,6 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
+import random
 from pathlib import Path
 import pytest
 
@@ -482,6 +483,47 @@ def test_by_note_bounds_the_pairs_it_checks(sstore, src, monkeypatch):
     monkeypatch.setattr(imports, "_MAX_PAIRED", 2000)
     assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
     assert len(checked) < 1000
+
+
+# Each makes "password" or "api key" a mapping key: plain, escaped, tagged, an
+# alias, or a list or mapping that YAML also allows as a key.
+_KEYS = ("password", '"pass\\u0077ord"', "!x password", "*word", "[old, password]", "{old: password}",
+         "{password: old}", "[[old], {a: [password]}]", "[api, key]", "{api: key}", "[[api], [key]]",
+         "[*api, *key]", "&k%d [1, password]", "[null, password]")
+_VALUES = ("longpassword123", '"long\\u0070assword123"', "!x longpassword123", "'longpassword123'", "123456789012",
+           "*long", "&v%d longpassword123")
+_ANCHORS = "anchors: [&word password, &api api, &key key, &long longpassword123]\n"
+
+
+def _buried(rng, n):
+    """One frontmatter with a secret-shaped key over a value: the key at a
+    random depth, the value at a random depth below it."""
+    def wrap(text):
+        for _ in range(rng.randrange(5)):
+            text = rng.choice(("[%s]", "[a, %s, b]", "{c: %s}", "{? [d, e] : %s}", "{? {f: g} : [%s]}",
+                               "{? %s : h}", "[{i: j}, %s]")) % text
+        return text
+
+    def fill(text):
+        return text % n if "%d" in text else text
+
+    key, value = fill(rng.choice(_KEYS)), fill(rng.choice(_VALUES))
+    return _ANCHORS + "deep: " + wrap("{? %s : %s}" % (key, wrap(value))) + "\n"
+
+
+def test_by_note_pairs_every_kind_of_key_with_every_value_beneath_it():
+    rng = random.Random(99)
+    for n in range(1500):
+        front = _buried(rng, n)
+        with pytest.raises(StoreError, match="credential"):
+            imports._front("---\n%s---\n" % front)
+            pytest.fail("not withheld:\n" + front)
+        # The same shape with an ordinary key is read, so it is the pair that is refused.
+        plain = front.replace("pass\\u0077ord", "colour").replace("password}", "colour}")
+        for word, other in ((" password", " colour"), ("[password", "[colour"), ("{password", "{colour"),
+                            ("api", "red"), ("key", "blue")):
+            plain = plain.replace(word, other)
+        assert "deep" in imports._front("---\n%s---\n" % plain), plain
 
 
 def test_by_note_leaves_out_a_folder_named_like_a_note(sstore, src):
