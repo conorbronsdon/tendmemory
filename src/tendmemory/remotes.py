@@ -10,7 +10,9 @@ Lines are only ever appended.
 from __future__ import annotations
 
 import json
+import os
 import re
+from pathlib import Path
 
 from .credentials import find_credentials
 from .recordfile import read_text
@@ -153,6 +155,32 @@ def remove(store, name: str) -> None:
         _commit_ledger(store, "tendmem remote: remove %s" % name)
 
 
+def _legacy_names(store):
+    """Remotes defined by files in .git/remotes and .git/branches, which
+    `git push NAME` still uses and `git remote` does not list. None when
+    they cannot be read."""
+    from .store import _git
+
+    proc = _git(store.root, "rev-parse", "--git-common-dir", check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    def fail(exc):
+        raise exc
+
+    names = []
+    try:
+        for kind in ("remotes", "branches"):
+            top = store.root / proc.stdout.strip() / kind
+            if not os.path.lexists(top):
+                continue
+            for here, _, files in os.walk(top, onerror=fail):
+                names += [(Path(here) / f).relative_to(top).as_posix() for f in files]
+    except OSError:
+        return None
+    return names
+
+
 def private_problem(store) -> str | None:
     """Why a `private` store may not stay on this machine, or None. The
     scope says no remote (DESIGN section 8), but plain git can push any
@@ -162,16 +190,22 @@ def private_problem(store) -> str | None:
 
     if store.config["scope"]["level"] != "private":
         return None
-    # Not configured(): this also lists a remote with only a push URL, and
-    # one from the older .git/remotes files.
+    # Not configured(): this also lists a remote with only a push URL.
     proc = _git(store.root, "remote", check=False)
-    if proc.returncode != 0:
+    legacy = _legacy_names(store)
+    if proc.returncode != 0 or legacy is None:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
-    names = proc.stdout.splitlines()
-    if not names:
+    found = proc.stdout.splitlines() + legacy
+    if not found:
         return None
+    # A name set by hand can hold a URL or a credential, so only a plain
+    # name is shown.
+    names = sorted({n for n in found if NAME_RE.match(n) and not find_credentials(n)})
+    if len(names) < len(set(found)):
+        names.append("a name not shown here")
     return ("this store's scope is private, but it has a git remote (%s). A git push sends every record and "
             "its history there, and tendmem cannot stop one. Remove it with `tendmem remote remove NAME`, or "
+            "delete its file in .git/remotes or .git/branches if git does not list it. You can "
             "keep it only if you alone can read it" % ", ".join(names))
 
 

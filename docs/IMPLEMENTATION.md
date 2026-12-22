@@ -1077,8 +1077,9 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
     store unchanged. On a store whose scope is `private`, `doctor` and
-    `tendmem remote add` warn while git lists any remote, and `doctor`
-    warns when git cannot list them (issue 86). It is a warning, so an
+    `tendmem remote add` warn while git lists any remote or a file in
+    `.git/remotes` or `.git/branches` defines one, and `doctor` warns when
+    they cannot be listed (issue 86). It is a warning, so an
     owner's own backup remote does not fail the check. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.

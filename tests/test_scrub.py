@@ -204,6 +204,25 @@ def test_doctor_warns_while_a_private_store_has_a_remote(standard):
     assert "(out)" in warned()[0]
 
 
+@pytest.mark.parametrize("folder", ["remotes", "branches"])
+def test_a_remote_file_git_does_not_list_is_reported(standard, tmp_path, folder):
+    git(tmp_path, "init", "-q", "--bare", "other.git")
+    where = standard.root / ".git" / folder
+    where.mkdir(exist_ok=True)
+    url = (tmp_path / "other.git").as_posix()
+    (where / "backup").write_text(("URL: %s\n" if folder == "remotes" else "%s\n") % url, encoding="utf-8")
+    assert git(standard.root, "remote").strip() == ""
+    problem = remotes.private_problem(standard)
+    assert "(backup)" in problem and "other.git" not in problem
+
+
+def test_a_remote_name_holding_a_url_is_not_shown(standard):
+    git(standard.root, "config", "remote.https://user:hunter2@example.com/r.url", "https://example.com/r.git")
+    git(standard.root, "remote", "add", "backup", "https://example.com/mem.git")
+    problem = remotes.private_problem(standard)
+    assert "(backup, a name not shown here)" in problem and "hunter2" not in problem
+
+
 def test_remotes_git_cannot_list_are_reported_not_assumed_absent(standard, monkeypatch):
     from types import SimpleNamespace
 
