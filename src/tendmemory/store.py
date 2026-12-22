@@ -897,6 +897,10 @@ def _recite_continuity(root, ref, old, text, new_span, new_at, pointer_select):
         return ("the text the record cites is not in the last %d commits of the source, so the new span "
                 "cannot be tied to it" % RECITE_HISTORY)
     then_text, then_span = baseline
+    if len(new_span) >= len(then_span):
+        # Selecting all of the first-cited text inside a grown span narrows
+        # nothing: it would only re-baseline.
+        return "the new span must be strictly smaller than the text the record first cited"
     span_at = _sole_offset(then_text, then_span)
     inner = _sole_offset(then_span, new_span)
     if span_at is None or inner is None:

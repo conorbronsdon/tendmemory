@@ -502,11 +502,28 @@ def test_a_file_name_with_pattern_characters_is_read_as_a_path(tmp_path, clock, 
     assert store.recite(rid, ref, dict(LABEL))["id"] == rid
 
 
-def test_neighbours_rearranged_around_a_row_on_the_same_line_are_not_checked(gstore, goals):
-    # Decision 52's boundary: the row stays on its line; only the rows
-    # around it changed, and those were never part of the cited span.
+def test_rows_swapped_around_a_grown_row_go_to_review(gstore, goals):
+    # The rows around the cited one were never part of its span, so no rule
+    # protects them; but when they swap in the same change that grows the
+    # row, the line diff no longer pairs the row with itself, and the
+    # re-cite is refused, the cautious side.
     rid = _pointer(gstore)
-    swapped = GOALS.replace("| Metric | Target | Jan | Feb |", "| Subscribers | 5,000 | 3,100 | 3,150 |") \
-        .replace("| Subscribers | 5,000 | 3,100 | 3,150 |\n", "| Metric | Target | Jan | Feb |\n", 1)
-    commit_files(goals, {"goals.md": swapped.replace("10,470 |", "10,470 | 10,557 |")})
-    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+    lines = GOALS.split("\n")
+    header, subscribers = lines.index("| Metric | Target | Jan | Feb |"), lines.index(
+        "| Subscribers | 5,000 | 3,100 | 3,150 |")
+    followers = lines.index("| Followers | 14,000 | 10,378 | 10,470 |")
+    lines[header], lines[subscribers] = lines[subscribers], lines[header]
+    lines[followers] = lines[followers] + " 10,557 |"
+    swapped = "\n".join(lines)
+    assert swapped.split("\n")[header].startswith("| Subscribers") and swapped.split("\n")[followers].startswith(
+        "| Followers")
+    commit_files(goals, {"goals.md": swapped})
+    with pytest.raises(StoreError, match="moved or was replaced"):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_selecting_all_of_the_first_cited_row_inside_a_grown_one_is_refused(gstore, goals):
+    rid = _pointer(gstore)
+    _grow(goals)
+    with pytest.raises(StoreError, match="smaller than the text the record first cited"):
+        gstore.recite(rid, "goals.md", {"kind": "regex", "pattern": r"(\| Followers \| 14,000 \| 10,378 \| 10,470 \|) "})
