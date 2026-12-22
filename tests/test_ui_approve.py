@@ -8,12 +8,14 @@ decision."""
 from http.client import HTTPResponse
 from io import BytesIO
 import json
+
+from tendmemory.store import StoreError
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from tendmemory import curate, person, review, ui
+from tendmemory import curate, explorer, person, review, ui
 from tendmemory.person import PersonRequired
 from tendmemory.proposals import load_run, record_digest
 
@@ -248,3 +250,91 @@ def test_a_flag_can_be_acknowledged_but_not_accepted_in_the_page(tmp_path, clock
     status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
     assert status == 200
     assert (store.root / "records" / (rid + ".md")).exists()
+
+
+# ------------------------------------------------------------ session end and channel
+
+
+def test_a_browser_decision_says_so_in_its_record_and_commit(mstore, src):
+    from tendmemory.proposals import load_run
+    from tendmemory.store import _git
+
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    body = {"run": run, "item": sid, "decision": "reject"}
+    _, ask = post(server, "/api/decide", body)
+    status, _ = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200
+    [(_, _, decision)] = load_run(mstore, run)["decisions"]
+    # The record keeps the shape older versions read; the commit says how.
+    assert "via" not in decision
+    assert "via: browser" in _git(mstore.root, "log", "-1", "--format=%B").stdout
+    assert not mstore.doctor().errors and not mstore.doctor().warnings
+
+
+def test_a_terminal_decision_records_no_channel(mstore, src):
+    from tendmemory import review
+    from tendmemory.proposals import load_run
+
+    rid, run, sid = supersede_run(mstore, src)
+    with pytest.raises(StoreError, match="decision channel"):
+        review.decide(mstore, run, reject=[sid], via="browser")
+    review.decide(mstore, run, reject=[sid], person=lambda *a: None)
+    from tendmemory.store import _git
+    assert "via:" not in _git(mstore.root, "log", "-1", "--format=%B").stdout
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _timed(mstore, monkeypatch):
+    monkeypatch.setattr(explorer, "snapshot", lambda store: {"records": []})
+    clock = _Clock()
+    server = server_for(mstore)
+    server.approval = ui._Approval(PORT, clock=clock)
+    return server, clock
+
+
+def _snapshot_approve(server):
+    response, data = call("/api/snapshot", API, SAME, sign_in_cookie(server), server=server)
+    assert response.status == 200, response.status
+    return json.loads(data)["approve"]
+
+
+def test_a_session_ends_after_idle_time(mstore, monkeypatch):
+    server, clock = _timed(mstore, monkeypatch)
+    assert _snapshot_approve(server)
+    clock.now += ui.IDLE_SECONDS - 1
+    assert _snapshot_approve(server)
+    clock.now += ui.IDLE_SECONDS + 1
+    assert not _snapshot_approve(server)
+    # Once ended it stays ended, even back within the window.
+    clock.now -= ui.IDLE_SECONDS
+    assert not _snapshot_approve(server)
+
+
+def test_a_session_ends_after_its_lifetime_however_active(mstore, monkeypatch):
+    server, clock = _timed(mstore, monkeypatch)
+    assert _snapshot_approve(server)
+    while clock.now + ui.IDLE_SECONDS - 60 < 1000 + ui.SESSION_SECONDS:
+        clock.now += ui.IDLE_SECONDS - 60
+        assert _snapshot_approve(server)
+    clock.now = 1000 + ui.SESSION_SECONDS + 1
+    assert not _snapshot_approve(server)
+
+
+def test_sign_out_ends_the_session_and_writes_are_refused(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    status, out = post(server, "/api/sign-out", {})
+    assert status == 200 and out["signed_out"]
+    status, _ = post(server, "/api/decide", {"run": run, "item": sid, "decision": "reject"})
+    assert status == 403
+    # The one-time code cannot start a new session.
+    response, _ = call("/approve-login?code=" + server.approval.code, server=server)
+    assert response.status == 403

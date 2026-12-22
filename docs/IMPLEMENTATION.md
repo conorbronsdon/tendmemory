@@ -2330,7 +2330,13 @@ gets 409 with the warnings the terminal would print and their digest, and
 only a request that echoes that digest and types the run ID is recorded, so
 a warning that changed since it was shown is asked again. `review.decide`
 refuses a JSON value type through this path. Snapshot adds `approve: true`
-only for a request with the cookie.
+only for a request with the cookie. The session ends after 30 minutes
+without a signed-in request, after 8 hours in all, or at `POST
+/api/sign-out`, and once ended stays ended: the one-time code is spent, so
+signing in again needs a new terminal start. A decision made in the page
+adds `via: browser` to its commit message. The decision record itself is
+unchanged: it is a closed shape that older versions read, and an extra key
+would make them refuse the whole run.
 
 Run `pytest -q tests/test_explorer.py tests/test_ui.py tests/test_ui_approve.py tests/test_mcp.py`.
 For an optional end-to-end check, put the installed `tendmem` on PATH and

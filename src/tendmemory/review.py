@@ -136,7 +136,8 @@ def _verify_report(store, report):
 
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
-           confirm_as_person=False, successors=None, confirm_successors=(), person=None) -> dict:
+           confirm_as_person=False, successors=None, confirm_successors=(), person=None,
+           via=None) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
     "review_sha256", "path"}: the digest `apply --confirm` takes.
 
@@ -146,6 +147,10 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
     otherwise. The browser approval page passes one (ui.py, DESIGN
     decision 53). A JSON binding still needs the terminal."""
     from .person import require_person
+    from .proposals import DECISION_CHANNELS
+
+    if via is not None and (via not in DECISION_CHANNELS or person is None):
+        raise _err("a decision channel goes with a person check other than the terminal")
 
     accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
     resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
@@ -285,7 +290,8 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 paths.append(append_rejection(store, run, items[iid]))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
-                          "review-sha256: %s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha))
+                          "review-sha256: %s%s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha,
+                                                   "\nvia: %s" % via if via else ""))
         except BaseException:
             store._unstage(paths)
             os.remove(path)

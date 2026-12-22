@@ -534,7 +534,18 @@ async function post(path, body) {
     headers:{"X-Tendmem":"1","Content-Type":"application/json"}, body:JSON.stringify(body)});
   let data = {};
   try { data = await response.json(); } catch { data = {}; }
+  if (response.status === 403) {
+    data = {error:"Your approval session has ended. Start tendmem ui --approve again in a terminal to sign in."};
+    $("mode").textContent = "Read only";
+    $("signout").hidden = true;
+  }
   return {status:response.status, data};
+}
+
+async function signOut() {
+  await post("sign-out", {});
+  $("signout").hidden = true;
+  refresh();
 }
 
 function approval(item) {
@@ -850,6 +861,8 @@ function clearSnapshot() {
 
 // A browser may freeze this document while navigating away. Drop the
 // snapshot before that happens, and re-check eligibility on return.
+$("signout").addEventListener("click", signOut);
+
 window.addEventListener("pagehide", () => {
   snapshotRequest?.abort();
   snapshotRequest = null;
@@ -879,6 +892,7 @@ async function refresh() {
     }
     $("scope").textContent = store.scope;
     $("mode").textContent = store.approve ? "Approving reviews" : "Read only";
+    $("signout").hidden = !store.approve;
     $("checked").textContent = "Checked " + new Date(store.checked_at).toLocaleTimeString();
     $("notice").textContent = "Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.";
     $("inbox").hidden = false;

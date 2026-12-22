@@ -21,6 +21,7 @@ import hmac
 import json
 import secrets
 import threading
+import time
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -45,14 +46,24 @@ _MAX_BODY = 16 * 1024
 APPROVE_PHRASE = "approve"
 
 
-class _Approval:
-    """A one-time sign-in code and the session secret it trades for."""
+IDLE_SECONDS = 30 * 60
+SESSION_SECONDS = 8 * 60 * 60
 
-    def __init__(self, port: int):
+
+class _Approval:
+    """A one-time sign-in code and the session secret it trades for. The
+    session ends after IDLE_SECONDS without a signed-in request, after
+    SESSION_SECONDS in all, or at sign-out; none of them can be renewed
+    without a new terminal start."""
+
+    def __init__(self, port: int, clock=time.monotonic):
         self.code = secrets.token_urlsafe(32)
         self.secret = secrets.token_urlsafe(32)
         self.cookie = "tendmem_approve_%d" % port
+        self._clock = clock
         self._used = False
+        self._ended = False
+        self._started = self._seen = None
         self._lock = threading.Lock()
 
     def redeem(self, code) -> bool:
@@ -60,7 +71,12 @@ class _Approval:
             if self._used or not isinstance(code, str) or not hmac.compare_digest(code, self.code):
                 return False
             self._used = True
+            self._started = self._seen = self._clock()
             return True
+
+    def end(self):
+        with self._lock:
+            self._ended = True
 
     def holds(self, header) -> bool:
         if not header:
@@ -71,7 +87,16 @@ class _Approval:
         except CookieError:
             return False
         morsel = jar.get(self.cookie)
-        return morsel is not None and hmac.compare_digest(morsel.value, self.secret)
+        if morsel is None or not hmac.compare_digest(morsel.value, self.secret):
+            return False
+        with self._lock:
+            now = self._clock()
+            if (self._ended or self._started is None or now - self._seen > IDLE_SECONDS
+                    or now - self._started > SESSION_SECONDS):
+                self._ended = True
+                return False
+            self._seen = now
+            return True
 
 
 class _ConfirmFirst(Exception):
@@ -249,6 +274,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._decide(body)
         if self.path == "/api/apply":
             return self._apply(body)
+        if self.path == "/api/sign-out":
+            self._approval().end()
+            return self._json(200, {"signed_out": True})
         return self.send_error(404)
 
     def _decide(self, body):
@@ -266,7 +294,8 @@ class _Handler(BaseHTTPRequestHandler):
                                 accept=[item] if choice == "accept" else [],
                                 reject=[item] if choice == "reject" else [],
                                 acknowledge=[item] if choice == "acknowledge" else [],
-                                statements={item: statement} if statement else None, person=check)
+                                statements={item: statement} if statement else None, person=check,
+                                via="browser")
         except _ConfirmFirst as ask:
             return self._json(409, {"phrase": visible(ask.phrase), "what": visible(ask.what),
                                     "detail": visible(ask.detail), "detail_sha256": _detail_digest(ask.detail)})

@@ -71,6 +71,11 @@ run ID, as the terminal does. After you accept, **Apply now** applies exactly
 the decision you recorded. A JSON value type and resolving a flag still use
 the terminal.
 
+The sign-in ends after 30 minutes without use, after 8 hours in all, or
+when you press **Sign out**. Signing in again needs a new start in the
+terminal. Each decision's commit says `via: browser`, so `git log` shows
+which decisions were made in the page.
+
 `--approve` refuses to start without an interactive terminal, so an agent's
 ordinary tool call cannot start it. It is a tripwire like the terminal check,
 not a login: a program that controls your terminal or your browser can

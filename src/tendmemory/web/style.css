@@ -287,3 +287,9 @@ form {margin-bottom:14px}
 .decide label { display: grid; gap: .25rem; }
 .decide textarea, .decide input { font: inherit; width: 100%; box-sizing: border-box; }
 .decide .actions { display: flex; gap: .5rem; }
+
+.signout {
+  margin-left: 0.5rem;
+  font: inherit;
+  font-size: 0.85em;
+}
