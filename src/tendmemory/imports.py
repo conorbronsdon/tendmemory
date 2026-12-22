@@ -343,6 +343,13 @@ def _string(node):
     return None
 
 
+def _shown(note):
+    """The line the survey prints for a note. `_note` checks this same text,
+    because fields that pass alone can join into a credential here."""
+    label = ": ".join(x for x in (note["name"], note["description"]) if x) or "(no name or description)"
+    return "%-8s %-10s %s  %s" % (note["kind"], line(note["type"] or "-"), line(note["source"]), line(label))
+
+
 class _OverBudget(Exception):
     """The notes hold more than one survey reads."""
 
@@ -376,6 +383,7 @@ def _note(store, root, name, budget):
         kind = _string(front.get("type")) or _string(_mapping(front.get("metadata")).get("type"))
         row.update(type=kind, kind="rule" if folded in _RULE_FILES else _NOTE_KINDS.get(kind, "untyped"),
                    name=_string(front.get("name")), description=_string(front.get("description")))
+        _check_text(_shown(row))
         return row, size
     except (StoreError, ValueError, OSError):
         return withheld, size
@@ -492,8 +500,7 @@ def _command(args):
         for note in report["notes"]:
             if note["kind"] in ("index", "withheld"):
                 continue
-            label = ": ".join(x for x in (note["name"], note["description"]) if x) or "(no name or description)"
-            print("%-8s %-10s %s  %s" % (note["kind"], line(note["type"] or "-"), line(note["source"]), line(label)))
+            print(_shown(note))
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:

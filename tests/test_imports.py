@@ -6,6 +6,7 @@ import pytest
 
 from conftest import git
 from tendmemory import cli, history, imports, inbox, person
+from tendmemory.credentials import find_credentials
 from tendmemory.reader import SourceRoot
 from tendmemory.sdk import Memory
 from tendmemory.spans import span_digest
@@ -524,6 +525,31 @@ def test_by_note_pairs_every_kind_of_key_with_every_value_beneath_it():
                             ("api", "red"), ("key", "blue")):
             plain = plain.replace(word, other)
         assert "deep" in imports._front("---\n%s---\n" % plain), plain
+
+
+def test_by_note_checks_each_line_as_it_is_printed(sstore, src, monkeypatch, capsys):
+    rng = random.Random(7)
+    folder = src / "memory"
+    folder.mkdir()
+    ordinary = ["colour", "build", "make it blue"]
+    parts = ordinary + ["password", "old password", "api_key", "password:", "longpassword123", "longpassword123 x"]
+    secret = 0
+    for n in range(400):
+        # Quoted, so only the printed line can join one field to the next.
+        fields = {key: rng.choice(parts) for key in ("type", "name", "description") if rng.random() < 0.9}
+        front = "".join('%s: "%s"\n' % item for item in rng.sample(sorted(fields.items()), len(fields)))
+        (folder / ("n%03d.md" % n)).write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
+        label = ": ".join(fields[key] for key in ("name", "description") if key in fields)
+        secret += bool(find_credentials(label))
+    assert secret > 20
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    printed = [text for text in capsys.readouterr().out.splitlines() if "memory/n" in text]
+    assert not [text for text in printed if find_credentials(text)]
+    listed = [n for n in report["notes"] if n["kind"] != "withheld"]
+    assert len(listed) == len(printed) and secret <= report["counts"]["withheld"] < 200
+    for n in listed:  # and --json holds no pair that a reader would join the same way
+        assert not find_credentials("%s: %s" % (n["name"], n["description"]))
 
 
 def test_by_note_leaves_out_a_folder_named_like_a_note(sstore, src):
