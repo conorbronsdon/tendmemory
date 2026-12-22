@@ -7,17 +7,15 @@ verbatim quote. Inbox review reselects that quote before activation.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import re
-import stat
 
 import yaml
 
 from . import authority, gate, selectors
 from .credentials import find_credentials
 from .proposals import digest
-from .reader import MAX_BYTES, decode
+from .reader import MAX_BYTES
 from .recordfile import split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
@@ -329,38 +327,30 @@ class _OverBudget(Exception):
     """The notes hold more than one survey reads."""
 
 
-def _read_note(path, budget):
-    """The bytes of the one regular file lstat saw at path. The opened file
-    is compared with it, so a link swapped in at any point is never read.
-    Reads at most budget bytes, whatever size the file claims."""
-    seen = path.lstat()
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-                 | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "rb") as fh:
-        opened = os.fstat(fd)
-        if not (stat.S_ISREG(seen.st_mode) and os.path.samestat(seen, opened) and opened.st_nlink == 1):
-            raise StoreError("import needs a regular file without links")
-        data = fh.read(min(MAX_BYTES, budget) + 1)
-    if len(data) > budget:
-        raise _OverBudget
-    return data
-
-
 def _note(store, root, name, budget):
     """One row of the survey. The file's own name and its text are shown only
     when the name and the whole file pass the importer's checks, decoded
     frontmatter included. Any failure below, the name's included, returns the
     one `withheld` row, which carries neither: the file is only counted.
-    Returns the row and how many bytes it read."""
+    Reads the way `_files` does. Returns the row and the file's size."""
     size = 0
     withheld = {"source": None, "kind": "withheld", "type": None, "name": None, "description": None}
     try:
         _check_text(name)
-        data = _read_note(_local(store, root, name), budget)
-        size = len(data)
-        path = _local(store, root, name)  # again: a folder above could have been swapped for a link
-        read = decode(data)
-        if not read.ok or gate._history_class(read.text):
+        path = _local(store, root, name)
+        info = path.stat()
+        if not path.is_file() or info.st_nlink != 1:
+            return withheld, size
+        size = info.st_size
+        if size > budget:
+            raise _OverBudget
+        read = root.read(name)
+        if not read.ok:
+            return withheld, size
+        size = max(size, len(read.text.encode("utf-8")))
+        if size > budget:
+            raise _OverBudget
+        if gate._history_class(read.text):
             return withheld, size
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")

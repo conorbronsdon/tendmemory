@@ -97,9 +97,12 @@ under `metadata`). Rules come first. It writes and stages nothing.
 | `withheld` | A symbolic link or a hard-linked file, a file over 2 MiB or not UTF-8, one whose frontmatter never closes or is not valid YAML, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
 
 A folder whose own path matches one of those checks is refused, without
-repeating the path. The limit is 2,000 files and 16 MiB. A note's type is what the old memory
-said about it, so use it to sort your reading. It gives the note no
-authority here. Plain `import` still turns each paragraph into a claim and
+repeating the path. The limit is 2,000 files and 16 MiB. Another program
+changing the files during the run is [out of scope](../SECURITY.md), as it is
+for plain `import`.
+
+A note's type is what the old memory said about it, so use it to sort your
+reading. It gives the note no authority here. Plain `import` still turns each paragraph into a claim and
 does not read these types, so **it can stage text from a `feedback` note as
 an untrusted report**. Leave those notes out of the folder you import.
 

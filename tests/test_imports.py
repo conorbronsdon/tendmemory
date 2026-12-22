@@ -1,6 +1,5 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
-import os
 from pathlib import Path
 import pytest
 
@@ -417,37 +416,6 @@ def test_by_note_refuses_a_private_folder_name_without_repeating_it(sstore, src,
     assert cli.main(["import", "dana@example.com", "--by-note"]) != 0
     shown = capsys.readouterr()
     assert "import withheld" in shown.err and "dana" not in shown.out + shown.err
-
-
-def test_by_note_never_shows_a_file_swapped_in_for_the_read(sstore, src, tmp_path, monkeypatch):
-    path = src / "memory" / "one.md"
-    path.parent.mkdir()
-    path.write_text(note("project"), encoding="utf-8")
-    other, kept = tmp_path / "outside.md", tmp_path / "kept.md"
-    real_open, real_read = os.open, Path.read_bytes
-
-    def swap():
-        other.write_text(note("user", name="from-outside"), encoding="utf-8")
-        os.replace(path, kept)
-        os.replace(other, path)
-
-    def opened(target, *args, **kw):
-        if Path(target) == path and not kept.exists():
-            swap()
-        return real_open(target, *args, **kw)
-
-    def read(target):
-        if target != path:
-            return real_read(target)
-        swap()
-        data = real_read(target)
-        os.replace(kept, path)  # put back, so a check by path afterwards sees nothing
-        return data
-
-    monkeypatch.setattr(os, "open", opened)
-    monkeypatch.setattr(Path, "read_bytes", read)
-    report = imports.survey(sstore, "memory")
-    assert "from-outside" not in json.dumps(report) and report["counts"]["withheld"] == 1
 
 
 def test_by_note_counts_the_bytes_it_reads(sstore, src, monkeypatch):
