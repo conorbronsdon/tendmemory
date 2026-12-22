@@ -52,11 +52,34 @@ def sanitize_name(name: str) -> str:
     return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
 
+def _own_repository(store) -> bool:
+    """Whether the store has a git repository of its own. Every read of its
+    remotes asks this first: with no .git, git answers for a repository
+    above the store, and a `commondir` file in .git points it at another
+    one, whose remotes are not this store's. Raises StoreError when it
+    cannot tell."""
+    from .store import StoreError, _git
+
+    if not os.path.lexists(store.root / ".git"):
+        return False
+    try:
+        proc = _git(store.root, "rev-parse", "--git-common-dir", check=False)
+        common = proc.stdout.rstrip("\r\n")
+        if proc.returncode == 0 and common and \
+                (store.root / common).resolve() == store.root.resolve() / ".git":
+            return True
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        pass
+    raise StoreError("the store's .git is not a repository of its own")
+
+
 def configured(store) -> set:
     """(sanitized name, sanitized url) for every URL the store's git config
     gives a remote. A push URL counts: it is where the history goes."""
     from .store import StoreError, _git
 
+    if not _own_repository(store):
+        raise StoreError("the store has no git repository of its own, so the ledger was not compared")
     out = set()
     try:
         # -z: a name may hold a space, so only the newline ends the key.
@@ -176,6 +199,7 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
+        configured(store)  # refuses before git could add it to another repository
         _git(store.root, "remote", "add", "--", name, url)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: add %s" % name)
@@ -202,19 +226,7 @@ def remove(store, name: str) -> None:
 def _legacy_names(store):
     """Remotes defined by files in .git/remotes and .git/branches, which
     `git push NAME` still uses and `git remote` does not list. None when
-    they cannot be read, or when git keeps them outside the store: a
-    `commondir` file in .git points git at another repository, whose names
-    are not this store's to report."""
-    from .store import _git
-
-    proc = _git(store.root, "rev-parse", "--git-common-dir", check=False)
-    common = proc.stdout.rstrip("\r\n")
-    try:
-        if proc.returncode != 0 or not common or \
-                (store.root / common).resolve() != store.root.resolve() / ".git":
-            return None
-    except (OSError, RuntimeError):
-        return None
+    they cannot be read."""
 
     def fail(exc):
         raise exc
@@ -245,20 +257,21 @@ def private_problem(store) -> str | None:
 
     if store.config["scope"]["level"] != "private":
         return None
-    if not os.path.lexists(store.root / ".git"):
-        # No repository, so no remote; doctor reports that itself. Git would
-        # look in the folders above, and a push from there can carry the store.
+    try:
+        own = _own_repository(store)
+        # Not configured(): this also lists a remote with no URL yet. One
+        # name a line: git refuses a line break in a remote's name.
+        proc = _git(store.root, "remote", check=False) if own else None
+        legacy = _legacy_names(store) if own and proc.returncode == 0 else None
+    except (StoreError, UnicodeDecodeError):  # .git is a link or a file, or a name is not UTF-8
+        own, legacy = True, None
+    if not own:
+        # No repository, so no remote; doctor reports that itself. But a push
+        # from a repository above can carry the store.
         if any(os.path.lexists(p / ".git") for p in store.root.resolve().parents):
             return ("this store's scope is private, but it has no git repository of its own and sits inside "
                     "another one, so a commit and push there would send its records")
         return None
-    try:
-        # Not configured(): this also lists a remote with no URL yet. One
-        # name a line: git refuses a line break in a remote's name.
-        proc = _git(store.root, "remote", check=False)
-        legacy = _legacy_names(store) if proc.returncode == 0 else None
-    except (StoreError, UnicodeDecodeError):  # .git is a link or a file, or a name is not UTF-8
-        legacy = None
     if legacy is None:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
     found = [n for n in proc.stdout.split("\n") if n] + legacy  # splitlines() also breaks at U+2028

@@ -301,6 +301,10 @@ def test_a_private_store_without_a_repository_is_not_said_to_have_remotes(tmp_pa
     git(root.parent, "remote", "add", "elsewhere", "https://example.com/other.git")
     problem = remotes.private_problem(store)
     assert "sits inside another one" in problem and "elsewhere" not in problem
+    # Nor are that repository's remotes taken for the store's.
+    before = sorted(p.name for p in root.iterdir())
+    assert any("ledger was not compared" in w for w in store.doctor().warnings)
+    assert not (root / remotes.LEDGER).exists() and sorted(p.name for p in root.iterdir()) == before
     # A damaged repository still fails closed.
     (root / ".git").mkdir()
     assert "cannot list its remotes" in remotes.private_problem(store)
@@ -312,8 +316,17 @@ def test_remote_files_of_another_repository_are_not_read(standard, tmp_path):
     (other / "remotes").mkdir(exist_ok=True)
     (other / "remotes" / "theirs").write_text("URL: https://example.com/r.git\n", encoding="utf-8")
     (standard.root / ".git" / "commondir").write_text(str(other) + "\n", encoding="utf-8")
+    git(tmp_path / "other", "remote", "add", "foreign", "https://example.com/foreign.git")
     problem = remotes.private_problem(standard)
-    assert "cannot list its remotes" in problem and "theirs" not in problem
+    assert "cannot list its remotes" in problem and "theirs" not in problem and "foreign" not in problem
+    ledger = standard.root / remotes.LEDGER
+    before = ledger.read_bytes() if ledger.exists() else None
+    with pytest.raises(StoreError, match="not a repository of its own"):
+        remotes.differences(standard, "doctor")
+    with pytest.raises(StoreError, match="not a repository of its own"):
+        remotes.add(standard, "mine", "https://example.com/r.git")
+    assert git(tmp_path / "other", "remote").split() == ["foreign"]
+    assert (ledger.read_bytes() if ledger.exists() else None) == before
 
 
 def test_every_push_url_is_recorded_and_reaches_the_receipt(standard, leaked, person):
@@ -336,7 +349,11 @@ def test_every_push_url_is_recorded_and_reaches_the_receipt(standard, leaked, pe
 def test_a_git_folder_that_is_a_file_or_an_undecodable_name_is_reported(standard, monkeypatch):
     from tendmemory import store as store_module
 
+    real = store_module._git
+
     def undecodable(root, *args, **kw):
+        if args[0] == "rev-parse":
+            return real(root, *args, **kw)
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     with monkeypatch.context() as patch:

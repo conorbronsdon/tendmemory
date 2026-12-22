@@ -1086,8 +1086,8 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     like a digest is one a person typed. `remote add` refuses a
     credential-shaped name, and `remote remove` names it by digest.
     `doctor` also warns when a private store has no repository of its own
-    but sits inside another, and never reads remote files outside the
-    store's `.git`. A remote's push URLs are recorded beside its URL. It is a warning, so an
+    but sits inside another, and neither the warning
+    nor the ledger ever reads another repository's remotes. A remote's push URLs are recorded beside its URL. It is a warning, so an
     owner's own backup remote does not fail the check. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.
