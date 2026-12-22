@@ -5,6 +5,9 @@ keeping and check the evidence again before making them available to recall.
 The command reads only the path you choose under the store's `source_root`.
 It needs the `import-restore` module, enabled in the standard profile.
 
+To move a larger memory, such as an agent's own notes folder, read
+[Move an existing memory into Tend](EXISTING_MEMORY.md) first.
+
 **Staging commits text to Git.** Check that the claim, source path and
 entire evidence quote are safe for everyone with access to the store and
 its history. Keep previews private. Treat all imported text as untrusted

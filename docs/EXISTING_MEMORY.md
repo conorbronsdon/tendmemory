@@ -1,0 +1,134 @@
+# Move an existing memory into Tend
+
+You may already have a memory: a folder of notes an agent keeps, an export
+from another tool, or a long rules file. This guide covers moving it in
+without treating old notes as checked facts.
+
+Plan to bring over less than you have. Each memory needs a subject, a
+claim, a source that supports it and a date to look again. A note that
+can't fill those in is better left where it is.
+
+## Decide where each note goes
+
+| The old note is… | Put it… |
+|---|---|
+| A rule the agent must follow | In your project's instruction file, such as `AGENTS.md`. A `procedural` memory needs a person to confirm its exact wording, one at a time, and it leaves recall at its review date. |
+| A fact another file already states | In a memory that cites that file, not the old note. Tend can then tell you when the file changes. |
+| A value that changes often | In a [pointer](SELECTORS.md), so the current value is read each time. |
+| A fact only the old note states | In a memory that cites the note, with `--stance reported`. |
+| Out of date, a duplicate or an index of links | Nowhere. |
+
+For a small set of short notes, start with [`tendmem import`](IMPORT.md).
+It previews every item, stages the ones you choose in the inbox and labels
+them untrusted. It turns each paragraph or list item into one claim, takes
+up to 50 files at a time and never brings in rules. For anything larger,
+use the two stages below.
+
+## Why it takes two stages
+
+An agent has to read a note to decide what it says. When a runtime adapter
+gives Tend the session's transcript, a capture is stamped `untrusted` if its
+claim shares 40 or more characters with outside content the session read, or
+if its quote appears there. Outside content includes **everything a shell
+command prints** and the output of subagents and MCP tools. Claude Code's
+own Read and Grep tools count as local.
+
+So a session that ran `cat` on the old notes, or had subagents sort them,
+can't then capture them as its own work. You will see this warning.
+
+```text
+warning: stamped untrusted: the claim or a quote traces to external content this session read (restatement taint)
+```
+
+That is the check working: the session is repeating what it read. The answer
+is to put a person's review between reading the notes and saving them.
+
+## Stage 1: write a ledger
+
+Have the agent read the notes and write one JSON object per line to a file
+outside the store. Nothing is captured yet.
+
+```json
+{"subject": "project/build/command", "claim": "The project builds with make.", "source": "notes/build.md", "select": {"kind": "lines", "from": 3, "to": 3}}
+{"subject": "vendor/acme/rate-limit", "claim": "Acme allows 60 requests a minute.", "source": "notes/acme.md", "select": {"kind": "heading", "heading": "Limits"}, "external": true}
+```
+
+- `source` is a path under the store's `source_root`. `select` picks the
+  [lines, heading or table row](SELECTORS.md) that support the claim.
+- Set `external` when the note repeats something from outside your own work,
+  such as a web page, an email or another person's report. **Stage 2 cannot
+  work this out**, because it has no record of where the note came from.
+
+Read the ledger yourself. Remove lines you don't need, and check that each
+claim says what its source says. Look for claims that contradict each other:
+old notes often keep both the first decision and its replacement.
+
+## Stage 2: capture from the ledger
+
+Run this step yourself, in a terminal your agent didn't open. A terminal
+like that has no transcript, so the restatement check can't run. Your review
+of the ledger takes its place, which is why `external` has to be right.
+
+Save this script outside the store as `load_ledger.py`.
+
+```python
+import json
+import subprocess
+import sys
+
+store, ledger = sys.argv[1:]
+with open(ledger, encoding="utf-8") as lines:
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        note = json.loads(line)
+        source = "--external-source" if note.get("external") else "--source"
+        done = subprocess.run([
+            "tendmem", "--store", store, "capture",
+            "--subject", note["subject"], "--claim", note["claim"],
+            source, note["source"], "--select", json.dumps(note["select"]),
+            "--stance", "reported",
+            "--invalidated-if", "source_changed:The cited note changes.",
+        ])
+        if done.returncode:
+            sys.exit("Stopped at line %d. Earlier lines were saved." % number)
+```
+
+```sh
+python load_ledger.py memory ledger.jsonl
+```
+
+- `--stance reported` records that someone said this, not that the agent
+  established it. Leave it out only for a claim you checked against a
+  source other than the old note.
+- Each capture is its own Git commit. If the script stops, fix that line,
+  delete the lines above it and run the rest. A subject that is already
+  saved is refused, never overwritten.
+- If a capture is refused over a missing or unreadable transcript, the
+  terminal inherited an agent session's variables. Open a new terminal, or
+  unset both `TENDMEM_TRANSCRIPT` and `TENDMEM_TRANSCRIPT_FORMAT`.
+
+Don't unset those variables inside the session that read the notes. The
+captures would then be stamped as that session's own work, which is what
+the check exists to prevent.
+
+## After the load
+
+1. Run `tendmem lint` and `tendmem check`, and fix what they report.
+2. Look for memories that disagree. Recall returns both sides, and each can
+   read as verified because each one's own source is unchanged. The
+   `contradiction` curator looks for these pairs, but it is **off by
+   default**. Turn it on and run it once.
+
+   ```sh
+   tendmem config set curators.contradiction on
+   tendmem curate contradiction --plan
+   ```
+
+   The kernel runs no model. Give the plan to an agent you trust with these
+   memories, then [submit and review its flags](REVIEW.md). One plan may not
+   fit a large store. It lists what it did not reach.
+3. Mark very few memories hot. The [session startup budget](HOT.md) is 100
+   lines, and a set over budget loads nothing.
+4. Keep the old notes in place, in Git. The new memories cite them, so
+   moving or deleting a note makes its memories unverifiable.

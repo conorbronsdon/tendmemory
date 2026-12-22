@@ -1,0 +1,76 @@
+"""docs/EXISTING_MEMORY.md: the two-stage migration it teaches works as written."""
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+from conftest import REPO, commit_files, git
+from tendmemory import checking
+from tendmemory.cli import main
+from tendmemory.store import Store
+
+GUIDE = (REPO / "docs" / "EXISTING_MEMORY.md").read_text(encoding="utf-8")
+NOTES = {"notes/build.md": "# Build\n\nThe project builds with make.\n",
+         "notes/acme.md": "# Acme\n\n## Limits\n\nAcme allows 60 requests a minute.\n"}
+
+
+def block(language):
+    return re.search(r"^```%s\n(.*?)^```" % language, GUIDE, re.S | re.M).group(1)
+
+
+def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkeypatch):
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, NOTES)
+    memory = tmp_path / "memory"
+    Store.init(memory, source_root=str(src))
+    ledger, script = tmp_path / "ledger.jsonl", tmp_path / "load_ledger.py"
+    ledger.write_text(block("json"), encoding="utf-8")
+    # The same script, with this interpreter's tendmem.
+    code = block("python")
+    assert code.count('"tendmem", ') == 1
+    script.write_text(code.replace('"tendmem", ', 'sys.executable, "-m", "tendmemory.cli", '), encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    # The script runs at the wall clock, not the test clock.
+    store = Store(memory, clock=lambda: datetime.now(timezone.utc))
+    found = {r.record["subject"]: r.record for _, r in store.iter_eligible()}
+    assert {s: (r["authority"], r["stance"]) for s, r in found.items()} == {
+        "project/build/command": ("agent_report", "reported"),
+        "vendor/acme/rate-limit": ("untrusted", "reported")}
+    assert set(s.state for s in checking.check_all(store).states.values()) == {"verified"}
+    # Running it again stops on the held subject and changes nothing.
+    head = git(memory, "rev-parse", "HEAD")
+    again = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+    assert "Stopped at line 1" in again.stderr and git(memory, "rev-parse", "HEAD") == head
+    # The curator is off until the guide's first command, then it plans.
+    assert main(["--store", str(memory), "curate", "contradiction", "--plan"]) == 1
+    assert main(["--store", str(memory), "config", "set", "curators.contradiction", "on"]) == 0
+    assert main(["--store", str(memory), "curate", "contradiction", "--plan"]) == 0
+
+
+def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_path, monkeypatch, capsys):
+    claim = "The project builds with make and nothing else is supported."
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, {"notes/build.md": claim + "\n"})
+    store, _ = Store.init(tmp_path / "memory", source_root=str(src))
+    capture = ["--store", str(store.root), "capture", "--claim", claim, "--source", "notes/build.md",
+               "--select", '{"kind": "lines", "from": 1, "to": 1}', "--invalidated-if", "source_changed:It changes."]
+    warning = re.search(r"^warning: (stamped untrusted: .*)$", GUIDE, re.M).group(1)
+    for tool, tainted in (("Bash", True), ("Task", True), ("Read", False)):
+        transcript = tmp_path / (tool + ".jsonl")
+        transcript.write_text("\n".join(json.dumps(turn) for turn in (
+            {"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": tool, "input": {"command": "cat notes/build.md"}}]}},
+            {"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": claim}]}})) + "\n", encoding="utf-8")
+        monkeypatch.setenv("TENDMEM_TRANSCRIPT", str(transcript))
+        monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "claude-code")
+        assert main(capture + ["--subject", "project/build/" + tool.lower()]) == 0
+        assert (warning in capsys.readouterr().err) == tainted
+        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith(tool.lower())]
+        assert record["authority"] == ("untrusted" if tainted else "agent_report")
