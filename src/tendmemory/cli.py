@@ -557,7 +557,7 @@ def cmd_remote(args) -> int:
             print("warning: " + problem, file=sys.stderr)
     elif args.action == "remove":
         remotes.remove(store, args.name)
-        print("removed remote %s; remotes.jsonl keeps it as a former remote" % args.name)
+        print("removed remote %s; remotes.jsonl keeps it as a former remote" % remotes.sanitize_name(args.name))
     else:
         for entry in remotes.ledger_state(store):
             print("%s %s added %s%s" % (entry["name"], entry["url"], entry["added_at"],

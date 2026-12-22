@@ -237,9 +237,10 @@ def test_a_remote_name_with_a_space_is_recorded_whole(standard):
     for name in ("backup copy", "backup.url https://example.com/private"):
         git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
     standard.doctor()
-    state = remotes.ledger_state(standard)
-    assert len(state) == 2 and all(e["name"].startswith("sha256:") and e["url"] == "https://example.com/r.git"
-                                   and e["removed_at"] is None for e in state)
+    # sha256sum of each whole name, not of a part cut at the space.
+    assert {(e["name"], e["url"], e["removed_at"]) for e in remotes.ledger_state(standard)} == {
+        ("sha256:39f4b9add1d39443e16ef56e01beaa4d9878a05974f0eda24e9c39d411113d52", "https://example.com/r.git", None),
+        ("sha256:dab2a28e8108814a0593776724e74311baeccf5f706eb312407f06c27e33964e", "https://example.com/r.git", None)}
     assert not remotes.differences(standard, "doctor")
 
 
@@ -249,6 +250,70 @@ def test_a_name_that_is_itself_a_digest_does_not_hide_another_remote(standard):
         git(standard.root, "config", "remote.%s.url" % name, "https://example.com/%d.git" % len(name))
     standard.doctor()
     assert len(remotes.ledger_state(standard)) == 2 and not remotes.differences(standard, "doctor")
+
+
+def test_a_digest_shaped_name_in_an_older_ledger_keeps_its_history(standard):
+    # Before digests, a remote with this very name was recorded as given.
+    name = "sha256:" + "ab" * 32
+    git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
+    remotes.append(standard, [{"event": "added", "name": name, "url": "https://example.com/r.git",
+                               "at": "2026-01-01T00:00:00Z", "via": "doctor"}])
+    assert not remotes.differences(standard, "doctor")
+    entry, = remotes.ledger_state(standard)
+    assert entry["added_at"] == "2026-01-01T00:00:00Z" and entry["removed_at"] is None
+    # The tool's own digest, once written, is read back as the same remote.
+    git(standard.root, "config", "remote.backup copy.url", "https://example.com/r.git")
+    standard.doctor()
+    marked = [e for e in map(json.loads, (standard.root / remotes.LEDGER).read_text(encoding="utf-8").splitlines())
+              if "name_form" in e]
+    assert [e["name"] for e in marked] == [remotes.sanitize_name("backup copy")]
+    assert not remotes.differences(standard, "doctor")
+
+
+def test_a_credential_shaped_name_reaches_no_commit_or_output(standard, capsys):
+    name = "ghp_" + "a1B2" * 9
+    run = ["--store", str(standard.root), "remote"]
+    head = git(standard.root, "rev-parse", "HEAD")
+    assert main(run + ["add", name, "https://example.com/r.git"]) != 0
+    assert git(standard.root, "rev-parse", "HEAD") == head and not git(standard.root, "remote").strip()
+    assert main(run + ["remove", name]) != 0  # git's own error would repeat it
+    # Set by hand: it can still be removed, and is named by its digest.
+    git(standard.root, "remote", "add", name, "https://example.com/r.git")
+    assert main(run + ["remove", name]) == 0
+    assert not git(standard.root, "remote").strip()
+    assert main(run + ["list"]) == 0
+    shown = capsys.readouterr()
+    assert name not in shown.out + shown.err and remotes.sanitize_name(name) in shown.out
+    assert name not in git(standard.root, "log", "-p", "--all")
+
+
+def test_a_private_store_without_a_repository_is_not_said_to_have_remotes(tmp_path):
+    root = tmp_path / "outer" / "mem"
+    root.parent.mkdir()
+    store, _ = Store.init(root)
+    (root / ".git").rename(tmp_path / "gone")
+    assert remotes.private_problem(store) is None
+    report = store.doctor()
+    assert "the store is not a git repository" in report.errors
+    assert not [w for w in report.warnings if "scope is private" in w]
+    # Inside another repository, a push there can carry the store's files.
+    git(root.parent, "init", "-q")
+    git(root.parent, "remote", "add", "elsewhere", "https://example.com/other.git")
+    problem = remotes.private_problem(store)
+    assert "sits inside another one" in problem and "elsewhere" not in problem
+    # A damaged repository still fails closed.
+    (root / ".git").mkdir()
+    assert "cannot list its remotes" in remotes.private_problem(store)
+
+
+def test_remote_files_of_another_repository_are_not_read(standard, tmp_path):
+    git(tmp_path, "init", "-q", "other")
+    other = tmp_path / "other" / ".git"
+    (other / "remotes").mkdir(exist_ok=True)
+    (other / "remotes" / "theirs").write_text("URL: https://example.com/r.git\n", encoding="utf-8")
+    (standard.root / ".git" / "commondir").write_text(str(other) + "\n", encoding="utf-8")
+    problem = remotes.private_problem(standard)
+    assert "cannot list its remotes" in problem and "theirs" not in problem
 
 
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):

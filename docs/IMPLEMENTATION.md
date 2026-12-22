@@ -1080,7 +1080,13 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     `tendmem remote add` warn while git lists any remote or a file in
     `.git/remotes` or `.git/branches` defines one, and `doctor` warns when
     they cannot be listed (issue 86). A remote name set by hand that
-    could hold a URL or credential goes in the ledger as a digest. It is a warning, so an
+    could hold a URL or credential goes in the ledger as a digest, on an
+    event marked `"name_form":"sha256-v1"`. An unmarked name that looks
+    like a digest is one a person typed. `remote add` refuses a
+    credential-shaped name, and `remote remove` names it by digest.
+    `doctor` also warns when a private store has no repository of its own
+    but sits inside another, and never reads remote files outside the
+    store's `.git`. It is a warning, so an
     owner's own backup remote does not fail the check. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.

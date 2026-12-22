@@ -20,6 +20,9 @@ from .recordfile import read_text
 LEDGER = "remotes.jsonl"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# Marks an event whose name is a digest the tool made. Without it, a name
+# that looks like one is a name someone typed, and is digested like any other.
+NAME_FORM = "sha256-v1"
 # Up to the last "@" before the path: a password may itself contain "@".
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
@@ -78,9 +81,18 @@ def events(store) -> list:
             continue
         if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
                 and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
-            # An earlier version may have recorded an unsafe name as given.
-            name = entry["name"]
-            out.append(entry if _DIGEST.fullmatch(name) else dict(entry, name=sanitize_name(name)))
+            # An earlier version recorded every name as given, unsafe or not.
+            if entry.get("name_form") != NAME_FORM or not _DIGEST.fullmatch(entry["name"]):
+                entry = dict(entry, name=sanitize_name(entry["name"]))
+            out.append(entry)
+    return out
+
+
+def _event(kind, name, url, at, via) -> dict:
+    """name is sanitized, so a digest here is always the tool's own."""
+    out = {"event": kind, "name": name, "url": url, "at": at, "via": via}
+    if _DIGEST.fullmatch(name):
+        out["name_form"] = NAME_FORM
     return out
 
 
@@ -109,10 +121,10 @@ def differences(store, via: str) -> list:
     out = []
     for entry in state:
         if entry["removed_at"] is None and now.get(entry["name"]) != entry["url"]:
-            out.append({"event": "removed", "name": entry["name"], "url": entry["url"], "at": at, "via": via})
+            out.append(_event("removed", entry["name"], entry["url"], at, via))
     for name, url in sorted(now.items()):
         if not any(e["name"] == name and e["url"] == url and e["removed_at"] is None for e in state):
-            out.append({"event": "added", "name": name, "url": url, "at": at, "via": via})
+            out.append(_event("added", name, url, at, via))
     return out
 
 
@@ -150,6 +162,9 @@ def add(store, name: str, url: str) -> None:
 
     if not NAME_RE.match(name or ""):
         raise StoreError("a remote name is letters, digits, dot, dash and underscore")
+    if find_credentials(name):
+        raise StoreError("the remote name looks like a credential, and the name is committed to the store. "
+                         "Use a plain name. Nothing was added.")
     if find_credentials(url) or _USERINFO.match(str(url)):
         raise StoreError("the URL carries a user name or credential, which git would keep in the store's "
                          "config; use a credential helper instead. Nothing was added.")
@@ -167,19 +182,32 @@ def remove(store, name: str) -> None:
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
-        _git(store.root, "remote", "remove", name)
-        sync(store, "tendmem")
-        _commit_ledger(store, "tendmem remote: remove %s" % name)
+        # git's error repeats the name, and the commit message keeps it.
+        safe = sanitize_name(name)
+        # A remote doctor has not seen yet still becomes a former remote.
+        unseen = differences(store, "tendmem")
+        if _git(store.root, "remote", "remove", name, check=False).returncode:
+            raise StoreError("git could not remove the remote %s" % safe)
+        append(store, unseen)
+        if sync(store, "tendmem") or unseen:  # neither: it had only a push URL
+            _commit_ledger(store, "tendmem remote: remove %s" % safe)
 
 
 def _legacy_names(store):
     """Remotes defined by files in .git/remotes and .git/branches, which
     `git push NAME` still uses and `git remote` does not list. None when
-    they cannot be read."""
+    they cannot be read, or when git keeps them outside the store: a
+    `commondir` file in .git points git at another repository, whose names
+    are not this store's to report."""
     from .store import _git
 
     proc = _git(store.root, "rev-parse", "--git-common-dir", check=False)
-    if proc.returncode != 0 or not proc.stdout.strip():
+    common = proc.stdout.rstrip("\r\n")
+    try:
+        if proc.returncode != 0 or not common or \
+                (store.root / common).resolve() != store.root.resolve() / ".git":
+            return None
+    except (OSError, RuntimeError):
         return None
 
     def fail(exc):
@@ -188,7 +216,7 @@ def _legacy_names(store):
     names = []
     try:
         for kind in ("remotes", "branches"):
-            top = store.root / proc.stdout.strip() / kind
+            top = store.root / ".git" / kind
             if not os.path.lexists(top):
                 continue
             if top.is_symlink():
@@ -210,6 +238,13 @@ def private_problem(store) -> str | None:
     from .store import _git
 
     if store.config["scope"]["level"] != "private":
+        return None
+    if not os.path.lexists(store.root / ".git"):
+        # No repository, so no remote; doctor reports that itself. Git would
+        # look in the folders above, and a push from there can carry the store.
+        if any(os.path.lexists(p / ".git") for p in store.root.resolve().parents):
+            return ("this store's scope is private, but it has no git repository of its own and sits inside "
+                    "another one, so a commit and push there would send its records")
         return None
     # Not configured(): this also lists a remote with only a push URL. One
     # name a line: git refuses a line break in a remote's name.
