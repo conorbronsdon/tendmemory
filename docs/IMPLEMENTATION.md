@@ -2621,8 +2621,10 @@ N+7 (lane iss). **Re-citing a pointer record (DESIGN decision 52).**
     The new span must lie on one line. Line endings are compared without
     CR. Text outside the cited span, such as a heading above a row, is not
     checked: the digest never covered it.
-    A citation never committed, or a row deleted and an identical row added
-    elsewhere, is refused and goes to a reviewed amend.
+    A citation never committed, or a row moved elsewhere in the same change
+    that altered its text, is refused and goes to a reviewed amend. A row
+    moved unchanged in its own commit still matches the digest, so it reads
+    verified already and becomes the baseline for a later re-cite.
     The check cache records `verified` only when every source of the
     result re-reads unchanged. Doctor's history audit counts the receipt
     because `recite` is a kernel commit subject whose receipts name their
