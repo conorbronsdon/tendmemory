@@ -240,6 +240,14 @@ def test_a_remote_name_with_a_space_is_recorded_whole(standard):
     assert not remotes.differences(standard, "doctor")
 
 
+def test_a_name_that_is_itself_a_digest_does_not_hide_another_remote(standard):
+    unsafe = "backup copy"
+    for name in (unsafe, remotes.sanitize_name(unsafe)):
+        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/%d.git" % len(name))
+    standard.doctor()
+    assert len(remotes.ledger_state(standard)) == 2 and not remotes.differences(standard, "doctor")
+
+
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
     name = "https://user:hunter2@example.com/r"
     git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")

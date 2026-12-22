@@ -19,6 +19,7 @@ from .recordfile import read_text
 
 LEDGER = "remotes.jsonl"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Up to the last "@" before the path: a password may itself contain "@".
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
@@ -43,7 +44,7 @@ def sanitize_name(name: str) -> str:
     password in it: a digest stands in for any name it would refuse."""
     import hashlib
 
-    if (NAME_RE.fullmatch(name) and not find_credentials(name)) or re.fullmatch(r"sha256:[0-9a-f]{64}", name):
+    if NAME_RE.fullmatch(name) and not find_credentials(name):
         return name
     return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
@@ -78,7 +79,8 @@ def events(store) -> list:
         if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
                 and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
             # An earlier version may have recorded an unsafe name as given.
-            out.append(dict(entry, name=sanitize_name(entry["name"])))
+            name = entry["name"]
+            out.append(entry if _DIGEST.fullmatch(name) else dict(entry, name=sanitize_name(name)))
     return out
 
 
@@ -209,7 +211,8 @@ def private_problem(store) -> str | None:
 
     if store.config["scope"]["level"] != "private":
         return None
-    # Not configured(): this also lists a remote with only a push URL.
+    # Not configured(): this also lists a remote with only a push URL. One
+    # name a line: git refuses a line break in a remote's name.
     proc = _git(store.root, "remote", check=False)
     legacy = _legacy_names(store)
     if proc.returncode != 0 or legacy is None:
