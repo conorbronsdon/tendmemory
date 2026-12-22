@@ -296,6 +296,24 @@ def test_a_store_without_a_repository_is_not_given_another_ones_remotes(tmp_path
     assert remotes.private_problem(store) is None
 
 
+def test_the_receipts_push_commands_work_and_a_digest_gets_none(standard, leaked, person, capsys):
+    git(standard.root, "branch", "-M", "main")  # the name the fixture pushed to
+    git(standard.root, "remote", "add", "x", "https://example.com/r.git")
+    git(standard.root, "config", "--rename-section", "remote.x", "remote.backup copy")
+    assert main(["--store", str(standard.root), "scrub", leaked["x"], "--rewrite-history",
+                 "--confirm-as-person"]) == 0
+    shown = capsys.readouterr().out
+    receipt = max((standard.root / "receipts").glob("*scrub*"))
+    needs = {r["name"]: r["needs"] for r in json.loads(read_text(receipt))["remotes"]}
+    digest = remotes.sanitize_name("backup copy")
+    assert "git push" not in needs[digest] and "`git remote -v`" in needs[digest] and needs[digest] in shown
+    commands = [c for c in needs["origin"].split("`") if c.startswith("git push")]
+    assert len(commands) == 2
+    for command in commands:
+        git(standard.root, *command.split()[1:])
+    assert PHONE_CLAIM not in git(leaked["origin"], "log", "-p", "--all")
+
+
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):
     receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
     note, = [r for r in receipt["residue"] if "does not cover" in r]

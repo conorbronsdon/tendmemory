@@ -56,6 +56,12 @@ def sanitize_name(name: str) -> str:
     return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
 
+def is_digest(name: str) -> bool:
+    """Whether a name from ledger_state stands in for one that is not
+    shown. git does not know it, so no command may use it."""
+    return bool(_DIGEST.fullmatch(name))
+
+
 def configured(store) -> dict:
     """{sanitized name: sanitized url} of the `url` each remote has in git's
     config."""

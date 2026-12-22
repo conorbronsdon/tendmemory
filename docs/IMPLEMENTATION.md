@@ -1088,7 +1088,9 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     goes in the ledger as a digest, on an event marked
     `"name_form":"sha256-v1"`. An unmarked name that looks like a digest is
     one a person typed. `remote add` refuses a credential-shaped name, and
-    `remote remove` names it by digest. A failure after the rewrite (gc, the check that the
+    `remote remove` names it by digest. A scrub receipt
+    gives no push command for a digest: it sends the person to
+    `git remote -v`. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
