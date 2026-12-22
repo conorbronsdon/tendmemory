@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import basic_input, commit_files
-from tendmemory import curate, pattern, review
+from tendmemory import curate, gate, pattern, review
 from tendmemory import proposals as proposals_module
 from tendmemory.cli import main
 from tendmemory.proposals import ProposalError, load_run, record_digest, rejections
@@ -1327,3 +1327,17 @@ def test_other_evidence_under_any_subject_is_still_its_own_change(pstore, src, s
         assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
     result = curate.curate(pstore, "pattern", proposals=[other, new_file])
     assert [i["record"]["subject"] for i in result.items] == [OTHER, "project/infra/fast-tests"], result.rejected
+
+
+def test_a_stored_ref_the_file_system_cannot_encode_keeps_its_spelling(pstore, monkeypatch):
+    """An edited old run must not stop a later pattern pass."""
+    import pathlib
+
+    def unencodable(self, strict=False):
+        raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+
+    item = add(evidence=[heading("notes/\ud800.md"), heading("NOTES/session-b.md")])
+    pstore.source_root()
+    monkeypatch.setattr(pathlib.Path, "resolve", unencodable)
+    assert gate.locate(pstore, "notes/\ud800.md")[0] == "unknown"
+    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/\ud800.md", "NOTES/session-b.md"]

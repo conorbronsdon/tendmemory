@@ -204,7 +204,8 @@ def locate(store, ref):
     lexical = root.root / ref
     try:
         resolved = lexical.resolve()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
+        # ValueError: a name this file system cannot encode.
         return "unknown", "the locator cannot be resolved", None
     for path in (lexical, resolved):
         for anc in (path, *path.parents):
