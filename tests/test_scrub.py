@@ -312,6 +312,9 @@ def test_the_receipts_push_commands_work_and_a_digest_gets_none(standard, leaked
     for command in commands:
         git(standard.root, *command.split()[1:])
     assert PHONE_CLAIM not in git(leaked["origin"], "log", "-p", "--all")
+    # What those pushes miss is said for every remote still configured.
+    for text in (needs["origin"], needs[digest]):
+        assert "push URL that `git remote -v` shows" in text and "branch or tag that only the remote holds" in text
 
 
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):

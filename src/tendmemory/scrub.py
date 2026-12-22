@@ -54,16 +54,17 @@ RESIDUE = (
 NO_PUSH = ("scrub never pushes or force-pushes. It rewrote this repository only. Pushing the rewritten "
            "history to a remote is the user's act, and until it happens the remote holds every scrubbed "
            "path; fetching from it brings them back.")
+# What both forms of the advice cannot see: the ledger holds one fetch URL.
+_PUSH_LIMITS = ("They go to the push URL that `git remote -v` shows. If that is not the URL on this receipt, "
+                "push to that URL too. A branch or tag that only the remote holds keeps the old history "
+                "until you delete it there. A push does not reach other clones, forks or the host's caches.")
 PUSH_NEEDS = ("not updated: still holds the scrubbed paths. To replace its history, force-push every "
               "rewritten branch and tag yourself, for example `git push --force --all %s` and "
-              "`git push --force --tags %s`. A branch the remote holds under another name keeps the old "
-              "history until you replace or delete it there. A push does not reach other clones, forks or "
-              "the host's caches.")
+              "`git push --force --tags %s`. " + _PUSH_LIMITS)
 UNNAMED_NEEDS = ("not updated: still holds the scrubbed paths. Its name in git could hold a URL or credential, "
                  "so a digest is shown here, and git does not know the digest. Run `git remote -v` in the "
                  "store to find the real name, then force-push every rewritten branch and tag to it "
-                 "yourself. A branch the remote holds under another name keeps the old history until you "
-                 "replace or delete it there. A push does not reach other clones, forks or the host's caches.")
+                 "yourself. " + _PUSH_LIMITS.replace("They go", "Pushes go", 1))
 REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. "
                  "Re-add it and force-push, or ask its host to delete it.")
 _SPECIAL_HEADS = ("ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
