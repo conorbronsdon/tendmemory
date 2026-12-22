@@ -16,7 +16,7 @@ from . import authority, gate, selectors
 from .credentials import find_credentials
 from .proposals import digest
 from .reader import MAX_BYTES
-from .recordfile import RecordFileError, split_record_file
+from .recordfile import split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
 from .spans import span_digest
@@ -271,48 +271,51 @@ def _preview(store, ref):
     return report
 
 
-def _check_keys(text):
-    """Refuse a repeated key: loading keeps only its last value, so the
-    earlier one would go unchecked."""
+def _front(text):
+    """The frontmatter's {key: node}, once every scalar in it passes the
+    text checks, alone and beside its key. Reads the parsed nodes and never
+    loads them: loading expands merge keys without limit and drops all but
+    the last value of a repeated key."""
     lines = text.split("\n")
-    stack = [yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader)]
-    seen = set()
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return {}
+    try:
+        root = yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader)
+    except yaml.YAMLError:
+        return {}
+    except RecursionError:
+        raise StoreError("import withheld: frontmatter is nested too deeply") from None
+    stack, seen = [root], set()
     while stack:
         node = stack.pop()
-        if id(node) in seen or not isinstance(node, yaml.CollectionNode):
+        if node is None or id(node) in seen:  # an alias shares its node
             continue
         seen.add(id(node))
-        if isinstance(node, yaml.MappingNode):
-            keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
-            if len(set(keys)) != len(keys):
-                raise StoreError("import withheld: repeated frontmatter key")
-            stack += [part for pair in node.value for part in pair]
+        if isinstance(node, yaml.ScalarNode):
+            if node.tag == "tag:yaml.org,2002:binary":
+                raise StoreError("import withheld: binary frontmatter")
+            _check_text(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                stack += [key, value]
+                if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode):
+                    _check_text("%s: %s" % (key.value, value.value))
         else:
             stack += node.value
+    return _mapping(root)
 
 
-def _check_values(front):
-    """Every decoded key and value, and each scalar beside its key, since a
-    credential can need its name to be recognised. Visits a container once:
-    YAML aliases can nest a small document into an endless one."""
-    stack, seen = [front], set()
-    while stack:
-        value = stack.pop()
-        if isinstance(value, (dict, list, tuple, set)):
-            if id(value) in seen:
-                continue
-            seen.add(id(value))
-            if isinstance(value, dict):
-                for key, held in value.items():
-                    stack += [key, held]
-                    if not isinstance(held, (dict, list, tuple, set)):
-                        _check_text("%s: %s" % (key, held))
-            else:
-                stack += value
-        elif isinstance(value, bytes):
-            _check_text(value.decode("utf-8", "replace"))
-        else:
-            _check_text(str(value))
+def _mapping(node):
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    return {key.value: value for key, value in node.value if isinstance(key, yaml.ScalarNode)}
+
+
+def _string(node):
+    """A string scalar on one line, or None."""
+    if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:str":
+        return " ".join(node.value.split())[:_MAX_TEXT] or None
+    return None
 
 
 def _note(store, root, name, info):
@@ -330,27 +333,12 @@ def _note(store, root, name, info):
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")
         folded = path.name.casefold()
-        text = selectors.normalize_newlines(read.text)
-        try:
-            front, _ = split_record_file(text)
-        except RecordFileError:
-            front = {}
-        else:
-            _check_keys(text)
-        _check_values(front)
+        front = _front(selectors.normalize_newlines(read.text))
         if folded == _INDEX_FILE:
             return dict(row, kind="index")
-        nested = front.get("metadata")
-        kind = front.get("type") or (nested.get("type") if isinstance(nested, dict) else None)
-        if isinstance(kind, str) and kind.strip():
-            kind = " ".join(kind.split())[:_MAX_TEXT]
-            row.update(type=kind, kind=_NOTE_KINDS.get(kind, "untyped"))
-        if folded in _RULE_FILES:
-            row["kind"] = "rule"
-        for key in ("name", "description"):
-            value = front.get(key)
-            if isinstance(value, str) and value.strip():
-                row[key] = " ".join(value.split())[:_MAX_TEXT]
+        kind = _string(front.get("type")) or _string(_mapping(front.get("metadata")).get("type"))
+        row.update(type=kind, kind="rule" if folded in _RULE_FILES else _NOTE_KINDS.get(kind, "untyped"),
+                   name=_string(front.get("name")), description=_string(front.get("description")))
         return row
     except (StoreError, ValueError, OSError):
         return withheld
@@ -463,7 +451,7 @@ def _command(args):
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:
-            print("Withheld files are unreadable, links, over 2 MiB, repeat a key, or look like they hold personal data "
+            print("Withheld files are unreadable, links, over 2 MiB, or look like they hold personal data "
                   "or credentials. Check them yourself.")
         print("Types come from each note and prove nothing. Nothing was staged.")
         return 0

@@ -93,7 +93,7 @@ under `metadata`). Rules come first. It writes and stages nothing.
 | `fact` | Types `project`, `reference` and `user`. |
 | `untyped` | No frontmatter, or any other type. |
 | `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
-| `withheld` | A link, a file over 2 MiB or not UTF-8, one that repeats a frontmatter key, or one that matches a credential, email address or phone number check. Counted without its name. |
+| `withheld` | A link, a file over 2 MiB or not UTF-8, or one that matches a credential, email address or phone number check. Counted without its name. |
 
 The limit is 2,000 files and 16 MiB. A note's type is what the old memory
 said about it, so use it to sort your reading. It gives the note no
