@@ -37,8 +37,19 @@ def sanitize_url(url: str) -> str:
     return text
 
 
+def sanitize_name(name: str) -> str:
+    """The name as the ledger records it. `tendmem remote add` takes only
+    plain names, but one set by hand in git's config can be a URL with a
+    password in it: a digest stands in for that."""
+    import hashlib
+
+    if "://" in name or "@" in name or find_credentials(name) or any(ord(c) < 32 for c in name):
+        return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
+    return name
+
+
 def configured(store) -> dict:
-    """{name: sanitized url} for the remotes the store's git config names."""
+    """{sanitized name: sanitized url} for the remotes the store's git config names."""
     from .store import _git
 
     out = {}
@@ -46,7 +57,7 @@ def configured(store) -> dict:
     for line in proc.stdout.splitlines():
         key, _, url = line.partition(" ")
         if key.startswith("remote.") and key.endswith(".url"):
-            out[key[len("remote."):-len(".url")]] = sanitize_url(url)
+            out[sanitize_name(key[len("remote."):-len(".url")])] = sanitize_url(url)
     return out
 
 
@@ -174,7 +185,11 @@ def _legacy_names(store):
             top = store.root / proc.stdout.strip() / kind
             if not os.path.lexists(top):
                 continue
-            for here, _, files in os.walk(top, onerror=fail):
+            if top.is_symlink():
+                names.append(kind)
+            for here, folders, files in os.walk(top, onerror=fail):
+                # A linked folder is reported by name, never followed.
+                files += [f for f in folders if (Path(here) / f).is_symlink()]
                 names += [(Path(here) / f).relative_to(top).as_posix() for f in files]
     except OSError:
         return None

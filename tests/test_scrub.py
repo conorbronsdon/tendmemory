@@ -221,6 +221,23 @@ def test_a_remote_name_holding_a_url_is_not_shown(standard):
     git(standard.root, "remote", "add", "backup", "https://example.com/mem.git")
     problem = remotes.private_problem(standard)
     assert "(backup, a name not shown here)" in problem and "hunter2" not in problem
+    # The whole doctor pass: its report, the ledger it commits, and git history.
+    report = standard.doctor()
+    assert "hunter2" not in "\n".join(report.errors + report.warnings + report.info)
+    ledger = (standard.root / remotes.LEDGER).read_text(encoding="utf-8")
+    assert "hunter2" not in ledger and '"name":"sha256:' in ledger and '"name":"backup"' in ledger
+    assert "hunter2" not in git(standard.root, "log", "-p", "--all")
+    assert not remotes.differences(standard, "doctor")  # recorded once, not at every pass
+
+
+def test_a_linked_folder_of_remote_files_is_reported(standard, tmp_path):
+    (tmp_path / "team").mkdir()
+    (standard.root / ".git" / "remotes").mkdir(exist_ok=True)
+    try:
+        (standard.root / ".git" / "remotes" / "team").symlink_to(tmp_path / "team", target_is_directory=True)
+    except OSError:
+        pytest.skip("no permission to make a symbolic link here")
+    assert "(team)" in remotes.private_problem(standard)
 
 
 def test_remotes_git_cannot_list_are_reported_not_assumed_absent(standard, monkeypatch):
