@@ -447,3 +447,18 @@ def test_thousands_of_repeated_lines_do_not_stall_a_recite(tmp_path, clock):
     # Lines inserted above the row shift it; the diff still carries it.
     assert store.recite(rid, "goals.md", dict(LABEL))["id"] == rid
     assert time.monotonic() - started < 30
+
+
+def test_a_pointer_that_now_selects_another_part_of_the_row_is_not_followed(tmp_path, clock):
+    text = "# Picks\n\n| pick | selected: Alice | alternative: Bob |\n"
+    repo = make_repo(tmp_path / "swap", {"f.md": text})
+    store = store_on(tmp_path, clock, repo)
+    row = {"kind": "regex", "pattern": r"(\| pick \|[^\n]*)"}
+    who = {"kind": "regex", "pattern": r"\| selected: (\w+)"}
+    rid = store.capture(selected_input(
+        mode="pointer", subject="t/pick", claim="Read who is selected in f.md.",
+        sources=[SourceInput(ref="f.md", select=dict(row))], pointer={"ref": "f.md", "select": dict(who)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    commit_files(repo, {"f.md": "# Picks\n\n| pick | alternative: Alice | selected: Bob | alternative: Carol |\n"})
+    with pytest.raises(StoreError, match="inside what the pointer selected"):
+        store.recite(rid, "f.md", {"kind": "regex", "pattern": r"\| selected: (Bob)"})

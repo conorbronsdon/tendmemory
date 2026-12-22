@@ -848,7 +848,7 @@ def _sole_offset(text: str, span: str):
 RECITE_HISTORY = 200
 
 
-def _recite_continuity(root, ref, old, text, new_span, new_at):
+def _recite_continuity(root, ref, old, text, new_span, new_at, pointer_select):
     """Why the new span cannot be shown to be part of what the record first
     cited, at the same place, or None (decision 52).
 
@@ -894,6 +894,15 @@ def _recite_continuity(root, ref, old, text, new_span, new_at):
     inner = _sole_offset(then_span, new_span)
     if span_at is None or inner is None:
         return "the new span is not part of the text the record first cited"
+    # The new span must also be inside what the pointer selected then, so
+    # a pointer that now selects another part of the cited text (cells
+    # swapped within a row) is not followed.
+    then_pointer = selectors.select(then_text, pointer_select, ref)
+    pointer_at = _sole_offset(then_text, then_pointer.span) if then_pointer.ok else None
+    new_then = span_at + inner
+    if pointer_at is None or not (pointer_at <= new_then
+                                  and new_then + len(new_span) <= pointer_at + len(then_pointer.span)):
+        return "the new span was not inside what the pointer selected in the text the record first cited"
     then_line = then_text.count("\n", 0, span_at + inner)
     now_line = text.count("\n", 0, new_at)
     # A checkout with CRLF line endings against LF in git is the same text.
@@ -2702,7 +2711,8 @@ class Store:
             if any(not (at[k] <= at["new"] and end <= at[k] + len(spans[k].span)) for k in ("old", "pointer")):
                 raise StoreError("cannot re-cite %s: the new span must lie inside what both the old selector "
                                  "and the pointer select now" % rid)
-            problem = _recite_continuity(root, ref, old, read.text, new_span, at["new"])
+            problem = _recite_continuity(root, ref, old, read.text, new_span, at["new"],
+                                         record["pointer"]["select"])
             if problem:
                 raise StoreError("cannot re-cite %s: %s; use a reviewed amend" % (rid, problem))
             now = self.clock()

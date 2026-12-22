@@ -2614,7 +2614,8 @@ N+7 (lane iss). **Re-citing a pointer record (DESIGN decision 52).**
     from the file's own directory so a source root holding several
     repositories works: the newest of the file's last 200 commits where the
     old selector's span has the stored digest is the baseline. The new span
-    must occur once inside that baseline span, and a line diff from the
+    must occur once inside that baseline span and inside what the pointer's
+    selector selects in the baseline, and a line diff from the
     baseline to the current text must carry the line it starts on to the
     line it starts on now, as an unchanged or a one-for-one changed line.
     The new span must lie on one line. Line endings are compared without
