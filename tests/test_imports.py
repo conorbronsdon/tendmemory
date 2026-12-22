@@ -395,6 +395,15 @@ def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypat
     assert name not in text and "dana" not in text and "AKIA" not in text
 
 
+@pytest.mark.parametrize("opening, closing", [("---", "---  "), ("--- ", "...")])
+def test_by_note_reads_every_delimiter_plain_import_does(sstore, src, opening, closing):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "one.md").write_text("%s\nname: a\ntype: feedback\n%s\nText.\n" % (opening, closing), encoding="utf-8")
+    (one,) = imports.survey(sstore, "memory")["notes"]
+    assert (one["kind"], one["name"]) == ("rule", "a")
+
+
 def test_by_note_keeps_an_unknown_type_and_bounds_aliases(sstore, src):
     folder = src / "memory"
     folder.mkdir()

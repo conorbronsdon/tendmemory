@@ -277,10 +277,12 @@ def _front(text):
     loads them: loading expands merge keys without limit and drops all but
     the last value of a repeated key."""
     lines = text.split("\n")
-    if lines[0] != "---" or "---" not in lines[1:]:
+    # The same delimiters _markdown accepts.
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in {"---", "..."}), None)
+    if lines[0].strip() != "---" or end is None:
         return {}
     try:
-        root = yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader)
+        root = yaml.compose("\n".join(lines[1:end]), yaml.SafeLoader)
     except yaml.YAMLError:
         return {}
     except RecursionError:
