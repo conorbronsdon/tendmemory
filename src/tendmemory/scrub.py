@@ -14,8 +14,9 @@ sensitive at capture.
    history), expires reflogs, prunes unreachable objects and cleans the
    derived data.
 5. It does not push, anywhere. Pushing a rewritten history is the user's
-   act. The receipt lists every remote in remotes.jsonl, current or former,
-   with what it still holds and what it needs.
+   act. The receipt lists the remotes in remotes.jsonl, current or former,
+   with what each still holds and what it needs. That ledger is not every
+   place the store was pushed (see remotes.py), and the receipt says so.
 6. It writes a scrub receipt and commits it with the ledger.
 
 Commits are rewritten one for one, with their messages, authors and dates
@@ -40,6 +41,9 @@ RESIDUE = (
     "other clones of this store, and every copy made from them",
     "every remote in remotes.jsonl until someone force-pushes the rewritten history to it, and what a "
     "host keeps after a push: forks, pull request refs, caches and backups",
+    "any other place this store was pushed. remotes.jsonl holds one `url` per remote, from git's config at "
+    "the times tendmem read it. It does not cover push URLs, files in .git/remotes or .git/branches, or a "
+    "push straight to a URL",
     "backups and sync copies of this store made before the scrub",
     "session transcripts and model provider logs that held the text",
     "exports made before the scrub",

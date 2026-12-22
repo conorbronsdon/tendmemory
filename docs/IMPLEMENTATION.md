@@ -1077,18 +1077,18 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     credential. `doctor` appends what git's remotes show and the ledger
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
-    store unchanged. On a store whose scope is `private`, `doctor` and
-    `tendmem remote add` warn while git lists any remote or a file in
-    `.git/remotes` or `.git/branches` defines one, and `doctor` warns when
-    they cannot be listed (issue 86). A remote name set by hand that
-    could hold a URL or credential goes in the ledger as a digest, on an
-    event marked `"name_form":"sha256-v1"`. An unmarked name that looks
-    like a digest is one a person typed. `remote add` refuses a
-    credential-shaped name, and `remote remove` names it by digest.
-    `doctor` also warns when a private store has no repository of its own
-    but sits inside another, and neither the warning
-    nor the ledger ever reads another repository's remotes. A remote's push URLs are recorded beside its URL. It is a warning, so an
-    owner's own backup remote does not fail the check. A failure after the rewrite (gc, the check that the
+    store unchanged. The ledger reads one
+    `url` per remote from git's config, so it does not cover push URLs, files
+    in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
+    the receipt's residue list says so (issue 100). On a store whose scope
+    is `private`, `doctor` and `tendmem remote add` warn while `git remote`
+    lists any remote, and `doctor` warns when git cannot list them (issue
+    86). It is a warning, so an owner's own backup remote does not fail the
+    check. A remote name set by hand that could hold a URL or credential
+    goes in the ledger as a digest, on an event marked
+    `"name_form":"sha256-v1"`. An unmarked name that looks like a digest is
+    one a person typed. `remote add` refuses a credential-shaped name, and
+    `remote remove` names it by digest. A failure after the rewrite (gc, the check that the
     old objects are gone) says history is already rewritten and no receipt
     was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are

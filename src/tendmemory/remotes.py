@@ -1,18 +1,22 @@
-"""`remotes.jsonl`: every remote this store has had, append-only (DESIGN
-section 6, break-glass).
+"""`remotes.jsonl`: the remotes tendmem has seen in this store's git config,
+append-only (DESIGN section 6, break-glass).
 
 Each line is one event, `added` or `removed`, with the remote's name, its
 URL with any user name, password, query or fragment taken out, the time,
 and how it was seen (`tendmem remote`, `doctor`, or `scrub`). The ledger is
 committed, so a scrub receipt can name remotes that were removed before it.
 Lines are only ever appended.
+
+It is not every place the store was pushed. It reads one `url` per remote,
+when one of those commands runs. It does not see push URLs, files in
+.git/remotes or .git/branches, a push straight to a URL, or a remote that
+came and went in between.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-from pathlib import Path
 
 from .credentials import find_credentials
 from .recordfile import read_text
@@ -52,38 +56,15 @@ def sanitize_name(name: str) -> str:
     return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def _own_repository(store) -> bool:
-    """Whether the store has a git repository of its own. Every read of its
-    remotes asks this first: with no .git, git answers for a repository
-    above the store, and a `commondir` file in .git points it at another
-    one, whose remotes are not this store's. Raises StoreError when it
-    cannot tell."""
+def configured(store) -> dict:
+    """{sanitized name: sanitized url} of the `url` each remote has in git's
+    config."""
     from .store import StoreError, _git
 
-    if not os.path.lexists(store.root / ".git"):
-        return False
-    try:
-        proc = _git(store.root, "rev-parse", "--git-common-dir", check=False)
-        common = proc.stdout.rstrip("\r\n")
-        if proc.returncode == 0 and common and \
-                (store.root / common).resolve() == store.root.resolve() / ".git":
-            return True
-    except (OSError, RuntimeError, UnicodeDecodeError):
-        pass
-    raise StoreError("the store's .git is not a repository of its own")
-
-
-def configured(store) -> set:
-    """(sanitized name, sanitized url) for every URL the store's git config
-    gives a remote. A push URL counts: it is where the history goes."""
-    from .store import StoreError, _git
-
-    if not _own_repository(store):
-        raise StoreError("the store has no git repository of its own, so the ledger was not compared")
-    out = set()
+    out = {}
     try:
         # -z: a name may hold a space, so only the newline ends the key.
-        proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.(push)?url$", check=False)
+        proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.url$", check=False)
         unknown = proc.returncode not in (0, 1)  # 1: no remote
     except UnicodeDecodeError:
         unknown = True
@@ -91,9 +72,8 @@ def configured(store) -> set:
         raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
     for entry in proc.stdout.split("\0"):
         key, _, url = entry.partition("\n")
-        name, dot, _ = key[len("remote."):].rpartition(".")
-        if dot:
-            out.add((sanitize_name(name), sanitize_url(url)))
+        if key.startswith("remote.") and key.endswith(".url"):
+            out[sanitize_name(key[len("remote."):-len(".url")])] = sanitize_url(url)
     return out
 
 
@@ -126,7 +106,7 @@ def _event(kind, name, url, at, via) -> dict:
 
 
 def ledger_state(store, pending=()) -> list:
-    """One entry per remote the store has had: name, url, added_at,
+    """One entry per remote in the ledger: name, url, added_at,
     removed_at (None while it is configured), in the order first seen.
     pending adds events not yet written, so a caller can show the state
     before it decides to append them."""
@@ -149,9 +129,9 @@ def differences(store, via: str) -> list:
     state = ledger_state(store)
     out = []
     for entry in state:
-        if entry["removed_at"] is None and (entry["name"], entry["url"]) not in now:
+        if entry["removed_at"] is None and now.get(entry["name"]) != entry["url"]:
             out.append(_event("removed", entry["name"], entry["url"], at, via))
-    for name, url in sorted(now):
+    for name, url in sorted(now.items()):
         if not any(e["name"] == name and e["url"] == url and e["removed_at"] is None for e in state):
             out.append(_event("added", name, url, at, via))
     return out
@@ -199,7 +179,6 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
-        configured(store)  # refuses before git could add it to another repository
         _git(store.root, "remote", "add", "--", name, url)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: add %s" % name)
@@ -214,78 +193,42 @@ def remove(store, name: str) -> None:
         store._require_receipted_config()
         # git's error repeats the name, and the commit message keeps it.
         safe = sanitize_name(name)
-        # A remote doctor has not seen yet still becomes a former remote.
-        unseen = differences(store, "tendmem")
         if _git(store.root, "remote", "remove", name, check=False).returncode:
             raise StoreError("git could not remove the remote %s" % safe)
-        append(store, unseen)
-        if sync(store, "tendmem") or unseen:  # neither: it had no URL
-            _commit_ledger(store, "tendmem remote: remove %s" % safe)
-
-
-def _legacy_names(store):
-    """Remotes defined by files in .git/remotes and .git/branches, which
-    `git push NAME` still uses and `git remote` does not list. None when
-    they cannot be read."""
-
-    def fail(exc):
-        raise exc
-
-    names = []
-    try:
-        for kind in ("remotes", "branches"):
-            top = store.root / ".git" / kind
-            if not os.path.lexists(top):
-                continue
-            if top.is_symlink():
-                return None
-            # A linked folder is reported by name, never followed.
-            for here, folders, files in os.walk(top, onerror=fail):
-                files += [f for f in folders if (Path(here) / f).is_symlink()]
-                names += [(Path(here) / f).relative_to(top).as_posix() for f in files]
-    except OSError:
-        return None
-    return names
+        sync(store, "tendmem")
+        _commit_ledger(store, "tendmem remote: remove %s" % safe)
 
 
 def private_problem(store) -> str | None:
-    """Why a `private` store may not stay on this machine, or None. The
-    scope says no remote (DESIGN section 8), but plain git can push any
-    repository, so the kernel can only report one. A list git cannot give
-    is reported too, never read as no remotes."""
-    from .store import StoreError, _git
+    """A warning when a `private` store has a remote that `git remote`
+    lists, or None. The scope says no remote (DESIGN section 8), but plain
+    git can push any repository, so the kernel can only report one. A list
+    git cannot give is reported too, never read as no remotes."""
+    from .store import _git
 
-    if store.config["scope"]["level"] != "private":
+    # With no .git, git would answer for a repository above the store.
+    if store.config["scope"]["level"] != "private" or not os.path.lexists(store.root / ".git"):
         return None
     try:
-        own = _own_repository(store)
-        # Not configured(): this also lists a remote with no URL yet. One
-        # name a line: git refuses a line break in a remote's name.
-        proc = _git(store.root, "remote", check=False) if own else None
-        legacy = _legacy_names(store) if own and proc.returncode == 0 else None
-    except (StoreError, UnicodeDecodeError):  # .git is a link or a file, or a name is not UTF-8
-        own, legacy = True, None
-    if not own:
-        # No repository, so no remote; doctor reports that itself. But a push
-        # from a repository above can carry the store.
-        if any(os.path.lexists(p / ".git") for p in store.root.resolve().parents):
-            return ("this store's scope is private, but it has no git repository of its own and sits inside "
-                    "another one, so a commit and push there would send its records")
-        return None
-    if legacy is None:
+        proc = _git(store.root, "remote", check=False)
+        unknown = proc.returncode != 0
+    except UnicodeDecodeError:
+        unknown = True
+    if unknown:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
-    found = [n for n in proc.stdout.split("\n") if n] + legacy  # splitlines() also breaks at U+2028
+    # One name a line: git refuses a line break in a name, but splitlines()
+    # also breaks at U+2028.
+    found = {n for n in proc.stdout.split("\n") if n}
     if not found:
         return None
     # A name set by hand can hold a URL or a credential, so only a plain
     # name is shown.
-    names = sorted({n for n in found if sanitize_name(n) == n})
-    if len(names) < len(set(found)):
+    names = sorted(n for n in found if sanitize_name(n) == n)
+    if len(names) < len(found):
         names.append("a name not shown here")
     return ("this store's scope is private, but it has a git remote (%s). A git push sends every record and "
-            "its history there, and tendmem cannot stop one. If `git remote` lists it, remove it with "
-            "`tendmem remote remove NAME`. If not, delete its file in .git/remotes or .git/branches. You can "
-            "keep it only if you alone can read it" % ", ".join(names))
+            "its history there, and tendmem cannot stop one. `git remote` lists it and `git remote remove NAME` "
+            "removes it. Keep it only if you alone can read it" % ", ".join(names))
 
 
 def doctor(store, report) -> None:

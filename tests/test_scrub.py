@@ -204,18 +204,6 @@ def test_doctor_warns_while_a_private_store_has_a_remote(standard):
     assert "(out)" in warned()[0]
 
 
-@pytest.mark.parametrize("folder", ["remotes", "branches"])
-def test_a_remote_file_git_does_not_list_is_reported(standard, tmp_path, folder):
-    git(tmp_path, "init", "-q", "--bare", "other.git")
-    where = standard.root / ".git" / folder
-    where.mkdir(exist_ok=True)
-    url = (tmp_path / "other.git").as_posix()
-    (where / "backup").write_text(("URL: %s\n" if folder == "remotes" else "%s\n") % url, encoding="utf-8")
-    assert git(standard.root, "remote").strip() == ""
-    problem = remotes.private_problem(standard)
-    assert "(backup)" in problem and "other.git" not in problem
-
-
 def test_a_remote_name_holding_a_url_is_not_shown(standard):
     git(standard.root, "config", "remote.https://user:hunter2@example.com/r.url", "https://example.com/r.git")
     git(standard.root, "remote", "add", "backup", "https://example.com/mem.git")
@@ -279,6 +267,7 @@ def test_a_credential_shaped_name_reaches_no_commit_or_output(standard, capsys):
     assert main(run + ["remove", name]) != 0  # git's own error would repeat it
     # Set by hand: it can still be removed, and is named by its digest.
     git(standard.root, "remote", "add", name, "https://example.com/r.git")
+    standard.doctor()
     assert main(run + ["remove", name]) == 0
     assert not git(standard.root, "remote").strip()
     assert main(run + ["list"]) == 0
@@ -287,83 +276,30 @@ def test_a_credential_shaped_name_reaches_no_commit_or_output(standard, capsys):
     assert name not in git(standard.root, "log", "-p", "--all")
 
 
-def test_a_private_store_without_a_repository_is_not_said_to_have_remotes(tmp_path):
-    root = tmp_path / "outer" / "mem"
-    root.parent.mkdir()
-    store, _ = Store.init(root)
-    (root / ".git").rename(tmp_path / "gone")
-    assert remotes.private_problem(store) is None
-    report = store.doctor()
-    assert "the store is not a git repository" in report.errors
-    assert not [w for w in report.warnings if "scope is private" in w]
-    # Inside another repository, a push there can carry the store's files.
-    git(root.parent, "init", "-q")
-    git(root.parent, "remote", "add", "elsewhere", "https://example.com/other.git")
-    problem = remotes.private_problem(store)
-    assert "sits inside another one" in problem and "elsewhere" not in problem
-    # Nor are that repository's remotes taken for the store's.
-    before = sorted(p.name for p in root.iterdir())
-    assert any("ledger was not compared" in w for w in store.doctor().warnings)
-    assert not (root / remotes.LEDGER).exists() and sorted(p.name for p in root.iterdir()) == before
-    # A damaged repository still fails closed.
-    (root / ".git").mkdir()
-    assert "cannot list its remotes" in remotes.private_problem(store)
-
-
-def test_remote_files_of_another_repository_are_not_read(standard, tmp_path):
-    git(tmp_path, "init", "-q", "other")
-    other = tmp_path / "other" / ".git"
-    (other / "remotes").mkdir(exist_ok=True)
-    (other / "remotes" / "theirs").write_text("URL: https://example.com/r.git\n", encoding="utf-8")
-    (standard.root / ".git" / "commondir").write_text(str(other) + "\n", encoding="utf-8")
-    git(tmp_path / "other", "remote", "add", "foreign", "https://example.com/foreign.git")
-    problem = remotes.private_problem(standard)
-    assert "cannot list its remotes" in problem and "theirs" not in problem and "foreign" not in problem
-    ledger = standard.root / remotes.LEDGER
-    before = ledger.read_bytes() if ledger.exists() else None
-    with pytest.raises(StoreError, match="not a repository of its own"):
-        remotes.differences(standard, "doctor")
-    with pytest.raises(StoreError, match="not a repository of its own"):
-        remotes.add(standard, "mine", "https://example.com/r.git")
-    assert git(tmp_path / "other", "remote").split() == ["foreign"]
-    assert (ledger.read_bytes() if ledger.exists() else None) == before
-
-
-def test_every_push_url_is_recorded_and_reaches_the_receipt(standard, leaked, person):
-    git(standard.root, "config", "remote.out.pushurl", "https://example.com/push.git")
-    git(standard.root, "remote", "add", "both", "https://example.com/fetch.git")
-    git(standard.root, "config", "remote.both.pushurl", "https://example.com/elsewhere.git")
-    standard.doctor()
-    assert {(e["name"], e["url"]) for e in remotes.ledger_state(standard)} >= {
-        ("out", "https://example.com/push.git"), ("both", "https://example.com/fetch.git"),
-        ("both", "https://example.com/elsewhere.git")}
-    assert not remotes.differences(standard, "doctor")
-    assert main(["--store", str(standard.root), "remote", "remove", "out"]) == 0
-    gone, = [e for e in remotes.ledger_state(standard) if e["name"] == "out"]
-    assert gone["removed_at"]
-    receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
-    assert {e["url"] for e in receipt["remotes"]} >= {
-        "https://example.com/push.git", "https://example.com/fetch.git", "https://example.com/elsewhere.git"}
-
-
-def test_a_git_folder_that_is_a_file_or_an_undecodable_name_is_reported(standard, monkeypatch):
+def test_an_undecodable_remote_name_is_reported(standard, monkeypatch):
     from tendmemory import store as store_module
 
-    real = store_module._git
-
     def undecodable(root, *args, **kw):
-        if args[0] == "rev-parse":
-            return real(root, *args, **kw)
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(store_module, "_git", undecodable)
-        assert "cannot list its remotes" in remotes.private_problem(standard)
-        with pytest.raises(StoreError, match="was not compared"):
-            remotes.configured(standard)
-    (standard.root / ".git").rename(standard.root.parent / "real.git")
-    (standard.root / ".git").write_text("gitdir: ../real.git\n", encoding="utf-8")
+    monkeypatch.setattr(store_module, "_git", undecodable)
     assert "cannot list its remotes" in remotes.private_problem(standard)
+    with pytest.raises(StoreError, match="was not compared"):
+        remotes.configured(standard)
+
+
+def test_a_store_without_a_repository_is_not_given_another_ones_remotes(tmp_path):
+    store, _ = Store.init(tmp_path / "mem")
+    (store.root / ".git").rename(tmp_path / "gone")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "remote", "add", "elsewhere", "https://example.com/other.git")
+    assert remotes.private_problem(store) is None
+
+
+def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):
+    receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
+    note, = [r for r in receipt["residue"] if "does not cover" in r]
+    assert all(s in note for s in ("push URLs", ".git/remotes", ".git/branches", "push straight to a URL"))
 
 
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
@@ -391,16 +327,6 @@ def test_a_config_git_cannot_read_never_marks_a_remote_removed(standard, monkeyp
         else real(root, *args, **kw)))
     assert any("cannot read the store's remotes" in w for w in standard.doctor().warnings)
     assert (standard.root / remotes.LEDGER).read_bytes() == before
-
-
-def test_a_linked_folder_of_remote_files_is_reported(standard, tmp_path):
-    (tmp_path / "team").mkdir()
-    (standard.root / ".git" / "remotes").mkdir(exist_ok=True)
-    try:
-        (standard.root / ".git" / "remotes" / "team").symlink_to(tmp_path / "team", target_is_directory=True)
-    except OSError:
-        pytest.skip("no permission to make a symbolic link here")
-    assert "(team)" in remotes.private_problem(standard)
 
 
 def test_remotes_git_cannot_list_are_reported_not_assumed_absent(standard, monkeypatch):

@@ -103,7 +103,9 @@ constrained" and avoids "enforced" for that reason.
 - **Not a push.** `scrub` rewrites the store's own history and never
   pushes or force-pushes. Every remote keeps the scrubbed content until the
   user force-pushes, and other clones and forks keep it regardless. The
-  scrub receipt lists every remote the store has had and what each needs.
+  scrub receipt lists the remotes tendmem has seen in the store's git config,
+  one `url` for each, and what each needs. It does not cover push URLs, files
+  in `.git/remotes` or `.git/branches`, or a push straight to a URL.
 - **Not safe to open a store you did not create.** A store's .git
   directory is trusted as executable configuration. The kernel's git
   commands set the hooks path to a location under .git/HEAD, which is a

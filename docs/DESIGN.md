@@ -264,7 +264,7 @@ what is lost without it.
   proposals/<run>/          curator output: proposals.json, inputs.json
   receipts/                 one per apply, erase, import, config change: who, when, digests
   rejections.jsonl          declined proposals, so they are not raised again
-  remotes.jsonl             every remote this store has ever had, append-only
+  remotes.jsonl             the remotes seen in this store's git config, append-only
   sources.yaml              source registry (module)
   subjects.yaml             subject registry (module)
   config.yaml               profile, module toggles, budgets, review tiers
@@ -1035,6 +1035,12 @@ are residue until the user acts: a remote that was not pushed to still holds
 every scrubbed path, and a fetch from it brings them back. Removing a remote
 before scrubbing does not make its copy disappear from the record.
 
+**The ledger is not every place the store was pushed.** It reads one `url` per
+remote from git's config, when `tendmem remote`, `doctor` or `scrub` runs. It
+does not cover push URLs, files in `.git/remotes` or `.git/branches`, a push
+straight to a URL, or a remote that came and went between those runs. The
+receipt's residue list says so.
+
 **The guarantee is narrow.** After a scrub, the named paths are absent from
 this repository's history. The tool does not search for paraphrases, does not
 walk historical versions of other records, and does not replace ids. A person
@@ -1168,9 +1174,10 @@ model families working the same repositories.
 
 The `private` scope's no-remote rule is advice the tool checks but cannot
 enforce: a store is an ordinary Git repository, so an owner can add a remote
-and run `git push`. `tendmem doctor` warns while a private store has a remote,
-and `tendmem remote add` warns when it adds one. A push straight to a URL
-leaves no remote to report.
+and run `git push`. `tendmem doctor` warns while `git remote` lists a remote on
+a private store, and `tendmem remote add` warns when it adds one. The warning
+does not cover files in `.git/remotes` or `.git/branches`, or a push straight
+to a URL.
 
 Recall reads every store the session is configured for and labels each result
 with its scope. When records in different scopes conflict, recall returns both
@@ -1566,7 +1573,7 @@ from experience.
 | 9 | One eligibility check, evaluated at read time, for every default read path. Backed by layout, a separate history verb, and conformance tests. An off-by-default module may return a one-line notice (a date and the successor's id, no old content), gated on an eval run. | A record retired in storage can still reach a prompt through whichever path skipped the check. | An `include_history=false` query flag (agents read the directory directly). Per-path filters (they drift apart). Loading the part of a stale hot set that still looks valid. Waiting for a curator pass to expire dated records. |
 | 10 | Retraction is separate from supersession and has two kinds: `never_true` and `withdrawn`. Retract is the ordinary "forget this". Retracted records stay in history. | "Was true until March", "was never true", and "the owner asked us to drop it" are different facts. Keeping the retraction stops the claim being captured again from old transcripts. | Deleting wrong records (the next pass relearns them). Treating retraction as supersession with a zero-length window. One retraction kind that requires proof of falsity (a person cannot withdraw a true fact). |
 | 11 | Erasable text never enters git. Records flagged sensitive at capture are stubs in git, with their text in a sidecar that is untracked and encrypted per record. Erase deletes the entry and destroys the key. | Hard delete and "one revert away" cannot both hold for content in git. Keeping the content out removes the conflict: no rewrite, works with remotes, audit trail survives. | History rewrite as the normal erase (irreversible for everyone, refused with a remote, and needed a layout built around it). Never erasing, with a ban on sensitive content (the request to erase arrives after the fact). Encrypting every record (ends plain-text inspection for the whole store). Untracked only (a backup or sync folder holds plaintext). Encrypted and tracked (ciphertext in every clone forever, and safety rests on one key never leaking). |
-| 12 | History rewrite stays as `scrub`: a human-only break-glass for sensitive content that reached git unflagged, by named paths, with a ledger of every remote the store has had and a residue list. Layout constraints that existed only for routine rewrite are removed. | Sensitivity is decided at capture and misses happen. The exception should exist and should be honest about how little it reaches. | No break-glass (a miss is permanent). Keeping per-record excerpt files, id tombstoning, and full-history discovery for an operation that should be rare. Refusing to scrub when a remote exists (the user removes the remote and it vanishes from the record). |
+| 12 | History rewrite stays as `scrub`: a human-only break-glass for sensitive content that reached git unflagged, by named paths, with a ledger of the remotes seen in the store's git config and a residue list. Layout constraints that existed only for routine rewrite are removed. | Sensitivity is decided at capture and misses happen. The exception should exist and should be honest about how little it reaches. | No break-glass (a miss is permanent). Keeping per-record excerpt files, id tombstoning, and full-history discovery for an operation that should be rare. Refusing to scrub when a remote exists (the user removes the remote and it vanishes from the record). |
 | 13 | Review cadence comes from volatility, consequence, and source, per record. | A semantic fact can be static or volatile. One shelf life per type gets both wrong. | Type-driven audit rules, as in agent-memory-kit. A global TTL. |
 | 14 | One lineage edge, `derived_from`, drives authority, sensitivity, reader inheritance, staleness, and erase cascade. | Separate mechanisms with separate link types would drift apart. | Separate provenance, access, and dependency graphs. |
 | 15 | Untrusted content yields only `reported` records, never rules, never hot set entries, in every profile. The schema keys this on the record's sources. | A page can establish what it said. It cannot establish what the user wants. "Structurally constrained" is the honest claim. | A documentation-only rule. Filtering instructions out of content with a model. Keying the rule on a field a looser profile can omit. |
