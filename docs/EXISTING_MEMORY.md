@@ -29,9 +29,11 @@ use the two stages below.
 An agent has to read a note to decide what it says. When a runtime adapter
 gives Tend the session's transcript, a capture is stamped `untrusted` if its
 claim shares 40 or more characters with outside content the session read, or
-if a quote of 12 or more appears there. Outside content includes **everything a shell
+if a quote of 12 or more appears there. With the adapters Tend ships,
+for Claude Code and Codex, outside content includes **everything a shell
 command prints** and the output of subagents and MCP tools. Claude Code's
-own Read and Grep tools count as local.
+own Read and Grep tools count as local. A transcript written in Tend's own
+`kernel` format has to mark such a turn itself, with `"external": true`.
 
 So a session that ran `cat` on the old notes, or had subagents sort them,
 usually can't then capture them as its own work. You will see this warning.

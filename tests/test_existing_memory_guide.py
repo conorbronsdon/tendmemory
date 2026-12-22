@@ -228,3 +228,14 @@ def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_pat
         assert (warning in capsys.readouterr().err) == tainted
         record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith(tool.lower())]
         assert record["authority"] == ("untrusted" if tainted else "agent_report")
+    # Tend's own format: shell output is outside content only where the turn says so.
+    mark = re.search(r'`"external": true`', GUIDE).group(0).strip("`")
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", re.search(r"`(kernel)` format", GUIDE).group(1))
+    for name, extra, label in (("marked", ", " + mark, "untrusted"), ("unmarked", "", "agent_report")):
+        transcript = tmp_path / (name + ".jsonl")
+        transcript.write_text('{"role": "tool", "channel": "shell", "text": %s%s}\n' % (json.dumps(claim), extra),
+                              encoding="utf-8")
+        monkeypatch.setenv("TENDMEM_TRANSCRIPT", str(transcript))
+        assert main(capture + ["--subject", "project/build/" + name]) == 0
+        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith("/" + name)]
+        assert record["authority"] == label, name
