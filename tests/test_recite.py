@@ -483,3 +483,30 @@ def test_a_narrow_citation_captured_directly_detaches_the_same_way(gstore, goals
         "| Followers | 14,000 | 10,378 | 10,470 |",
         "| Followers | 16,000 | 10,378 | 10,470 |\n| Old | Followers | 14,000 |")})
     assert _state(gstore, rid) == "verified"
+
+
+def test_a_file_name_with_pattern_characters_is_read_as_a_path(tmp_path, clock, monkeypatch):
+    from tendmemory import store as store_module
+
+    monkeypatch.setattr(store_module, "RECITE_HISTORY", 3)
+    repo = make_repo(tmp_path / "lit", {"report[1].md": GOALS, "report1.md": "a\n"})
+    store = store_on(tmp_path, clock, repo)
+    ref = "report[1].md"
+    rid = store.capture(selected_input(
+        mode="pointer", subject="metrics/followers", claim="Read the Followers row in report[1].md.",
+        sources=[SourceInput(ref=ref, select=dict(ROW))], pointer={"ref": ref, "select": dict(ROW)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    commit_files(repo, {"report[1].md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
+    for n in range(5):
+        commit_files(repo, {"report1.md": "a\n" * (n + 2)})
+    assert store.recite(rid, ref, dict(LABEL))["id"] == rid
+
+
+def test_neighbours_rearranged_around_a_row_on_the_same_line_are_not_checked(gstore, goals):
+    # Decision 52's boundary: the row stays on its line; only the rows
+    # around it changed, and those were never part of the cited span.
+    rid = _pointer(gstore)
+    swapped = GOALS.replace("| Metric | Target | Jan | Feb |", "| Subscribers | 5,000 | 3,100 | 3,150 |") \
+        .replace("| Subscribers | 5,000 | 3,100 | 3,150 |\n", "| Metric | Target | Jan | Feb |\n", 1)
+    commit_files(goals, {"goals.md": swapped.replace("10,470 |", "10,470 | 10,557 |")})
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
