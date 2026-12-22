@@ -69,6 +69,14 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
         bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
         assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
     ledger.write_text(block("json"), encoding="utf-8")
+    # A minimal store takes the script as written, with the same labels.
+    minimal, _ = Store.init(tmp_path / "minimal", source_root=str(src), profile="minimal")
+    loaded = subprocess.run([sys.executable, str(script), str(minimal.root), str(ledger), *own], capture_output=True,
+                            text=True)
+    assert loaded.returncode == 0, loaded.stderr
+    assert {r.record["subject"]: r.record["authority"] for _, r in Store(
+        minimal.root, clock=lambda: datetime.now(timezone.utc)).iter_eligible()} == {
+        "project/build/command": "agent_report", "vendor/acme/rate-limit": "untrusted"}
     # A strict store takes the guide's one-line addition, and refuses without it.
     strict = tmp_path / "strict"
     Store.init(strict, source_root=str(src), profile="strict")
