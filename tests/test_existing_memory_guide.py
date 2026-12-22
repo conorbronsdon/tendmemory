@@ -49,6 +49,12 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
         "project/build/command": ("agent_report", "reported"),
         "vendor/acme/rate-limit": ("untrusted", "reported")}
     assert set(s.state for s in checking.check_all(store).states.values()) == {"verified"}
+    # A broken line is named by its place in the ledger.
+    for broken in ("{", '{"subject": "a/b/c"}', "[]"):
+        ledger.write_text("\n" + broken + "\n", encoding="utf-8")
+        bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+        assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
+    ledger.write_text(block("json"), encoding="utf-8")
     # Running it again stops on the held subject and changes nothing.
     head = git(memory, "rev-parse", "HEAD")
     again = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)

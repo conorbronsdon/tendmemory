@@ -58,7 +58,8 @@ outside the store. Nothing is captured yet.
 - The agent leaves `own` out. You add `"own": true` in review, and only when
   you know the fact came from your own work. Who wrote the note doesn't
   settle it: an agent's summary of a web page, an email or a tool's output is
-  still outside content. If you aren't sure, leave `own` out. Those lines are
+  still outside content. If this note is the only place you have seen the
+  fact, leave `own` out. Those lines are
   captured as outside content and labelled `untrusted`. **Stage 2 cannot
   work this out**, because it has no record of where a fact came from.
 
@@ -69,8 +70,8 @@ nothing may change them after you start. For each line:
 1. Check that the claim says what its source says, and remove lines you
    don't need.
 2. Read **all the text the selector covers**, not only the claim. Stage 2
-   commits the claim, that text and the source path to Git, where a later
-   retraction does not remove them. All three must be safe for everyone who
+   commits the subject, the claim, that text and the source path to Git,
+   where a later retraction does not remove them. All four must be safe for everyone who
    can read the store and its history. Take out any line that holds a
    credential. Take out private details too, and capture them by hand with
    `--sensitive` if you need them: that keeps the claim and quotes outside
@@ -102,16 +103,19 @@ with open(ledger, encoding="utf-8") as lines:
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
-        note = json.loads(line)
-        source = "--source" if note.get("own") is True else "--external-source"
-        done = subprocess.run([
-            "tendmem", "--store", store, "capture",
-            "--subject", note["subject"], "--claim", note["claim"],
-            source, note["source"], "--select", json.dumps(note["select"]),
-            "--stance", "reported",
-            "--invalidated-if", "source_changed:The cited note changes.",
-        ])
-        if done.returncode:
+        try:
+            note = json.loads(line)
+            source = "--source" if note.get("own") is True else "--external-source"
+            command = [
+                "tendmem", "--store", store, "capture",
+                "--subject", note["subject"], "--claim", note["claim"],
+                source, note["source"], "--select", json.dumps(note["select"]),
+                "--stance", "reported",
+                "--invalidated-if", "source_changed:The cited note changes.",
+            ]
+        except (AttributeError, KeyError, ValueError):
+            sys.exit("Line %d is not a complete ledger line. Earlier lines were saved." % number)
+        if subprocess.run(command).returncode:
             sys.exit("Stopped at line %d. Earlier lines were saved." % number)
 ```
 
