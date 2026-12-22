@@ -1067,8 +1067,8 @@ N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
     names it.
 N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
     lists every remote in `remotes.jsonl`, current or former, with
-    `not_updated` and the force-push for its branches and tags, or
-    `removed_before_scrub`, plus `pushed: false` and the residue list.
+    `not_updated` or `removed_before_scrub`, plus `pushed: false`, what to
+    do before a push, and the residue list.
 N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     per line (`added` or `removed`, name, URL, time, and `tendmem`, `doctor`
     or `scrub` as the source). URLs lose any user name, password, query and
@@ -1088,12 +1088,12 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     is recorded and printed as `(name not shown)`. It is not a digest,
     because a digest in a committed file lets a reader test guesses at a
     password. `remote add` refuses a credential-shaped name, and `remote
-    remove` takes any name git holds. A scrub receipt lists every address
-    a current remote pushes to, from `git remote get-url --push --all`, and
-    gives commands by address, never by name: a name pushes to all of them.
-    An address with a user name or credential, one that is also a remote's
-    name, or one a shell could misread gets no command, and the person is
-    sent to `git remote -v`. A failure
+    remove` takes any name git holds. `remote remove` stops
+    before it changes anything when git's config cannot be read. A scrub
+    receipt names each remote and gives no address and no ready-made push
+    command: `url.<base>.insteadOf`, `pushInsteadOf` and push URLs can all
+    send a push elsewhere. It says to run `git push --dry-run` with the
+    remote's name, whose "To" lines show where git would push. A failure
     after the rewrite (gc, the check that the old objects are gone) says
     history is already rewritten and no receipt was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are

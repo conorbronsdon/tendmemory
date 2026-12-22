@@ -547,9 +547,13 @@ def cmd_scrub(args) -> int:
                                 rewrite_history=args.rewrite_history)
     print("scrubbed %d paths from every commit; %d commits rewritten" % (len(result.paths), result.rewritten))
     print("receipt: %s" % result.receipt.name)
+    from .scrub import BEFORE_PUSH
+
     print("nothing was pushed. Each remote still holds the old history:")
     for remote in result.remotes:
         print("  - %s (%s): %s" % (remote["name"], remote["outcome"], remote["needs"]))
+    for sentence in BEFORE_PUSH:
+        print(sentence)
     print("not reached:")
     for item in result.residue:
         print("  - " + item)
