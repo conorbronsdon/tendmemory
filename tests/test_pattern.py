@@ -1179,6 +1179,34 @@ def test_a_wider_twin_and_its_narrower_one_write_one_record_in_either_order(psto
         "an add with the same evidence applied in %s and its record is active" % first]
 
 
+@pytest.mark.parametrize("evidence", [
+    [heading("notes/session-a.md"), heading("notes/session-b.md"), heading("notes/session-c.md")],
+    # Shares one span, cites every file the applied add does and one more.
+    [heading("notes/session-a.md"), {"ref": "notes/session-b.md", "select": {"kind": "lines", "from": 1, "to": 1}},
+     heading("notes/session-c.md")],
+], ids=["covers-every-span", "shares-one-span"])
+def test_curate_refuses_a_wider_add_apply_would_refuse(pstore, src, evidence):
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    record = accept_and_apply(pstore, first.run)
+    assert record.applied == ["pattern-001"]
+    wider = add(subject=OTHER, evidence=evidence)
+    result = curate.curate(pstore, "pattern", proposals=[wider])
+    assert not result.items and result.rejected[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+    # Retracting the record frees the evidence, as it does at apply.
+    target = first.items[0]["target"]
+    run = curate.write_request_run(pstore, "retract", {
+        "action": "retract", "target": target, "base_sha256": record_digest(pstore, target),
+        "kind": "never_true", "reason": "Not true.", "evidence": []}).run
+    done = review.decide(pstore, run, accept=["retract-001"], statements={"retract-001": "Never true."},
+                         confirm_as_person=True)
+    assert review.apply(pstore, run, done["review_sha256"]).applied
+    again = curate.curate(pstore, "pattern", proposals=[dict(wider, record={
+        "subject": OTHER, "claim": "Run make test-fast first."})])
+    assert [i["record"]["subject"] for i in again.items] == [OTHER], again.rejected
+
+
 def test_twins_accepted_in_one_review_write_one_record(pstore, monkeypatch):
     from tendmemory import proposals
 
