@@ -271,13 +271,24 @@ def _preview(store, ref):
     return report
 
 
-def _check_scalars(text):
-    """Every scalar the frontmatter writes, decoded: a repeated key keeps
-    only its last value once loaded, so the earlier one is seen only here."""
+def _check_keys(text):
+    """Refuse a repeated key: loading keeps only its last value, so the
+    earlier one would go unchecked."""
     lines = text.split("\n")
-    for event in yaml.parse("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader):
-        if isinstance(event, yaml.ScalarEvent):
-            _check_text(event.value)
+    stack = [yaml.compose("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader)]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen or not isinstance(node, yaml.CollectionNode):
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+            if len(set(keys)) != len(keys):
+                raise StoreError("import withheld: repeated frontmatter key")
+            stack += [part for pair in node.value for part in pair]
+        else:
+            stack += node.value
 
 
 def _check_values(front):
@@ -325,7 +336,7 @@ def _note(store, root, name, info):
         except RecordFileError:
             front = {}
         else:
-            _check_scalars(text)
+            _check_keys(text)
         _check_values(front)
         if folded == _INDEX_FILE:
             return dict(row, kind="index")
@@ -452,7 +463,7 @@ def _command(args):
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:
-            print("Withheld files are unreadable, links, over 2 MiB, or look like they hold personal data "
+            print("Withheld files are unreadable, links, over 2 MiB, repeat a key, or look like they hold personal data "
                   "or credentials. Check them yourself.")
         print("Types come from each note and prove nothing. Nothing was staged.")
         return 0

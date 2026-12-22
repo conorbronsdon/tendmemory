@@ -377,6 +377,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("elsewhere.md", '---\nname: a\nowner:\n  - "dana\\u0040example.com"\n---\nText.\n'),
     ("MEMORY.md", note(description='"dana\\u0040example.com"')),
     ("repeated.md", '---\nname: "dana\\u0040example.com"\nname: Safe\n---\nText.\n'),
+    ("nested.md", '---\nname: a\nx:\n  "pass\\u0077ord": longpassword\n  password: {}\n---\nText.\n'),
     ("binary.md", "---\nname: a\nowner: !!binary ZGFuYUBleGFtcGxlLmNvbQ==\n---\nText.\n"),
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
