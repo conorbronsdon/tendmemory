@@ -332,7 +332,7 @@ def test_a_source_root_that_is_not_one_repository_says_why(tmp_path, clock, monk
     monkeypatch.setattr(reader, "_git_bytes", lambda repo, *args: ran.append(repo) or real(repo, *args))
     line = cue(several, capsys)
     if layout == "repositories":
-        assert "folder holding other Git checkouts" in line and "recall --resolve" in line
+        assert "looks like a folder of Git checkouts" in line and "recall --resolve" in line
         assert "one" not in line.split() and str(root) not in line
     else:
         assert line == PREFIX + "source Git history unavailable]"

@@ -39,7 +39,7 @@ from .store import RECORD_ID_RE, StoreError
 MAX_SOURCE_READS = 32
 MAX_IDS = 5
 MAX_ROOT_ENTRIES = 1000
-_SEVERAL = ("not compared: source_root is a folder holding other Git checkouts, a layout this check does not support yet"
+_SEVERAL = ("not compared: source_root looks like a folder of Git checkouts, a layout this check does not support yet"
             " | verify with tendmem recall --resolve SUBJECT")
 _MARK = re.compile(rb"([a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64})\n")
 
