@@ -189,8 +189,7 @@ def _legacy_names(store):
             if not os.path.lexists(top):
                 continue
             if top.is_symlink():
-                names.append(kind)
-                continue
+                return None
             # A linked folder is reported by name, never followed.
             for here, folders, files in os.walk(top, onerror=fail):
                 files += [f for f in folders if (Path(here) / f).is_symlink()]
