@@ -148,7 +148,11 @@ def remove(store, name: str) -> None:
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
+        # Read first, written after: a remote doctor has not seen is still
+        # recorded, and a removal git refuses leaves the ledger alone.
+        unseen = differences(store, "tendmem")
         _git(store.root, "remote", "remove", name)
+        append(store, unseen)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: remove %s" % name)
 

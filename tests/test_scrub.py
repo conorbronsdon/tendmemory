@@ -179,6 +179,17 @@ def test_ledger_strips_userinfo_and_is_append_only(standard, tmp_path):
     assert state[0]["name"] == "origin" and state[0]["removed_at"]
 
 
+def test_removing_a_remote_the_ledger_never_saw_records_it(standard):
+    git(standard.root, "remote", "add", "byhand", "https://example.com/r.git")
+    with pytest.raises(StoreError):
+        remotes.remove(standard, "absent")
+    assert not (standard.root / "remotes.jsonl").exists()
+    remotes.remove(standard, "byhand")
+    entry, = remotes.ledger_state(standard)
+    assert entry["name"] == "byhand" and entry["added_at"] and entry["removed_at"]
+    assert git(standard.root, "remote").strip() == "" and git(standard.root, "status", "--porcelain").strip() == ""
+
+
 def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):
     repo = tmp_path / "r.git"
     git(tmp_path, "init", "-q", "--bare", str(repo))
