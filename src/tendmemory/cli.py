@@ -17,7 +17,7 @@ from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
 from . import remote
-from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, CaptureRejected, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -161,6 +161,11 @@ def _transcript(path, fmt=None):
         path = os.environ.get("TENDMEM_TRANSCRIPT") or None
     if fmt is None:
         fmt = os.environ.get("TENDMEM_TRANSCRIPT_FORMAT") or None
+        if fmt not in (None, "codex") and path is None:
+            # Never ignored: a lost transcript path would silently turn off
+            # restatement matching.
+            raise ValueError("TENDMEM_TRANSCRIPT_FORMAT is set without TENDMEM_TRANSCRIPT. Set both, or "
+                             "unset both to capture without restatement matching")
     if path is None and fmt == "codex":
         thread = os.environ.get("CODEX_THREAD_ID")
         if not thread:
@@ -208,13 +213,30 @@ def cmd_capture(args) -> int:
     return _save_capture(store, inp)
 
 
+# The capture flag for each record field a refusal can call missing.
+_CAPTURE_FLAGS = {
+    "invalidated_if": 'say when the claim stops holding, for example '
+                      '--invalidated-if "source_changed:The cited span changes."',
+    "access": "name who may read it with --reader NAME",
+    "event_stage": "add --event-stage considered, planned, done or cancelled",
+}
+
+
 def _save_capture(store, inp, **kwargs):
+    from .schema import missing_fields
+
     try:
         result = store.capture(inp, **kwargs)
     except SubjectHeld as exc:
         print(str(exc), file=sys.stderr)
         print(exc.existing_id)
         return EXIT_REFUSED
+    except CaptureRejected as exc:
+        missing = missing_fields(str(exc))
+        hints = [hint for field, hint in _CAPTURE_FLAGS.items() if field in missing]
+        if not hints:
+            raise
+        raise CaptureRejected("%s. To fix it, %s" % (exc, "; ".join(hints))) from None
     for w in result.warnings:
         print("warning: " + w, file=sys.stderr)
     where = "inbox proposal" if result.inbox else "record"
@@ -228,7 +250,11 @@ def _pointer(args):
     if args.pointer is None:
         if args.pointer_select or args.read_before or args.if_unreadable:
             raise ValueError("--pointer-select, --read-before and --if-unreadable need --pointer")
+        if args.mode == "pointer":
+            raise ValueError("--mode pointer needs --pointer REF and --pointer-select JSON")
         return None
+    if args.mode != "pointer":
+        raise ValueError("--pointer needs --mode pointer")
     if not args.pointer_select:
         raise ValueError("--pointer needs --pointer-select")
     pointer = {"ref": args.pointer, "select": args.pointer_select}
