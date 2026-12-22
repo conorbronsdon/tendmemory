@@ -111,6 +111,7 @@ tendmem check [--since REF] [--repo PATH] [--json]
 tendmem impact --base REF [--ci] [--format text|json|markdown] [--repo PATH]
 tendmem renew [ID...]
 tendmem renew ID --until DATE --confirm-as-person
+tendmem recite ID --source REF --select JSON
 tendmem capture ... [--transcript FILE]
 tendmem attest ID --confirm-as-person
 tendmem registry [show|approve] [--json]
@@ -1371,11 +1372,11 @@ Numbered after export and restore's 40 to 52.
 66. **Receipts count only from a kernel commit.** A receipt is read (by
     config loading, attestations and witnesses) only when one commit added
     it and no other commit touched it, that commit's subject is a kernel
-    one (`tendmem init|config|capture|renew|attest|erase|scrub`), the commit changed
+    one (`tendmem init|config|capture|renew|recite|attest|erase|scrub`), the commit changed
     nothing outside the receipts it added and the files they name
     (`config.yaml` for a config receipt, the record file in `records/` or
     `review/` for an attest or witness receipt, the listed files for a
-    renew receipt, the erased record and its cascade in every record
+    renew or recite receipt, the erased record and its cascade in every record
     directory plus the purged files for an erase receipt, `remotes.jsonl`
     for a scrub receipt, the layout files, `.gitignore` and `.gitattributes` for
     init; the scope is read from the committed receipts, not the working
@@ -2599,6 +2600,46 @@ N+6 (lane iss). **Every receipt read goes through one helper (issue 48).**
     a receipt widens its commit's scope by nothing; erase skips one too.
     `restore-confirm` and `attest` refuse a record file that is a link or
     not a regular file, as renewal does, before they read or replace it.
+
+N+7 (lane iss). **Re-citing a pointer record (DESIGN decision 52).**
+    `tendmem recite ID --source REF --select JSON` is a tier 0 write
+    built like renewal: under the store lock, through `_renewable`, one
+    atomic replace, one `recite` receipt naming the file, one commit
+    `tendmem recite: ID`, and the renewal put-back on any failure. It
+    changes one source's `select`, `sha256` and `observed_at` and nothing
+    else; the pointer, the claim, the authority and the review dates stay.
+    Before reading anything it refuses a value record, a procedural or hot
+    record, a shared or high-consequence record (the tier 2 conditions of
+    `gate.review_tier`), a locator other than the pointer's own, a record
+    with more or fewer than one source on that locator, a source with no
+    selector and digest or with a stored quote, and an unchanged selector.
+    Then the kernel reads the local file once and runs three selectors on
+    it: the new one, the old one and the pointer's, each of which must match
+    exactly once. The new span must be strictly shorter than the old span
+    as it reads now. Each span's text must occur once in the file,
+    overlapping occurrences counted, so its offset is where its selector
+    matched, and the new span's offsets must lie inside the old span's and
+    the pointer's. Continuity comes from the source's git history, run
+    from the file's own directory so a source root holding several
+    repositories works: the newest of the file's last 200 commits where the
+    old selector's span has the stored digest is the baseline. The new span
+    must be strictly shorter than that baseline span (selecting all of it
+    inside a grown row would only re-baseline), must occur once inside it
+    and inside what the pointer's
+    selector selects in the baseline, and a line diff from the
+    baseline to the current text must carry the line it starts on to the
+    line it starts on now, as an unchanged or a one-for-one changed line.
+    The new span must lie on one line. Line endings are compared without
+    CR. Text outside the cited span, such as a heading above a row, is not
+    checked: the digest never covered it.
+    A citation never committed, or a row moved elsewhere in the same change
+    that altered its text, is refused and goes to a reviewed amend. A row
+    moved unchanged in its own commit still matches the digest, so it reads
+    verified already and becomes the baseline for a later re-cite.
+    The check cache records `verified` only when every source of the
+    result re-reads unchanged. Doctor's history audit counts the receipt
+    because `recite` is a kernel commit subject whose receipts name their
+    files, as renewal's do, and scrub finds the record through it.
 
 ## GitLab reader choices (lane gl)
 
