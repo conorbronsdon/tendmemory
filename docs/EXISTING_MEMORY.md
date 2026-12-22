@@ -100,15 +100,27 @@ tendmem --store memory capture --sensitive \
 `--sensitive` keeps the subject, claim, quote and source path out of the
 store's Git history. They go in an encrypted file under `.sidecar/`, which
 Git ignores, and `tendmem erase` can destroy it. Git gets a stub with a
-random id, dates and labels.
+random id, dates and labels. The key is kept outside the store, in your
+system's keyring or in a key directory if there is none. Anyone who has both
+the key and `.sidecar/` can read the entry.
 
 It covers only the store. The old note keeps its text, and so does your
-project's Git history if the note was committed there. Your shell may also
-save the command in its history.
+project's Git history if the note was committed there.
 
-This runs as written on the standard profile. A strict store must also be
+**The claim, subject and path are also part of the command you type.** While
+it runs, other people on the machine may see them in the process list, and
+audit logs may keep them. Your shell may save them in its history. Tend
+can't read them from a file yet
+([issue 101](https://github.com/conorbronsdon/tendmemory/issues/101)), so
+don't do this on a shared or audited machine.
+
+This runs as written on the standard profile, for a note under the store's
+`source_root`. A strict store must also be
 told who may read the memory, so add `--reader owner` with your reader's
 name. On the minimal profile the command is refused and saves nothing.
+Don't use it on a store made with `--writers several`: the capture becomes
+an inbox draft that `tendmem inbox apply` can't accept, so it never reaches
+recall.
 
 ## Stage 2: capture from the ledger
 
@@ -161,9 +173,14 @@ python load_ledger.py memory ledger.jsonl project/build/command
 - `--stance reported` records that someone said this, not that the agent
   established it. Leave it out only for a claim you checked against a
   source other than the old note.
-- Each capture is its own Git commit. If the script stops, fix that line,
-  delete the lines above it and run the rest. A subject that is already
-  saved is refused, never overwritten.
+- Each capture is its own Git commit. If the script stops, fix or remove
+  that line, delete the lines above it and run the rest. A subject that is
+  already saved is refused, never overwritten.
+- **If the store was made with `--writers several`, nothing is in recall
+  yet.** Each line prints `captured inbox proposal` and waits as a draft.
+  [Review and apply each one](INBOX.md) before the steps below. Don't load a
+  line twice: a waiting draft doesn't block a second copy. Drafts are in Git
+  too, even ones you decline.
 - The script stops if the terminal carries an agent session's settings:
   `TENDMEM_TRANSCRIPT`, `TENDMEM_TRANSCRIPT_FORMAT`, `TENDMEM_SESSION`,
   `TENDMEM_RUNTIME` or Codex's `CODEX_THREAD_ID`. Open a new terminal. Don't unset them inside the session

@@ -8,9 +8,9 @@ import sys
 from datetime import datetime, timezone
 
 from conftest import REPO, commit_files, git
-from tendmemory import checking
+from tendmemory import checking, inbox, person
 from tendmemory.cli import main
-from tendmemory.store import Store
+from tendmemory.store import Store, StoreError
 
 GUIDE = (REPO / "docs" / "EXISTING_MEMORY.md").read_text(encoding="utf-8")
 NOTES = {"notes/build.md": "# Build\n\nThe project builds with make.\n",
@@ -103,6 +103,45 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     assert main(plan.split()[1:]) == 1
     for command in [turn_on.split()[1:], plan.split()[1:]] + [c.split() for c in checks]:
         assert main(command) == 0, command
+
+
+def test_a_several_writers_store_waits_for_the_inbox_as_the_guide_says(tmp_path, monkeypatch, capsys):
+    leave_agent_session(monkeypatch)
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, dict(NOTES, **{"notes/clinic.md": "# Clinic\n\nPat Example sees Dr. Sample on Fridays.\n"}))
+    memory = tmp_path / "memory"
+    Store.init(memory, source_root=str(src), writers="several")
+    ledger, script = tmp_path / "ledger.jsonl", tmp_path / "load_ledger.py"
+    ledger.write_text(block("json"), encoding="utf-8")
+    script.write_text(block("python").replace('"tendmem", ', 'sys.executable, "-m", "tendmemory.cli", '),
+                      encoding="utf-8")
+    run = [sys.executable, str(script), str(memory), str(ledger), "project/build/command"]
+    printed = re.search(r"prints\s+`(captured inbox proposal)`", GUIDE).group(1)
+    loaded = subprocess.run(run, capture_output=True, text=True)
+    assert loaded.returncode == 0 and loaded.stdout.count(printed) == 2, loaded.stderr
+    command = re.search(r"^(tendmem --store memory capture --sensitive .*?)^```", GUIDE, re.S | re.M).group(1)
+    monkeypatch.chdir(tmp_path)
+    assert main(shlex.split(command.replace("\\\n", " "))[1:]) == 0
+    assert printed in capsys.readouterr().out
+    assert "can't accept" in GUIDE
+    store = Store(memory, clock=lambda: datetime.now(timezone.utc))
+    assert not list(store.iter_eligible()) and len(inbox.pending(store)) == 3
+    assert "Pat Example" not in git(memory, "log", "-p", "--all")
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "show", lambda text: None)
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" to confirm")[0])
+    refused = []
+    for name in inbox.pending(store):
+        try:
+            inbox.apply(store, name, inbox.show(store, name)["review_sha256"], True)
+        except StoreError as exc:
+            refused.append(str(exc))
+    assert refused == ["sensitive inbox drafts are unsupported and stay sealed"]
+    assert {r.record["subject"]: (r.record["authority"], r.record["stance"]) for _, r in store.iter_eligible()} == {
+        "project/build/command": ("agent_report", "reported"), "vendor/acme/rate-limit": ("untrusted", "reported")}
+    assert "Pat Example" not in git(memory, "log", "-p", "--all")
 
 
 def test_the_guides_private_capture_keeps_its_text_out_of_git(tmp_path, monkeypatch, capsys):
