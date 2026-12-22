@@ -230,6 +230,16 @@ def test_a_remote_name_holding_a_url_is_not_shown(standard):
     assert not remotes.differences(standard, "doctor")  # recorded once, not at every pass
 
 
+def test_a_remote_name_with_a_space_is_recorded_whole(standard):
+    for name in ("backup copy", "backup.url https://example.com/private"):
+        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
+    standard.doctor()
+    state = remotes.ledger_state(standard)
+    assert len(state) == 2 and all(e["name"].startswith("sha256:") and e["url"] == "https://example.com/r.git"
+                                   and e["removed_at"] is None for e in state)
+    assert not remotes.differences(standard, "doctor")
+
+
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
     name = "https://user:hunter2@example.com/r"
     git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
@@ -251,7 +261,7 @@ def test_a_config_git_cannot_read_never_marks_a_remote_removed(standard, monkeyp
     before = (standard.root / remotes.LEDGER).read_bytes()
     real = store_module._git
     monkeypatch.setattr(store_module, "_git", lambda root, *args, **kw: (
-        SimpleNamespace(returncode=128, stdout="", stderr="") if args[:2] == ("config", "--get-regexp")
+        SimpleNamespace(returncode=128, stdout="", stderr="") if "--get-regexp" in args
         else real(root, *args, **kw)))
     assert any("cannot read the store's remotes" in w for w in standard.doctor().warnings)
     assert (standard.root / remotes.LEDGER).read_bytes() == before

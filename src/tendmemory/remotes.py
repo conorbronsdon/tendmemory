@@ -40,12 +40,12 @@ def sanitize_url(url: str) -> str:
 def sanitize_name(name: str) -> str:
     """The name as the ledger records it. `tendmem remote add` takes only
     plain names, but one set by hand in git's config can be a URL with a
-    password in it: a digest stands in for that."""
+    password in it: a digest stands in for any name it would refuse."""
     import hashlib
 
-    if "://" in name or "@" in name or find_credentials(name) or any(ord(c) < 32 for c in name):
-        return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
-    return name
+    if (NAME_RE.fullmatch(name) and not find_credentials(name)) or re.fullmatch(r"sha256:[0-9a-f]{64}", name):
+        return name
+    return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def configured(store) -> dict:
@@ -53,11 +53,12 @@ def configured(store) -> dict:
     from .store import StoreError, _git
 
     out = {}
-    proc = _git(store.root, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
+    # -z: a name may hold a space, so only the newline ends the key.
+    proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.url$", check=False)
     if proc.returncode not in (0, 1):  # 1: no remote. Else unknown, never "none"
         raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
-    for line in proc.stdout.splitlines():
-        key, _, url = line.partition(" ")
+    for entry in proc.stdout.split("\0"):
+        key, _, url = entry.partition("\n")
         if key.startswith("remote.") and key.endswith(".url"):
             out[sanitize_name(key[len("remote."):-len(".url")])] = sanitize_url(url)
     return out
@@ -218,7 +219,7 @@ def private_problem(store) -> str | None:
         return None
     # A name set by hand can hold a URL or a credential, so only a plain
     # name is shown.
-    names = sorted({n for n in found if NAME_RE.match(n) and not find_credentials(n)})
+    names = sorted({n for n in found if sanitize_name(n) == n})
     if len(names) < len(set(found)):
         names.append("a name not shown here")
     return ("this store's scope is private, but it has a git remote (%s). A git push sends every record and "
