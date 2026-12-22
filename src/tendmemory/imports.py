@@ -33,6 +33,8 @@ _RULE_FILES = {"agents.md", "claude.md"}
 # --by-note: a runtime's memory directory, one row per file, never staged.
 _MAX_NOTES = 2000
 _MAX_NOTES_BYTES = 16 * 1024 * 1024
+# Characters of key and value pairs one note's frontmatter is checked in.
+_MAX_PAIRED = 256 * 1024
 _INDEX_FILE = "memory.md"
 _NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
 _HELD = {"split": "split into shorter, non-empty notes",
@@ -273,7 +275,7 @@ def _preview(store, ref):
 
 def _front(text):
     """The frontmatter's {key: node}, once every scalar in it passes the
-    text checks, alone and beside its key. Reads the parsed nodes and never
+    text checks, alone and beside every key it sits under. Reads the parsed nodes and never
     loads them: loading expands merge keys without limit and drops all but
     the last value of a repeated key."""
     lines = text.split("\n")
@@ -290,24 +292,40 @@ def _front(text):
         raise StoreError("import withheld: frontmatter is not valid YAML") from None
     except RecursionError:
         raise StoreError("import withheld: frontmatter is nested too deeply") from None
-    stack, seen = [root], set()
-    while stack:
-        node = stack.pop()
-        if node is None or id(node) in seen:  # an alias shares its node
-            continue
-        seen.add(id(node))
+    left = _MAX_PAIRED  # nesting and aliases can put one value under very many keys
+    for node in _nodes(root):
         if isinstance(node, yaml.ScalarNode):
             if node.tag == "tag:yaml.org,2002:binary":
                 raise StoreError("import withheld: binary frontmatter")
             _check_text(node.value)
         elif isinstance(node, yaml.MappingNode):
             for key, value in node.value:
-                stack += [key, value]
-                if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode):
-                    _check_text("%s: %s" % (key.value, value.value))
-        else:
-            stack += node.value
+                for name in _nodes(key):
+                    for part in _nodes(value):
+                        left -= 1
+                        if isinstance(name, yaml.ScalarNode) and isinstance(part, yaml.ScalarNode):
+                            left -= len(name.value) + len(part.value)
+                            if left >= 0:
+                                _check_text("%s: %s" % (name.value, part.value))
+                        if left < 0:
+                            raise StoreError("import withheld: frontmatter is too large to check")
     return _mapping(root)
+
+
+def _nodes(root):
+    """Every node at or under root, once: an alias shares its node."""
+    stack, seen = [root], set()
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        if isinstance(node, yaml.MappingNode):
+            for pair in node.value:
+                stack += pair
+        elif isinstance(node, yaml.SequenceNode):
+            stack += node.value
 
 
 def _mapping(node):
@@ -341,16 +359,11 @@ def _note(store, root, name, budget):
         info = path.stat()
         if not path.is_file() or info.st_nlink != 1:
             return withheld, size
-        size = info.st_size
-        if size > budget:
-            raise _OverBudget
         read = root.read(name)
-        if not read.ok:
-            return withheld, size
-        size = max(size, len(read.text.encode("utf-8")))
-        if size > budget:
+        size = max(info.st_size, len(read.text.encode("utf-8")) if read.ok else 0)
+        if size > budget:  # it can have grown since the folder was listed
             raise _OverBudget
-        if gate._history_class(read.text):
+        if not read.ok or gate._history_class(read.text):
             return withheld, size
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")
@@ -380,6 +393,8 @@ def _survey(store, ref):
     for child in folder.iterdir():
         if child.suffix.lower() != ".md" or child.name.startswith("."):
             continue
+        if child.is_dir() and not child.is_symlink():  # a link is counted as withheld
+            continue
         total += child.lstat().st_size
         found.append(child.name)
         if len(found) > _MAX_NOTES or total > _MAX_NOTES_BYTES:
@@ -406,11 +421,11 @@ def survey(store, ref):
     frontmatter name, description and type, and whether that type marks a
     rule or a fact. Read-only, and it stages nothing: the type is foreign
     metadata, so it sorts notes for a person and decides nothing."""
-    return preview(store, ref, _survey)
+    return preview(store, ref, report_of=_survey)
 
 
 @refuses_unfinished_restore
-def preview(store, ref, report_of=None):
+def preview(store, ref, *, report_of=None):
     try:
         # A long-lived Store can predate a module or source-root change.
         # Reopen without taking a write lock and bind the plan to that config.

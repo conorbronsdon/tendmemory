@@ -5,6 +5,7 @@ import pytest
 
 from conftest import git
 from tendmemory import cli, history, imports, inbox, person
+from tendmemory.reader import SourceRoot
 from tendmemory.sdk import Memory
 from tendmemory.spans import span_digest
 from tendmemory.store import Store, StoreError
@@ -387,6 +388,14 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("repeated.md", '---\nname: "dana\\u0040example.com"\nname: Safe\n---\nText.\n'),
     ("equal.md", '---\ntrue: "dana\\u0040example.com"\nyes: safe\n---\nText.\n'),
     ("nested.md", '---\nname: a\nx:\n  "pass\\u0077ord": longpassword\n  password: {}\n---\nText.\n'),
+    ("list.md", "---\nname: a\npassword:\n  - longpassword123\n---\nText.\n"),
+    ("flow.md", "---\nname: a\napi_key: [first, longpassword123]\n---\nText.\n"),
+    ("flow-back.md", "---\nname: a\napi_key: [longpassword123, last]\n---\nText.\n"),
+    ("map.md", "---\nname: a\npassword:\n  old:\n    value: longpassword123\n---\nText.\n"),
+    ("inner.md", "---\nname: a\nold:\n  - x: {password: [longpassword123]}\n---\nText.\n"),
+    ("as-key.md", "---\nname: a\npassword:\n  longpassword123: old\n---\nText.\n"),
+    ("listed-key.md", "---\nname: a\n? [old, password]\n: longpassword123\n---\nText.\n"),
+    ("mixed.md", "---\nname: a\nk: &k [{note: x}, {deep: [longpassword123]}]\npassword: *k\n---\nText.\n"),
     ("binary.md", "---\nname: a\nowner: !!binary ZGFuYUBleGFtcGxlLmNvbQ==\n---\nText.\n"),
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
@@ -402,7 +411,7 @@ def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypat
     report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
     assert report["counts"]["withheld"] == 1 and report["counts"]["fact"] == 1
     text = json.dumps(report)
-    assert name not in text and "dana" not in text and "AKIA" not in text
+    assert name not in text and not [s for s in ("dana", "AKIA", "longpassword") if s in text]
     assert cli.main(["import", "memory", "--by-note"]) == 0
     shown = capsys.readouterr()
     assert "1 withheld." in shown.out and "Their names are not shown." in shown.out
@@ -424,14 +433,14 @@ def test_by_note_counts_the_bytes_it_reads(sstore, src, monkeypatch):
     for name in ("one.md", "two.md"):
         (folder / name).write_text(note("project"), encoding="utf-8")
     monkeypatch.setattr(imports, "_MAX_NOTES_BYTES", 400)
-    real = imports._local
+    assert len(imports.survey(sstore, "memory")["notes"]) == 2  # the listed sizes fit
+    real = SourceRoot.read
 
-    def grown(store, root, name):  # after the folder was listed and sized
-        if name.endswith(".md"):
-            (src / name).write_text(note("project", body="x" * 300), encoding="utf-8")
-        return real(store, root, name)
+    def grown(root, name, *args):  # after every size was taken, so only the bytes read can tell
+        (src / name).write_text(note("project", body="x" * 300), encoding="utf-8")
+        return real(root, name, *args)
 
-    monkeypatch.setattr(imports, "_local", grown)
+    monkeypatch.setattr(SourceRoot, "read", grown)
     with pytest.raises(StoreError, match="MiB in total"):
         imports.survey(sstore, "memory")
 
@@ -459,6 +468,29 @@ def test_by_note_keeps_an_unknown_type_and_bounds_aliases(sstore, src):
     assert (rule["kind"], rule["type"]) == ("rule", "feedback")
     assert (fact["source"], fact["kind"]) == ("memory/deep.md", "fact")
     assert (odd["kind"], odd["type"], odd["name"]) == ("untyped", "preference", "a-note")
+
+
+def test_by_note_bounds_the_pairs_it_checks(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    # 150 keys, each over every key and value below it.
+    deep = "".join("%sk%d:\n" % (" " * n, n) for n in range(150)) + " " * 150 + "end: x\n"
+    (folder / "deep.md").write_text("---\n%s---\nText.\n" % deep, encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1
+    checked, real = [], imports._check_text
+    monkeypatch.setattr(imports, "_check_text", lambda text: (checked.append(text), real(text)))
+    monkeypatch.setattr(imports, "_MAX_PAIRED", 2000)
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
+    assert len(checked) < 1000
+
+
+def test_by_note_leaves_out_a_folder_named_like_a_note(sstore, src):
+    (src / "memory" / "archive.md").mkdir(parents=True)
+    with pytest.raises(StoreError, match="no Markdown files"):
+        imports.survey(sstore, "memory")
+    (src / "memory" / "one.md").write_text(note("project"), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"] == {
+        "rule": 0, "fact": 1, "untyped": 0, "index": 0, "withheld": 0}
 
 
 def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, monkeypatch):
