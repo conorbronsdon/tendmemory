@@ -204,8 +204,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._show_item(self.path.removeprefix("/api/review/"))
         try:
             if self.path == "/api/snapshot":
-                payload = explorer.snapshot(self.server.store)
-                payload["approve"] = self._signed_in()
+                # A copy: never write into what the explorer returned.
+                payload = {**explorer.snapshot(self.server.store), "approve": self._signed_in()}
             elif self.path.startswith("/api/history/"):
                 rid = self.path.removeprefix("/api/history/")
                 if not valid_id(rid) or unsafe_id(rid):
@@ -255,7 +255,7 @@ class _Handler(BaseHTTPRequestHandler):
             text = review.show(self.server.store, run, fmt="text", only=item)
             if self._withheld(text):
                 text = ("This proposal holds credential-shaped text, so the page does not show it. "
-                        "Read and decide it at the terminal: tendmem review show %s" % run)
+                        "Read and decide it at the terminal: tendmem review %s" % run)
                 return self._json(200, {"run": run, "item": item, "text": text, "withheld": True})
         except StoreError:
             return self.send_error(404)

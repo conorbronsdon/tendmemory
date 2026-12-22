@@ -522,6 +522,7 @@ def test_a_credential_shaped_proposal_is_withheld_and_decided_only_at_the_termin
     shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, sign_in_token(server), server=server)
     reply = json.loads(data)
     assert shown.status == 200 and reply["withheld"] is True and "vendor asked" not in reply["text"]
+    assert reply["text"].endswith("tendmem review %s" % reply["run"])
     status, out = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
     assert status == 400 and "terminal" in out["error"]
     assert not list((sstore.root / "proposals" / run).glob("decisions/*.json"))

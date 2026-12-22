@@ -51,7 +51,8 @@ def test_read_api(monkeypatch):
     timeline = Mock(return_value={"events": []})
     monkeypatch.setattr(explorer, "snapshot", snapshot)
     monkeypatch.setattr(explorer, "timeline", timeline)
-    for path, expected in [("/api/snapshot", snapshot), ("/api/history/test-id", timeline)]:
+    for path, expected in [("/api/snapshot", {"records": [{"claim": "café"}], "approve": False}),
+                           ("/api/history/test-id", {"events": []})]:
         response, body = request(path, API, f"Origin: http://{HOST}", "Sec-Fetch-Site: same-origin",
                                  store=store)
         assert response.status == 200
@@ -59,7 +60,8 @@ def test_read_api(monkeypatch):
         assert response.headers["Cache-Control"] == "no-store"
         assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
         assert "Access-Control-Allow-Origin" not in response.headers
-        assert json.loads(body) == expected.return_value
+        assert json.loads(body) == expected
+    assert snapshot.return_value == {"records": [{"claim": "café"}]}
     snapshot.assert_called_once_with(store)
     timeline.assert_called_once_with(store, "test-id")
 
