@@ -170,7 +170,7 @@ def _transcript(path, fmt=None):
         thread = os.environ.get("CODEX_THREAD_ID")
         if not thread:
             raise ValueError("--transcript-format codex needs CODEX_THREAD_ID, which Codex sets in its "
-                             "shell, or --transcript FILE")
+                             "shell, or a transcript file in --transcript or TENDMEM_TRANSCRIPT")
         path = transcripts.find_codex_transcript(thread)
         if path is None:
             raise ValueError("no Codex session transcript was found for this thread under %s; "
