@@ -498,7 +498,9 @@ def _pattern_runs(store):
     """(run, data, accepted ids, written) for every pattern run that loads;
     a run refused whole is skipped (choice 72). written maps each accepted
     add with a usable target to _written_by: None unless its record is on
-    disk stamped with this run's id, else whether that record is active."""
+    disk stamped with this run's id, else whether that record is active.
+    Each add's evidence is given under its files' current names, for
+    comparison with a new add's (gate.respell)."""
     from .proposals import ProposalError, load_run
 
     for run in iter_runs(store):
@@ -512,6 +514,7 @@ def _pattern_runs(store):
         accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
         written = {iid: _written_by(store, targets[iid], run) for iid in accepted
                    if isinstance(targets.get(iid), str)}
+        data = dict(data, items=[gt.respell(store, item) for item in data["items"]])
         yield run, data, accepted, written
 
 

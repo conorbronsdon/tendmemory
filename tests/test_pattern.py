@@ -7,6 +7,7 @@ import pytest
 
 from conftest import basic_input, commit_files
 from tendmemory import curate, pattern, review
+from tendmemory import proposals as proposals_module
 from tendmemory.cli import main
 from tendmemory.proposals import ProposalError, load_run, record_digest, rejections
 from tendmemory.store import StoreError
@@ -741,6 +742,75 @@ def test_another_spelling_of_a_path_does_not_evade_a_rejection(pstore, src, resp
     respelled = add(evidence=[heading("notes/session-a.md"), heading("NOTES/Session-B.md")])
     result = curate.curate(pstore, "pattern", proposals=[respelled])
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def _rename_by_case(src):
+    """Rename both session files by case only. The old name still folds to
+    the new one, so this runs on case-sensitive file systems too."""
+    for name in ("a", "b"):
+        (src / "notes" / ("session-%s.md" % name)).rename(src / "notes" / ("Session-%s.md" % name.upper()))
+    return [heading("notes/Session-A.md"), heading("notes/Session-B.md")]
+
+
+@pytest.mark.parametrize("state", ["rejected", "open", "applied"])
+def test_a_case_only_rename_does_not_evade_an_earlier_add(pstore, src, state):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    if state == "rejected":
+        review.decide(pstore, first.run, reject=["pattern-001"], confirm_as_person=True)
+    elif state == "applied":
+        assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    stored = (pstore.root / "proposals" / first.run / "proposals.json").read_bytes()
+    result = curate.curate(pstore, "pattern", proposals=[
+        add(subject="project/infra/commit-checks", evidence=_rename_by_case(src))])
+    assert not result.items
+    assert {"rejected": "check 7", "open": "awaits review in " + first.run,
+            "applied": "applied in " + first.run}[state] in result.rejected[0]["reasons"][0]
+    assert (pstore.root / "proposals" / first.run / "proposals.json").read_bytes() == stored
+
+
+def test_a_case_only_rename_does_not_evade_the_apply_twin_check(pstore, src, monkeypatch):
+    from tendmemory import proposals
+
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    evidence = _rename_by_case(src)
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False)
+        twin = curate.curate(pstore, "pattern", proposals=[add(subject="project/infra/commit-checks",
+                                                              evidence=evidence)])
+    result = accept_and_apply(pstore, twin.run)
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+
+
+def test_twins_in_one_apply_match_after_a_case_only_rename(pstore, src, monkeypatch):
+    from tendmemory import proposals
+
+    if not (src / "notes" / "Session-B.md").exists():
+        pytest.skip("this file system is case-sensitive, so the reviewed refs no longer read")
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False)
+        run = curate.curate(pstore, "pattern", proposals=[
+            add(), add(subject="project/infra/commit-checks")]).run
+    decision = review.decide(pstore, run, accept=["pattern-001", "pattern-002"], confirm_as_person=True)
+    _rename_by_case(src)
+    result = review.apply(pstore, run, decision["review_sha256"])
+    assert result.applied == ["pattern-001"] and [r["id"] for r in result.refused] == ["pattern-002"]
+
+
+def test_a_run_edited_after_its_rejection_does_not_widen_it(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    path = pstore.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    other = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-b.md"), heading("notes/session-c.md")])])
+    data["items"][0]["evidence"] = other.items[0]["evidence"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_run(pstore, run)  # still a valid run, with other evidence
+    entry, = rejections(pstore)
+    assert proposals_module._respelled_rejection(pstore, entry) == []
 
 
 def test_a_kept_add_records_the_on_disk_spelling(pstore, src, respell):
