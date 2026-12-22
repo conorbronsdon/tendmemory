@@ -75,7 +75,7 @@ tree configured as the store's `source_root`.
 
 If `source_root` is a folder that holds other Git checkouts, this check
 cannot run yet, and each start says so. (It looks for a `.git` entry in the
-first 1,000 folders and does not open it. Past that, the message is `source Git history unavailable`.)
+first 1,000 entries and does not open it. Past that, the message is `source Git history unavailable`.)
 Recall and `tendmem check` still read each
 memory's sources in that layout.
 
