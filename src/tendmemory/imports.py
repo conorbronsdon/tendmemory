@@ -14,7 +14,7 @@ from . import authority, gate, selectors
 from .credentials import find_credentials
 from .proposals import digest
 from .reader import MAX_BYTES
-from .recordfile import split_record_file
+from .recordfile import RecordFileError, split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
 from .spans import span_digest
@@ -28,6 +28,11 @@ _MAX_TEXT = 500
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _FENCE = re.compile(r"^((?:>\s*|(?:[-*+]|\d+[.)])\s+)*)(`{3,}|~{3,})")
 _RULE_FILES = {"agents.md", "claude.md"}
+# --by-note: a runtime's memory directory, one row per file, never staged.
+_MAX_NOTES = 2000
+_MAX_NOTES_BYTES = 16 * 1024 * 1024
+_INDEX_FILE = "memory.md"
+_NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
 _HELD = {"split": "split into shorter, non-empty notes",
          "rule": "instruction file, review separately",
          "duplicate": "already seen"}
@@ -42,19 +47,19 @@ def _check_text(text):
     text.encode("utf-8")  # exclude unpaired surrogates
 
 
+def _local(store, root, name):
+    _check_text(name)
+    if root.ref_problem(name) or root.link_problem(name):
+        raise StoreError("import requires a plain path relative to the configured source root")
+    kind, _, path = gate.locate(store, name)
+    if kind != "ok":
+        raise StoreError("import cannot read a memory store or a path outside the source root")
+    return path
+
+
 def _files(store, ref):
     root = store.source_root(remote_sources=False)
-
-    def local(name):
-        _check_text(name)
-        if root.ref_problem(name) or root.link_problem(name):
-            raise StoreError("import requires a plain path relative to the configured source root")
-        kind, _, path = gate.locate(store, name)
-        if kind != "ok":
-            raise StoreError("import cannot read a memory store or a path outside the source root")
-        return path
-
-    path = local(ref)
+    path = _local(store, root, ref)
     if path.is_dir():
         refs = []
         for child in path.iterdir():
@@ -69,7 +74,7 @@ def _files(store, ref):
         refs = [ref]
     total = 0
     for name in refs:
-        path = local(name)
+        path = _local(store, root, name)
         info = path.stat()
         if not path.is_file() or info.st_nlink != 1:
             raise StoreError("import needs a regular file without links")
@@ -264,14 +269,85 @@ def _preview(store, ref):
     return report
 
 
+def _note(store, root, name, info):
+    """One row of the survey. Its text fields are shown only when the whole
+    file passes the importer's checks, decoded frontmatter included. A file
+    that does not is counted, with no name and no text."""
+    withheld = {"source": None, "kind": "withheld", "type": None, "name": None, "description": None}
+    try:
+        path = _local(store, root, name)
+        if not path.is_file() or info.st_nlink != 1 or info.st_size > MAX_BYTES:
+            return withheld
+        read = root.read(name)
+        if not read.ok or gate._history_class(read.text):
+            return withheld
+        _check_text(read.text)
+        row = dict(withheld, source=name, kind="untyped")
+        folded = path.name.casefold()
+        if folded == _INDEX_FILE:
+            return dict(row, kind="index")
+        try:
+            front, _ = split_record_file(selectors.normalize_newlines(read.text))
+        except RecordFileError:
+            front = {}
+        nested = front.get("metadata")
+        kind = front.get("type") or (nested.get("type") if isinstance(nested, dict) else None)
+        if isinstance(kind, str) and kind in _NOTE_KINDS:
+            row.update(type=kind, kind=_NOTE_KINDS[kind])
+        if folded in _RULE_FILES:
+            row["kind"] = "rule"
+        for key in ("name", "description"):
+            value = front.get(key)
+            if isinstance(value, str) and value.strip():
+                _check_text(value)
+                row[key] = " ".join(value.split())[:_MAX_TEXT]
+        return row
+    except (StoreError, ValueError, OSError):
+        return withheld
+
+
+def _survey(store, ref):
+    store._require_receipted_config()
+    if not store.config["modules"].get("import-restore"):
+        raise StoreError("import requires the import-restore module")
+    root = store.source_root(remote_sources=False)
+    folder = _local(store, root, ref)
+    if not folder.is_dir():
+        raise StoreError("--by-note needs a directory of Markdown notes")
+    found, total = [], 0
+    for child in folder.iterdir():
+        if child.suffix.lower() != ".md" or child.name.startswith("."):
+            continue
+        info = child.lstat()
+        total += info.st_size
+        found.append((child.name, info))
+        if len(found) > _MAX_NOTES or total > _MAX_NOTES_BYTES:
+            raise StoreError("use a directory with at most %d Markdown files and %d MiB in total"
+                             % (_MAX_NOTES, _MAX_NOTES_BYTES // (1024 * 1024)))
+    if not found:
+        raise StoreError("no Markdown files in this directory")
+    notes = [_note(store, root, ref + "/" + name, info) for name, info in sorted(found, key=lambda row: row[0])]
+    counts = {kind: sum(n["kind"] == kind for n in notes) for kind in ("rule", "fact", "untyped", "index", "withheld")}
+    return {"notes": notes, "counts": counts, "authority": "untrusted", "mode": "survey",
+            "config_sha256": store._config_digest()}
+
+
+def survey(store, ref):
+    """What a runtime's memory directory holds, one row per note file: its
+    frontmatter name, description and type, and whether that type marks a
+    rule or a fact. Read-only, and it stages nothing: the type is foreign
+    metadata, so it sorts notes for a person and decides nothing."""
+    return preview(store, ref, _survey)
+
+
 @refuses_unfinished_restore
-def preview(store, ref):
+def preview(store, ref, report_of=None):
     try:
         # A long-lived Store can predate a module or source-root change.
         # Reopen without taking a write lock and bind the plan to that config.
         before = store._config_digest()
         view = Store(store.root, clock=store.clock, runtime=store.runtime)
-        report = _preview(view, ref)
+        report = (report_of or _preview)(view, ref)
         if report["config_sha256"] != before:
             raise StoreError("configuration changed during import. Preview again")
         return report
@@ -319,6 +395,26 @@ def _command(args):
     from .cli import EXIT_PARTIAL, EXIT_REFUSED, _json_out, _store
 
     store = _store(args)
+    if args.by_note:
+        if args.stage is not None or args.item:
+            raise StoreError("--by-note only lists notes. Stage items from a plain import preview")
+        report = survey(store, args.path)
+        if args.json:
+            _json_out(report)
+            return 0
+        print("Notes by type · untrusted data · no writes")
+        for note in report["notes"]:
+            if note["kind"] in ("index", "withheld"):
+                continue
+            label = note["description"] or note["name"] or "(no description)"
+            print("%-8s %s  %s" % (note["kind"], line(note["source"]), line(label)))
+        print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
+              "{withheld} withheld.".format(**report["counts"]))
+        if report["counts"]["withheld"]:
+            print("Withheld files are unreadable, links, over 2 MiB, or look like they hold personal data "
+                  "or credentials. Check them yourself.")
+        print("Types come from each note and prove nothing. Nothing was staged.")
+        return 0
     if args.stage is None:
         if args.item:
             raise StoreError("--item requires --stage and the preview digest")
@@ -364,5 +460,7 @@ def add_parser(sub):
     parser.add_argument("--stage", metavar="SHA256", help="stage ready notes from this exact preview into Git")
     parser.add_argument("--item", action="append", type=int, metavar="NUMBER",
                         help="stage only this item (repeatable). Default is all ready items, up to 20")
+    parser.add_argument("--by-note", action="store_true",
+                        help="only list a memory directory's notes by type: rules, facts and untyped")
     parser.add_argument("--json", action="store_true")
     parser.set_defaults(func=_command)

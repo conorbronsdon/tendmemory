@@ -74,6 +74,33 @@ email addresses and phone numbers cover the input, including skipped
 sections and decoded JSON. These checks can miss private information.
 Remove sensitive material before importing.
 
+## See what a memory directory holds
+
+A runtime's own memory folder often has hundreds of note files, more than
+an import takes. Count and sort them before you plan a move.
+
+```sh
+tendmem --store memory import notes --by-note
+```
+
+This lists one row per Markdown file directly inside the folder, using the
+`name`, `description` and `type` in its frontmatter (`type` may also sit
+under `metadata`). It writes and stages nothing.
+
+| Kind | Which notes |
+|---|---|
+| `rule` | Type `feedback`, and `AGENTS.md` or `CLAUDE.md`. Import doesn't bring in rules. Keep them in an instruction file, or have a person confirm each one. |
+| `fact` | Types `project`, `reference` and `user`. |
+| `untyped` | No frontmatter, or any other type. |
+| `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
+| `withheld` | A link, a file over 2 MiB or not UTF-8, or one that matches a credential, email address or phone number check. Counted without its name. |
+
+The limit is 2,000 files and 16 MiB. A note's type is what the old memory
+said about it, so use it to sort your reading. It gives the note no
+authority here. Plain `import` still turns each paragraph into a claim and
+does not read these types, so **it can stage text from a `feedback` note as
+an untrusted report**. Leave those notes out of the folder you import.
+
 ## Understand the result
 
 | State | What to do |

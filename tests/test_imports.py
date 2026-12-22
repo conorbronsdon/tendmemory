@@ -331,3 +331,69 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     assert draft in out
     assert memory.review_draft(draft)["selected_spans"] == ["- Build with make."]
     assert not memory.recall("Build").entries
+
+
+def note(kind=None, nested=False, body="Text.", name="a-note", description="What it says."):
+    front = "name: %s\ndescription: %s\n" % (name, description)
+    if kind:
+        front += ("metadata:\n  type: %s\n" if nested else "type: %s\n") % kind
+    return "---\n%s---\n%s\n" % (front, body)
+
+
+def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monkeypatch, capsys):
+    folder = src / "memory"
+    folder.mkdir()
+    for n in range(40):
+        (folder / ("rule-%02d.md" % n)).write_text(note("feedback", nested=n % 2), encoding="utf-8")
+    for n, kind in enumerate(["project", "reference", "user"] * 5):
+        (folder / ("fact-%02d.md" % n)).write_text(note(kind, body="One.\n\nTwo.\n\n- Three."), encoding="utf-8")
+    (folder / "MEMORY.md").write_text("- [A](rule-00.md)\n- [B](fact-00.md)\n", encoding="utf-8")
+    (folder / "CLAUDE.md").write_text("Always run tests.\n", encoding="utf-8")
+    (folder / "plain.md").write_text("No frontmatter.\n", encoding="utf-8")
+    (folder / "odd.md").write_text(note("[feedback]"), encoding="utf-8")
+    (folder / "skip.txt").write_text("x", encoding="utf-8")
+    head = git(sstore.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="at most 50"):
+        imports.preview(sstore, "memory")
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert report["counts"] == {"rule": 41, "fact": 15, "untyped": 2, "index": 1, "withheld": 0}
+    row, = [n for n in report["notes"] if n["source"] == "memory/rule-01.md"]
+    assert row == {"source": "memory/rule-01.md", "kind": "rule", "type": "feedback", "name": "a-note",
+                   "description": "What it says."}
+    assert git(sstore.root, "rev-parse", "HEAD") == head and not inbox.pending(sstore)
+    assert git(sstore.root, "status", "--porcelain") == ""
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    assert "41 rules, 15 facts, 2 with no known type. 1 index files skipped" in capsys.readouterr().out
+    assert "only lists notes" in run(sstore, monkeypatch, capsys, "memory", "--by-note", "--stage", "0" * 64, code=1)
+
+
+@pytest.mark.parametrize("name, content", [
+    ("mail.md", note("user", body="Write to dana@example.com.")),
+    ("escaped.md", note("user", description='"dana\\u0040example.com"')),
+    ("dana@example.com.md", note("user")),
+    ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
+    ("bytes.md", b"\xff\xfe"),
+])
+def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypatch, capsys, name, content):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "good.md").write_text(note("project"), encoding="utf-8")
+    (folder / name).write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert report["counts"]["withheld"] == 1 and report["counts"]["fact"] == 1
+    text = json.dumps(report)
+    assert name not in text and "dana" not in text and "AKIA" not in text
+
+
+def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "one.md").write_text(note("project"), encoding="utf-8")
+    (folder / "two.md").hardlink_to(folder / "one.md")
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 2
+    for ref in ("../memory", "memory/one.md", str(folder)):
+        with pytest.raises(StoreError):
+            imports.survey(sstore, ref)
+    monkeypatch.setattr(imports, "_MAX_NOTES", 1)
+    with pytest.raises(StoreError, match="at most 1 Markdown files"):
+        imports.survey(sstore, "memory")
