@@ -846,9 +846,6 @@ def _sole_offset(text: str, span: str):
 
 
 RECITE_HISTORY = 200
-# How alike two lines paired by a line diff must be to count as one line
-# changed in place (difflib ratio).
-RECITE_SAME_LINE = 0.6
 
 
 def _recite_continuity(root, ref, old, text, new_span, new_at):
@@ -857,11 +854,15 @@ def _recite_continuity(root, ref, old, text, new_span, new_at):
 
     The baseline is the newest commit of the source file, among its last
     RECITE_HISTORY, where the old selector's span still has the stored
-    digest. The new span must lie inside that span once, and the line it
-    starts on there must be the line it starts on now: a line-level diff
-    from the baseline to the current text must carry one onto the other as
-    an unchanged or a one-for-one changed line. A row deleted and an
-    identical row added elsewhere does not map, so it stays with review."""
+    digest. The new span, one line, must lie inside that span once, and its
+    line there must be its line now: a line-level diff from the baseline to
+    the current text must carry one onto the other as an unchanged or a
+    one-for-one changed line. A row deleted and an identical row added
+    elsewhere does not map, so it stays with review.
+
+    Text outside the cited span, such as a heading above a row, was never
+    covered by the digest and is not checked here: a re-cite verifies no
+    more than the stored digest already did."""
     import difflib
 
     from .reader import GitError, is_work_tree, read_at
@@ -901,18 +902,9 @@ def _recite_continuity(root, ref, old, text, new_span, new_at):
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if i1 <= then_line < i2:
             same = tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1)
-            if not same or j1 + (then_line - i1) != now_line:
-                break
-            # Lines in a changed block are paired by position, which proves
-            # nothing on its own: a heading written over the line above the
-            # row pairs as well as a new cell does. Every pair must still be
-            # recognisably the same line.
-            pairs = zip(lines[0][i1:i2], lines[1][j1:j2])
-            if tag == "replace" and any(
-                    difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() < RECITE_SAME_LINE
-                    for a, b in pairs):
-                return ("the lines around the cited line were rewritten, so it may not be in the same place")
-            return None
+            if same and j1 + (then_line - i1) == now_line:
+                return None
+            break
     return "the line the record cited has moved or was replaced, so it may not be the same place"
 
 
@@ -2686,6 +2678,9 @@ class Store:
                                      % (rid, name, found.reason))
                 spans[name] = found
             new_span = spans["new"].span
+            if "\n" in new_span or "\r" in new_span:
+                raise StoreError("cannot re-cite %s: the new span must lie on one line; narrow it further, or "
+                                 "use a reviewed amend" % rid)
             if not new_span or len(new_span) >= len(spans["old"].span):
                 raise StoreError("cannot re-cite %s: the new span must be strictly smaller than what the "
                                  "old selector selects now" % rid)

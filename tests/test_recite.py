@@ -109,7 +109,7 @@ def test_a_value_record_is_refused(gstore):
     (dict(ROW), "unchanged"),
     ({"kind": "regex", "pattern": r"(\| Followers \| 14,000 \| 10,378 \| 10,470 \|)"}, "strictly smaller|inside"),
     ({"kind": "regex", "pattern": r"(\| Subscribers \| 5,000 \|)"}, "inside"),
-    ({"kind": "regex", "pattern": r"(\| Followers \| 14,000 \|[^\n]*\n\| Subscribers)"}, "smaller|inside"),
+    ({"kind": "regex", "pattern": r"(\| Followers \| 14,000 \|[^\n]*\n\| Subscribers)"}, "one line"),
     ({"kind": "regex", "pattern": r"(nothing here)"}, "exactly once"),
 ])
 def test_a_span_that_is_not_a_strict_part_of_the_old_one_is_refused(gstore, selector, message):
@@ -261,13 +261,40 @@ def test_a_crlf_checkout_of_an_lf_history_is_the_same_text(gstore, goals):
     assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
 
 
-def test_a_heading_written_over_the_line_above_is_not_the_same_place(gstore, goals):
+def test_context_outside_the_span_is_not_checked_when_the_row_grows(gstore, goals):
+    # Decision 52's boundary: the digest never covered the line above the
+    # row, so a re-cite does not either. Without the new cell this record
+    # would read verified with no re-cite at all.
     rid = _pointer(gstore)
     archived = GOALS.replace("|---|---|---|---|\n| Followers | 14,000 | 10,378 | 10,470 |",
                              "## Archived\n| Followers | 14,000 | 10,378 | 10,470 | 10,557 |")
     commit_files(goals, {"goals.md": archived})
-    with pytest.raises(StoreError, match="rewritten"):
-        gstore.recite(rid, "goals.md", dict(LABEL))
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+
+
+def test_a_row_moved_then_grown_can_be_recited(gstore, goals):
+    rid = _pointer(gstore)
+    moved = GOALS.replace("| Followers | 14,000 | 10,378 | 10,470 |\n", "") + \
+        "\n## Archived\n\n| Followers | 14,000 | 10,378 | 10,470 |\n"
+    commit_files(goals, {"goals.md": moved})
+    assert _state(gstore, rid) == "verified"
+    commit_files(goals, {"goals.md": moved.replace("10,470 |", "10,470 | 10,557 |")})
+    assert _state(gstore, rid) == "source changed"
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+    assert _state(gstore, rid) == "verified"
+
+
+def test_a_new_span_across_lines_is_refused(tmp_path, clock):
+    text = "# Goals\n\nFollowers\n14,000\nnotes\n"
+    repo = make_repo(tmp_path / "ml", {"f.md": text})
+    store = store_on(tmp_path, clock, repo)
+    sel = {"kind": "regex", "pattern": r"(Followers\n14,000\nnotes)"}
+    rid = store.capture(selected_input(
+        mode="pointer", subject="t/multi", claim="Read the Followers block in f.md.",
+        sources=[SourceInput(ref="f.md", select=dict(sel))], pointer={"ref": "f.md", "select": dict(sel)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    with pytest.raises(StoreError, match="one line"):
+        store.recite(rid, "f.md", {"kind": "regex", "pattern": r"(Followers\n14,000)"})
 
 
 def test_neighbouring_rows_that_grow_with_it_are_the_same_place(gstore, goals):
