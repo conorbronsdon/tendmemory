@@ -52,19 +52,25 @@ def sanitize_name(name: str) -> str:
     return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def configured(store) -> dict:
-    """{sanitized name: sanitized url} for the remotes the store's git config names."""
+def configured(store) -> set:
+    """(sanitized name, sanitized url) for every URL the store's git config
+    gives a remote. A push URL counts: it is where the history goes."""
     from .store import StoreError, _git
 
-    out = {}
-    # -z: a name may hold a space, so only the newline ends the key.
-    proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.url$", check=False)
-    if proc.returncode not in (0, 1):  # 1: no remote. Else unknown, never "none"
+    out = set()
+    try:
+        # -z: a name may hold a space, so only the newline ends the key.
+        proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.(push)?url$", check=False)
+        unknown = proc.returncode not in (0, 1)  # 1: no remote
+    except UnicodeDecodeError:
+        unknown = True
+    if unknown:  # never read as "none"
         raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
     for entry in proc.stdout.split("\0"):
         key, _, url = entry.partition("\n")
-        if key.startswith("remote.") and key.endswith(".url"):
-            out[sanitize_name(key[len("remote."):-len(".url")])] = sanitize_url(url)
+        name, dot, _ = key[len("remote."):].rpartition(".")
+        if dot:
+            out.add((sanitize_name(name), sanitize_url(url)))
     return out
 
 
@@ -120,9 +126,9 @@ def differences(store, via: str) -> list:
     state = ledger_state(store)
     out = []
     for entry in state:
-        if entry["removed_at"] is None and now.get(entry["name"]) != entry["url"]:
+        if entry["removed_at"] is None and (entry["name"], entry["url"]) not in now:
             out.append(_event("removed", entry["name"], entry["url"], at, via))
-    for name, url in sorted(now.items()):
+    for name, url in sorted(now):
         if not any(e["name"] == name and e["url"] == url and e["removed_at"] is None for e in state):
             out.append(_event("added", name, url, at, via))
     return out
@@ -189,7 +195,7 @@ def remove(store, name: str) -> None:
         if _git(store.root, "remote", "remove", name, check=False).returncode:
             raise StoreError("git could not remove the remote %s" % safe)
         append(store, unseen)
-        if sync(store, "tendmem") or unseen:  # neither: it had only a push URL
+        if sync(store, "tendmem") or unseen:  # neither: it had no URL
             _commit_ledger(store, "tendmem remote: remove %s" % safe)
 
 
@@ -235,7 +241,7 @@ def private_problem(store) -> str | None:
     scope says no remote (DESIGN section 8), but plain git can push any
     repository, so the kernel can only report one. A list git cannot give
     is reported too, never read as no remotes."""
-    from .store import _git
+    from .store import StoreError, _git
 
     if store.config["scope"]["level"] != "private":
         return None
@@ -246,11 +252,14 @@ def private_problem(store) -> str | None:
             return ("this store's scope is private, but it has no git repository of its own and sits inside "
                     "another one, so a commit and push there would send its records")
         return None
-    # Not configured(): this also lists a remote with only a push URL. One
-    # name a line: git refuses a line break in a remote's name.
-    proc = _git(store.root, "remote", check=False)
-    legacy = _legacy_names(store)
-    if proc.returncode != 0 or legacy is None:
+    try:
+        # Not configured(): this also lists a remote with no URL yet. One
+        # name a line: git refuses a line break in a remote's name.
+        proc = _git(store.root, "remote", check=False)
+        legacy = _legacy_names(store) if proc.returncode == 0 else None
+    except (StoreError, UnicodeDecodeError):  # .git is a link or a file, or a name is not UTF-8
+        legacy = None
+    if legacy is None:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
     found = [n for n in proc.stdout.split("\n") if n] + legacy  # splitlines() also breaks at U+2028
     if not found:
@@ -261,8 +270,8 @@ def private_problem(store) -> str | None:
     if len(names) < len(set(found)):
         names.append("a name not shown here")
     return ("this store's scope is private, but it has a git remote (%s). A git push sends every record and "
-            "its history there, and tendmem cannot stop one. Remove it with `tendmem remote remove NAME`, or "
-            "delete its file in .git/remotes or .git/branches if git does not list it. You can "
+            "its history there, and tendmem cannot stop one. If `git remote` lists it, remove it with "
+            "`tendmem remote remove NAME`. If not, delete its file in .git/remotes or .git/branches. You can "
             "keep it only if you alone can read it" % ", ".join(names))
 
 

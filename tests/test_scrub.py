@@ -316,6 +316,39 @@ def test_remote_files_of_another_repository_are_not_read(standard, tmp_path):
     assert "cannot list its remotes" in problem and "theirs" not in problem
 
 
+def test_every_push_url_is_recorded_and_reaches_the_receipt(standard, leaked, person):
+    git(standard.root, "config", "remote.out.pushurl", "https://example.com/push.git")
+    git(standard.root, "remote", "add", "both", "https://example.com/fetch.git")
+    git(standard.root, "config", "remote.both.pushurl", "https://example.com/elsewhere.git")
+    standard.doctor()
+    assert {(e["name"], e["url"]) for e in remotes.ledger_state(standard)} >= {
+        ("out", "https://example.com/push.git"), ("both", "https://example.com/fetch.git"),
+        ("both", "https://example.com/elsewhere.git")}
+    assert not remotes.differences(standard, "doctor")
+    assert main(["--store", str(standard.root), "remote", "remove", "out"]) == 0
+    gone, = [e for e in remotes.ledger_state(standard) if e["name"] == "out"]
+    assert gone["removed_at"]
+    receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
+    assert {e["url"] for e in receipt["remotes"]} >= {
+        "https://example.com/push.git", "https://example.com/fetch.git", "https://example.com/elsewhere.git"}
+
+
+def test_a_git_folder_that_is_a_file_or_an_undecodable_name_is_reported(standard, monkeypatch):
+    from tendmemory import store as store_module
+
+    def undecodable(root, *args, **kw):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "_git", undecodable)
+        assert "cannot list its remotes" in remotes.private_problem(standard)
+        with pytest.raises(StoreError, match="was not compared"):
+            remotes.configured(standard)
+    (standard.root / ".git").rename(standard.root.parent / "real.git")
+    (standard.root / ".git").write_text("gitdir: ../real.git\n", encoding="utf-8")
+    assert "cannot list its remotes" in remotes.private_problem(standard)
+
+
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
     name = "https://user:hunter2@example.com/r"
     git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
