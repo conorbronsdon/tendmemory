@@ -33,14 +33,16 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     code = block("python")
     assert code.count('"tendmem", ') == 1
     script.write_text(code.replace('"tendmem", ', 'sys.executable, "-m", "tendmemory.cli", '), encoding="utf-8")
+    # The subject the guide's own command line lists.
+    own = re.search(r"^python load_ledger\.py memory ledger\.jsonl (.+)$", GUIDE, re.M).group(1).split()
     for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT"):
         monkeypatch.delenv(name, raising=False)
     # A terminal that inherited an agent's transcript is refused, readable or not.
-    inside = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True,
+    inside = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True,
                             env=dict(os.environ, TENDMEM_TRANSCRIPT=str(ledger)))
     assert inside.returncode == 1 and "belongs to an agent session" in inside.stderr
     assert not list(Store(memory).iter_record_files(("records",)))
-    done = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     # The script runs at the wall clock, not the test clock.
     store = Store(memory, clock=lambda: datetime.now(timezone.utc))
@@ -52,12 +54,12 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     # A broken line is named by its place in the ledger.
     for broken in ("{", '{"subject": "a/b/c"}', "[]"):
         ledger.write_text("\n" + broken + "\n", encoding="utf-8")
-        bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+        bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
         assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
     ledger.write_text(block("json"), encoding="utf-8")
     # Running it again stops on the held subject and changes nothing.
     head = git(memory, "rev-parse", "HEAD")
-    again = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
+    again = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
     assert "Stopped at line 1" in again.stderr and git(memory, "rev-parse", "HEAD") == head
     # The guide's own follow-up commands, from the folder the load ran in.
     # The curator is off until the first of them.

@@ -49,19 +49,15 @@ Have the agent read the notes and write one JSON object per line to a file
 outside the store. Nothing is captured yet.
 
 ```json
-{"subject": "project/build/command", "claim": "The project builds with make.", "source": "notes/build.md", "select": {"kind": "lines", "from": 3, "to": 3}, "own": true}
+{"subject": "project/build/command", "claim": "The project builds with make.", "source": "notes/build.md", "select": {"kind": "lines", "from": 3, "to": 3}}
 {"subject": "vendor/acme/rate-limit", "claim": "Acme allows 60 requests a minute.", "source": "notes/acme.md", "select": {"kind": "heading", "heading": "Limits"}}
 ```
 
 - `source` is a path under the store's `source_root`. `select` picks the
   [lines, heading or table row](SELECTORS.md) that support the claim.
-- The agent leaves `own` out. You add `"own": true` in review, and only when
-  you know the fact came from your own work. Who wrote the note doesn't
-  settle it: an agent's summary of a web page, an email or a tool's output is
-  still outside content. If this note is the only place you have seen the
-  fact, leave `own` out. Those lines are
-  captured as outside content and labelled `untrusted`. **Stage 2 cannot
-  work this out**, because it has no record of where a fact came from.
+- Every line is captured as outside content and labelled `untrusted`, unless
+  you list its subject when you run stage 2. The ledger has no field for
+  this, so the agent that wrote it can't decide it.
 
 Stop the agent, then read the ledger yourself, beside the notes it cites.
 Stage 2 captures the ledger and the notes as they are when it runs, so
@@ -76,14 +72,18 @@ nothing may change them after you start. For each line:
    credential. Take out private details too, and capture them by hand with
    `--sensitive` if you need them: that keeps the claim and quotes outside
    Git, in an encrypted file you can erase.
-3. Look for claims that contradict each other. Old notes often keep both
+3. Write down the subjects of facts you know came from your own work. Who
+   wrote the note doesn't settle it: an agent's summary of a web page, an
+   email or a tool's output is still outside content. If this note is the
+   only place you have seen the fact, don't list it.
+4. Look for claims that contradict each other. Old notes often keep both
    the first decision and its replacement.
 
 ## Stage 2: capture from the ledger
 
 Run this step yourself, in a new terminal your agent didn't open. With no
 session transcript the restatement check can't run. Your review of the
-ledger takes its place, which is why `own` has to be right.
+ledger takes its place, so list only subjects you are sure of.
 
 This script suits the minimal and standard profiles. A strict store also
 needs `--reader` on each capture.
@@ -98,14 +98,14 @@ import sys
 
 if any(name.startswith("TENDMEM_TRANSCRIPT") for name in os.environ):
     sys.exit("This terminal belongs to an agent session. Open a new one.")
-store, ledger = sys.argv[1:]
+store, ledger, *own = sys.argv[1:]  # own: subjects you know are your own work
 with open(ledger, encoding="utf-8") as lines:
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             note = json.loads(line)
-            source = "--source" if note.get("own") is True else "--external-source"
+            source = "--source" if note["subject"] in own else "--external-source"
             command = [
                 "tendmem", "--store", store, "capture",
                 "--subject", note["subject"], "--claim", note["claim"],
@@ -113,14 +113,14 @@ with open(ledger, encoding="utf-8") as lines:
                 "--stance", "reported",
                 "--invalidated-if", "source_changed:The cited note changes.",
             ]
-        except (AttributeError, KeyError, ValueError):
+        except (KeyError, TypeError, ValueError):
             sys.exit("Line %d is not a complete ledger line. Earlier lines were saved." % number)
         if subprocess.run(command).returncode:
             sys.exit("Stopped at line %d. Earlier lines were saved." % number)
 ```
 
 ```sh
-python load_ledger.py memory ledger.jsonl
+python load_ledger.py memory ledger.jsonl project/build/command
 ```
 
 - `--stance reported` records that someone said this, not that the agent
