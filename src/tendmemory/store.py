@@ -831,6 +831,11 @@ def _recite_target_problem(record: dict, ref, selector) -> str | None:
         return "that source has no selector and stored digest to narrow"
     if "quote" in old:
         return "a source with a stored quote is re-cited only through review"
+    if old.get("authority") not in ("agent_report", "untrusted"):
+        # A system_of_record or principal_statement class rests on the span
+        # its selector names (a registry entry can pin the selector itself),
+        # so a new selector under the same class is reviewed.
+        return "a source above agent_report is re-cited only through review"
     if old["select"] == selector:
         return "the selector is unchanged"
     return None

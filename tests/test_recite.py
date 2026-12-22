@@ -213,7 +213,8 @@ def test_a_span_inside_the_old_one_but_outside_the_pointer_is_refused(gstore):
 def _target(**over):
     record = {"mode": "pointer", "type": "semantic", "scope": {"level": "private", "name": "owner"},
               "review": {"consequence": "low"}, "pointer": {"ref": "goals.md", "select": dict(ROW)},
-              "sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64}]}
+              "sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64,
+                           "authority": "agent_report"}]}
     record.update(over)
     return record
 
@@ -229,6 +230,10 @@ def _target(**over):
     ({"sources": [{"ref": "goals.md", "select": dict(ROW)}]}, LABEL, "no selector and stored digest"),
     ({"sources": []}, LABEL, "exactly one source"),
     ({"sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64}] * 2}, LABEL, "exactly one source"),
+    ({"sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64, "authority": "system_of_record"}]},
+     LABEL, "above agent_report"),
+    ({"sources": [{"ref": "goals.md", "select": dict(ROW), "sha256": "0" * 64,
+                   "authority": "principal_statement"}]}, LABEL, "above agent_report"),
     ({}, {"kind": "regex"}, "cannot run"),
     ({}, "not a mapping", "must be a mapping"),
 ])
@@ -462,3 +467,19 @@ def test_a_pointer_that_now_selects_another_part_of_the_row_is_not_followed(tmp_
     commit_files(repo, {"f.md": "# Picks\n\n| pick | alternative: Alice | selected: Bob | alternative: Carol |\n"})
     with pytest.raises(StoreError, match="inside what the pointer selected"):
         store.recite(rid, "f.md", {"kind": "regex", "pattern": r"\| selected: (Bob)"})
+
+
+def test_a_narrow_citation_captured_directly_detaches_the_same_way(gstore, goals):
+    # Decision 52's boundary: after a re-cite the record is checked like one
+    # an agent captured with that narrower source and no review. Such a
+    # record also reads verified when its narrowed text later appears in
+    # another row, so a re-cite reaches nothing an unreviewed capture cannot.
+    narrow = {"kind": "regex", "pattern": r"(\| Followers \| 14,000 \|)"}
+    rid = gstore.capture(selected_input(
+        mode="pointer", subject="metrics/followers", claim="Read the Followers row in goals.md.",
+        sources=[SourceInput(ref="goals.md", select=dict(narrow))], pointer={"ref": "goals.md", "select": dict(ROW)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    commit_files(goals, {"goals.md": GOALS.replace(
+        "| Followers | 14,000 | 10,378 | 10,470 |",
+        "| Followers | 16,000 | 10,378 | 10,470 |\n| Old | Followers | 14,000 |")})
+    assert _state(gstore, rid) == "verified"
