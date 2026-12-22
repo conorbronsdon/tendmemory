@@ -375,6 +375,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("mail.md", note("user", body="Write to dana@example.com.")),
     ("escaped.md", note("user", description='"dana\\u0040example.com"')),
     ("elsewhere.md", '---\nname: a\nowner:\n  - "dana\\u0040example.com"\n---\nText.\n'),
+    ("MEMORY.md", note(description='"dana\\u0040example.com"')),
     ("binary.md", "---\nname: a\nowner: !!binary ZGFuYUBleGFtcGxlLmNvbQ==\n---\nText.\n"),
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
@@ -395,9 +396,11 @@ def test_by_note_keeps_an_unknown_type_and_bounds_aliases(sstore, src):
     folder = src / "memory"
     folder.mkdir()
     (folder / "odd.md").write_text(note("preference"), encoding="utf-8")
+    (folder / "quoted.md").write_text(note('" feedback "'), encoding="utf-8")
     layers = ["a0: &a0 [x, x]"] + ["a%d: &a%d [*a%d, *a%d]" % (n, n, n - 1, n - 1) for n in range(1, 60)]
     (folder / "deep.md").write_text("---\n%s\ntype: user\n---\nText.\n" % "\n".join(layers), encoding="utf-8")
-    fact, odd = imports.survey(sstore, "memory")["notes"]
+    rule, fact, odd = imports.survey(sstore, "memory")["notes"]
+    assert (rule["kind"], rule["type"]) == ("rule", "feedback")
     assert (fact["source"], fact["kind"]) == ("memory/deep.md", "fact")
     assert (odd["kind"], odd["type"], odd["name"]) == ("untyped", "preference", "a-note")
 

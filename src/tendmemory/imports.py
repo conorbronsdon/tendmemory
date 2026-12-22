@@ -308,17 +308,18 @@ def _note(store, root, name, info):
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")
         folded = path.name.casefold()
-        if folded == _INDEX_FILE:
-            return dict(row, kind="index")
         try:
             front, _ = split_record_file(selectors.normalize_newlines(read.text))
         except RecordFileError:
             front = {}
         _check_values(front)
+        if folded == _INDEX_FILE:
+            return dict(row, kind="index")
         nested = front.get("metadata")
         kind = front.get("type") or (nested.get("type") if isinstance(nested, dict) else None)
         if isinstance(kind, str) and kind.strip():
-            row.update(type=" ".join(kind.split())[:_MAX_TEXT], kind=_NOTE_KINDS.get(kind, "untyped"))
+            kind = " ".join(kind.split())[:_MAX_TEXT]
+            row.update(type=kind, kind=_NOTE_KINDS.get(kind, "untyped"))
         if folded in _RULE_FILES:
             row["kind"] = "rule"
         for key in ("name", "description"):
