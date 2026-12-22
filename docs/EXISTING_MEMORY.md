@@ -76,7 +76,8 @@ nothing may change them after you start. For each line:
 3. Write down the subjects of facts you know came from your own work. Who
    wrote the note doesn't settle it: an agent's summary of a web page, an
    email or a tool's output is still outside content. If this note is the
-   only place you have seen the fact, don't list it.
+   only place you have seen the fact, don't list it. Give every line its own
+   subject, since listing one covers every line that uses it.
 4. Look for claims that contradict each other. Old notes often keep both
    the first decision and its replacement.
 
@@ -87,7 +88,7 @@ session transcript the restatement check can't run. Your review of the
 ledger takes its place, so list only subjects you are sure of.
 
 This script suits the minimal and standard profiles. A strict store also
-needs `--reader` on each capture.
+needs `--reader`: add it to `command` in the script.
 
 Save this script outside the store as `load_ledger.py`.
 
