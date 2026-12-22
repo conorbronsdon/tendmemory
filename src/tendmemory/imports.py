@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import re
 
+import yaml
+
 from . import authority, gate, selectors
 from .credentials import find_credentials
 from .proposals import digest
@@ -269,6 +271,15 @@ def _preview(store, ref):
     return report
 
 
+def _check_scalars(text):
+    """Every scalar the frontmatter writes, decoded: a repeated key keeps
+    only its last value once loaded, so the earlier one is seen only here."""
+    lines = text.split("\n")
+    for event in yaml.parse("\n".join(lines[1:lines.index("---", 1)]), yaml.SafeLoader):
+        if isinstance(event, yaml.ScalarEvent):
+            _check_text(event.value)
+
+
 def _check_values(front):
     """Every decoded key and value, and each scalar beside its key, since a
     credential can need its name to be recognised. Visits a container once:
@@ -308,10 +319,13 @@ def _note(store, root, name, info):
         _check_text(read.text)
         row = dict(withheld, source=name, kind="untyped")
         folded = path.name.casefold()
+        text = selectors.normalize_newlines(read.text)
         try:
-            front, _ = split_record_file(selectors.normalize_newlines(read.text))
+            front, _ = split_record_file(text)
         except RecordFileError:
             front = {}
+        else:
+            _check_scalars(text)
         _check_values(front)
         if folded == _INDEX_FILE:
             return dict(row, kind="index")
