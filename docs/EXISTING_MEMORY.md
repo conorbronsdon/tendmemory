@@ -62,7 +62,9 @@ outside the store. Nothing is captured yet.
 
 Stop the agent, then read the ledger yourself, beside the notes it cites.
 Stage 2 captures the ledger and the notes as they are when it runs, so
-nothing may change them after you start. For each line:
+nothing may change them after you start. **The script doesn't detect a note
+or ledger that changed between your review and the load.** If one did, review
+it again. For each line:
 
 1. Check that the claim says what its source says, and remove lines you
    don't need.
@@ -73,7 +75,9 @@ nothing may change them after you start. For each line:
    holds a credential or a private detail. If you need a private fact,
    [capture it by hand](#capture-a-private-fact-by-hand) instead.
 3. Write down the subjects of facts you know came from your own work. **List
-   a subject only if every line that uses it is your own work.** Who wrote
+   a subject only if every line that uses it is your own work, and so is all
+   the text its selector covers.** One outside sentence in that text rules it
+   out: narrow the selector or don't list the subject. Who wrote
    the note doesn't settle it: an agent's summary of a web page, an email or
    a tool's output is still outside content. If this note is the only place
    you have seen the fact, don't list it.
