@@ -231,6 +231,9 @@ def test_a_remote_name_holding_a_url_is_not_shown(standard):
 
 
 def test_a_remote_name_with_a_space_is_recorded_whole(standard):
+    git(standard.root, "config", "remote.https://example.com/\u2028hunter2.url", "https://example.com/r.git")
+    assert "hunter2" not in remotes.private_problem(standard)
+    git(standard.root, "config", "--remove-section", "remote.https://example.com/\u2028hunter2")
     for name in ("backup copy", "backup.url https://example.com/private"):
         git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
     standard.doctor()

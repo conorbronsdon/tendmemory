@@ -217,7 +217,7 @@ def private_problem(store) -> str | None:
     legacy = _legacy_names(store)
     if proc.returncode != 0 or legacy is None:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
-    found = proc.stdout.splitlines() + legacy
+    found = [n for n in proc.stdout.split("\n") if n] + legacy  # splitlines() also breaks at U+2028
     if not found:
         return None
     # A name set by hand can hold a URL or a credential, so only a plain
