@@ -204,8 +204,7 @@ def locate(store, ref):
     lexical = root.root / ref
     try:
         resolved = lexical.resolve()
-    except (OSError, RuntimeError, ValueError):
-        # ValueError: a name this file system cannot encode.
+    except (OSError, RuntimeError):
         return "unknown", "the locator cannot be resolved", None
     for path in (lexical, resolved):
         for anc in (path, *path.parents):
@@ -785,7 +784,17 @@ def respell(store, item: dict) -> dict:
     comparison keys only; the stored item and its digests never change."""
     if item.get("action") != "add":
         return item
-    return dict(item, evidence=[dict(e, ref=_stored_ref(store, e["ref"])) for e in item["evidence"]])
+
+    def now(ref):
+        try:
+            current = _stored_ref(store, ref)
+        except ValueError:  # a name this file system cannot encode
+            return ref
+        # Case only: a link put at the old name leads to another file, which
+        # the earlier add never cited.
+        return current if current.casefold() == ref.casefold() else ref
+
+    return dict(item, evidence=[dict(e, ref=now(e["ref"])) for e in item["evidence"]])
 
 
 def _strings(value):

@@ -790,9 +790,12 @@ def _respelled_rejection(store, entry: dict) -> list:
     except ProposalError:
         return []
     item = next((i for i in items if i["id"] == entry["item"]), None)
-    if item is None or item["action"] != "add" or _digests(item) != entry["evidence"]:
+    try:
+        if item is None or item["action"] != "add" or _digests(item) != entry["evidence"]:
+            return []
+        return _digests(respell(store, item))
+    except ValueError:  # an edited ref no digest can encode
         return []
-    return _digests(respell(store, item))
 
 
 def repeats_rejection(store, item: dict, respelled: dict | None = None):

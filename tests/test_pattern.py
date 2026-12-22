@@ -1355,5 +1355,28 @@ def test_a_stored_ref_the_file_system_cannot_encode_keeps_its_spelling(pstore, m
 
     item = add(evidence=[heading("notes/\ud800.md"), heading("NOTES/session-b.md")])
     monkeypatch.setattr(pathlib.Path, "resolve", unencodable)
-    assert gate.locate(pstore, "notes/\ud800.md")[0] == "unknown"
     assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/\ud800.md", "notes/session-b.md"]
+
+
+def test_an_edited_unencodable_ref_does_not_refuse_an_unrelated_add(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    path = pstore.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["items"][0]["evidence"][0]["ref"] = "notes/\ud800.md"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_run(pstore, run)  # still passes the stored shape checks
+    entry, = rejections(pstore)
+    assert proposals_module._respelled_rejection(pstore, entry) == []
+    for name in ("c", "d"):
+        commit_files(src, {"notes/session-%s.md" % name: "# %s\n\n## Correction\n\nUse tabs in %s.\n" % (name, name)})
+    other = curate.curate(pstore, "pattern", proposals=[add(subject="project/style/tabs", evidence=[
+        heading("notes/session-c.md"), heading("notes/session-d.md")])])
+    assert len(other.items) == 1, other.rejected
+
+
+def test_a_name_that_now_leads_to_another_file_is_not_a_case_rename(pstore, monkeypatch):
+    monkeypatch.setattr(gate, "_stored_ref", lambda store, ref: {
+        "notes/session-a.md": "notes/other.md", "notes/session-b.md": "Notes/Session-B.md"}[ref])
+    item = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md")])
+    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/session-a.md", "Notes/Session-B.md"]
