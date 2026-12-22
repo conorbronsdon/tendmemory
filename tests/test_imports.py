@@ -482,9 +482,22 @@ def test_by_note_bounds_the_pairs_it_checks(sstore, src, monkeypatch):
     assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1
     checked, real = [], imports._check_text
     monkeypatch.setattr(imports, "_check_text", lambda text: (checked.append(text), real(text)))
-    monkeypatch.setattr(imports, "_MAX_WORK", 2000)
-    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
-    assert len(checked) < 1000
+    monkeypatch.setattr(imports, "_MAX_WORK", 20000)  # more than its length, less than its 11,325 pairs need
+    assert len(deep) < 20000 and imports.survey(sstore, "memory")["counts"]["withheld"] == 1
+    assert 150 < len(checked) < 5000
+
+
+def test_by_note_never_parses_frontmatter_over_its_limit(sstore, src, monkeypatch):
+    (src / "memory").mkdir()
+    note = src / "memory" / "one.md"
+    parsed, real = [], imports.yaml.compose
+    monkeypatch.setattr(imports.yaml, "compose", lambda *a, **kw: (parsed.append(1), real(*a, **kw))[1])
+    monkeypatch.setattr(imports, "_MAX_WORK", 1000)
+    note.write_text("---\nname: a\n%s\n---\nText.\n" % ("#" * 1000), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1 and not parsed
+    # At the limit it is parsed, and a long note under short frontmatter is not refused.
+    note.write_text("---\nname: a\n%s\n---\n%s\n" % ("#" * 992, "Text. " * 500), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1 and parsed
 
 
 # Each makes "password" or "api key" a mapping key: plain, escaped, tagged, an
@@ -542,6 +555,7 @@ def test_by_note_spends_every_step_from_its_limit(sstore, src, monkeypatch, fron
     (src / "memory").mkdir()
     (src / "memory" / "one.md").write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
     limit, steps = 5000, 0
+    assert len(front) < limit  # so it is parsed, and the check itself has to stop
     monkeypatch.setattr(imports, "_MAX_WORK", limit)
 
     def count(frame, event, arg):  # lines the check really runs, whatever it says it spent

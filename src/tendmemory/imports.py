@@ -34,7 +34,8 @@ _RULE_FILES = {"agents.md", "claude.md"}
 _MAX_NOTES = 2000
 _MAX_NOTES_BYTES = 16 * 1024 * 1024
 # Work spent checking one note's frontmatter: each step through its nodes,
-# and each character of the text and of the key and value pairs checked.
+# and each character of the text and of the key and value pairs checked. Longer
+# frontmatter is not parsed at all: parsing it is slower than any check here.
 _MAX_WORK = 256 * 1024
 _INDEX_FILE = "memory.md"
 _NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
@@ -286,8 +287,11 @@ def _front(text):
     end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in {"---", "..."}), None)
     if end is None:
         raise StoreError("unterminated Markdown frontmatter")
+    front = "\n".join(lines[1:end])
+    if len(front) > _MAX_WORK:
+        raise StoreError("import withheld: frontmatter is too large to check")
     try:
-        root = yaml.compose("\n".join(lines[1:end]), yaml.SafeLoader)
+        root = yaml.compose(front, yaml.SafeLoader)
     except yaml.YAMLError:
         # Its type is lost and its escapes are unread, so it can't be listed.
         raise StoreError("import withheld: frontmatter is not valid YAML") from None
