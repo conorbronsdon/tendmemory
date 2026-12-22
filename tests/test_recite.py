@@ -391,3 +391,44 @@ def test_a_cache_that_cannot_be_saved_does_not_fail_a_committed_recite(gstore, g
     monkeypatch.setattr(checks_module.ChecksFile, "save", full)
     assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
     assert git(gstore.root, "log", "-1", "--format=%s").strip() == "tendmem recite: %s" % rid
+
+
+@pytest.mark.parametrize("over, message", [
+    # A rule or a shared record needs a person's confirmation at capture;
+    # test_every_refusal_before_a_read covers those categories.
+    ({"hot": True}, "rule or a hot set"),
+    ({"consequence": "high"}, "shared or high-consequence"),
+    ({"sources": [SourceInput(ref="goals.md", select=dict(ROW),
+                              quote="| Followers | 14,000 | 10,378 | 10,470 |")]}, "stored quote"),
+])
+def test_each_protected_category_is_refused_by_recite_before_a_read(gstore, goals, monkeypatch, over, message):
+    from tendmemory import reader
+
+    rid = _pointer(gstore, **over)
+    _grow(goals)
+    head = git(gstore.root, "rev-parse", "HEAD").strip()
+    path = gstore.root / "records" / (rid + ".md")
+    before = path.read_bytes()
+
+    def no_read(*a, **k):
+        raise AssertionError("the source was read before a refusal")
+
+    monkeypatch.setattr(reader.SourceRoot, "read", no_read)
+    monkeypatch.setattr(reader.SourceRoot, "read_at", no_read)
+    monkeypatch.setattr(reader, "read_at", no_read)
+    with pytest.raises(StoreError, match=message):
+        gstore.recite(rid, "goals.md", dict(LABEL))
+    assert path.read_bytes() == before and git(gstore.root, "rev-parse", "HEAD").strip() == head
+
+
+def test_a_file_in_a_subdirectory_of_one_repository(tmp_path, clock):
+    repo = make_repo(tmp_path / "mono", {"analytics/goals.md": GOALS, "README.md": "x\n"})
+    store = store_on(tmp_path, clock, repo)
+    ref = "analytics/goals.md"
+    rid = store.capture(selected_input(
+        mode="pointer", subject="metrics/followers", claim="Read the Followers row in analytics/goals.md.",
+        sources=[SourceInput(ref=ref, select=dict(ROW))], pointer={"ref": ref, "select": dict(ROW)},
+        invalidated_if=[{"kind": "event", "detail": "x"}])).id
+    commit_files(repo, {"analytics/goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
+    assert store.recite(rid, ref, dict(LABEL))["id"] == rid
+    assert _state(store, rid) == "verified"
