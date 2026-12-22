@@ -56,11 +56,15 @@ outside the store. Nothing is captured yet.
 - `source` is a path under the store's `source_root`. `select` picks the
   [lines, heading or table row](SELECTORS.md) that support the claim.
 - The agent leaves `own` out. You add `"own": true` in review, and only when
-  you know the note is your own or your agent's work. Every other line is
+  you know the fact came from your own work. Who wrote the note doesn't
+  settle it: an agent's summary of a web page, an email or a tool's output is
+  still outside content. If you aren't sure, leave `own` out. Those lines are
   captured as outside content and labelled `untrusted`. **Stage 2 cannot
-  work this out**, because it has no record of where a note came from.
+  work this out**, because it has no record of where a fact came from.
 
-Read the ledger yourself, beside the notes it cites. For each line:
+Stop the agent, then read the ledger yourself, beside the notes it cites.
+Stage 2 captures the ledger and the notes as they are when it runs, so
+nothing may change them after you start. For each line:
 
 1. Check that the claim says what its source says, and remove lines you
    don't need.
@@ -76,17 +80,23 @@ Read the ledger yourself, beside the notes it cites. For each line:
 
 ## Stage 2: capture from the ledger
 
-Run this step yourself, in a terminal your agent didn't open. A terminal
-like that has no transcript, so the restatement check can't run. Your review
-of the ledger takes its place, which is why `own` has to be right.
+Run this step yourself, in a new terminal your agent didn't open. With no
+session transcript the restatement check can't run. Your review of the
+ledger takes its place, which is why `own` has to be right.
+
+This script suits the minimal and standard profiles. A strict store also
+needs `--reader` on each capture.
 
 Save this script outside the store as `load_ledger.py`.
 
 ```python
 import json
+import os
 import subprocess
 import sys
 
+if any(name.startswith("TENDMEM_TRANSCRIPT") for name in os.environ):
+    sys.exit("This terminal belongs to an agent session. Open a new one.")
 store, ledger = sys.argv[1:]
 with open(ledger, encoding="utf-8") as lines:
     for number, line in enumerate(lines, 1):
@@ -115,13 +125,10 @@ python load_ledger.py memory ledger.jsonl
 - Each capture is its own Git commit. If the script stops, fix that line,
   delete the lines above it and run the rest. A subject that is already
   saved is refused, never overwritten.
-- If a capture is refused over a missing or unreadable transcript, the
-  terminal inherited an agent session's variables. Open a new terminal, or
-  unset both `TENDMEM_TRANSCRIPT` and `TENDMEM_TRANSCRIPT_FORMAT`.
-
-Don't unset those variables inside the session that read the notes. The
-captures would then be stamped as that session's own work, which is what
-the check exists to prevent.
+- The script stops if the terminal carries an agent session's
+  `TENDMEM_TRANSCRIPT` settings. Open a new terminal. Don't unset them
+  inside the session that read the notes: its captures would then be stamped
+  as its own work, which is what the check exists to prevent.
 
 ## After the load
 
@@ -142,5 +149,7 @@ the check exists to prevent.
    fit a large store. It lists what it did not reach.
 3. Mark very few memories hot. The [session startup budget](HOT.md) is 100
    lines, and a set over budget loads nothing.
-4. Keep the old notes in place, in Git. The new memories cite them, so
-   moving or deleting a note makes its memories unverifiable.
+4. Keep the old notes where they are. The new memories cite them, so moving
+   or deleting a note makes its memories unverifiable. If the notes aren't in
+   Git yet, check whole files for credentials and private details before you
+   commit them. Leaving a line out of the ledger doesn't clean its note.

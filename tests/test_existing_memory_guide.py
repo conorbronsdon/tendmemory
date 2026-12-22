@@ -1,5 +1,6 @@
 """docs/EXISTING_MEMORY.md: the two-stage migration it teaches works as written."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -32,6 +33,13 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     code = block("python")
     assert code.count('"tendmem", ') == 1
     script.write_text(code.replace('"tendmem", ', 'sys.executable, "-m", "tendmemory.cli", '), encoding="utf-8")
+    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT"):
+        monkeypatch.delenv(name, raising=False)
+    # A terminal that inherited an agent's transcript is refused, readable or not.
+    inside = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True,
+                            env=dict(os.environ, TENDMEM_TRANSCRIPT=str(ledger)))
+    assert inside.returncode == 1 and "belongs to an agent session" in inside.stderr
+    assert not list(Store(memory).iter_record_files(("records",)))
     done = subprocess.run([sys.executable, str(script), str(memory), str(ledger)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     # The script runs at the wall clock, not the test clock.
