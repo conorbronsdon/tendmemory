@@ -357,3 +357,37 @@ def test_refusals_come_before_any_source_read(gstore, monkeypatch, kind):
     monkeypatch.setattr(reader.SourceRoot, "read_at", no_read)
     with pytest.raises(StoreError):
         gstore.recite(rid, "goals.md", dict(LABEL))
+
+
+def test_only_the_cited_source_select_digest_and_time_change(gstore, goals):
+    import copy
+
+    from tendmemory.store import read_text, split_record_file
+
+    rid = _pointer(gstore)
+    _grow(goals)
+    path = gstore.root / "records" / (rid + ".md")
+    before, body_before = split_record_file(read_text(path))
+    gstore.recite(rid, "goals.md", dict(LABEL))
+    after, body_after = split_record_file(read_text(path))
+    assert body_before == body_after
+    expected = copy.deepcopy(before)
+    [source] = expected["sources"]
+    [new] = after["sources"]
+    assert new["select"] == LABEL and new["sha256"] != source["sha256"]
+    source.update(select=new["select"], sha256=new["sha256"], observed_at=new["observed_at"])
+    assert after == expected
+
+
+def test_a_cache_that_cannot_be_saved_does_not_fail_a_committed_recite(gstore, goals, monkeypatch):
+    from tendmemory import checks as checks_module
+
+    rid = _pointer(gstore)
+    _grow(goals)
+
+    def full(self, *a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(checks_module.ChecksFile, "save", full)
+    assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+    assert git(gstore.root, "log", "-1", "--format=%s").strip() == "tendmem recite: %s" % rid

@@ -2728,7 +2728,13 @@ class Store:
             except BaseException as exc:
                 self._undo_renewal([path], before, receipt, exc)
                 raise
-            checks.save()
+            try:
+                checks.save()
+            except OSError:
+                # The re-cite is committed. The check cache is derived: left
+                # stale, the record reads as its last check said until the
+                # next check, which is the cautious side.
+                pass
             return {"id": rid, "ref": ref, "sha256": spans["new"].sha256}
 
     def renew_by_person(self, rid: str, until: str, confirm_as_person: bool) -> None:
