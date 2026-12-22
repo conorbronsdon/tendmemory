@@ -2324,15 +2324,20 @@ body. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
 `Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
 and the cookie, or 403; then a `Content-Length` from 1 to 16 KiB, or 411
 when missing and 413 when out of range, all before the body is read. `GET
-/api/review/RUN/ITEM` needs the cookie and returns the `--format diff` text
-of that one item (`review.show(only=)`), never the rest of the run or the
-gate's rejections. It and `decide` serve only an item the explorer itself
+/api/review/RUN/ITEM` needs the cookie and returns the summary text of
+that one item (`review.show(only=)`), never the rest of the run, the gate's
+rejections or a record diff, which would carry the whole record file; a
+retraction shows its kind and reason, and text with a credential shape is
+withheld in favour of the terminal. It and `decide` serve only an item the explorer itself
 lists, so a run that also holds items about withheld records shows none of
 them. Proposals for a new record (a `pattern` add) have no record in the
 queue yet and are decided at the terminal. A conflict report offers accept
-or reject. After a decision is recorded the page also shows the terminal
-`tendmem apply RUN --confirm DIGEST`, so closing the tab before **Apply
-now** loses nothing. Codes and cookies that are not ASCII are refused before
+or reject. A held successor is accepted with its claim in the statement or with the
+wording box ticked, as `--confirm-successor` does. `POST /api/apply` runs
+only a decision this sign-in recorded; an earlier terminal decision may
+accept items the page never showed. After a decision is recorded the page
+also shows `tendmem --store PATH apply RUN --confirm DIGEST`, so closing
+the tab before **Apply now** loses nothing. Codes and cookies that are not ASCII are refused before
 the constant-time compare. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
 with a `person` callable in place of the terminal prompt: the first request
 gets 409 with the warnings the terminal would print and their digest, and

@@ -293,3 +293,8 @@ form {margin-bottom:14px}
   font: inherit;
   font-size: 0.85em;
 }
+
+.wording {
+  display: block;
+  margin: 0.4rem 0;
+}

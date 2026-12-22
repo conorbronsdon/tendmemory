@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import explorer
 from .person import PersonRequired
 from .store import Store, StoreError, unsafe_id, valid_id
+from .credentials import credential_findings
 from .textsafe import visible
 
 _HOST = "127.0.0.1"
@@ -64,7 +65,18 @@ class _Approval:
         self._used = False
         self._ended = False
         self._started = self._seen = None
+        # (run, review_sha256) of decisions this session recorded: the only
+        # ones its apply may run.
+        self._recorded = set()
         self._lock = threading.Lock()
+
+    def recorded(self, run, digest):
+        with self._lock:
+            self._recorded.add((run, digest))
+
+    def recorded_here(self, run, digest) -> bool:
+        with self._lock:
+            return (run, digest) in self._recorded
 
     def redeem(self, code) -> bool:
         with self._lock:
@@ -251,7 +263,13 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if not self._visible_item(run, item):
                 return self.send_error(404)
-            text = review.show(self.server.store, run, fmt="diff", only=item)
+            # The summary, never the record diff: a diff carries the whole
+            # record file, body included, which the explorer does not show.
+            text = review.show(self.server.store, run, fmt="text", only=item)
+            if credential_findings(text, ""):
+                text = ("This proposal holds credential-shaped text, so the page does not show it. "
+                        "Read and decide it at the terminal: tendmem review show %s" % run)
+                return self._json(200, {"run": run, "item": item, "text": text, "withheld": True})
         except StoreError:
             return self.send_error(404)
         except Exception:
@@ -294,10 +312,11 @@ class _Handler(BaseHTTPRequestHandler):
         from . import proposals, review
 
         run, item, choice = body.get("run"), body.get("item"), body.get("decision")
-        statement = body.get("statement")
+        statement, wording = body.get("statement"), body.get("confirm_successor", False)
         if (not isinstance(run, str) or not proposals.RUN_RE.fullmatch(run) or not isinstance(item, str)
                 or not proposals.ITEM_RE.fullmatch(item) or choice not in ("accept", "reject", "acknowledge")
-                or statement is not None and not isinstance(statement, str)):
+                or statement is not None and not isinstance(statement, str)
+                or not isinstance(wording, bool)):
             return self.send_error(400)
         check = browser_person(body.get("confirm"), body.get("detail_sha256"))
         try:
@@ -310,6 +329,7 @@ class _Handler(BaseHTTPRequestHandler):
                                 reject=[item] if choice == "reject" else [],
                                 acknowledge=[item] if choice == "acknowledge" else [],
                                 statements={item: statement} if statement else None, person=check,
+                                confirm_successors=[item] if wording and choice == "accept" else (),
                                 via="browser")
         except _ConfirmFirst as ask:
             return self._json(409, {"phrase": visible(ask.phrase), "what": visible(ask.what),
@@ -318,8 +338,16 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": visible(str(exc))})
         except Exception:
             return self.send_error(500)
+        self._approval().recorded(run, out["review_sha256"])
         return self._json(200, {"seq": out["seq"], "review_sha256": out["review_sha256"],
-                                "report": bool(out.get("report"))})
+                                "report": bool(out.get("report")),
+                                "apply_command": self._apply_command(run, out["review_sha256"])})
+
+    def _apply_command(self, run, digest):
+        root = str(self.server.store.root)
+        if '"' in root or "\n" in root:
+            return "cd to the store, then: tendmem apply %s --confirm %s" % (run, digest)
+        return 'tendmem --store "%s" apply %s --confirm %s' % (root, run, digest)
 
     def _apply(self, body):
         from . import proposals, review
@@ -328,6 +356,11 @@ class _Handler(BaseHTTPRequestHandler):
         if (not isinstance(run, str) or not proposals.RUN_RE.fullmatch(run) or not isinstance(digest, str)
                 or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
             return self.send_error(400)
+        # Only a decision this page recorded in this session: an earlier
+        # terminal decision may accept items the page never showed.
+        if not self._approval().recorded_here(run, digest):
+            return self._json(400, {"error": "the page applies only decisions it recorded; "
+                                             "apply others at the terminal"})
         try:
             result = review.apply(self.server.store, run, digest)
         except StoreError as exc:

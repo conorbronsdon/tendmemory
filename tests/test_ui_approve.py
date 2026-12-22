@@ -413,3 +413,67 @@ def test_non_ascii_codes_and_cookies_are_refused_not_crashed(mstore, cookie):
     response, _ = call("/approve-login?code=%C3%A9", server=server)
     assert response.status == 403
     assert server.approval.holds("tendmem_approve_%d=\u00e9" % PORT) is False
+
+
+
+def _retraction(store, **capture):
+    rid = store.capture(selected_input(**capture)).id
+    run = curate.retract(store, rid, "withdrawn", reason="The vendor asked us to drop it.").run
+    [iid] = [i["id"] for i in load_run(store, run)["items"]]
+    return rid, run, iid
+
+
+def test_a_withheld_record_s_proposal_is_never_shown_or_decided(sstore, clock):
+    from datetime import timedelta
+
+    from tendmemory import explorer as real
+
+    # A memory whose review date has passed leaves recall and the explorer,
+    # while a retraction of it can still be proposed.
+    old, run, iid = _retraction(sstore, subject="vendor/old-project/status",
+                                claim="The old project is pending approval as of 2026-10-05.")
+    clock.state["now"] = clock.state["now"] + timedelta(days=800)
+    assert all(r["id"] != old for r in real.snapshot(sstore)["records"])
+    server = server_for(sstore)
+    cookie = sign_in_cookie(server)
+    shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, cookie, server=server)
+    assert shown.status == 404 and b"old project" not in data
+    status, _ = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
+    assert status == 404
+    assert not list((sstore.root / "proposals" / run).glob("decisions/*.json"))
+
+
+def test_a_retraction_shows_its_kind_and_reason_not_the_record_file(sstore):
+    rid, run, iid = _retraction(sstore)
+    server = server_for(sstore)
+    shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, sign_in_cookie(server), server=server)
+    text = json.loads(data)["text"]
+    assert shown.status == 200
+    assert "retraction: withdrawn" in text and "The vendor asked us to drop it." in text
+    assert "---" not in text and "invalidated_if" not in text  # no record file or diff
+
+
+def test_the_page_applies_only_decisions_it_recorded(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    out = review.decide(mstore, run, reject=[sid], person=lambda *a: None)
+    server = server_for(mstore)
+    status, data = post(server, "/api/apply", {"run": run, "review_sha256": out["review_sha256"]})
+    assert status == 400 and "only decisions it recorded" in data["error"]
+
+
+def test_the_fallback_command_names_the_store(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    body = {"run": run, "item": sid, "decision": "accept", "statement": "The register shows it approved."}
+    _, ask = post(server, "/api/decide", body)
+    status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200
+    assert done["apply_command"] == 'tendmem --store "%s" apply %s --confirm %s' % (
+        mstore.root, run, done["review_sha256"])
+
+
+def test_confirm_successor_must_be_a_flag(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    status, _ = post(server_for(mstore), "/api/decide",
+                     {"run": run, "item": sid, "decision": "accept", "confirm_successor": "yes"})
+    assert status == 400

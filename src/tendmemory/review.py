@@ -916,6 +916,12 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
     warning = delivery_warning(store, item.get("original", item), ancestors=ancestors)
     if warning:
         lines.append("  " + warning)
+    if item.get("action") == "retract":
+        lines.append("  retraction: %s (%s)" % (item.get("kind"), {
+            "never_true": "the claim was never true", "withdrawn": "withdrawn on request"}.get(
+                item.get("kind"), "kind not stated")))
+        if item.get("reason"):
+            lines.append("  reason given: " + " ".join(str(item["reason"]).split()))
     if item.get("reasoning"):
         lines.append("  The curator wrote (not evidence): " + " ".join(item["reasoning"].split()))
     for reason in item.get("gate") or []:

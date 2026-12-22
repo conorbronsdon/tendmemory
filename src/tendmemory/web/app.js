@@ -581,17 +581,26 @@ function form(item, status) {
   statement.maxLength = 500;
   statement.rows = 3;
   label.append(statement);
-  const accept = button("", () => decide(item, "accept", statement.value.trim(), wrap, status), "Accept");
+  // A successor claim must appear word for word in the statement, or the
+  // person confirms its wording as shown, as --confirm-successor does.
+  const wording = element("label","wording");
+  const confirmWording = element("input","");
+  confirmWording.type = "checkbox";
+  wording.append(confirmWording, document.createTextNode(" I confirm the new claim's wording as shown above"));
+  const accept = button("", () => decide(item, "accept", statement.value.trim(), wrap, status, null,
+    confirmWording.checked), "Accept");
   const reject = button("", () => decide(item, "reject", "", wrap, status), "Reject");
   // A conflict report is accepted (close the conflict) or rejected; it takes
   // no statement.
-  wrap.append(...(item.report ? [] : [label]), element("div","actions", accept, reject));
+  wrap.append(...(item.report ? [] : [label]), ...(item.action === "supersede" ? [wording] : []),
+    element("div","actions", accept, reject));
   return wrap;
 }
 
-async function decide(item, decision, statement, wrap, status, confirm) {
+async function decide(item, decision, statement, wrap, status, confirm, wording) {
   const body = {run:item.run, item:item.id, decision};
   if (statement && decision === "accept") body.statement = statement;
+  if (wording && decision === "accept") body.confirm_successor = true;
   if (confirm) Object.assign(body, confirm);
   status.textContent = "";
   wrap.querySelectorAll("button").forEach(b => b.disabled = true);
@@ -601,7 +610,7 @@ async function decide(item, decision, statement, wrap, status, confirm) {
     const typed = element("input","");
     typed.autocomplete = "off";
     const go = button("", () => decide(item, decision, statement, wrap, status,
-      {confirm:typed.value, detail_sha256:data.detail_sha256}), "Confirm");
+      {confirm:typed.value, detail_sha256:data.detail_sha256}, wording), "Confirm");
     const label = element("label","","Type " + data.phrase + " to confirm");
     label.append(typed);
     wrap.replaceChildren(element("p","",data.what + "."),
@@ -636,7 +645,7 @@ async function decide(item, decision, statement, wrap, status, confirm) {
   // the same apply runs from a terminal.
   wrap.replaceChildren(element("p","","Recorded your decision."), apply,
     element("p","muted","If you leave this page first, apply it from a terminal:"),
-    command("tendmem apply " + item.run + " --confirm " + data.review_sha256));
+    command(data.apply_command));
 }
 
 function evidence(r, panel) {
