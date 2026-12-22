@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -20,6 +21,14 @@ def block(language):
     return re.search(r"^```%s\n(.*?)^```" % language, GUIDE, re.S | re.M).group(1)
 
 
+AGENT = ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "TENDMEM_SESSION", "TENDMEM_RUNTIME", "CODEX_THREAD_ID")
+
+
+def leave_agent_session(monkeypatch):
+    for name in AGENT:
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkeypatch):
     src = tmp_path / "project"
     src.mkdir()
@@ -35,12 +44,12 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     script.write_text(code.replace('"tendmem", ', 'sys.executable, "-m", "tendmemory.cli", '), encoding="utf-8")
     # The subject the guide's own command line lists.
     own = re.search(r"^python load_ledger\.py memory ledger\.jsonl (.+)$", GUIDE, re.M).group(1).split()
-    for name in ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT"):
-        monkeypatch.delenv(name, raising=False)
-    # A terminal that inherited an agent's transcript is refused, readable or not.
-    inside = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True,
-                            env=dict(os.environ, TENDMEM_TRANSCRIPT=str(ledger)))
-    assert inside.returncode == 1 and "belongs to an agent session" in inside.stderr
+    leave_agent_session(monkeypatch)
+    # A terminal that inherited an agent session's settings is refused.
+    for name in AGENT:
+        inside = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True,
+                                text=True, env=dict(os.environ, **{name: "x"}))
+        assert inside.returncode == 1 and "belongs to an agent session" in inside.stderr, name
     assert not list(Store(memory).iter_record_files(("records",)))
     done = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -52,7 +61,8 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
         "vendor/acme/rate-limit": ("untrusted", "reported")}
     assert set(s.state for s in checking.check_all(store).states.values()) == {"verified"}
     # A broken line is named by its place in the ledger.
-    for broken in ("{", '{"subject": "a/b/c"}', "[]"):
+    for broken in ("{", '{"subject": "a/b/c"}', "[]",
+                   '{"subject": "a/b/c", "claim": 42, "source": "notes/build.md", "select": {}}'):
         ledger.write_text("\n" + broken + "\n", encoding="utf-8")
         bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
         assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
@@ -71,6 +81,45 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
     assert main(plan.split()[1:]) == 1
     for command in [turn_on.split()[1:], plan.split()[1:]] + [c.split() for c in checks]:
         assert main(command) == 0, command
+
+
+def test_the_guides_private_capture_keeps_its_text_out_of_git(tmp_path, monkeypatch, capsys):
+    leave_agent_session(monkeypatch)
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, {"notes/clinic.md": "# Clinic\n\nPat Example sees Dr. Sample on Fridays.\n"})
+    command = re.search(r"^(tendmem --store memory capture --sensitive .*?)^```", GUIDE, re.S | re.M).group(1)
+    argv = shlex.split(command.replace("\\\n", " "))[1:]
+    private = ("personal/pat", "Pat Example", "Dr. Sample", "notes/clinic.md", "The cited note changes")
+    monkeypatch.chdir(tmp_path)
+
+    def committed(store):
+        return git(store.root, "log", "-p", "--all")
+
+    store, _ = Store.init(tmp_path / "memory", source_root=str(src))
+    assert main(argv) == 0
+    capsys.readouterr()
+    assert not [text for text in private if text in committed(store)]
+    for path in (p for p in store.root.rglob("*") if p.is_file()):
+        assert not [text for text in private if text.encode() in path.read_bytes()], path
+    entry, = (store.root / ".sidecar").glob("*.enc")
+    assert git(store.root, "check-ignore", "--", entry.relative_to(store.root).as_posix()).strip()
+    assert main(["--store", "memory", "recall", "appointments"]) == 0
+    assert "Pat Example sees Dr. Sample on Fridays." in capsys.readouterr().out
+    # The control: without the flag, all of it is committed.
+    argv.remove("--sensitive")
+    argv[1] = "plain"
+    plain, _ = Store.init(tmp_path / "plain", source_root=str(src))
+    assert main(argv) == 0
+    assert not [text for text in private if text not in committed(plain)]
+    # A minimal store refuses, and saves nothing.
+    argv.insert(3, "--sensitive")
+    argv[1] = "small"
+    small, _ = Store.init(tmp_path / "small", source_root=str(src), profile="minimal")
+    before = committed(small)
+    assert main(argv) != 0 and "sensitive-sidecar module" in capsys.readouterr().err
+    assert committed(small) == before
 
 
 def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_path, monkeypatch, capsys):

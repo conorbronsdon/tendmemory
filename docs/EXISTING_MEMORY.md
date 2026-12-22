@@ -68,18 +68,42 @@ nothing may change them after you start. For each line:
    don't need.
 2. Read **all the text the selector covers**, not only the claim. Stage 2
    commits the subject, the claim, that text and the source path to Git,
-   where a later retraction does not remove them. All four must be safe for everyone who
-   can read the store and its history. Take out any line that holds a
-   credential. Take out private details too, and capture them by hand with
-   `--sensitive` if you need them: that keeps the claim and quotes outside
-   Git, in an encrypted file you can erase.
-3. Write down the subjects of facts you know came from your own work. Who
-   wrote the note doesn't settle it: an agent's summary of a web page, an
-   email or a tool's output is still outside content. If this note is the
-   only place you have seen the fact, don't list it. Give every line its own
-   subject, since listing one covers every line that uses it.
+   where a later retraction does not remove them. All four must be safe for
+   everyone who can read the store and its history. Take out any line that
+   holds a credential or a private detail. If you need a private fact,
+   [capture it by hand](#capture-a-private-fact-by-hand) instead.
+3. Write down the subjects of facts you know came from your own work. **List
+   a subject only if every line that uses it is your own work.** Who wrote
+   the note doesn't settle it: an agent's summary of a web page, an email or
+   a tool's output is still outside content. If this note is the only place
+   you have seen the fact, don't list it.
 4. Look for claims that contradict each other. Old notes often keep both
    the first decision and its replacement.
+
+### Capture a private fact by hand
+
+Delete the line from the ledger first, so the script can't load it. Then
+run this in your own terminal, with your note's details.
+
+```sh
+tendmem --store memory capture --sensitive \
+  --subject personal/pat/appointments \
+  --claim "Pat Example sees Dr. Sample on Fridays." \
+  --external-source notes/clinic.md --select '{"kind": "lines", "from": 3, "to": 3}' \
+  --stance reported --invalidated-if "source_changed:The cited note changes."
+```
+
+`--sensitive` keeps the subject, claim, quote and source path out of the
+store's Git history. They go in an encrypted file under `.sidecar/`, which
+Git ignores, and `tendmem erase` can destroy it. Git gets a stub with a
+random id, dates and labels.
+
+It covers only the store. The old note keeps its text, and so does your
+project's Git history if the note was committed there. Your shell may also
+save the command in its history.
+
+The standard and strict profiles support this. On the minimal profile the
+command is refused and saves nothing.
 
 ## Stage 2: capture from the ledger
 
@@ -98,15 +122,18 @@ import os
 import subprocess
 import sys
 
-if any(name.startswith("TENDMEM_TRANSCRIPT") for name in os.environ):
+AGENT = ("TENDMEM_TRANSCRIPT", "TENDMEM_SESSION", "TENDMEM_RUNTIME", "CODEX_THREAD_ID")
+if any(name.startswith(AGENT) and name != "TENDMEM_SESSION_CHECK" for name in os.environ):
     sys.exit("This terminal belongs to an agent session. Open a new one.")
-store, ledger, *own = sys.argv[1:]  # own: subjects you know are your own work
+store, ledger, *own = sys.argv[1:]  # own: subjects used only for your own work
 with open(ledger, encoding="utf-8") as lines:
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
             note = json.loads(line)
+            if not all(isinstance(note[key], str) for key in ("subject", "claim", "source")):
+                raise TypeError
             source = "--source" if note["subject"] in own else "--external-source"
             command = [
                 "tendmem", "--store", store, "capture",
@@ -131,10 +158,13 @@ python load_ledger.py memory ledger.jsonl project/build/command
 - Each capture is its own Git commit. If the script stops, fix that line,
   delete the lines above it and run the rest. A subject that is already
   saved is refused, never overwritten.
-- The script stops if the terminal carries an agent session's
-  `TENDMEM_TRANSCRIPT` settings. Open a new terminal. Don't unset them
-  inside the session that read the notes: its captures would then be stamped
-  as its own work, which is what the check exists to prevent.
+- The script stops if the terminal carries an agent session's settings:
+  `TENDMEM_TRANSCRIPT`, `TENDMEM_SESSION`, `TENDMEM_RUNTIME` or Codex's
+  `CODEX_THREAD_ID`. Open a new terminal. Don't unset them inside the session
+  that read the notes: its captures could then be stamped as its own work,
+  which is what the check exists to prevent.
+- An agent session without Tend's adapter may set none of these, so the
+  script can't notice it. Open the terminal yourself.
 
 ## After the load
 
