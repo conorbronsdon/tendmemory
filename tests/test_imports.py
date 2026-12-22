@@ -1,6 +1,7 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
 import random
+import sys
 from pathlib import Path
 import pytest
 
@@ -481,7 +482,7 @@ def test_by_note_bounds_the_pairs_it_checks(sstore, src, monkeypatch):
     assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1
     checked, real = [], imports._check_text
     monkeypatch.setattr(imports, "_check_text", lambda text: (checked.append(text), real(text)))
-    monkeypatch.setattr(imports, "_MAX_PAIRED", 2000)
+    monkeypatch.setattr(imports, "_MAX_WORK", 2000)
     assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
     assert len(checked) < 1000
 
@@ -525,6 +526,40 @@ def test_by_note_pairs_every_kind_of_key_with_every_value_beneath_it():
                             ("api", "red"), ("key", "blue")):
             plain = plain.replace(word, other)
         assert "deep" in imports._front("---\n%s---\n" % plain), plain
+
+
+_EMPTY = ",".join(["[]"] * 500)
+
+
+@pytest.mark.parametrize("front", [
+    "? &k [%s]\n: 1\n" % _EMPTY + "? *k\n: 1\n" * 300,  # a key with no text, repeated
+    "e: &e []\n? &k [%s]\n: 1\n" % ",".join(["*e"] * 500) + "? *k\n: 1\n" * 300,  # and one that repeats one alias
+    "v: &v [%s]\n" % _EMPTY + "? []\n: *v\n" * 300,  # a value with no text, under keys with none
+    "v: &v [%s]\n" % _EMPTY + "a: *v\n" * 300,
+    "? &k [%s]\n: 1\n" % ",".join(["ab"] * 500) + "? *k\n: 1\n" * 300,  # text on both sides
+])
+def test_by_note_spends_every_step_from_its_limit(sstore, src, monkeypatch, front):
+    (src / "memory").mkdir()
+    (src / "memory" / "one.md").write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
+    limit, steps = 5000, 0
+    monkeypatch.setattr(imports, "_MAX_WORK", limit)
+
+    def count(frame, event, arg):  # lines the check really runs, whatever it says it spent
+        nonlocal steps
+        if frame.f_code.co_name not in ("_front", "_nodes", "spend"):
+            return None
+        steps += event == "line"
+        return count
+
+    before = sys.gettrace()
+    sys.settrace(count)
+    try:
+        report = imports.survey(sstore, "memory")
+    finally:
+        sys.settrace(before)
+    assert report["counts"]["withheld"] == 1
+    # The fixed part reads the front matter's lines once. The rest is a few lines a step.
+    assert steps < 15 * limit + 5 * front.count("\n")
 
 
 def test_by_note_checks_each_line_as_it_is_printed(sstore, src, monkeypatch, capsys):

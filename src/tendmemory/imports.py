@@ -33,8 +33,9 @@ _RULE_FILES = {"agents.md", "claude.md"}
 # --by-note: a runtime's memory directory, one row per file, never staged.
 _MAX_NOTES = 2000
 _MAX_NOTES_BYTES = 16 * 1024 * 1024
-# Characters of key and value pairs one note's frontmatter is checked in.
-_MAX_PAIRED = 256 * 1024
+# Work spent checking one note's frontmatter: each step through its nodes,
+# and each character of the text and of the key and value pairs checked.
+_MAX_WORK = 256 * 1024
 _INDEX_FILE = "memory.md"
 _NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
 _HELD = {"split": "split into shorter, non-empty notes",
@@ -292,32 +293,43 @@ def _front(text):
         raise StoreError("import withheld: frontmatter is not valid YAML") from None
     except RecursionError:
         raise StoreError("import withheld: frontmatter is nested too deeply") from None
-    left = _MAX_PAIRED  # nesting and aliases can put one value under very many keys
-    for node in _nodes(root):
+    left = _MAX_WORK  # nesting and aliases can repeat a small key or value very many times
+
+    def spend(amount=1):
+        nonlocal left
+        left -= amount
+        if left < 0:
+            raise StoreError("import withheld: frontmatter is too large to check")
+
+    for node in _nodes(root, spend):
         if isinstance(node, yaml.ScalarNode):
             if node.tag == "tag:yaml.org,2002:binary":
                 raise StoreError("import withheld: binary frontmatter")
+            spend(len(node.value))
             _check_text(node.value)
         elif isinstance(node, yaml.MappingNode):
             for key, value in node.value:
-                names = [part.value for part in _nodes(key) if isinstance(part, yaml.ScalarNode)]
+                names = []
+                for part in _nodes(key, spend):
+                    if isinstance(part, yaml.ScalarNode):
+                        spend(len(part.value))
+                        names.append(part.value)
                 if not isinstance(key, yaml.ScalarNode):  # YAML allows [api, key] as a key
                     names.append("-".join(names))
-                for part in _nodes(value):
-                    text = part.value if isinstance(part, yaml.ScalarNode) else None
-                    for name in names:
-                        left -= 1 if text is None else 1 + len(name) + len(text)
-                        if left < 0:
-                            raise StoreError("import withheld: frontmatter is too large to check")
-                        if text is not None:
-                            _check_text("%s: %s" % (name, text))
+                for part in _nodes(value, spend):
+                    if isinstance(part, yaml.ScalarNode):
+                        for name in names:
+                            spend(1 + len(name) + len(part.value))
+                            _check_text("%s: %s" % (name, part.value))
     return _mapping(root)
 
 
-def _nodes(root):
-    """Every node at or under root, once and in order: an alias shares its node."""
+def _nodes(root, spend):
+    """Every node at or under root, once and in order: an alias shares its
+    node. Each step is spent, a repeat that is skipped too."""
     stack, seen = [root], set()
     while stack:
+        spend()
         node = stack.pop()
         if node is None or id(node) in seen:
             continue
