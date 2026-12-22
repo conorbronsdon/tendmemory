@@ -4,9 +4,13 @@ Without --approve the explorer is read-only and no action in it counts as
 a person check. With --approve (DESIGN decision 53) a person who started it
 at an interactive terminal, and typed the confirmation there, can accept or
 reject review items and apply the result from the page. The page signs in
-once with a one-time code printed to that terminal and gets an HttpOnly,
-SameSite=Strict cookie; neither the code nor the cookie value is ever in a
-page or an API body. Every decision shows the same warnings the terminal
+once with a one-time code printed to that terminal, carried in the link's
+fragment so it never reaches a server log or a Referer. The page trades it
+once, over a same-origin POST, for a session token it keeps in its own
+sessionStorage and sends in a header. Browsers keep sessionStorage per
+origin, port included, so another service on 127.0.0.1 never receives it,
+which a cookie would not ensure. No token is served in a page or obtainable
+without the terminal's code. Every decision shows the same warnings the terminal
 would and needs the run id typed, as `tendmem review` does.
 
 The origin checks protect against other websites in the browser. A process
@@ -22,7 +26,6 @@ import json
 import secrets
 import threading
 import time
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
@@ -44,6 +47,7 @@ _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'none'")
 _MAX_BODY = 16 * 1024
+SESSION_HEADER = "X-Tendmem-Session"
 APPROVE_PHRASE = "approve"
 
 
@@ -60,7 +64,6 @@ class _Approval:
     def __init__(self, port: int, clock=time.monotonic):
         self.code = secrets.token_urlsafe(32)
         self.secret = secrets.token_urlsafe(32)
-        self.cookie = "tendmem_approve_%d" % port
         self._clock = clock
         self._used = False
         self._ended = False
@@ -91,16 +94,8 @@ class _Approval:
         with self._lock:
             self._ended = True
 
-    def holds(self, header) -> bool:
-        if not header:
-            return False
-        try:
-            jar = SimpleCookie()
-            jar.load(header)
-        except CookieError:
-            return False
-        morsel = jar.get(self.cookie)
-        if morsel is None or not morsel.value.isascii() or not hmac.compare_digest(morsel.value, self.secret):
+    def holds(self, token) -> bool:
+        if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.secret):
             return False
         with self._lock:
             now = self._clock()
@@ -182,7 +177,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _signed_in(self) -> bool:
         approval = self._approval()
-        return approval is not None and approval.holds(self.headers.get("Cookie"))
+        tokens = self.headers.get_all(SESSION_HEADER) or []
+        return approval is not None and len(tokens) == 1 and approval.holds(tokens[0])
 
     def do_GET(self):
         host = self._host()
@@ -198,9 +194,6 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.send_error(500)
             return self._reply(200, kind, data)
-
-        if self.path.startswith("/approve-login?"):
-            return self._sign_in()
 
         if not self.path.startswith("/api/"):
             return self.send_error(404)
@@ -229,21 +222,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(500)
         self._reply(200, "application/json", data)
 
-    def _sign_in(self):
-        approval = self._approval()
-        if approval is None:
-            return self.send_error(404)
-        code = parse_qs(urlsplit(self.path).query).get("code", [None])
-        if len(code) != 1 or not approval.redeem(code[0]):
+    def _sign_in(self, body):
+        """Trade the one-time code for the session token, once."""
+        code = body.get("code")
+        if not self._approval().redeem(code):
             return self.send_error(403)
-        self.send_response(303)
-        self.send_header("Location", "/")
-        self.send_header("Set-Cookie", "%s=%s; HttpOnly; SameSite=Strict; Path=/"
-                         % (approval.cookie, approval.secret))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        return self._json(200, {"token": self._approval().secret})
+
+    def _withheld(self, text) -> bool:
+        return bool(credential_findings(text, ""))
 
     def _visible_item(self, run, item) -> bool:
         """Whether the explorer itself would list this pending item: its
@@ -266,7 +253,7 @@ class _Handler(BaseHTTPRequestHandler):
             # The summary, never the record diff: a diff carries the whole
             # record file, body included, which the explorer does not show.
             text = review.show(self.server.store, run, fmt="text", only=item)
-            if credential_findings(text, ""):
+            if self._withheld(text):
                 text = ("This proposal holds credential-shaped text, so the page does not show it. "
                         "Read and decide it at the terminal: tendmem review show %s" % run)
                 return self._json(200, {"run": run, "item": item, "text": text, "withheld": True})
@@ -285,7 +272,7 @@ class _Handler(BaseHTTPRequestHandler):
                 or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]
                 or self.headers.get_all("X-Tendmem") != ["1"]
                 or self.headers.get_content_type() != "application/json"
-                or not self._signed_in()):
+                or self.path != "/api/sign-in" and not self._signed_in()):
             return self.send_error(403)
         try:
             size = int(self.headers.get("Content-Length", ""))
@@ -299,6 +286,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         if not isinstance(body, dict):
             return self.send_error(400)
+        if self.path == "/api/sign-in":
+            return self._sign_in(body)
         if self.path == "/api/decide":
             return self._decide(body)
         if self.path == "/api/apply":
@@ -324,6 +313,11 @@ class _Handler(BaseHTTPRequestHandler):
             # name the records it touches.
             if not self._visible_item(run, item):
                 return self.send_error(404)
+            # The page withholds a credential-shaped proposal; it is decided
+            # only at the terminal, where the person can read it.
+            if self._withheld(review.show(self.server.store, run, fmt="text", only=item)):
+                return self._json(400, {"error": "this proposal holds credential-shaped text; "
+                                                 "decide it at the terminal"})
             out = review.decide(self.server.store, run,
                                 accept=[item] if choice == "accept" else [],
                                 reject=[item] if choice == "reject" else [],
@@ -339,15 +333,12 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:
             return self.send_error(500)
         self._approval().recorded(run, out["review_sha256"])
+        # The path is shown as text, never quoted into a command for a shell
+        # we cannot know.
         return self._json(200, {"seq": out["seq"], "review_sha256": out["review_sha256"],
                                 "report": bool(out.get("report")),
-                                "apply_command": self._apply_command(run, out["review_sha256"])})
-
-    def _apply_command(self, run, digest):
-        root = str(self.server.store.root)
-        if '"' in root or "\n" in root:
-            return "cd to the store, then: tendmem apply %s --confirm %s" % (run, digest)
-        return 'tendmem --store "%s" apply %s --confirm %s' % (root, run, digest)
+                                "store": visible(str(self.server.store.root)),
+                                "apply_command": "tendmem apply %s --confirm %s" % (run, out["review_sha256"])})
 
     def _apply(self, body):
         from . import proposals, review
@@ -402,7 +393,7 @@ def serve(store: Store, port: int = 0, approve: bool = False) -> int:
             print(f"Explorer with approval at {base}", flush=True)
             print("Open this link once in your browser to sign in. It stops working after one use:",
                   flush=True)
-            print(f"{base}approve-login?code={server.approval.code}", flush=True)
+            print(f"{base}#approve={server.approval.code}", flush=True)
         else:
             print(f"Read-only explorer at {base}", flush=True)
         print("Press Ctrl-C to stop.", flush=True)

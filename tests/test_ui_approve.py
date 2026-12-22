@@ -2,7 +2,7 @@
 
 Wire-format requests against the handler, as test_ui.py does. Approval is
 off unless the server was started at an interactive terminal; the page
-signs in once with a one-time code and then needs its HttpOnly cookie,
+signs in once with a one-time code and then needs its session header,
 its own origin and the run ID typed after seeing the warnings, for every
 decision."""
 from http.client import HTTPResponse
@@ -52,25 +52,28 @@ def server_for(store, approve=True):
     return SimpleNamespace(server_port=PORT, store=store, approval=ui._Approval(PORT) if approve else None)
 
 
+def redeem(server, code):
+    return call("/api/sign-in", ORIGIN, SAME, API, JSON, method="POST", body={"code": code}, server=server)
+
+
 def sign_in(server):
-    response, body = call("/approve-login?code=" + server.approval.code, server=server)
-    assert response.status == 303 and body == b""
-    cookie = response.headers["Set-Cookie"]
-    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
-    return "Cookie: " + cookie.split(";", 1)[0]
+    response, body = redeem(server, server.approval.code)
+    assert response.status == 200 and "Set-Cookie" not in response.headers
+    assert response.headers["Cache-Control"] == "no-store"
+    return "X-Tendmem-Session: " + json.loads(body)["token"]
 
 
 def post(server, path, body, *headers):
-    response, data = call(path, *(headers or (ORIGIN, SAME, API, JSON, sign_in_cookie(server))),
+    response, data = call(path, *(headers or (ORIGIN, SAME, API, JSON, sign_in_token(server))),
                           method="POST", body=body, server=server)
     return response.status, (json.loads(data) if response.headers.get_content_type() == "application/json"
                              else None)
 
 
-def sign_in_cookie(server):
-    if not hasattr(server, "cookie"):
-        server.cookie = sign_in(server)
-    return server.cookie
+def sign_in_token(server):
+    if not hasattr(server, "token"):
+        server.token = sign_in(server)
+    return server.token
 
 
 @pytest.fixture
@@ -98,26 +101,53 @@ def supersede_run(store, src):
 # ------------------------------------------------------------ sign-in
 
 
-def test_the_code_works_once_and_never_appears_in_a_body(mstore):
+def test_the_code_works_once_and_the_token_is_issued_once(mstore):
     server = server_for(mstore)
-    cookie = sign_in(server)
-    assert server.approval.secret in cookie and server.approval.code not in cookie
-    again, _ = call("/approve-login?code=" + server.approval.code, server=server)
-    assert again.status == 403
+    token = sign_in(server)
+    assert server.approval.secret in token and server.approval.code not in token
+    again, data = redeem(server, server.approval.code)
+    assert again.status == 403 and server.approval.secret.encode() not in data
 
 
-@pytest.mark.parametrize("path", ["/approve-login?code=wrong", "/approve-login?code=", "/approve-login?x=1"])
-def test_a_wrong_code_signs_nobody_in(mstore, path):
+@pytest.mark.parametrize("code", ["wrong", "", None, 7, "\u00e9"])
+def test_a_wrong_code_signs_nobody_in(mstore, code):
     server = server_for(mstore)
-    response, _ = call(path, server=server)
-    assert response.status == 403 and "Set-Cookie" not in response.headers
-    ok, _ = call("/approve-login?code=" + server.approval.code, server=server)
-    assert ok.status == 303  # a wrong guess does not burn the real code
+    response, data = redeem(server, code)
+    assert response.status == 403 and server.approval.secret.encode() not in data
+    ok, _ = redeem(server, server.approval.code)
+    assert ok.status == 200  # a wrong guess does not burn the real code
+
+
+def test_sign_in_needs_the_page_s_own_origin(mstore):
+    server = server_for(mstore)
+    response, _ = call("/api/sign-in", "Origin: http://127.0.0.1:9999", SAME, API, JSON, method="POST",
+                       body={"code": server.approval.code}, server=server)
+    assert response.status == 403
+    assert redeem(server, server.approval.code)[0].status == 200
+
+
+def test_a_cookie_holding_the_secret_signs_nothing_in(mstore):
+    # Cookies are not kept apart by port; the session is never read from one.
+    server = server_for(mstore)
+    sign_in(server)
+    status, _ = post(server, "/api/decide", {"run": "x"}, ORIGIN, SAME, API, JSON,
+                     "Cookie: tendmem_approve_%d=%s" % (PORT, server.approval.secret))
+    assert status == 403
+    response, data = call("/api/snapshot", API, SAME, "Cookie: x=%s" % server.approval.secret, server=server)
+    assert response.status == 200 and json.loads(data)["approve"] is False
+
+
+def test_the_link_carries_the_code_in_the_fragment(mstore, monkeypatch, capsys):
+    monkeypatch.setattr(ui._Server, "serve_forever", lambda self: None)
+    monkeypatch.setattr("tendmemory.person.require_person", lambda *a, **k: None)
+    ui.serve(mstore, approve=True)
+    out = capsys.readouterr().out
+    assert "/#approve=" in out and "?code=" not in out
 
 
 def test_without_approve_there_is_no_sign_in_and_no_write(mstore):
     server = server_for(mstore, approve=False)
-    assert call("/approve-login?code=x", server=server)[0].status == 404
+    assert redeem(server, "x")[0].status == 403
     status, _ = post(server, "/api/decide", {"run": "x"}, ORIGIN, SAME, API, JSON)
     assert status == 403
     assert call("/api/review/20261207T120000Z-rot-abcdef/rot-001", API, server=server)[0].status == 403
@@ -126,22 +156,22 @@ def test_without_approve_there_is_no_sign_in_and_no_write(mstore):
 # ------------------------------------------------------------ request checks
 
 
-@pytest.mark.parametrize("drop", [ORIGIN, SAME, API, JSON, "Cookie"])
-def test_every_post_needs_origin_fetch_site_header_type_and_cookie(mstore, drop):
+@pytest.mark.parametrize("drop", [ORIGIN, SAME, API, JSON, "X-Tendmem-Session"])
+def test_every_post_needs_origin_fetch_site_header_type_and_token(mstore, drop):
     server = server_for(mstore)
-    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_cookie(server)) if not h.startswith(drop)]
+    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_token(server)) if not h.startswith(drop)]
     status, _ = post(server, "/api/decide", {"run": "x"}, *headers)
     assert status == 403
 
 
 @pytest.mark.parametrize("bad", [
     "Origin: http://localhost:%d" % PORT, "Origin: null", "Sec-Fetch-Site: same-site",
-    "Sec-Fetch-Site: none", "Cookie: tendmem_approve_%d=guess" % PORT,
+    "Sec-Fetch-Site: none", "X-Tendmem-Session: guess",
 ])
-def test_a_wrong_origin_fetch_site_or_cookie_is_refused(mstore, bad):
+def test_a_wrong_origin_fetch_site_or_token_is_refused(mstore, bad):
     server = server_for(mstore)
     name = bad.split(":", 1)[0]
-    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_cookie(server)) if not h.startswith(name)] + [bad]
+    headers = [h for h in (ORIGIN, SAME, API, JSON, sign_in_token(server)) if not h.startswith(name)] + [bad]
     status, _ = post(server, "/api/decide", {"run": "x"}, *headers)
     assert status == 403
 
@@ -152,7 +182,7 @@ def test_snapshot_says_whether_this_page_may_approve(mstore, monkeypatch):
     monkeypatch.setattr(explorer, "snapshot", Mock(side_effect=lambda store: {"records": []}))
     server = server_for(mstore)
     plain = json.loads(call("/api/snapshot", API, SAME, server=server)[1])
-    signed = json.loads(call("/api/snapshot", API, SAME, sign_in_cookie(server), server=server)[1])
+    signed = json.loads(call("/api/snapshot", API, SAME, sign_in_token(server), server=server)[1])
     assert plain["approve"] is False and signed["approve"] is True
     assert server.approval.secret not in json.dumps(signed)
 
@@ -163,7 +193,7 @@ def test_snapshot_says_whether_this_page_may_approve(mstore, monkeypatch):
 def test_accept_shows_the_warnings_then_needs_the_run_typed_then_applies(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    shown, _ = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_cookie(server), server=server)
+    shown, _ = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_token(server), server=server)
     assert shown.status == 200
     body = {"run": run, "item": sid, "decision": "accept"}
     status, ask = post(server, "/api/decide", body)
@@ -235,7 +265,7 @@ def test_approve_prints_a_one_time_link_after_the_typed_confirmation(monkeypatch
     monkeypatch.setattr(person, "ask", lambda prompt: ui.APPROVE_PHRASE)
     assert ui.serve(None, approve=True) == 0
     out = capsys.readouterr().out
-    assert "http://%s/approve-login?code=" % HOST in out
+    assert "http://%s/#approve=" % HOST in out
 
 
 def test_a_flag_can_be_acknowledged_but_not_accepted_in_the_page(tmp_path, clock, src):
@@ -304,7 +334,7 @@ def _timed(mstore, monkeypatch):
 
 
 def _snapshot_approve(server):
-    response, data = call("/api/snapshot", API, SAME, sign_in_cookie(server), server=server)
+    response, data = call("/api/snapshot", API, SAME, sign_in_token(server), server=server)
     assert response.status == 200, response.status
     return json.loads(data)["approve"]
 
@@ -339,8 +369,7 @@ def test_sign_out_ends_the_session_and_writes_are_refused(mstore, src):
     status, _ = post(server, "/api/decide", {"run": run, "item": sid, "decision": "reject"})
     assert status == 403
     # The one-time code cannot start a new session.
-    response, _ = call("/approve-login?code=" + server.approval.code, server=server)
-    assert response.status == 403
+    assert redeem(server, server.approval.code)[0].status == 403
 
 
 # ------------------------------------------------------------ review findings
@@ -371,7 +400,7 @@ def test_the_page_reads_and_decides_only_items_the_explorer_lists(mstore, src, m
     monkeypatch.setattr(explorer, "snapshot", lambda store: {"records": [
         {"id": shown_rid, "reviews": [{"run": run, "id": shown, "action": "supersede"}]}]})
     server = server_for(mstore)
-    cookie = sign_in_cookie(server)
+    cookie = sign_in_token(server)
     ok, data = call("/api/review/%s/%s" % (run, shown), API, SAME, cookie, server=server)
     text = json.loads(data)["text"]
     assert ok.status == 200 and shown in text and hidden not in text and hidden_rid not in text
@@ -407,12 +436,11 @@ def test_a_flag_cannot_be_accepted_in_the_page(tmp_path, clock, src):
     assert not list((store.root / "proposals" / run).glob("decisions/*.json"))
 
 
-@pytest.mark.parametrize("cookie", ["Cookie: tendmem_approve_%d=\u00e9" % PORT])
-def test_non_ascii_codes_and_cookies_are_refused_not_crashed(mstore, cookie):
+def test_non_ascii_tokens_are_refused_not_crashed(mstore):
     server = server_for(mstore)
-    response, _ = call("/approve-login?code=%C3%A9", server=server)
-    assert response.status == 403
-    assert server.approval.holds("tendmem_approve_%d=\u00e9" % PORT) is False
+    sign_in(server)
+    assert server.approval.holds("\u00e9") is False
+    assert server.approval.holds(None) is False
 
 
 
@@ -435,7 +463,7 @@ def test_a_withheld_record_s_proposal_is_never_shown_or_decided(sstore, clock):
     clock.state["now"] = clock.state["now"] + timedelta(days=800)
     assert all(r["id"] != old for r in real.snapshot(sstore)["records"])
     server = server_for(sstore)
-    cookie = sign_in_cookie(server)
+    cookie = sign_in_token(server)
     shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, cookie, server=server)
     assert shown.status == 404 and b"old project" not in data
     status, _ = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
@@ -446,7 +474,7 @@ def test_a_withheld_record_s_proposal_is_never_shown_or_decided(sstore, clock):
 def test_a_retraction_shows_its_kind_and_reason_not_the_record_file(sstore):
     rid, run, iid = _retraction(sstore)
     server = server_for(sstore)
-    shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, sign_in_cookie(server), server=server)
+    shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, sign_in_token(server), server=server)
     text = json.loads(data)["text"]
     assert shown.status == 200
     assert "retraction: withdrawn" in text and "The vendor asked us to drop it." in text
@@ -461,15 +489,16 @@ def test_the_page_applies_only_decisions_it_recorded(mstore, src):
     assert status == 400 and "only decisions it recorded" in data["error"]
 
 
-def test_the_fallback_command_names_the_store(mstore, src):
+def test_the_fallback_command_runs_in_the_named_store_folder(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
     body = {"run": run, "item": sid, "decision": "accept", "statement": "The register shows it approved."}
     _, ask = post(server, "/api/decide", body)
     status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
     assert status == 200
-    assert done["apply_command"] == 'tendmem --store "%s" apply %s --confirm %s' % (
-        mstore.root, run, done["review_sha256"])
+    # The path is shown as text, never quoted into a command for an unknown shell.
+    assert done["apply_command"] == "tendmem apply %s --confirm %s" % (run, done["review_sha256"])
+    assert done["store"] == str(mstore.root)
 
 
 def test_confirm_successor_must_be_a_flag(mstore, src):
@@ -477,3 +506,29 @@ def test_confirm_successor_must_be_a_flag(mstore, src):
     status, _ = post(server_for(mstore), "/api/decide",
                      {"run": run, "item": sid, "decision": "accept", "confirm_successor": "yes"})
     assert status == 400
+
+
+def test_a_credential_shaped_proposal_is_withheld_and_decided_only_at_the_terminal(sstore, monkeypatch):
+    from tendmemory import credentials
+
+    rid, run, iid = _retraction(sstore)
+    text = review.show(sstore, run, fmt="text", only=iid)
+    # Mark this proposal's text as credential-shaped, as a real key in a
+    # reason would be, without writing one into the store.
+    real = credentials.credential_findings
+    monkeypatch.setattr(ui, "credential_findings",
+                        lambda value, body: ["key"] if value == text else real(value, body))
+    server = server_for(sstore)
+    shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, sign_in_token(server), server=server)
+    reply = json.loads(data)
+    assert shown.status == 200 and reply["withheld"] is True and "vendor asked" not in reply["text"]
+    status, out = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
+    assert status == 400 and "terminal" in out["error"]
+    assert not list((sstore.root / "proposals" / run).glob("decisions/*.json"))
+
+
+def test_credential_findings_flags_a_key_in_bare_text():
+    from tendmemory.credentials import credential_findings
+
+    assert credential_findings("reason given: ghp_" + "a1B2c3D4e5" * 4, "")
+    assert not credential_findings("reason given: The vendor asked us to drop it.", "")

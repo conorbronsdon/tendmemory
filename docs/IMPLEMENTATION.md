@@ -2316,19 +2316,26 @@ access. It checks all comparable sources independently of the recall budget.
 With `ui --approve` (DESIGN decision 53), `serve` first runs
 `person.require_person` with the phrase `approve`, so it binds nothing
 without an interactive terminal and the typed phrase. It then prints a
-one-time sign-in link holding a random code. `GET /approve-login?code=`
-redeems the code once, under a lock and with a constant-time compare, for an
-HttpOnly, SameSite=Strict cookie named for the port; a wrong code does not
-use it up. Neither the code nor the cookie value appears in a page or an API
-body. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
+one-time sign-in link, `http://127.0.0.1:PORT/#approve=CODE`. The code sits
+in the fragment, which the browser never sends to the server or in a
+Referer. The page strips it from the address at once and posts it to `POST
+/api/sign-in`, which redeems it once, under a lock and with a constant-time
+compare, for a session token in a `no-store` body; a wrong code does not use
+it up. The page keeps the token in sessionStorage and sends it as
+`X-Tendmem-Session`. There is no cookie: cookies are shared by every port on
+127.0.0.1, so another local web service the person opens would receive one,
+while sessionStorage is kept per origin, port included, and per tab. A new
+tab is therefore read only, and signing in again needs a new terminal
+start. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
 `Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
-and the cookie, or 403; then a `Content-Length` from 1 to 16 KiB, or 411
+and the session header, or 403 (`sign-in` needs all but the session); then a `Content-Length` from 1 to 16 KiB, or 411
 when missing and 413 when out of range, all before the body is read. `GET
-/api/review/RUN/ITEM` needs the cookie and returns the summary text of
+/api/review/RUN/ITEM` needs the session header and returns the summary text of
 that one item (`review.show(only=)`), never the rest of the run, the gate's
 rejections or a record diff, which would carry the whole record file; a
 retraction shows its kind and reason, and text with a credential shape is
-withheld in favour of the terminal. It and `decide` serve only an item the explorer itself
+withheld in favour of the terminal, and `decide` refuses that item with
+400. It and `decide` serve only an item the explorer itself
 lists, so a run that also holds items about withheld records shows none of
 them. Proposals for a new record (a `pattern` add) have no record in the
 queue yet and are decided at the terminal. A conflict report offers accept
@@ -2336,15 +2343,17 @@ or reject. A held successor is accepted with its claim in the statement or with 
 wording box ticked, as `--confirm-successor` does. `POST /api/apply` runs
 only a decision this sign-in recorded; an earlier terminal decision may
 accept items the page never showed. After a decision is recorded the page
-also shows `tendmem --store PATH apply RUN --confirm DIGEST`, so closing
-the tab before **Apply now** loses nothing. Codes and cookies that are not ASCII are refused before
-the constant-time compare. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
+also shows the store path as text and `tendmem apply RUN --confirm DIGEST`
+to run in that folder, so closing the tab before **Apply now** loses
+nothing; the path is never quoted into a command for a shell the server
+cannot know. Codes and tokens that are not ASCII are refused before the
+constant-time compare. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
 with a `person` callable in place of the terminal prompt: the first request
 gets 409 with the warnings the terminal would print and their digest, and
 only a request that echoes that digest and types the run ID is recorded, so
 a warning that changed since it was shown is asked again. `review.decide`
 refuses a JSON value type through this path. Snapshot adds `approve: true`
-only for a request with the cookie. The session ends after 30 minutes
+only for a request with the session header. The session ends after 30 minutes
 without a signed-in request, after 8 hours in all, or at `POST
 /api/sign-out`, and once ended stays ended: the one-time code is spent, so
 signing in again needs a new terminal start. A decision made in the page

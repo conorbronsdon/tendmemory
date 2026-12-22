@@ -63,7 +63,8 @@ standard and strict profiles enable the UI. For a minimal store, run
 
 Run `tendmem --store PATH ui --approve` in your own terminal. It asks you to
 type `approve` there, then prints a sign-in link that works once. Open it in
-your browser. **Pending review** now shows **Read the proposal**, a box for
+your browser. The sign-in belongs to that one tab: a new tab is read only,
+and signing in again needs a new terminal start. **Pending review** now shows **Read the proposal**, a box for
 your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
 which closes it and changes no memory. Before anything is recorded the
 page shows the same warnings `tendmem review` would and asks you to type the

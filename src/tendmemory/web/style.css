@@ -292,7 +292,12 @@ form {margin-bottom:14px}
   margin-left: 0.5rem;
   font: inherit;
   font-size: 0.85em;
+  background: #ffffff0a;
+  border-color: #ffffff42;
+  white-space: nowrap;
 }
+
+.signout:hover {background: #ffffff21}
 
 .wording {
   display: block;

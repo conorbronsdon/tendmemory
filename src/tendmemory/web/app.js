@@ -87,8 +87,16 @@ function definitions(pairs) {
     element("dt", "", key), element("dd", "", value ?? "—"))));
 }
 
+// The approval token lives in this origin's sessionStorage (one tab, this
+// port only) and travels in a header, never in a cookie.
+const TOKEN = "tendmem-approve";
+function apiHeaders(extra) {
+  const token = sessionStorage.getItem(TOKEN);
+  return Object.assign({"X-Tendmem":"1"}, token ? {"X-Tendmem-Session":token} : {}, extra || {});
+}
+
 async function request(path, signal) {
-  const response = await fetch("/api/" + path, {headers:{"X-Tendmem":"1"}, cache:"no-store",signal});
+  const response = await fetch("/api/" + path, {headers:apiHeaders(), cache:"no-store",signal});
   if (!response.ok) throw new Error("Unavailable");
   return response.json();
 }
@@ -531,10 +539,11 @@ function reviews(r) {
 // textContent; the run and item IDs are kernel-validated.
 async function post(path, body) {
   const response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
-    headers:{"X-Tendmem":"1","Content-Type":"application/json"}, body:JSON.stringify(body)});
+    headers:apiHeaders({"Content-Type":"application/json"}), body:JSON.stringify(body)});
   let data = {};
   try { data = await response.json(); } catch { data = {}; }
-  if (response.status === 403) {
+  if (response.status === 403 && path !== "sign-in") {
+    sessionStorage.removeItem(TOKEN);
     data = {error:"Your approval session has ended. Start tendmem ui --approve again in a terminal to sign in."};
     $("mode").textContent = "Read only";
     $("signout").hidden = true;
@@ -544,6 +553,7 @@ async function post(path, body) {
 
 async function signOut() {
   await post("sign-out", {});
+  sessionStorage.removeItem(TOKEN);
   $("signout").hidden = true;
   refresh();
 }
@@ -556,7 +566,8 @@ function approval(item) {
     show.disabled = true;
     try {
       const run = await request("review/" + item.run + "/" + item.id);
-      box.replaceChildren(element("pre","proposal",run.text), form(item, status), status);
+      // A withheld proposal is decided only at the terminal.
+      box.replaceChildren(element("pre","proposal",run.text), ...(run.withheld ? [] : [form(item, status)]), status);
     } catch {
       status.textContent = "The proposal could not be read. Refresh and try again.";
       show.disabled = false;
@@ -644,7 +655,7 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
   // If this page closes before Apply now, the decision stays recorded and
   // the same apply runs from a terminal.
   wrap.replaceChildren(element("p","","Recorded your decision."), apply,
-    element("p","muted","If you leave this page first, apply it from a terminal:"),
+    element("p","muted","If you leave this page first, apply it from a terminal in the store folder, " + data.store + ":"),
     command(data.apply_command));
 }
 
@@ -960,6 +971,8 @@ window.addEventListener("popstate", () => {
 document.addEventListener("keydown", event => {
   if (document.querySelector("dialog[open]") || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   const target = event.target;
+  // Typing in a statement or confirmation box is text, not a shortcut.
+  if (target !== $("query") && (target.isContentEditable || ["TEXTAREA","INPUT","SELECT"].includes(target.tagName))) return;
   if (event.key === "?" && target !== $("query")) {
     event.preventDefault();
     $("help").click();
@@ -993,5 +1006,15 @@ document.addEventListener("keydown", event => {
     toResults();
   }
 });
+// The terminal's one-time link carries its code in the fragment, which never
+// reaches the server. Strip it from the address at once, then trade it.
+async function signIn() {
+  if (!location.hash.startsWith("#approve=")) return;
+  const code = location.hash.slice("#approve=".length);
+  history.replaceState(null, "", location.pathname + location.search);
+  const {status, data} = await post("sign-in", {code});
+  if (status === 200 && typeof data.token === "string") sessionStorage.setItem(TOKEN, data.token);
+}
+
 restoreView();
-refresh();
+signIn().finally(refresh);
