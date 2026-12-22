@@ -105,6 +105,7 @@ def test_a_format_left_in_the_environment_names_both_variables(tmp_path, capsys,
     assert run("init", store, "--profile", "minimal") == 0
     command = ["--store", store, "capture", "--claim", "Run the tests.", "--subject", "project/tests",
                "--source", "session:a"]
+    monkeypatch.delenv("TENDMEM_TRANSCRIPT", raising=False)
     monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "claude-code")
     capsys.readouterr()
     assert run(*command) == 1
