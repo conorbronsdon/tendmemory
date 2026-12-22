@@ -51,7 +51,9 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
                                 text=True, env=dict(os.environ, **{name: "x"}))
         assert inside.returncode == 1 and "belongs to an agent session" in inside.stderr, name
     assert not list(Store(memory).iter_record_files(("records",)))
-    done = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
+    # A setting that only shares a prefix with those is no sign of a session.
+    done = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True,
+                          env=dict(os.environ, TENDMEM_SESSION_CHECK="on"))
     assert done.returncode == 0, done.stderr
     # The script runs at the wall clock, not the test clock.
     store = Store(memory, clock=lambda: datetime.now(timezone.utc))
@@ -67,6 +69,18 @@ def test_the_guides_ledger_and_script_load_and_stamp_as_it_says(tmp_path, monkey
         bad = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
         assert bad.returncode == 1 and bad.stderr.startswith("Line 2 is not a complete ledger line.")
     ledger.write_text(block("json"), encoding="utf-8")
+    # A strict store takes the guide's one-line addition, and refuses without it.
+    strict = tmp_path / "strict"
+    Store.init(strict, source_root=str(src), profile="strict")
+    run = [sys.executable, str(script), str(strict), str(ledger), *own]
+    assert "Stopped at line 1" in subprocess.run(run, capture_output=True, text=True).stderr
+    reader, after_word = re.search(r'add `("--reader", "\w+",)` after `("capture",)`', GUIDE).groups()
+    original = script.read_text(encoding="utf-8")
+    assert original.count(after_word) == 1
+    script.write_text(original.replace(after_word, after_word + " " + reader), encoding="utf-8")
+    loaded = subprocess.run(run, capture_output=True, text=True)
+    assert loaded.returncode == 0, loaded.stderr
+    script.write_text(original, encoding="utf-8")
     # Running it again stops on the held subject and changes nothing.
     head = git(memory, "rev-parse", "HEAD")
     again = subprocess.run([sys.executable, str(script), str(memory), str(ledger), *own], capture_output=True, text=True)
@@ -113,8 +127,15 @@ def test_the_guides_private_capture_keeps_its_text_out_of_git(tmp_path, monkeypa
     plain, _ = Store.init(tmp_path / "plain", source_root=str(src))
     assert main(argv) == 0
     assert not [text for text in private if text not in committed(plain)]
-    # A minimal store refuses, and saves nothing.
+    # A strict store needs the reader the guide names, and keeps the text out too.
     argv.insert(3, "--sensitive")
+    argv[1] = "strict"
+    strict, _ = Store.init(tmp_path / "strict", source_root=str(src), profile="strict")
+    assert main(argv) != 0
+    assert main(argv + re.search(r"add `(--reader \w+)`", GUIDE).group(1).split()) == 0
+    assert not [text for text in private if text in committed(strict)]
+    capsys.readouterr()
+    # A minimal store refuses, and saves nothing.
     argv[1] = "small"
     small, _ = Store.init(tmp_path / "small", source_root=str(src), profile="minimal")
     before = committed(small)

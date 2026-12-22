@@ -102,8 +102,9 @@ It covers only the store. The old note keeps its text, and so does your
 project's Git history if the note was committed there. Your shell may also
 save the command in its history.
 
-The standard and strict profiles support this. On the minimal profile the
-command is refused and saves nothing.
+This runs as written on the standard profile. A strict store must also be
+told who may read the memory, so add `--reader owner` with your reader's
+name. On the minimal profile the command is refused and saves nothing.
 
 ## Stage 2: capture from the ledger
 
@@ -111,8 +112,8 @@ Run this step yourself, in a new terminal your agent didn't open. With no
 session transcript the restatement check can't run. Your review of the
 ledger takes its place, so list only subjects you are sure of.
 
-This script suits the minimal and standard profiles. A strict store also
-needs `--reader`: add it to `command` in the script.
+This script suits the minimal and standard profiles. For a strict store,
+add `"--reader", "owner",` after `"capture",`, with your reader's name.
 
 Save this script outside the store as `load_ledger.py`.
 
@@ -122,8 +123,9 @@ import os
 import subprocess
 import sys
 
-AGENT = ("TENDMEM_TRANSCRIPT", "TENDMEM_SESSION", "TENDMEM_RUNTIME", "CODEX_THREAD_ID")
-if any(name.startswith(AGENT) and name != "TENDMEM_SESSION_CHECK" for name in os.environ):
+AGENT = {"TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "TENDMEM_SESSION",
+         "TENDMEM_RUNTIME", "CODEX_THREAD_ID"}
+if AGENT & set(os.environ):
     sys.exit("This terminal belongs to an agent session. Open a new one.")
 store, ledger, *own = sys.argv[1:]  # own: subjects used only for your own work
 with open(ledger, encoding="utf-8") as lines:
@@ -159,8 +161,8 @@ python load_ledger.py memory ledger.jsonl project/build/command
   delete the lines above it and run the rest. A subject that is already
   saved is refused, never overwritten.
 - The script stops if the terminal carries an agent session's settings:
-  `TENDMEM_TRANSCRIPT`, `TENDMEM_SESSION`, `TENDMEM_RUNTIME` or Codex's
-  `CODEX_THREAD_ID`. Open a new terminal. Don't unset them inside the session
+  `TENDMEM_TRANSCRIPT`, `TENDMEM_TRANSCRIPT_FORMAT`, `TENDMEM_SESSION`,
+  `TENDMEM_RUNTIME` or Codex's `CODEX_THREAD_ID`. Open a new terminal. Don't unset them inside the session
   that read the notes: its captures could then be stamped as its own work,
   which is what the check exists to prevent.
 - An agent session without Tend's adapter may set none of these, so the
