@@ -29,19 +29,20 @@ use the two stages below.
 An agent has to read a note to decide what it says. When a runtime adapter
 gives Tend the session's transcript, a capture is stamped `untrusted` if its
 claim shares 40 or more characters with outside content the session read, or
-if its quote appears there. Outside content includes **everything a shell
+if a quote of 12 or more appears there. Outside content includes **everything a shell
 command prints** and the output of subagents and MCP tools. Claude Code's
 own Read and Grep tools count as local.
 
 So a session that ran `cat` on the old notes, or had subagents sort them,
-can't then capture them as its own work. You will see this warning.
+usually can't then capture them as its own work. You will see this warning.
 
 ```text
 warning: stamped untrusted: the claim or a quote traces to external content this session read (restatement taint)
 ```
 
-That is the check working: the session is repeating what it read. The answer
-is to put a person's review between reading the notes and saving them.
+That is the check working: the session is repeating what it read. It only
+matches text, so **a short or reworded claim can get past it**. The answer to
+both is to put a person's review between reading the notes and saving them.
 
 ## Stage 1: write a ledger
 
