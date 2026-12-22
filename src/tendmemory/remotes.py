@@ -108,7 +108,13 @@ def append(store, new) -> bool:
         guard_paths(store.root, [path])
     except SidecarError as exc:
         raise StoreError(str(exc)) from None
+    try:
+        cut = path.read_bytes()[-1:] not in (b"", b"\n")
+    except FileNotFoundError:
+        cut = False
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        if cut:  # an earlier write stopped partway: never add to its line
+            fh.write("\n")
         for e in new:
             fh.write(json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n")
     return True
@@ -152,7 +158,8 @@ def remove(store, name: str) -> None:
             raise StoreError("git has no remote named %s" % name)
         # Committed before git forgets the remote, and only about this one:
         # what the ledger lacks about others is doctor's to record.
-        _record(store, name, _git(store.root, "config", "--get", "remote.%s.url" % name, check=False).stdout)
+        url = _git(store.root, "config", "--get", "remote.%s.url" % name, check=False)
+        _record(store, name, url.stdout if url.returncode == 0 else None)
         try:
             _git(store.root, "remote", "remove", name)
         except StoreError:
@@ -160,17 +167,19 @@ def remove(store, name: str) -> None:
             raise
 
 
-def _record(store, name: str, removing: str = "") -> None:
+def _record(store, name: str, removing: str | None = None) -> None:
     """Commit what the ledger lacks about one remote, then that its URL
-    `removing` is removed."""
-    from .store import _ts
+    `removing` is removed. An empty URL is one git holds; None is no URL."""
+    from .store import StoreError, _ts
 
     new = [e for e in differences(store, "tendmem") if e["name"] == name]
-    if removing.strip():
+    if removing is not None:
         new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
                     "at": _ts(store.clock()), "via": "tendmem"})
     if append(store, new):
-        _commit_ledger(store, "tendmem remote: %s %s" % ("remove" if removing.strip() else "record", name))
+        if events(store)[-len(new):] != new:
+            raise StoreError("remotes.jsonl does not read back with this change; the remote is still in git")
+        _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name))
 
 
 def doctor(store, report) -> None:

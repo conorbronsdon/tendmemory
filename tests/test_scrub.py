@@ -203,6 +203,56 @@ def test_a_remote_is_removed_only_once_the_ledger_says_so(standard, monkeypatch,
     assert not remotes.differences(standard, "doctor")
 
 
+@pytest.mark.parametrize("raises", [True, False])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_ledger_write_cut_off_anywhere_loses_no_remote(standard, monkeypatch, recorded, raises):
+    real, ledger = remotes.append, standard.root / "remotes.jsonl"
+    lines = 1 if recorded else 2
+    for n, point in enumerate(("start", "middle", "no newline", "last line", "last newline")):
+        name, url = "r%d" % n, "https://example.com/%d.git" % n
+        git(standard.root, "remote", "add", name, url)
+        if recorded:
+            standard.doctor()
+
+        def cut(store, new):
+            before = ledger.read_bytes() if ledger.exists() else b""
+            real(store, new)
+            written = ledger.read_bytes()[len(before):]
+            first = written.index(b"\n")
+            assert len(new) == lines
+            keep = {"start": 1, "middle": first // 2, "no newline": first, "last line": len(written) - 20,
+                    "last newline": len(written) - 1}[point]
+            ledger.write_bytes(before + written[:keep])
+            if raises:
+                raise OSError("disk full")
+            return True
+
+        whole = point == "last newline" or (recorded and point == "no newline")
+        with monkeypatch.context() as patch:
+            patch.setattr(remotes, "append", cut)
+            if raises or not whole:
+                with pytest.raises(OSError if raises else StoreError):
+                    remotes.remove(standard, name)
+                assert git(standard.root, "remote").split() == [name]
+            else:
+                remotes.remove(standard, name)  # every event reads back, so nothing is lost
+        if git(standard.root, "remote").strip():
+            remotes.remove(standard, name)
+        assert not git(standard.root, "remote").strip()
+        assert not git(standard.root, "status", "--porcelain").strip()
+        entry = remotes.ledger_state(standard)[-1]
+        assert (entry["name"], entry["url"]) == (name, url) and entry["added_at"] and entry["removed_at"], point
+        assert not remotes.differences(standard, "doctor")
+
+
+def test_a_remote_with_an_empty_url_is_recorded_as_removed(standard):
+    git(standard.root, "config", "remote.e.url", "")
+    remotes.remove(standard, "e")
+    entry, = remotes.ledger_state(standard)
+    assert (entry["name"], entry["url"]) == ("e", "") and entry["removed_at"]
+    assert not git(standard.root, "remote").strip() and not remotes.differences(standard, "doctor")
+
+
 def test_removing_a_remote_records_nothing_about_another(standard):
     remotes.add(standard, "one", "https://example.com/1.git")
     git(standard.root, "remote", "set-url", "one", "https://example.com/new.git")
