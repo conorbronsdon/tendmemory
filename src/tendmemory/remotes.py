@@ -47,14 +47,15 @@ def sanitize_url(url: str) -> str:
 def sanitize_name(name: str) -> str:
     """The name as the ledger records it. `tendmem remote add` takes only
     plain names, but one set by hand in git's config can be a URL with a
-    password in it, so any name it would refuse is recorded as HIDDEN. The
-    URL beside it still tells hidden remotes apart."""
+    password in it, so any name it would refuse is recorded as HIDDEN. Two
+    of those can share a URL too, so the ledger counts them."""
     return name if NAME_RE.fullmatch(name) and not find_credentials(name) else HIDDEN
 
 
-def configured(store) -> set:
+def configured(store) -> list:
     """(sanitized name, sanitized url) for each remote in git's config that
-    has a `url`; the last one, when it has several."""
+    has a `url`; the last one, when it has several. Two hidden names with one
+    URL are two equal pairs."""
     from .store import StoreError, _git
 
     # -z: a name may hold a space, so only the newline ends the key.
@@ -66,7 +67,7 @@ def configured(store) -> set:
         key, _, url = entry.partition("\n")
         if key.startswith("remote.") and key.endswith(".url"):
             found[key[len("remote."):-len(".url")]] = url
-    return {(sanitize_name(name), sanitize_url(url)) for name, url in found.items()}
+    return sorted((sanitize_name(name), sanitize_url(url)) for name, url in found.items())
 
 
 def _output(git, store, good, *args):
@@ -105,7 +106,7 @@ def ledger_state(store, pending=()) -> list:
     out = []
     for e in events(store) + list(pending):
         open_ = [x for x in out if x["name"] == e["name"] and x["url"] == e["url"] and x["removed_at"] is None]
-        if e["event"] == "added" and not open_:
+        if e["event"] == "added" and (not open_ or e["name"] == HIDDEN):
             out.append({"name": e["name"], "url": e["url"], "added_at": e.get("at"), "removed_at": None})
         elif e["event"] == "removed" and open_:
             open_[-1]["removed_at"] = e.get("at")
@@ -121,11 +122,14 @@ def differences(store, via: str) -> list:
     state = ledger_state(store)
     out = []
     for entry in state:
-        if entry["removed_at"] is None and (entry["name"], entry["url"]) not in now:
+        if entry["removed_at"] is not None:
+            continue
+        if (entry["name"], entry["url"]) in now:
+            now.remove((entry["name"], entry["url"]))  # one for one
+        else:
             out.append({"event": "removed", "name": entry["name"], "url": entry["url"], "at": at, "via": via})
-    for name, url in sorted(now):
-        if not any(e["name"] == name and e["url"] == url and e["removed_at"] is None for e in state):
-            out.append({"event": "added", "name": name, "url": url, "at": at, "via": via})
+    for name, url in now:
+        out.append({"event": "added", "name": name, "url": url, "at": at, "via": via})
     return out
 
 
@@ -190,8 +194,8 @@ def remove(store, name: str) -> None:
         safe = sanitize_name(name)
         if _git(store.root, "remote", "remove", name, check=False).returncode:
             raise StoreError("git could not remove the remote %s" % safe)
-        sync(store, "tendmem")
-        _commit_ledger(store, "tendmem remote: remove %s" % safe)
+        if sync(store, "tendmem"):  # a remote with only a push URL was never in the ledger
+            _commit_ledger(store, "tendmem remote: remove %s" % safe)
 
 
 def private_problem(store) -> str | None:

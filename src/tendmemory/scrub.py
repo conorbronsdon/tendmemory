@@ -54,21 +54,23 @@ RESIDUE = (
 NO_PUSH = ("scrub never pushes or force-pushes. It rewrote this repository only. Pushing the rewritten "
            "history to a remote is the user's act, and until it happens the remote holds every scrubbed "
            "path; fetching from it brings them back.")
-# On every remote's advice. It lists no cases: a push never shows what it left.
-_AFTER_PUSH = ("Anything else on the remote keeps the old history until it is replaced or deleted: other "
-               "branches and tags, any other ref, and the host's forks, pull requests and caches. To see "
-               "the refs still there, run `git ls-remote` with the push URL that `git remote -v` shows. If "
-               "that is not the URL on this receipt, push to both and check both. Change any password or "
-               "key that leaked, whatever you push.")
-PUSH_NEEDS = ("not updated: still holds the scrubbed paths. To replace the branches and tags this store has, "
-              "force-push them yourself, for example `git push --force --all %s` and "
-              "`git push --force --tags %s`. " + _AFTER_PUSH)
+# On every remote's advice. The listed URL can be a public upstream that the
+# store was never pushed to, so it is never given as a place to push.
+_BEFORE_PUSH = ("Push only to a place that already held this store. The URL on this receipt is where git fetches "
+                "from, and git may push to another. Check first: run `git ls-remote` with the exact URL the push "
+                "would go to, and do not push if it lists nothing or refs that are not this store's. ")
+# It lists no cases: a push never shows what it left.
+_AFTER_PUSH = ("Anything else there keeps the old history until it is replaced or deleted: other branches and "
+               "tags, any other ref, and the host's forks, pull requests and caches. Run `git ls-remote` again "
+               "to see the refs still there. Change any password or key that leaked, whatever you push.")
+PUSH_NEEDS = ("not updated: still holds the scrubbed paths. " + _BEFORE_PUSH + "`git remote -v` shows the push "
+              "URL. Then, to replace the branches and tags this store has, force-push them yourself, for example "
+              "`git push --force --all %s` and `git push --force --tags %s`. " + _AFTER_PUSH)
 UNNAMED_NEEDS = ("not updated: still holds the scrubbed paths. Its name in git could hold a URL or credential, "
-                 "so it is not shown. Run `git remote -v` in the "
-                 "store to find the real name, then force-push this store's branches and tags to it "
-                 "yourself. " + _AFTER_PUSH)
-REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. "
-                 "Ask its host to delete it, or re-add it and force-push. " + _AFTER_PUSH)
+                 "so it is not shown. Run `git remote -v` in the store to find the real name and its push URL. "
+                 + _BEFORE_PUSH + "Then force-push this store's branches and tags to it yourself. " + _AFTER_PUSH)
+REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. Ask its "
+                 "host to delete it, or replace its history yourself. " + _BEFORE_PUSH + _AFTER_PUSH)
 _SPECIAL_HEADS = ("ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
                   "BISECT_HEAD")
 _DROP_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")

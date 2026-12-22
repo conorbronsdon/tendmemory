@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from tendmemory import remotes
+from tendmemory import remotes, scrub
 from tendmemory.cli import main
 from tendmemory.person import PersonRequired
 from tendmemory.recordfile import read_text
@@ -240,6 +240,28 @@ def test_a_hidden_name_is_not_a_digest_and_its_url_tells_it_apart(standard):
     assert not remotes.differences(standard, "doctor")
 
 
+def test_two_hidden_names_with_one_url_are_counted(standard, capsys):
+    for name in ("a b", "c d"):
+        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/same.git")
+        git(standard.root, "config", "remote.%s.pushurl" % name, "https://example.com/%s.git" % name[0])
+    git(standard.root, "config", "remote.out.pushurl", "https://example.com/out.git")
+    standard.doctor()
+
+    def still_there():
+        assert not remotes.differences(standard, "doctor")
+        assert not git(standard.root, "status", "--porcelain").strip()
+        return [e["removed_at"] is None for e in remotes.ledger_state(standard)]
+
+    assert still_there() == [True, True]
+    assert main(["--store", str(standard.root), "remote", "remove", "a b"]) == 0
+    assert git(standard.root, "remote").split("\n")[:-1] == ["c d", "out"]
+    assert sorted(still_there()) == [False, True]
+    # Only a push URL: the ledger never held it, and removing it is no failure.
+    assert main(["--store", str(standard.root), "remote", "remove", "out"]) == 0
+    assert main(["--store", str(standard.root), "remote", "remove", "c d"]) == 0
+    assert still_there() == [False, False] and not git(standard.root, "remote").strip()
+
+
 def test_a_hand_set_name_in_an_older_ledger_keeps_its_history(standard):
     # An older version recorded every name as given.
     git(standard.root, "config", "remote.backup copy.url", "https://example.com/r.git")
@@ -329,7 +351,38 @@ def test_the_receipts_push_commands_work_and_a_hidden_name_gets_none(standard, l
     assert "refs/archive/old" in git(standard.root, "ls-remote", url)
     for text in (needs["origin"], needs["old"], hidden):
         assert "any other ref" in text and "until it is replaced or deleted" in text
-        assert "`git ls-remote` with the push URL" in text and "Change any password or key" in text
+        assert "Push only to a place that already held this store" in text and "Change any password or key" in text
+
+
+def test_the_receipt_never_sends_the_store_to_a_listed_upstream(standard, leaked, person, tmp_path):
+    # Fetches from a public upstream, pushes to a private copy.
+    upstream, private = tmp_path / "upstream.git", tmp_path / "private.git"
+    for repo in (upstream, private):
+        git(tmp_path, "init", "-q", "--bare", str(repo))
+    other = tmp_path / "other"
+    git(tmp_path, "init", "-q", str(other))
+    (other / "a.txt").write_text("public", encoding="utf-8")
+    git(other, "add", "a.txt")
+    git(other, "commit", "-q", "-m", "public")
+    git(other, "push", "-q", str(upstream), "HEAD:refs/heads/public")
+    git(standard.root, "remote", "add", "split", str(upstream))
+    git(standard.root, "remote", "set-url", "--push", "split", str(private))
+    git(standard.root, "push", "-q", "split", "--all")
+    before = git(upstream, "show-ref")
+    receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
+    entry, = [r for r in receipt["remotes"] if r["name"] == "split"]
+    assert entry["url"] == remotes.sanitize_url(str(upstream))
+    for command in [c for c in entry["needs"].split("`") if c.startswith("git push")]:
+        git(standard.root, *command.split()[1:])
+    assert git(upstream, "show-ref") == before
+    assert PHONE_CLAIM not in git(private, "log", "-p", "--all")
+    # Every receipt line says to check the place first, before any push.
+    assert "refs/heads/public" in git(standard.root, "ls-remote", str(upstream))
+    for text in {r["needs"] for r in receipt["remotes"]} | {scrub.UNNAMED_NEEDS}:
+        assert "push to both" not in text and "push to that URL too" not in text
+        check = text.index("Check first: run `git ls-remote`")
+        assert text.index("Push only to a place that already held this store") < check
+        assert "force-push" not in text[:check]
 
 
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):
