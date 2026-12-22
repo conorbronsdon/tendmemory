@@ -83,7 +83,8 @@ an import takes. Count and sort them before you plan a move.
 tendmem --store memory import notes --by-note
 ```
 
-This lists one row per Markdown file directly inside the folder, using the
+This lists one row per Markdown file directly inside the folder, leaving out
+hidden files (names that start with a dot). It uses the
 `name`, `description` and `type` in its frontmatter (`type` may also sit
 under `metadata`). Rules come first. It writes and stages nothing.
 
@@ -93,7 +94,7 @@ under `metadata`). Rules come first. It writes and stages nothing.
 | `fact` | Types `project`, `reference` and `user`. |
 | `untyped` | No frontmatter, or any other type. |
 | `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
-| `withheld` | A link, a file over 2 MiB or not UTF-8, one whose frontmatter never closes, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
+| `withheld` | A link, a file over 2 MiB or not UTF-8, one whose frontmatter never closes or is not valid YAML, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
 
 A folder whose own path matches one of those checks is refused, without
 repeating the path. The limit is 2,000 files and 16 MiB. A note's type is what the old memory

@@ -1,5 +1,6 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
+import os
 from pathlib import Path
 import pytest
 
@@ -359,6 +360,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     (folder / "plain.md").write_text("No frontmatter.\n", encoding="utf-8")
     (folder / "odd.md").write_text(note("[feedback]"), encoding="utf-8")
     (folder / "skip.txt").write_text("x", encoding="utf-8")
+    (folder / ".hidden.md").write_text(note("user"), encoding="utf-8")
     head = git(sstore.root, "rev-parse", "HEAD")
     with pytest.raises(StoreError, match="at most 50"):
         imports.preview(sstore, "memory")
@@ -390,6 +392,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
     ("bytes.md", b"\xff\xfe"),
+    ("broken.md", '---\nname: "dana\\u0040example.com"\ntype: feedback\nx: [\n---\nText.\n'),
     ("open.md", "---\nname: a\ntype: feedback\nText.\n"),
 ])
 def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypatch, capsys, name, content):
@@ -416,17 +419,53 @@ def test_by_note_refuses_a_private_folder_name_without_repeating_it(sstore, src,
     assert "import withheld" in shown.err and "dana" not in shown.out + shown.err
 
 
-def test_by_note_withholds_a_file_swapped_for_a_link_during_the_read(sstore, src, monkeypatch):
-    (src / "memory").mkdir()
-    (src / "memory" / "one.md").write_text(note("project"), encoding="utf-8")
-    real = imports.gate._history_class
+def test_by_note_never_shows_a_file_swapped_in_for_the_read(sstore, src, tmp_path, monkeypatch):
+    path = src / "memory" / "one.md"
+    path.parent.mkdir()
+    path.write_text(note("project"), encoding="utf-8")
+    other, kept = tmp_path / "outside.md", tmp_path / "kept.md"
+    real_open, real_read = os.open, Path.read_bytes
 
-    def swapped(text):  # runs right after the read
-        link(src / "other.md", src / "memory" / "one.md")
-        return real(text)
+    def swap():
+        other.write_text(note("user", name="from-outside"), encoding="utf-8")
+        os.replace(path, kept)
+        os.replace(other, path)
 
-    monkeypatch.setattr(imports.gate, "_history_class", swapped)
-    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
+    def opened(target, *args, **kw):
+        if Path(target) == path and not kept.exists():
+            swap()
+        return real_open(target, *args, **kw)
+
+    def read(target):
+        if target != path:
+            return real_read(target)
+        swap()
+        data = real_read(target)
+        os.replace(kept, path)  # put back, so a check by path afterwards sees nothing
+        return data
+
+    monkeypatch.setattr(os, "open", opened)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    report = imports.survey(sstore, "memory")
+    assert "from-outside" not in json.dumps(report) and report["counts"]["withheld"] == 1
+
+
+def test_by_note_counts_the_bytes_it_reads(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    for name in ("one.md", "two.md"):
+        (folder / name).write_text(note("project"), encoding="utf-8")
+    monkeypatch.setattr(imports, "_MAX_NOTES_BYTES", 400)
+    real = imports._local
+
+    def grown(store, root, name):  # after the folder was listed and sized
+        if name.endswith(".md"):
+            (src / name).write_text(note("project", body="x" * 300), encoding="utf-8")
+        return real(store, root, name)
+
+    monkeypatch.setattr(imports, "_local", grown)
+    with pytest.raises(StoreError, match="MiB in total"):
+        imports.survey(sstore, "memory")
 
 
 @pytest.mark.parametrize("opening, closing", [("---", "---  "), ("--- ", "...")])
