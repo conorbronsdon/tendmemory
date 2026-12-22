@@ -9,7 +9,8 @@ fragment so it never reaches a server log or a Referer. The page trades it
 once, over a same-origin POST, for a session token it keeps in its own
 sessionStorage and sends in a header. Browsers keep sessionStorage per
 origin, port included, so another service on 127.0.0.1 never receives it,
-which a cookie would not ensure. No token is served in a page or obtainable
+which a cookie would not ensure. A duplicate of the signed-in tab inherits a
+copy; a tab opened fresh does not. No token is served in a page or obtainable
 without the terminal's code. Every decision shows the same warnings the terminal
 would and needs the run id typed, as `tendmem review` does.
 

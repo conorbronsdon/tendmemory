@@ -2325,8 +2325,10 @@ it up. The page keeps the token in sessionStorage and sends it as
 `X-Tendmem-Session`. There is no cookie: cookies are shared by every port on
 127.0.0.1, so another local web service the person opens would receive one,
 while sessionStorage is kept per origin, port included, and per tab. A new
-tab is therefore read only, and signing in again needs a new terminal
-start. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
+tab is read only. A browser copies sessionStorage into a duplicated tab and
+into a same-origin tab the page opens, so those carry the session: the
+boundary is this origin in this browser, not one tab. Signing in again needs
+a new terminal start. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
 `Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
 and the session header, or 403 (`sign-in` needs all but the session); then a `Content-Length` from 1 to 16 KiB, or 411
 when missing and 413 when out of range, all before the body is read. `GET

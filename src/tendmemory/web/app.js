@@ -87,8 +87,8 @@ function definitions(pairs) {
     element("dt", "", key), element("dd", "", value ?? "—"))));
 }
 
-// The approval token lives in this origin's sessionStorage (one tab, this
-// port only) and travels in a header, never in a cookie.
+// The approval token lives in this origin's sessionStorage (this port only;
+// a duplicated tab inherits a copy) and travels in a header, never in a cookie.
 const TOKEN = "tendmem-approve";
 function apiHeaders(extra) {
   const token = sessionStorage.getItem(TOKEN);

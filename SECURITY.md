@@ -143,7 +143,8 @@ constrained" and avoids "enforced" for that reason.
   provider. Reads can update derived caches and use configured remote readers.
 - The [local explorer](docs/EXPLORER.md) binds to loopback and never makes
   remote reads. Any local process can read the served data. Use it on a
-  trusted machine, avoid forwarding the port, and close the tab after use.
+  trusted machine, avoid forwarding the port, and close the tab and any
+  duplicate of it after use.
   Neither interface opens sensitive sidecar entries.
 - Selectors use bounded patterns matched in linear time. Locators with path
   traversal are rejected.
