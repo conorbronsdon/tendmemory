@@ -1333,11 +1333,14 @@ def test_a_stored_ref_the_file_system_cannot_encode_keeps_its_spelling(pstore, m
     """An edited old run must not stop a later pattern pass."""
     import pathlib
 
+    resolve = pathlib.Path.resolve
+
     def unencodable(self, strict=False):
-        raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        if "\ud800" in str(self):
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return resolve(self, strict)
 
     item = add(evidence=[heading("notes/\ud800.md"), heading("NOTES/session-b.md")])
-    pstore.source_root()
     monkeypatch.setattr(pathlib.Path, "resolve", unencodable)
     assert gate.locate(pstore, "notes/\ud800.md")[0] == "unknown"
-    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/\ud800.md", "NOTES/session-b.md"]
+    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/\ud800.md", "notes/session-b.md"]
