@@ -23,10 +23,9 @@ from .recordfile import read_text
 
 LEDGER = "remotes.jsonl"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-# Marks an event whose name is a digest the tool made. Without it, a name
-# that looks like one is a name someone typed, and is digested like any other.
-NAME_FORM = "sha256-v1"
+# Recorded for any name that is not a plain one. Not a digest: the ledger is
+# committed, and a digest would let a reader test guesses at a password.
+HIDDEN = "(name not shown)"
 # Up to the last "@" before the path: a password may itself contain "@".
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
@@ -48,39 +47,36 @@ def sanitize_url(url: str) -> str:
 def sanitize_name(name: str) -> str:
     """The name as the ledger records it. `tendmem remote add` takes only
     plain names, but one set by hand in git's config can be a URL with a
-    password in it: a digest stands in for any name it would refuse."""
-    import hashlib
-
-    if NAME_RE.fullmatch(name) and not find_credentials(name):
-        return name
-    return "sha256:" + hashlib.sha256(name.encode("utf-8", "surrogateescape")).hexdigest()
+    password in it, so any name it would refuse is recorded as HIDDEN. The
+    URL beside it still tells hidden remotes apart."""
+    return name if NAME_RE.fullmatch(name) and not find_credentials(name) else HIDDEN
 
 
-def is_digest(name: str) -> bool:
-    """Whether a name from ledger_state stands in for one that is not
-    shown. git does not know it, so no command may use it."""
-    return bool(_DIGEST.fullmatch(name))
-
-
-def configured(store) -> dict:
-    """{sanitized name: sanitized url} of the `url` each remote has in git's
-    config."""
+def configured(store) -> set:
+    """(sanitized name, sanitized url) for each remote in git's config that
+    has a `url`; the last one, when it has several."""
     from .store import StoreError, _git
 
-    out = {}
-    try:
-        # -z: a name may hold a space, so only the newline ends the key.
-        proc = _git(store.root, "config", "-z", "--get-regexp", r"^remote\..*\.url$", check=False)
-        unknown = proc.returncode not in (0, 1)  # 1: no remote
-    except UnicodeDecodeError:
-        unknown = True
-    if unknown:  # never read as "none"
+    # -z: a name may hold a space, so only the newline ends the key.
+    listed = _output(_git, store, (0, 1), "config", "-z", "--get-regexp", r"^remote\..*\.url$")  # 1: no remote
+    if listed is None:  # never read as "none"
         raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
-    for entry in proc.stdout.split("\0"):
+    found = {}
+    for entry in listed.split("\0"):
         key, _, url = entry.partition("\n")
         if key.startswith("remote.") and key.endswith(".url"):
-            out[sanitize_name(key[len("remote."):-len(".url")])] = sanitize_url(url)
-    return out
+            found[key[len("remote."):-len(".url")]] = url
+    return {(sanitize_name(name), sanitize_url(url)) for name, url in found.items()}
+
+
+def _output(git, store, good, *args):
+    """What git printed, or None when it failed or it is not UTF-8 (which
+    raises on some systems and leaves no output on Windows)."""
+    try:
+        proc = git(store.root, *args, check=False)
+    except UnicodeDecodeError:
+        return None
+    return proc.stdout if proc.returncode in good else None
 
 
 def events(store) -> list:
@@ -97,17 +93,7 @@ def events(store) -> list:
         if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
                 and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
             # An earlier version recorded every name as given, unsafe or not.
-            if entry.get("name_form") != NAME_FORM or not _DIGEST.fullmatch(entry["name"]):
-                entry = dict(entry, name=sanitize_name(entry["name"]))
-            out.append(entry)
-    return out
-
-
-def _event(kind, name, url, at, via) -> dict:
-    """name is sanitized, so a digest here is always the tool's own."""
-    out = {"event": kind, "name": name, "url": url, "at": at, "via": via}
-    if _DIGEST.fullmatch(name):
-        out["name_form"] = NAME_FORM
+            out.append(dict(entry, name=sanitize_name(entry["name"])))
     return out
 
 
@@ -135,11 +121,11 @@ def differences(store, via: str) -> list:
     state = ledger_state(store)
     out = []
     for entry in state:
-        if entry["removed_at"] is None and now.get(entry["name"]) != entry["url"]:
-            out.append(_event("removed", entry["name"], entry["url"], at, via))
-    for name, url in sorted(now.items()):
+        if entry["removed_at"] is None and (entry["name"], entry["url"]) not in now:
+            out.append({"event": "removed", "name": entry["name"], "url": entry["url"], "at": at, "via": via})
+    for name, url in sorted(now):
         if not any(e["name"] == name and e["url"] == url and e["removed_at"] is None for e in state):
-            out.append(_event("added", name, url, at, via))
+            out.append({"event": "added", "name": name, "url": url, "at": at, "via": via})
     return out
 
 
@@ -185,6 +171,7 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
+        configured(store)  # refuses before git adds one it could not record
         _git(store.root, "remote", "add", "--", name, url)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: add %s" % name)
@@ -193,10 +180,12 @@ def add(store, name: str, url: str) -> None:
 def remove(store, name: str) -> None:
     from .store import StoreError, _git
 
-    if not NAME_RE.match(name or ""):
+    # Any name git holds can be removed, not only one `add` would take.
+    if not name or name.startswith("-"):
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
+        configured(store)
         # git's error repeats the name, and the commit message keeps it.
         safe = sanitize_name(name)
         if _git(store.root, "remote", "remove", name, check=False).returncode:
@@ -215,16 +204,12 @@ def private_problem(store) -> str | None:
     # With no .git, git would answer for a repository above the store.
     if store.config["scope"]["level"] != "private" or not os.path.lexists(store.root / ".git"):
         return None
-    try:
-        proc = _git(store.root, "remote", check=False)
-        unknown = proc.returncode != 0
-    except UnicodeDecodeError:
-        unknown = True
-    if unknown:
+    listed = _output(_git, store, (0,), "remote")
+    if listed is None:
         return "this store's scope is private, but git cannot list its remotes, so none can be ruled out"
     # One name a line: git refuses a line break in a name, but splitlines()
     # also breaks at U+2028.
-    found = {n for n in proc.stdout.split("\n") if n}
+    found = {n for n in listed.split("\n") if n}
     if not found:
         return None
     # A name set by hand can hold a URL or a credential, so only a plain

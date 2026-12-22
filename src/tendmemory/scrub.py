@@ -39,8 +39,8 @@ from .recordfile import RecordFileError, split_record_file
 
 RESIDUE = (
     "other clones of this store, and every copy made from them",
-    "every remote in remotes.jsonl until someone force-pushes the rewritten history to it, and what a "
-    "host keeps after a push: forks, pull request refs, caches and backups",
+    "every remote in remotes.jsonl, until everything on it that holds the old history is replaced or "
+    "deleted, and the host's backups",
     "any other place this store was pushed. remotes.jsonl holds one `url` per remote, from git's config at "
     "the times tendmem read it. It does not cover push URLs, files in .git/remotes or .git/branches, or a "
     "push straight to a URL",
@@ -54,19 +54,21 @@ RESIDUE = (
 NO_PUSH = ("scrub never pushes or force-pushes. It rewrote this repository only. Pushing the rewritten "
            "history to a remote is the user's act, and until it happens the remote holds every scrubbed "
            "path; fetching from it brings them back.")
-# What both forms of the advice cannot see: the ledger holds one fetch URL.
-_PUSH_LIMITS = ("They go to the push URL that `git remote -v` shows. If that is not the URL on this receipt, "
-                "push to that URL too. A branch or tag that only the remote holds keeps the old history "
-                "until you delete it there. A push does not reach other clones, forks or the host's caches.")
-PUSH_NEEDS = ("not updated: still holds the scrubbed paths. To replace its history, force-push every "
-              "rewritten branch and tag yourself, for example `git push --force --all %s` and "
-              "`git push --force --tags %s`. " + _PUSH_LIMITS)
+# On every remote's advice. It lists no cases: a push never shows what it left.
+_AFTER_PUSH = ("Anything else on the remote keeps the old history until it is replaced or deleted: other "
+               "branches and tags, any other ref, and the host's forks, pull requests and caches. To see "
+               "the refs still there, run `git ls-remote` with the push URL that `git remote -v` shows. If "
+               "that is not the URL on this receipt, push to both and check both. Change any password or "
+               "key that leaked, whatever you push.")
+PUSH_NEEDS = ("not updated: still holds the scrubbed paths. To replace the branches and tags this store has, "
+              "force-push them yourself, for example `git push --force --all %s` and "
+              "`git push --force --tags %s`. " + _AFTER_PUSH)
 UNNAMED_NEEDS = ("not updated: still holds the scrubbed paths. Its name in git could hold a URL or credential, "
-                 "so a digest is shown here, and git does not know the digest. Run `git remote -v` in the "
-                 "store to find the real name, then force-push every rewritten branch and tag to it "
-                 "yourself. " + _PUSH_LIMITS.replace("They go", "Pushes go", 1))
+                 "so it is not shown. Run `git remote -v` in the "
+                 "store to find the real name, then force-push this store's branches and tags to it "
+                 "yourself. " + _AFTER_PUSH)
 REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. "
-                 "Re-add it and force-push, or ask its host to delete it.")
+                 "Ask its host to delete it, or re-add it and force-push. " + _AFTER_PUSH)
 _SPECIAL_HEADS = ("ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
                   "BISECT_HEAD")
 _DROP_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
@@ -475,7 +477,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         pending = remotes.differences(store, "scrub")
         ledger = remotes.ledger_state(store, pending)
         outcomes = [dict(e, outcome="removed_before_scrub", needs=REMOVED_NEEDS) if e["removed_at"]
-                    else dict(e, outcome="not_updated", needs=UNNAMED_NEEDS if remotes.is_digest(e["name"])
+                    else dict(e, outcome="not_updated", needs=UNNAMED_NEEDS if e["name"] == remotes.HIDDEN
                               else PUSH_NEEDS % (e["name"], e["name"]))
                     for e in ledger]
         detail = ["Scrub %s." % ", ".join(the_plan.ids),

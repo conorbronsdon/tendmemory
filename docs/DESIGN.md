@@ -1030,7 +1030,7 @@ ledger: every remote added through the tool, with the dates it was added and
 removed, and `doctor` compares it with the repository's configured remotes and
 adds any it finds. A scrub receipt lists every remote in the ledger, current
 or former, with one of two outcomes: not updated, with the force-push that
-would replace its history, or removed before the scrub and not updated. Both
+would replace its branches and tags, or removed before the scrub and not updated. Both
 are residue until the user acts: a remote that was not pushed to still holds
 every scrubbed path, and a fetch from it brings them back. Removing a remote
 before scrubbing does not make its copy disappear from the record.

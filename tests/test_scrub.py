@@ -1,5 +1,6 @@
 """Store test 21 (DESIGN section 9): break-glass scrub on a git store, and
 the remotes.jsonl ledger. scrub never pushes."""
+import hashlib
 import json
 import subprocess
 
@@ -213,49 +214,43 @@ def test_a_remote_name_holding_a_url_is_not_shown(standard):
     report = standard.doctor()
     assert "hunter2" not in "\n".join(report.errors + report.warnings + report.info)
     ledger = (standard.root / remotes.LEDGER).read_text(encoding="utf-8")
-    assert "hunter2" not in ledger and '"name":"sha256:' in ledger and '"name":"backup"' in ledger
+    assert "hunter2" not in ledger and '"name":"(name not shown)"' in ledger and '"name":"backup"' in ledger
     assert "hunter2" not in git(standard.root, "log", "-p", "--all")
     assert not remotes.differences(standard, "doctor")  # recorded once, not at every pass
 
 
-def test_a_remote_name_with_a_space_is_recorded_whole(standard):
+def test_a_hidden_name_is_not_a_digest_and_its_url_tells_it_apart(standard):
     git(standard.root, "config", "remote.https://example.com/\u2028hunter2.url", "https://example.com/r.git")
     assert "hunter2" not in remotes.private_problem(standard)
     git(standard.root, "config", "--remove-section", "remote.https://example.com/\u2028hunter2")
-    for name in ("backup copy", "backup.url https://example.com/private"):
-        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
+    names = ("backup copy", "backup.url https://example.com/private")
+    for n, name in enumerate(names):
+        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/%d.git" % n)
     standard.doctor()
-    # sha256sum of each whole name, not of a part cut at the space.
-    assert {(e["name"], e["url"], e["removed_at"]) for e in remotes.ledger_state(standard)} == {
-        ("sha256:39f4b9add1d39443e16ef56e01beaa4d9878a05974f0eda24e9c39d411113d52", "https://example.com/r.git", None),
-        ("sha256:dab2a28e8108814a0593776724e74311baeccf5f706eb312407f06c27e33964e", "https://example.com/r.git", None)}
+    state = [(e["name"], e["url"], e["removed_at"] is None) for e in remotes.ledger_state(standard)]
+    assert state == [(remotes.HIDDEN, "https://example.com/%d.git" % n, True) for n in (0, 1)]
+    # Nothing in the store lets a reader test a guess at the name.
+    history = git(standard.root, "log", "-p", "--all")
+    for name in names:
+        assert name not in history and hashlib.sha256(name.encode()).hexdigest() not in history
+    # Removing one closes that one only.
+    git(standard.root, "remote", "remove", names[0])
+    standard.doctor()
+    assert [e["removed_at"] is None for e in remotes.ledger_state(standard)] == [False, True]
     assert not remotes.differences(standard, "doctor")
 
 
-def test_a_name_that_is_itself_a_digest_does_not_hide_another_remote(standard):
-    unsafe = "backup copy"
-    for name in (unsafe, remotes.sanitize_name(unsafe)):
-        git(standard.root, "config", "remote.%s.url" % name, "https://example.com/%d.git" % len(name))
-    standard.doctor()
-    assert len(remotes.ledger_state(standard)) == 2 and not remotes.differences(standard, "doctor")
-
-
-def test_a_digest_shaped_name_in_an_older_ledger_keeps_its_history(standard):
-    # Before digests, a remote with this very name was recorded as given.
-    name = "sha256:" + "ab" * 32
-    git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
-    remotes.append(standard, [{"event": "added", "name": name, "url": "https://example.com/r.git",
+def test_a_hand_set_name_in_an_older_ledger_keeps_its_history(standard):
+    # An older version recorded every name as given.
+    git(standard.root, "config", "remote.backup copy.url", "https://example.com/r.git")
+    remotes.append(standard, [{"event": "added", "name": "backup copy", "url": "https://example.com/r.git",
                                "at": "2026-01-01T00:00:00Z", "via": "doctor"}])
     assert not remotes.differences(standard, "doctor")
     entry, = remotes.ledger_state(standard)
-    assert entry["added_at"] == "2026-01-01T00:00:00Z" and entry["removed_at"] is None
-    # The tool's own digest, once written, is read back as the same remote.
-    git(standard.root, "config", "remote.backup copy.url", "https://example.com/r.git")
-    standard.doctor()
-    marked = [e for e in map(json.loads, (standard.root / remotes.LEDGER).read_text(encoding="utf-8").splitlines())
-              if "name_form" in e]
-    assert [e["name"] for e in marked] == [remotes.sanitize_name("backup copy")]
-    assert not remotes.differences(standard, "doctor")
+    assert (entry["name"], entry["added_at"], entry["removed_at"]) == (remotes.HIDDEN, "2026-01-01T00:00:00Z", None)
+    assert main(["--store", str(standard.root), "remote", "remove", "backup copy"]) == 0
+    assert not git(standard.root, "remote").strip()
+    assert remotes.ledger_state(standard)[0]["removed_at"]
 
 
 def test_a_credential_shaped_name_reaches_no_commit_or_output(standard, capsys):
@@ -265,7 +260,7 @@ def test_a_credential_shaped_name_reaches_no_commit_or_output(standard, capsys):
     assert main(run + ["add", name, "https://example.com/r.git"]) != 0
     assert git(standard.root, "rev-parse", "HEAD") == head and not git(standard.root, "remote").strip()
     assert main(run + ["remove", name]) != 0  # git's own error would repeat it
-    # Set by hand: it can still be removed, and is named by its digest.
+    # Set by hand: it can still be removed, and its name is not shown.
     git(standard.root, "remote", "add", name, "https://example.com/r.git")
     standard.doctor()
     assert main(run + ["remove", name]) == 0
@@ -288,6 +283,21 @@ def test_an_undecodable_remote_name_is_reported(standard, monkeypatch):
         remotes.configured(standard)
 
 
+def test_add_refuses_before_git_adds_what_it_cannot_record(standard, monkeypatch):
+    from tendmemory import store as store_module
+    real = store_module._git
+
+    def undecodable(root, *args, **kw):
+        if args[0] == "config" and args[-1].startswith("^remote"):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(store_module, "_git", undecodable)
+    with pytest.raises(StoreError, match="was not compared"):
+        remotes.add(standard, "backup", "https://example.com/r.git")
+    assert not git(standard.root, "remote").strip()
+
+
 def test_a_store_without_a_repository_is_not_given_another_ones_remotes(tmp_path):
     store, _ = Store.init(tmp_path / "mem")
     (store.root / ".git").rename(tmp_path / "gone")
@@ -296,8 +306,9 @@ def test_a_store_without_a_repository_is_not_given_another_ones_remotes(tmp_path
     assert remotes.private_problem(store) is None
 
 
-def test_the_receipts_push_commands_work_and_a_digest_gets_none(standard, leaked, person, capsys):
+def test_the_receipts_push_commands_work_and_a_hidden_name_gets_none(standard, leaked, person, capsys):
     git(standard.root, "branch", "-M", "main")  # the name the fixture pushed to
+    git(standard.root, "push", "-q", "origin", "HEAD:refs/archive/old")  # no branch or tag push replaces this
     git(standard.root, "remote", "add", "x", "https://example.com/r.git")
     git(standard.root, "config", "--rename-section", "remote.x", "remote.backup copy")
     assert main(["--store", str(standard.root), "scrub", leaked["x"], "--rewrite-history",
@@ -305,16 +316,20 @@ def test_the_receipts_push_commands_work_and_a_digest_gets_none(standard, leaked
     shown = capsys.readouterr().out
     receipt = max((standard.root / "receipts").glob("*scrub*"))
     needs = {r["name"]: r["needs"] for r in json.loads(read_text(receipt))["remotes"]}
-    digest = remotes.sanitize_name("backup copy")
-    assert "git push" not in needs[digest] and "`git remote -v`" in needs[digest] and needs[digest] in shown
+    hidden = needs[remotes.HIDDEN]
+    assert "git push" not in hidden and "`git remote -v`" in hidden and hidden in shown
     commands = [c for c in needs["origin"].split("`") if c.startswith("git push")]
     assert len(commands) == 2
     for command in commands:
         git(standard.root, *command.split()[1:])
-    assert PHONE_CLAIM not in git(leaked["origin"], "log", "-p", "--all")
-    # What those pushes miss is said for every remote still configured.
-    for text in (needs["origin"], needs[digest]):
-        assert "push URL that `git remote -v` shows" in text and "branch or tag that only the remote holds" in text
+    assert PHONE_CLAIM not in git(leaked["origin"], "log", "-p", "--branches", "--tags")
+    # The old ref still holds it. The receipt says so, and its check finds the ref.
+    assert PHONE_CLAIM in git(leaked["origin"], "log", "-p", "refs/archive/old")
+    url = git(standard.root, "remote", "get-url", "--push", "origin").strip()
+    assert "refs/archive/old" in git(standard.root, "ls-remote", url)
+    for text in (needs["origin"], needs["old"], hidden):
+        assert "any other ref" in text and "until it is replaced or deleted" in text
+        assert "`git ls-remote` with the push URL" in text and "Change any password or key" in text
 
 
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):

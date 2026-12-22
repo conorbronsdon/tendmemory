@@ -1067,7 +1067,7 @@ N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
     names it.
 N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
     lists every remote in `remotes.jsonl`, current or former, with
-    `not_updated` and the force-push that would replace its history, or
+    `not_updated` and the force-push for its branches and tags, or
     `removed_before_scrub`, plus `pushed: false` and the residue list.
 N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     per line (`added` or `removed`, name, URL, time, and `tendmem`, `doctor`
@@ -1085,14 +1085,13 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     lists any remote, and `doctor` warns when git cannot list them (issue
     86). It is a warning, so an owner's own backup remote does not fail the
     check. A remote name set by hand that could hold a URL or credential
-    goes in the ledger as a digest, on an event marked
-    `"name_form":"sha256-v1"`. An unmarked name that looks like a digest is
-    one a person typed. `remote add` refuses a credential-shaped name, and
-    `remote remove` names it by digest. A scrub receipt
-    gives no push command for a digest: it sends the person to
-    `git remote -v`. A failure after the rewrite (gc, the check that the
-    old objects are gone) says history is already rewritten and no receipt
-    was written.
+    is recorded and printed as `(name not shown)`. It is not a digest,
+    because a digest in a committed file lets a reader test guesses at a
+    password. `remote add` refuses a credential-shaped name, and `remote
+    remove` takes any name git holds. A scrub receipt gives no push command
+    for a hidden name: it sends the person to `git remote -v`. A failure
+    after the rewrite (gc, the check that the old objects are gone) says
+    history is already rewritten and no receipt was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
     written by `Store._write_receipt` and committed by `Store._commit`, the
     same path as config receipts, with subjects `tendmem erase:` and
