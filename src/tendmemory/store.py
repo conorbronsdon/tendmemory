@@ -495,7 +495,7 @@ PROVENANCE_UNAVAILABLE = ("receipt provenance unavailable (shallow clone or rewr
 
 # The subjects of the commits the kernel makes (choice 66).
 KERNEL_COMMIT = re.compile(
-    r"^tendmem (init|config|capture|renew|attest|erase|scrub|curate|retract|propose|apply|decline|review|budget)\b")
+    r"^tendmem (init|config|capture|renew|recite|attest|erase|scrub|curate|retract|propose|apply|decline|review|budget)\b")
 
 
 def _blob_id(data: bytes, like: str) -> str:
@@ -561,7 +561,7 @@ def receipt_scope(data) -> set:
         return {"config.yaml"}
     if kind in ("attest", "witness") and isinstance(data.get("id"), str) and valid_id(data["id"]):
         return {"%s/%s.md" % (d, data["id"]) for d in RECORD_DIRS}
-    if kind == "renew" and isinstance(data.get("files"), dict):
+    if kind in ("renew", "recite") and isinstance(data.get("files"), dict):
         return {k for k in data["files"] if isinstance(k, str)}
     if kind == "erase" and isinstance(data.get("id"), str):
         # The erased record and its cascade, moved to history/, and the
@@ -618,7 +618,7 @@ def receipt_record_ids(data) -> set:
     kind, out = data["kind"], set()
     if kind in ("witness", "attest", "restore-confirm") and isinstance(data.get("id"), str):
         out.add(data["id"])
-    elif kind == "renew":
+    elif kind in ("renew", "recite"):
         if isinstance(data.get("ids"), list):
             out |= {i for i in data["ids"] if isinstance(i, str)}
         if isinstance(data.get("files"), dict):
@@ -647,7 +647,7 @@ def erase_owned(rel: str) -> bool:
 
 # What each kernel commit subject may add (choice 66): a receipt of another
 # kind in that commit widens its scope by nothing.
-RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"},
+RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"}, "renew": {"renew"}, "recite": {"recite"},
                  "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
                  # Slice C (choice 92).
                  "curate": {"pass"}, "retract": {"proposal"}, "propose": {"proposal"},
@@ -801,6 +801,135 @@ redact_locator = locator_digest
 POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
 POINTER_UNREADABLE_NOW = ("pointer target %s cannot be read now (%s); recall returns the instruction and no value "
                           "until it can")
+
+
+def _recite_target_problem(record: dict, ref, selector) -> str | None:
+    """Why a record or request is outside the tier 0 re-cite (decision 52),
+    before anything is read. The tier 2 conditions of gate.review_tier stay
+    with a person."""
+    if record.get("mode") != "pointer" or not isinstance(record.get("pointer"), dict):
+        return "only a pointer record is re-cited without review; use a reviewed amend"
+    pointer = record["pointer"]
+    if record.get("type") == "procedural" or (record.get("retrieval") or {}).get("hot"):
+        return "a rule or a hot set record is re-cited only through review"
+    if (record.get("scope") or {}).get("level") == "shared" or (record.get("review") or {}).get("consequence") == "high":
+        return "a shared or high-consequence record is re-cited only through review"
+    if not isinstance(ref, str) or not ref or _has_traversal(ref):
+        return "not a usable source locator"
+    if pointer.get("ref") != ref or not isinstance(pointer.get("select"), dict):
+        return "a re-cite stays on the pointer's own locator"
+    if not isinstance(selector, dict):
+        return "the selector must be a mapping"
+    problem = selectors.validate(selector)
+    if problem:
+        return "the selector cannot run: %s" % problem
+    same = [s for s in record.get("sources") or [] if isinstance(s, dict) and s.get("ref") == ref]
+    if len(same) != 1:
+        return "the record must have exactly one source on that locator"
+    old = same[0]
+    if not isinstance(old.get("select"), dict) or not old.get("sha256"):
+        return "that source has no selector and stored digest to narrow"
+    if "quote" in old:
+        return "a source with a stored quote is re-cited only through review"
+    if old.get("authority") not in ("agent_report", "untrusted"):
+        # A system_of_record or principal_statement class rests on the span
+        # its selector names (a registry entry can pin the selector itself),
+        # so a new selector under the same class is reviewed.
+        return "a source above agent_report is re-cited only through review"
+    if old["select"] == selector:
+        return "the selector is unchanged"
+    return None
+
+
+def _sole_offset(text: str, span: str):
+    """The offset of span in text when it occurs exactly once, overlapping
+    occurrences counted; else None."""
+    first = text.find(span)
+    if first < 0 or text.find(span, first + 1) >= 0:
+        return None
+    return first
+
+
+RECITE_HISTORY = 200
+
+
+def _recite_continuity(root, ref, old, text, new_span, new_at, pointer_select):
+    """Why the new span cannot be shown to be part of what the record first
+    cited, at the same place, or None (decision 52).
+
+    The baseline is the newest commit of the source file, among its last
+    RECITE_HISTORY, where the old selector's span still has the stored
+    digest. The new span, one line, must lie inside that span once, and its
+    line there must be its line now: a line-level diff from the baseline to
+    the current text must carry one onto the other as an unchanged or a
+    one-for-one changed line. A row deleted and an identical row added
+    elsewhere does not map, so it stays with review.
+
+    Text outside the cited span, such as a heading above a row, was never
+    covered by the digest and is not checked here: a re-cite verifies no
+    more than the stored digest already did."""
+    import difflib
+
+    from .reader import GitError, is_work_tree, read_at
+
+    # Git runs from the file's own directory, so a source root that holds
+    # several repositories works as one that is a repository.
+    path, _ = root.path_for(ref)
+    if path is None or not is_work_tree(path.parent):
+        return "the source is not in a git repository, so its cited text cannot be found"
+    repo, name = path.parent, path.name
+    # git_env sets GIT_LITERAL_PATHSPECS, so the name is a path, never a
+    # pattern (report[1].md does not also match report1.md's history).
+    log = _git(repo, "log", "--format=%H", "-n", str(RECITE_HISTORY), "--", name, check=False, store=False)
+    baseline = None
+    for commit in log.stdout.split():
+        try:
+            then = read_at(repo, commit, name)
+        except (GitError, OSError):
+            continue
+        if not then.ok:
+            continue
+        found = selectors.select(then.text, old["select"], ref)
+        if found.ok and found.sha256 == old["sha256"]:
+            baseline = (then.text, found.span)
+            break
+    if baseline is None:
+        return ("the text the record cites is not in the last %d commits of the source, so the new span "
+                "cannot be tied to it" % RECITE_HISTORY)
+    then_text, then_span = baseline
+    if len(new_span) >= len(then_span):
+        # Selecting all of the first-cited text inside a grown span narrows
+        # nothing: it would only re-baseline.
+        return "the new span must be strictly smaller than the text the record first cited"
+    span_at = _sole_offset(then_text, then_span)
+    inner = _sole_offset(then_span, new_span)
+    if span_at is None or inner is None:
+        return "the new span is not part of the text the record first cited"
+    # The new span must also be inside what the pointer selected then, so
+    # a pointer that now selects another part of the cited text (cells
+    # swapped within a row) is not followed.
+    then_pointer = selectors.select(then_text, pointer_select, ref)
+    pointer_at = _sole_offset(then_text, then_pointer.span) if then_pointer.ok else None
+    new_then = span_at + inner
+    if pointer_at is None or not (pointer_at <= new_then
+                                  and new_then + len(new_span) <= pointer_at + len(then_pointer.span)):
+        return "the new span was not inside what the pointer selected in the text the record first cited"
+    then_line = then_text.count("\n", 0, span_at + inner)
+    now_line = text.count("\n", 0, new_at)
+    # A checkout with CRLF line endings against LF in git is the same text.
+    lines = [[ln.removesuffix("\r") for ln in t.split("\n")] for t in (then_text, text)]
+    # autojunk sets aside lines that fill more than 1% of a long file (blank
+    # lines, separators), which keeps the diff near linear when a source
+    # repeats a line thousands of times. The cited line holds the new span,
+    # which occurs once in the file, so it is never set aside.
+    matcher = difflib.SequenceMatcher(None, lines[0], lines[1], autojunk=True)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if i1 <= then_line < i2:
+            same = tag == "equal" or (tag == "replace" and i2 - i1 == j2 - j1)
+            if same and j1 + (then_line - i1) == now_line:
+                return None
+            break
+    return "the line the record cited has moved or was replaced, so it may not be the same place"
 
 
 def _has_traversal(ref: str) -> bool:
@@ -2528,6 +2657,110 @@ class Store:
                     raise
                 checks.save()
             return {"renewed": renewed, "kept": kept}
+
+    def recite(self, rid: str, ref: str, selector) -> dict:
+        """Tier 0 re-cite (decision 52): narrow one source selector of a
+        pointer record, in place, where the kernel itself shows the new span
+        lies inside both the old selector's current span and the pointer's.
+
+        A pointer record's answer is read live through its pointer, which
+        this leaves untouched; the source span only shows the place still
+        exists. Narrowing it to a part of the same place that changes less
+        (a row's label rather than the whole row) cannot make a value the
+        store reports wrong. A value record, or any widening, moving or
+        re-baselining of a span, is refused: that goes through a reviewed
+        `amend`. Returns {"id", "ref", "sha256"}."""
+        from .checks import ChecksFile, VERIFIED, checkable_sources, compare, source_key
+
+        with self._lock():
+            self._require_receipted_config()
+            if not valid_id(rid) or unsafe_id(rid):
+                raise StoreError("not a usable record id")
+            d, path = self._record_path(rid)
+            if path is None or d not in ACTIVE_DIRS:
+                raise StoreError("no active record %s" % rid)
+            record, body, reason = self._renewable(rid, path)
+            if reason:
+                raise StoreError("cannot re-cite %s: %s" % (rid, reason))
+            problem = _recite_target_problem(record, ref, selector)
+            if problem:
+                raise StoreError("cannot re-cite %s: %s" % (rid, problem))
+            sources = [dict(s) for s in record["sources"]]
+            index = next(i for i, s in enumerate(sources) if s.get("ref") == ref)
+            old = sources[index]
+            root = self.source_root()
+            if not is_local_ref(ref) or not root.has_reader(ref):
+                raise StoreError("cannot re-cite %s: the source is not a local file the kernel reads" % rid)
+            read = root.read(ref, record.get("subject"))
+            if not read.ok:
+                raise StoreError("cannot re-cite %s: the kernel could not read the source: %s" % (rid, read.reason))
+            spans = {}
+            for name, sel in (("new", selector), ("old", old["select"]), ("pointer", record["pointer"]["select"])):
+                found = selectors.select(read.text, sel, ref)
+                if not found.ok:
+                    raise StoreError("cannot re-cite %s: the %s selector must match exactly once: %s"
+                                     % (rid, name, found.reason))
+                spans[name] = found
+            new_span = spans["new"].span
+            if "\n" in new_span or "\r" in new_span:
+                raise StoreError("cannot re-cite %s: the new span must lie on one line; narrow it further, or "
+                                 "use a reviewed amend" % rid)
+            if not new_span or len(new_span) >= len(spans["old"].span):
+                raise StoreError("cannot re-cite %s: the new span must be strictly smaller than what the "
+                                 "old selector selects now" % rid)
+            # Places by offset: each span's text must occur once in the file,
+            # overlapping occurrences counted, so its offset is where the
+            # selector matched.
+            at = {name: _sole_offset(read.text, sel.span) for name, sel in spans.items()}
+            if at["new"] is None:
+                raise StoreError("cannot re-cite %s: the new span's text appears more than once in the source, "
+                                 "so it cannot be tied to the same place" % rid)
+            if at["old"] is None or at["pointer"] is None:
+                raise StoreError("cannot re-cite %s: the old or pointer span's text repeats in the source, so "
+                                 "the new span cannot be placed inside it" % rid)
+            end = at["new"] + len(new_span)
+            if any(not (at[k] <= at["new"] and end <= at[k] + len(spans[k].span)) for k in ("old", "pointer")):
+                raise StoreError("cannot re-cite %s: the new span must lie inside what both the old selector "
+                                 "and the pointer select now" % rid)
+            problem = _recite_continuity(root, ref, old, read.text, new_span, at["new"],
+                                         record["pointer"]["select"])
+            if problem:
+                raise StoreError("cannot re-cite %s: %s; use a reviewed amend" % (rid, problem))
+            now = self.clock()
+            sources[index] = dict(old, select=copy.deepcopy(selector), sha256=spans["new"].sha256,
+                                  observed_at=_ts(now))
+            record = dict(record, sources=sources)
+            reasons = core_reasons(record, self._parent, self._authority(),
+                                   schema_errors=self._declared_core_errors)
+            if reasons:
+                raise StoreError("cannot re-cite %s: the result %s" % (rid, reasons[0]))
+            checks = ChecksFile(self.root)
+            checkable = checkable_sources(record)
+            if len(checkable) == len(sources) and all(
+                    compare(s, root.read(s["ref"], record.get("subject"))).outcome == VERIFIED
+                    for _, s in checkable):
+                checks.record(rid, source_key(record, root), VERIFIED, _ts(now))
+            before = {path: path.read_bytes()}
+            receipt = None
+            try:
+                # Never written in place: a temporary file, fsync, os.replace.
+                replace_file(path, render_record_file(record, body).encode("utf-8"))
+                receipt = self._write_receipt({
+                    "kind": "recite", "by": "kernel", "tier": 0, "ids": [rid],
+                    "files": {path.relative_to(self.root).as_posix(): file_digest(path.read_bytes())},
+                })
+                self._commit([path, receipt], "tendmem recite: %s\n\nids: %s" % (rid, rid))
+            except BaseException as exc:
+                self._undo_renewal([path], before, receipt, exc)
+                raise
+            try:
+                checks.save()
+            except OSError:
+                # The re-cite is committed. The check cache is derived: left
+                # stale, the record reads as its last check said until the
+                # next check, which is the cautious side.
+                pass
+            return {"id": rid, "ref": ref, "sha256": spans["new"].sha256}
 
     def renew_by_person(self, rid: str, until: str, confirm_as_person: bool) -> None:
         """A person sets a new review date (decision 44: the other way the
