@@ -192,9 +192,9 @@ def add(store, name: str, url: str) -> None:
         _commit_ledger(store, "tendmem remote: add %s" % name)
 
 
-def remove(store, name: str) -> bool:
-    """Whether the ledger holds it as a former remote: one with no `url` was
-    never in the ledger."""
+def remove(store, name: str) -> str:
+    """Remove it, and return what the ledger says about it. One that never
+    had a `url` is not in the ledger."""
     from .store import StoreError, _git
 
     # Any name git holds can be removed, not only one `add` would take.
@@ -215,7 +215,11 @@ def remove(store, name: str) -> bool:
         if _git(store.root, "remote", "remove", name, check=False).returncode:
             _record(store, safe)  # still configured, so say so again
             raise StoreError("git could not remove the remote %s" % safe)
-        return url is not None
+        if safe == HIDDEN and url is None:  # an entry under that name can be another remote's
+            return "it had no fetch URL, so remotes.jsonl may not hold it"
+        if url is None and not any(e["name"] == safe for e in ledger_state(store)):
+            return "it had no fetch URL, so remotes.jsonl does not hold it"
+        return "remotes.jsonl keeps it as a former remote"
 
 
 def _record(store, name: str, removing: str | None = None) -> None:

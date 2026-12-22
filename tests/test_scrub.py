@@ -371,6 +371,25 @@ def test_two_hidden_names_with_one_url_are_counted(standard, capsys):
     assert still_there() == [False, False] and not git(standard.root, "remote").strip()
 
 
+@pytest.mark.parametrize("name, doctor_first, says", [
+    ("origin", False, "keeps it as a former remote"),
+    ("origin", True, "keeps it as a former remote"),  # doctor already recorded the URL as removed
+    ("a b", False, "may not hold it"),  # its entry cannot be told from another hidden remote's
+])
+def test_a_recorded_remote_that_lost_its_url_is_not_called_unrecorded(standard, capsys, name, doctor_first, says):
+    git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
+    git(standard.root, "config", "remote.%s.pushurl" % name, "https://example.com/p.git")
+    standard.doctor()
+    git(standard.root, "config", "--unset", "remote.%s.url" % name)
+    if doctor_first:
+        standard.doctor()
+    capsys.readouterr()
+    assert main(["--store", str(standard.root), "remote", "remove", name]) == 0
+    assert says in capsys.readouterr().out
+    entry, = remotes.ledger_state(standard)
+    assert entry["removed_at"] and not git(standard.root, "remote").strip()
+
+
 def test_removing_a_hidden_remote_doctor_never_saw_records_it(standard, capsys):
     git(standard.root, "config", "remote.a b.url", "https://example.com/r.git")
     assert main(["--store", str(standard.root), "remote", "remove", "a b"]) == 0
@@ -465,6 +484,7 @@ def test_the_receipt_gives_no_address_and_no_push_command(standard, leaked, pers
         assert not [r for r in ("origin.git", "old.git", "side.git") if r in text]
         assert "ls-remote" not in text and "--force" not in text
         assert [part for part in text.split("`") if part.startswith("git push")] == ["git push --dry-run NAME"]
+        assert "lists for that remote is unaccounted for. Push only if every place already held" in text
         assert "changed only this copy" in text and "Change any password or key" in text
 
 
@@ -493,7 +513,19 @@ def test_a_dry_run_shows_where_git_would_push_and_changes_nothing(tmp_path):
 
     before = [git(repo, "show-ref") for repo in (private, public, other)]
     assert (places("fetch"), places("separate"), places("several")) == ([private], [public], [private, public])
+    # A place it cannot reach, or one already up to date, has no such line. `git remote -v` lists both.
+    gone = (tmp_path / "gone.git").as_posix()
+    git(work, "remote", "add", "partial", private)
+    for repo in (private, other, gone):
+        git(work, "config", "--add", "remote.partial.pushurl", repo)
+    git(work, "push", "-q", "--force", other, "main")
+    before[2] = git(other, "show-ref")
+    assert places("partial") == [private]
+    listed = [row.split()[1] for row in git(work, "remote", "-v").splitlines()
+              if row.startswith("partial") and row.endswith("(push)")]
+    assert listed == [private, other, gone]
     git(work, "config", "url.%s.pushInsteadOf" % other, private)
+    git(work, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten again")
     assert (places("fetch"), places("explicit")) == ([other], [private])  # git skips it for an explicit push URL
     git(work, "config", "url.%s.insteadOf" % other, public)
     assert (places("separate"), places("several")) == ([other], [private, other])

@@ -62,8 +62,9 @@ BEFORE_PUSH = (
     "Change any password or key that leaked, whatever you push.",
     "Before you push, add --dry-run to the push you plan and use the remote's name, for example "
     "`git push --dry-run NAME`. It changes nothing there, and its \"To\" lines show where git would really push. "
-    "If git cannot reach a place, that line can be missing.",
-    "Push only if every one of those places already held this store.",
+    "A place git cannot reach, or one already up to date, has no such line.",
+    "Do not push if git shows an error other than a rejected push, or if any push address that `git remote -v` "
+    "lists for that remote is unaccounted for. Push only if every place already held this store.",
 )
 NOT_UPDATED = "not updated: any copy of this store there still holds the scrubbed paths."
 REMOVED_NEEDS = ("removed before this scrub and not updated: any copy of this store there still holds the "
