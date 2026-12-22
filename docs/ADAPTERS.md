@@ -73,6 +73,10 @@ local evidence. Run `tendmem --store PATH adapter session-start` from a
 terminal to try the same load. A source check requires a Git working
 tree configured as the store's `source_root`.
 
+If `source_root` is a folder of separate repositories, this check cannot
+run yet, and each start says so. Recall and `tendmem check` still read each
+memory's sources in that layout.
+
 On the first load, tendmem saves the source commit as a baseline. Commit
 a change to a selected row or section, then start or reload again. The
 next load adds a line like this to the hot set output.
