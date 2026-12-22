@@ -73,8 +73,10 @@ local evidence. Run `tendmem --store PATH adapter session-start` from a
 terminal to try the same load. A source check requires a Git working
 tree configured as the store's `source_root`.
 
-If `source_root` is a folder of separate repositories, this check cannot
-run yet, and each start says so. Recall and `tendmem check` still read each
+If `source_root` is a folder that holds other Git checkouts, this check
+cannot run yet, and each start says so. (It looks at the first 1,000
+entries. Past that, the message is `source Git history unavailable`.)
+Recall and `tendmem check` still read each
 memory's sources in that layout.
 
 On the first load, tendmem saves the source commit as a baseline. Commit
