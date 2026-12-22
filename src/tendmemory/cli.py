@@ -567,8 +567,10 @@ def cmd_remote(args) -> int:
         if problem:
             print("warning: " + problem, file=sys.stderr)
     elif args.action == "remove":
-        remotes.remove(store, args.name)
-        print("removed remote %s; remotes.jsonl keeps it as a former remote" % remotes.sanitize_name(args.name))
+        kept = remotes.remove(store, args.name)
+        print("removed remote %s; %s" % (remotes.sanitize_name(args.name),
+                                         "remotes.jsonl keeps it as a former remote" if kept else
+                                         "it had no fetch URL, so remotes.jsonl does not hold it"))
     else:
         for entry in remotes.ledger_state(store):
             print("%s %s added %s%s" % (entry["name"], entry["url"], entry["added_at"],

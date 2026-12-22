@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import subprocess
 import zlib
 from dataclasses import dataclass, field
@@ -42,7 +43,8 @@ RESIDUE = (
     "every remote in remotes.jsonl, until everything on it that holds the old history is replaced or "
     "deleted, and the host's backups",
     "any other place this store was pushed. remotes.jsonl holds one `url` per remote, from git's config at "
-    "the times tendmem read it. It does not cover push URLs, files in .git/remotes or .git/branches, or a "
+    "the times tendmem read it. It does not record push URLs, so only a remote still in git's config has "
+    "its push addresses listed here. It does not cover files in .git/remotes or .git/branches, or a "
     "push straight to a URL",
     "backups and sync copies of this store made before the scrub",
     "session transcripts and model provider logs that held the text",
@@ -56,21 +58,38 @@ NO_PUSH = ("scrub never pushes or force-pushes. It rewrote this repository only.
            "path; fetching from it brings them back.")
 # On every remote's advice. The listed URL can be a public upstream that the
 # store was never pushed to, so it is never given as a place to push.
-_BEFORE_PUSH = ("Push only to a place that already held this store. The URL on this receipt is where git fetches "
-                "from, and git may push to another. Check first: run `git ls-remote` with the exact URL the push "
-                "would go to, and do not push if it lists nothing or refs that are not this store's. ")
+_BEFORE_PUSH = ("Push only to an address that already held this store. The URL on this receipt is one `url` from "
+                "git's config: git may fetch from another and push to others. Check every address first with "
+                "`git ls-remote`, and do not push to one that lists nothing or refs that are not this store's. ")
 # It lists no cases: a push never shows what it left.
 _AFTER_PUSH = ("Anything else there keeps the old history until it is replaced or deleted: other branches and "
                "tags, any other ref, and the host's forks, pull requests and caches. Run `git ls-remote` again "
                "to see the refs still there. Change any password or key that leaked, whatever you push.")
-PUSH_NEEDS = ("not updated: still holds the scrubbed paths. " + _BEFORE_PUSH + "`git remote -v` shows the push "
-              "URL. Then, to replace the branches and tags this store has, force-push them yourself, for example "
-              "`git push --force --all %s` and `git push --force --tags %s`. " + _AFTER_PUSH)
-UNNAMED_NEEDS = ("not updated: still holds the scrubbed paths. Its name in git could hold a URL or credential, "
-                 "so it is not shown. Run `git remote -v` in the store to find the real name and its push URL. "
-                 + _BEFORE_PUSH + "Then force-push this store's branches and tags to it yourself. " + _AFTER_PUSH)
-REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. Ask its "
-                 "host to delete it, or replace its history yourself. " + _BEFORE_PUSH + _AFTER_PUSH)
+REMOVED_NEEDS = ("removed before this scrub and not updated: any copy of this store there still holds the "
+                 "scrubbed paths. Ask its host to delete it, or replace its history yourself. "
+                 + _BEFORE_PUSH + _AFTER_PUSH)
+
+
+def push_needs(addresses) -> str:
+    """The advice for a remote still in git's config, address by address: a
+    remote's name pushes to all of its addresses at once, checked or not."""
+    text = "not updated: any copy of this store there still holds the scrubbed paths. " + _BEFORE_PUSH
+    text += "A push to this remote's name goes to %d address%s at once, so push by address, never by name. " % (
+        len(addresses), "" if len(addresses) == 1 else "es")
+    for address, usable in addresses:
+        if usable:
+            word = shlex.quote(address)
+            text += ("For %s: check with `git ls-remote %s`. If it held this store, replace its branches and tags "
+                     "with `git push --force --all %s` and `git push --force --tags %s`. " % (
+                         address, word, word, word))
+        else:
+            text += ("%s: no command is given, because it holds a user name or credential, is also a remote's name, "
+                     "or cannot be copied safely. Find it with `git remote -v` in the store, then check it and push "
+                     "to it by address in the same way. " % ("One address is not shown" if address is None else
+                                            "One address is shown here only as %s" % (address or "an empty address")))
+    return text + _AFTER_PUSH
+
+
 _SPECIAL_HEADS = ("ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
                   "BISECT_HEAD")
 _DROP_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
@@ -478,9 +497,11 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         # scrub leaves the store as it was.
         pending = remotes.differences(store, "scrub")
         ledger = remotes.ledger_state(store, pending)
+        addresses = remotes.push_addresses(store)
         outcomes = [dict(e, outcome="removed_before_scrub", needs=REMOVED_NEEDS) if e["removed_at"]
-                    else dict(e, outcome="not_updated", needs=UNNAMED_NEEDS if e["name"] == remotes.HIDDEN
-                              else PUSH_NEEDS % (e["name"], e["name"]))
+                    else dict(e, outcome="not_updated", needs=push_needs(
+                        # None when git's config changed since `differences` read it.
+                        (addresses.get((e["name"], e["url"])) or [[(None, False)]]).pop(0)))
                     for e in ledger]
         detail = ["Scrub %s." % ", ".join(the_plan.ids),
                   "These paths will exist in no commit:"] + ["  " + p for p in the_plan.paths]

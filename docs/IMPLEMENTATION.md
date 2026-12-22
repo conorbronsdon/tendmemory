@@ -1078,7 +1078,7 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
     store unchanged. The ledger reads one
-    `url` per remote from git's config, so it does not cover push URLs, files
+    `url` per remote from git's config, so it does not record push URLs, files
     in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
     the receipt's residue list says so (issue 100). On a store whose scope
     is `private`, `doctor` and `tendmem remote add` warn while `git remote`
@@ -1088,8 +1088,12 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     is recorded and printed as `(name not shown)`. It is not a digest,
     because a digest in a committed file lets a reader test guesses at a
     password. `remote add` refuses a credential-shaped name, and `remote
-    remove` takes any name git holds. A scrub receipt gives no push command
-    for a hidden name: it sends the person to `git remote -v`. A failure
+    remove` takes any name git holds. A scrub receipt lists every address
+    a current remote pushes to, from `git remote get-url --push --all`, and
+    gives commands by address, never by name: a name pushes to all of them.
+    An address with a user name or credential, one that is also a remote's
+    name, or one a shell could misread gets no command, and the person is
+    sent to `git remote -v`. A failure
     after the rewrite (gc, the check that the old objects are gone) says
     history is already rewritten and no receipt was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are

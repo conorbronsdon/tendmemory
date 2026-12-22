@@ -1030,14 +1030,15 @@ ledger: every remote added through the tool, with the dates it was added and
 removed, and `doctor` compares it with the repository's configured remotes and
 adds any it finds. A scrub receipt lists every remote in the ledger, current
 or former, with one of two outcomes: not updated, with the force-push that
-would replace its branches and tags, or removed before the scrub and not updated. Both
+would replace its branches and tags at each address it pushes to now, or
+removed before the scrub and not updated. Both
 are residue until the user acts: a remote that was not pushed to still holds
 every scrubbed path, and a fetch from it brings them back. Removing a remote
 before scrubbing does not make its copy disappear from the record.
 
 **The ledger is not every place the store was pushed.** It reads one `url` per
 remote from git's config, when `tendmem remote`, `doctor` or `scrub` runs. It
-does not cover push URLs, files in `.git/remotes` or `.git/branches`, a push
+does not record push URLs, files in `.git/remotes` or `.git/branches`, a push
 straight to a URL, or a remote that came and went between those runs. The
 receipt's residue list says so.
 

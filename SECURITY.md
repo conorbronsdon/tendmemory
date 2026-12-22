@@ -106,8 +106,9 @@ constrained" and avoids "enforced" for that reason.
   other clones and forks keep it regardless. Change any password or key that
   leaked, whatever you push. The
   scrub receipt lists the remotes tendmem has seen in the store's git config,
-  one `url` for each, and what each needs. It does not cover push URLs, files
-  in `.git/remotes` or `.git/branches`, or a push straight to a URL.
+  one `url` for each, and what each needs. For a remote still in the config it
+  also lists the addresses git pushes to now. It does not cover a former
+  remote's push URLs, a remote with only a push URL, files in `.git/remotes` or `.git/branches`, or a push straight to a URL.
 - **Not safe to open a store you did not create.** A store's .git
   directory is trusted as executable configuration. The kernel's git
   commands set the hooks path to a location under .git/HEAD, which is a

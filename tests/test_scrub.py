@@ -2,11 +2,12 @@
 the remotes.jsonl ledger. scrub never pushes."""
 import hashlib
 import json
+import shlex
 import subprocess
 
 import pytest
 
-from tendmemory import remotes, scrub
+from tendmemory import remotes
 from tendmemory.cli import main
 from tendmemory.person import PersonRequired
 from tendmemory.recordfile import read_text
@@ -180,6 +181,113 @@ def test_ledger_strips_userinfo_and_is_append_only(standard, tmp_path):
     assert state[0]["name"] == "origin" and state[0]["removed_at"]
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("fault", ["write", "commit"])
+def test_a_remote_is_removed_only_once_the_ledger_says_so(standard, monkeypatch, recorded, fault):
+    git(standard.root, "remote", "add", "byhand", "https://example.com/r.git")
+    if recorded:
+        standard.doctor()
+
+    def fail(*args, **kw):
+        raise StoreError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(*((remotes, "append", fail) if fault == "write" else (standard, "_commit", fail)))
+        with pytest.raises(StoreError, match="disk full"):
+            remotes.remove(standard, "byhand")
+    assert git(standard.root, "remote").split() == ["byhand"]  # git still knows it
+    # A retry removes it, and the committed ledger says so.
+    remotes.remove(standard, "byhand")
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
+    entry = remotes.ledger_state(standard)[-1]
+    assert (entry["name"], entry["url"]) == ("byhand", "https://example.com/r.git")
+    assert entry["added_at"] and entry["removed_at"]
+    assert not remotes.differences(standard, "doctor")
+
+
+@pytest.mark.parametrize("raises", [True, False])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_ledger_write_cut_off_anywhere_loses_no_remote(standard, monkeypatch, recorded, raises):
+    real, ledger = remotes.append, standard.root / "remotes.jsonl"
+    lines = 1 if recorded else 2
+    for n, point in enumerate(("start", "middle", "no newline", "last line", "last newline")):
+        name, url = "r%d" % n, "https://example.com/%d.git" % n
+        git(standard.root, "remote", "add", name, url)
+        if recorded:
+            standard.doctor()
+
+        def cut(store, new):
+            before = ledger.read_bytes() if ledger.exists() else b""
+            real(store, new)
+            written = ledger.read_bytes()[len(before):]
+            first = written.index(b"\n")
+            assert len(new) == lines
+            keep = {"start": 1, "middle": first // 2, "no newline": first, "last line": len(written) - 20,
+                    "last newline": len(written) - 1}[point]
+            ledger.write_bytes(before + written[:keep])
+            if raises:
+                raise OSError("disk full")
+            return True
+
+        whole = point == "last newline" or (recorded and point == "no newline")
+        with monkeypatch.context() as patch:
+            patch.setattr(remotes, "append", cut)
+            if raises or not whole:
+                with pytest.raises(OSError if raises else StoreError):
+                    remotes.remove(standard, name)
+                assert git(standard.root, "remote").split() == [name]
+            else:
+                remotes.remove(standard, name)  # every event reads back, so nothing is lost
+        if git(standard.root, "remote").strip():
+            remotes.remove(standard, name)
+        assert not git(standard.root, "remote").strip()
+        assert not git(standard.root, "status", "--porcelain").strip()
+        entry = remotes.ledger_state(standard)[-1]
+        assert (entry["name"], entry["url"]) == (name, url) and entry["added_at"] and entry["removed_at"], point
+        assert not remotes.differences(standard, "doctor")
+
+
+def test_a_remote_with_an_empty_url_is_recorded_as_removed(standard):
+    git(standard.root, "config", "remote.e.url", "")
+    remotes.remove(standard, "e")
+    entry, = remotes.ledger_state(standard)
+    assert (entry["name"], entry["url"]) == ("e", "") and entry["removed_at"]
+    assert not git(standard.root, "remote").strip() and not remotes.differences(standard, "doctor")
+
+
+def test_removing_a_remote_records_nothing_about_another(standard):
+    remotes.add(standard, "one", "https://example.com/1.git")
+    git(standard.root, "remote", "set-url", "one", "https://example.com/new.git")
+    git(standard.root, "remote", "add", "two", "https://example.com/2.git")
+    remotes.remove(standard, "one")
+    assert [(e["url"], bool(e["removed_at"])) for e in remotes.ledger_state(standard)] == [
+        ("https://example.com/1.git", True), ("https://example.com/new.git", True)]
+    assert git(standard.root, "remote").split() == ["two"]
+    assert [(e["event"], e["name"]) for e in remotes.differences(standard, "doctor")] == [("added", "two")]
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="no remote named absent"):
+        remotes.remove(standard, "absent")
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_a_remote_git_would_not_remove_is_still_recorded_as_configured(standard, monkeypatch):
+    from tendmemory import store as store_module
+    real = store_module._git
+    remotes.add(standard, "one", "https://example.com/1.git")
+
+    def refuse(root, *args, **kw):
+        if args[:2] == ("remote", "remove"):
+            return subprocess.CompletedProcess(args, 1, "", "refused")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(store_module, "_git", refuse)
+    with pytest.raises(StoreError, match="could not remove the remote one"):
+        remotes.remove(standard, "one")
+    assert remotes.ledger_state(standard)[-1]["removed_at"] is None
+    assert not remotes.differences(standard, "doctor")
+    assert not git(standard.root, "status", "--porcelain").strip()
+
+
 def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):
     repo = tmp_path / "r.git"
     git(tmp_path, "init", "-q", "--bare", str(repo))
@@ -257,9 +365,20 @@ def test_two_hidden_names_with_one_url_are_counted(standard, capsys):
     assert git(standard.root, "remote").split("\n")[:-1] == ["c d", "out"]
     assert sorted(still_there()) == [False, True]
     # Only a push URL: the ledger never held it, and removing it is no failure.
+    capsys.readouterr()
     assert main(["--store", str(standard.root), "remote", "remove", "out"]) == 0
+    assert "does not hold it" in capsys.readouterr().out  # and it does not claim a record
     assert main(["--store", str(standard.root), "remote", "remove", "c d"]) == 0
     assert still_there() == [False, False] and not git(standard.root, "remote").strip()
+
+
+def test_removing_a_hidden_remote_doctor_never_saw_records_it(standard, capsys):
+    git(standard.root, "config", "remote.a b.url", "https://example.com/r.git")
+    assert main(["--store", str(standard.root), "remote", "remove", "a b"]) == 0
+    assert "keeps it as a former remote" in capsys.readouterr().out
+    entry, = remotes.ledger_state(standard)
+    assert (entry["name"], entry["url"]) == (remotes.HIDDEN, "https://example.com/r.git") and entry["removed_at"]
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
 
 
 def test_a_hand_set_name_in_an_older_ledger_keeps_its_history(standard):
@@ -328,7 +447,11 @@ def test_a_store_without_a_repository_is_not_given_another_ones_remotes(tmp_path
     assert remotes.private_problem(store) is None
 
 
-def test_the_receipts_push_commands_work_and_a_hidden_name_gets_none(standard, leaked, person, capsys):
+def suggested(needs):
+    return [part for part in needs.split("`")[1::2]]
+
+
+def test_the_receipts_push_commands_work_and_never_use_a_name(standard, leaked, person, capsys):
     git(standard.root, "branch", "-M", "main")  # the name the fixture pushed to
     git(standard.root, "push", "-q", "origin", "HEAD:refs/archive/old")  # no branch or tag push replaces this
     git(standard.root, "remote", "add", "x", "https://example.com/r.git")
@@ -339,11 +462,12 @@ def test_the_receipts_push_commands_work_and_a_hidden_name_gets_none(standard, l
     receipt = max((standard.root / "receipts").glob("*scrub*"))
     needs = {r["name"]: r["needs"] for r in json.loads(read_text(receipt))["remotes"]}
     hidden = needs[remotes.HIDDEN]
-    assert "git push" not in hidden and "`git remote -v`" in hidden and hidden in shown
-    commands = [c for c in needs["origin"].split("`") if c.startswith("git push")]
+    assert "backup copy" not in shown and hidden in shown
+    assert "git push --force --all https://example.com/r.git" in suggested(hidden)
+    commands = [c for c in suggested(needs["origin"]) if c.startswith("git push")]
     assert len(commands) == 2
     for command in commands:
-        git(standard.root, *command.split()[1:])
+        git(standard.root, *shlex.split(command)[1:])
     assert PHONE_CLAIM not in git(leaked["origin"], "log", "-p", "--branches", "--tags")
     # The old ref still holds it. The receipt says so, and its check finds the ref.
     assert PHONE_CLAIM in git(leaked["origin"], "log", "-p", "refs/archive/old")
@@ -351,38 +475,67 @@ def test_the_receipts_push_commands_work_and_a_hidden_name_gets_none(standard, l
     assert "refs/archive/old" in git(standard.root, "ls-remote", url)
     for text in (needs["origin"], needs["old"], hidden):
         assert "any other ref" in text and "until it is replaced or deleted" in text
-        assert "Push only to a place that already held this store" in text and "Change any password or key" in text
+        assert "Push only to an address that already held this store" in text and "Change any password or key" in text
 
 
-def test_the_receipt_never_sends_the_store_to_a_listed_upstream(standard, leaked, person, tmp_path):
-    # Fetches from a public upstream, pushes to a private copy.
-    upstream, private = tmp_path / "upstream.git", tmp_path / "private.git"
-    for repo in (upstream, private):
+def test_the_receipt_names_every_push_address_and_never_the_remote(standard, leaked, person, tmp_path):
+    # One remote that pushes to a private copy and to a public repository.
+    public, private = tmp_path / "public.git", tmp_path / "private copy.git"
+    for repo in (public, private):
         git(tmp_path, "init", "-q", "--bare", str(repo))
     other = tmp_path / "other"
     git(tmp_path, "init", "-q", str(other))
     (other / "a.txt").write_text("public", encoding="utf-8")
     git(other, "add", "a.txt")
     git(other, "commit", "-q", "-m", "public")
-    git(other, "push", "-q", str(upstream), "HEAD:refs/heads/public")
-    git(standard.root, "remote", "add", "split", str(upstream))
-    git(standard.root, "remote", "set-url", "--push", "split", str(private))
-    git(standard.root, "push", "-q", "split", "--all")
-    before = git(upstream, "show-ref")
+    git(other, "push", "-q", str(public), "HEAD:refs/heads/public")
+    git(standard.root, "push", "-q", str(private), "--all")
+    git(standard.root, "remote", "add", "split", str(public))
+    for repo in (private, public):
+        git(standard.root, "remote", "set-url", "--add", "--push", "split", str(repo))
+    before = git(public, "show-ref")
     receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
-    entry, = [r for r in receipt["remotes"] if r["name"] == "split"]
-    assert entry["url"] == remotes.sanitize_url(str(upstream))
-    for command in [c for c in entry["needs"].split("`") if c.startswith("git push")]:
-        git(standard.root, *command.split()[1:])
-    assert git(upstream, "show-ref") == before
+    needs, = [r["needs"] for r in receipt["remotes"] if r["name"] == "split"]
+    assert "goes to 2 addresses at once" in needs
+    commands = [shlex.split(c)[1:] for c in suggested(needs) if c.startswith("git ") and " " in c[4:]]
+    commands = [c for c in commands if c[-1] in (str(public), str(private))]
+    assert commands == [c + [str(repo)] for repo in (private, public) for c in (
+        ["ls-remote"], ["push", "--force", "--all"], ["push", "--force", "--tags"])]
+    assert "split" not in needs  # the name would push to both
+    # What the check shows for each, and what a person who follows it changes.
+    assert "refs/heads/public" in git(standard.root, *commands[3])
+    branch = git(standard.root, "symbolic-ref", "HEAD").strip()
+    assert branch in git(standard.root, *commands[0]) and branch not in git(standard.root, *commands[3])
+    for command in commands[1:3]:
+        git(standard.root, *command)
+    assert git(public, "show-ref") == before
     assert PHONE_CLAIM not in git(private, "log", "-p", "--all")
-    # Every receipt line says to check the place first, before any push.
-    assert "refs/heads/public" in git(standard.root, "ls-remote", str(upstream))
-    for text in {r["needs"] for r in receipt["remotes"]} | {scrub.UNNAMED_NEEDS}:
-        assert "push to both" not in text and "push to that URL too" not in text
-        check = text.index("Check first: run `git ls-remote`")
-        assert text.index("Push only to a place that already held this store") < check
-        assert "force-push" not in text[:check]
+    for text in (r["needs"] for r in receipt["remotes"]):  # the check comes before any push
+        assert text.index("Check every address first with `git ls-remote`") < (text + "git push").index("git push")
+
+
+@pytest.mark.parametrize("address, shown", [
+    ("https://user:hunter2@example.com/r.git", "https://example.com/r.git"),
+    ("https://example.com/r.git?key=hunter2", "https://example.com/r.git"),
+    ("https://example.com/$(hunter2)", "https://example.com/$(hunter2)"),
+    ("--upload-pack=x", "--upload-pack=x"),
+    ("twin", "twin"),  # also a remote's name, so git would push to that remote
+    ("https://example.com/a\nhunter2", None),
+])
+def test_an_address_that_cannot_be_given_gets_no_command(standard, leaked, person, address, shown):
+    git(standard.root, "remote", "add", "good", "https://example.com/good.git")
+    git(standard.root, "config", "remote.twin.pushurl", "https://example.com/other.git")
+    git(standard.root, "config", "--add", "remote.good.pushurl", "https://example.com/good.git")
+    git(standard.root, "config", "--add", "remote.good.pushurl", address)
+    receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
+    needs, = [r["needs"] for r in receipt["remotes"] if r["name"] == "good"]
+    assert "Find it with `git remote -v`" in needs
+    assert ("shown here only as %s:" % shown if shown else "One address is not shown:") in needs
+    assert not [c for c in suggested(needs) if address in c or (shown and c.endswith(" " + shown))]
+    if shown != address:
+        assert "hunter2" not in needs and "hunter2" not in git(standard.root, "log", "-p", "--all")
+    if shown:  # the other address keeps its commands
+        assert "git push --force --all https://example.com/good.git" in suggested(needs)
 
 
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):

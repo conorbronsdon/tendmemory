@@ -8,7 +8,7 @@ committed, so a scrub receipt can name remotes that were removed before it.
 Lines are only ever appended.
 
 It is not every place the store was pushed. It reads one `url` per remote,
-when one of those commands runs. It does not see push URLs, files in
+when one of those commands runs. It does not record push URLs, files in
 .git/remotes or .git/branches, a push straight to a URL, or a remote that
 came and went in between.
 """
@@ -20,12 +20,15 @@ import re
 
 from .credentials import find_credentials
 from .recordfile import read_text
+from .textsafe import line
 
 LEDGER = "remotes.jsonl"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # Recorded for any name that is not a plain one. Not a digest: the ledger is
 # committed, and a digest would let a reader test guesses at a password.
 HIDDEN = "(name not shown)"
+# An address a shell takes as one word inside single quotes, or none.
+_PASTE_RE = re.compile(r"[A-Za-z0-9/~.\\][A-Za-z0-9._~:/@+=,\\ -]*")
 # Up to the last "@" before the path: a password may itself contain "@".
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@")
 
@@ -56,18 +59,52 @@ def configured(store) -> list:
     """(sanitized name, sanitized url) for each remote in git's config that
     has a `url`; the last one, when it has several. Two hidden names with one
     URL are two equal pairs."""
+    return sorted((sanitize_name(name), sanitize_url(urls[-1])) for name, urls, _ in _config_urls(store) if urls)
+
+
+def push_addresses(store) -> dict:
+    """{(sanitized name, sanitized url): [addresses, ...]}: for each remote
+    `configured` gives, every address `git push` would send to now. An
+    address is (text, usable): usable only when the text is the exact address
+    and can be pasted into a shell. Otherwise it is what the ledger would
+    show, or None when git's list cannot be split into addresses."""
+    from .store import _git
+
+    remotes_ = _config_urls(store)
+    names = {name for name, _, _ in remotes_}
+    out = {}
+    for name, urls, push in remotes_:
+        if not urls:
+            continue
+        # git's own answer: it applies url.<base>.insteadOf and pushInsteadOf.
+        listed = (_output(_git, store, (0,), "remote", "get-url", "--push", "--all", "--", name) or "").split("\n")[:-1]
+        if len(listed) != len(push or urls):  # an address with a line break, or none
+            listed = [None]
+        found = []
+        for address in listed:
+            # An address that is also a remote's name would go to that remote.
+            usable = (address is not None and sanitize_url(address) == address and address not in names
+                      and bool(_PASTE_RE.fullmatch(address)))
+            found.append((address if usable or address is None else line(sanitize_url(address)), usable))
+        out.setdefault((sanitize_name(name), sanitize_url(urls[-1])), []).append(found)
+    return out
+
+
+def _config_urls(store) -> list:
+    """(name, its `url` values, its `pushurl` values) for each remote."""
     from .store import StoreError, _git
 
     # -z: a name may hold a space, so only the newline ends the key.
-    listed = _output(_git, store, (0, 1), "config", "-z", "--get-regexp", r"^remote\..*\.url$")  # 1: no remote
+    listed = _output(_git, store, (0, 1), "config", "-z", "--get-regexp", r"^remote\..*\.(push)?url$")  # 1: no remote
     if listed is None:  # never read as "none"
         raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
     found = {}
     for entry in listed.split("\0"):
         key, _, url = entry.partition("\n")
-        if key.startswith("remote.") and key.endswith(".url"):
-            found[key[len("remote."):-len(".url")]] = url
-    return sorted((sanitize_name(name), sanitize_url(url)) for name, url in found.items())
+        name, _, kind = key[len("remote."):].rpartition(".")
+        if key.startswith("remote.") and kind in ("url", "pushurl"):
+            found.setdefault(name, {"url": [], "pushurl": []})[kind].append(url)
+    return [(name, urls["url"], urls["pushurl"]) for name, urls in found.items()]
 
 
 def _output(git, store, good, *args):
@@ -144,7 +181,13 @@ def append(store, new) -> bool:
         guard_paths(store.root, [path])
     except SidecarError as exc:
         raise StoreError(str(exc)) from None
+    try:
+        cut = path.read_bytes()[-1:] not in (b"", b"\n")
+    except FileNotFoundError:
+        cut = False
     with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        if cut:  # an earlier write stopped partway: never add to its line
+            fh.write("\n")
         for e in new:
             fh.write(json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n")
     return True
@@ -181,7 +224,9 @@ def add(store, name: str, url: str) -> None:
         _commit_ledger(store, "tendmem remote: add %s" % name)
 
 
-def remove(store, name: str) -> None:
+def remove(store, name: str) -> bool:
+    """Whether the ledger holds it as a former remote: one with no `url` was
+    never in the ledger."""
     from .store import StoreError, _git
 
     # Any name git holds can be removed, not only one `add` would take.
@@ -189,13 +234,35 @@ def remove(store, name: str) -> None:
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
-        configured(store)
+        configured(store)  # refuses when git's remotes cannot be read
         # git's error repeats the name, and the commit message keeps it.
         safe = sanitize_name(name)
+        if name not in (_output(_git, store, (0,), "remote") or "").split("\n"):
+            raise StoreError("git has no remote named %s" % safe if safe == name else "git has no such remote")
+        # Committed before git forgets the remote, and only about this one:
+        # what the ledger lacks about others is doctor's to record.
+        url = _output(_git, store, (0,), "config", "--get", "remote.%s.url" % name)
+        _record(store, safe, url)
         if _git(store.root, "remote", "remove", name, check=False).returncode:
+            _record(store, safe)  # still configured, so say so again
             raise StoreError("git could not remove the remote %s" % safe)
-        if sync(store, "tendmem"):  # a remote with only a push URL was never in the ledger
-            _commit_ledger(store, "tendmem remote: remove %s" % safe)
+        return url is not None
+
+
+def _record(store, name: str, removing: str | None = None) -> None:
+    """Commit what the ledger lacks about one remote (its recorded name),
+    then that its URL `removing` is removed. An empty URL is one git holds;
+    None is no URL."""
+    from .store import StoreError, _ts
+
+    new = [e for e in differences(store, "tendmem") if e["name"] == name]
+    if removing is not None:
+        new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
+                    "at": _ts(store.clock()), "via": "tendmem"})
+    if append(store, new):
+        if events(store)[-len(new):] != new:
+            raise StoreError("remotes.jsonl does not read back with this change; the remote is still in git")
+        _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name))
 
 
 def private_problem(store) -> str | None:
