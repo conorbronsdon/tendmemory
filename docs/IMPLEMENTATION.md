@@ -2322,9 +2322,18 @@ HttpOnly, SameSite=Strict cookie named for the port; a wrong code does not
 use it up. Neither the code nor the cookie value appears in a page or an API
 body. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
 `Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
-a body of at most 16 KiB and the cookie; anything else is 403 before the
-body is read. `GET /api/review/RUN` (the `--format diff` text) needs the
-cookie too. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
+and the cookie, or 403; then a `Content-Length` from 1 to 16 KiB, or 411
+when missing and 413 when out of range, all before the body is read. `GET
+/api/review/RUN/ITEM` needs the cookie and returns the `--format diff` text
+of that one item (`review.show(only=)`), never the rest of the run or the
+gate's rejections. It and `decide` serve only an item the explorer itself
+lists, so a run that also holds items about withheld records shows none of
+them. Proposals for a new record (a `pattern` add) have no record in the
+queue yet and are decided at the terminal. A conflict report offers accept
+or reject. After a decision is recorded the page also shows the terminal
+`tendmem apply RUN --confirm DIGEST`, so closing the tab before **Apply
+now** loses nothing. Codes and cookies that are not ASCII are refused before
+the constant-time compare. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
 with a `person` callable in place of the terminal prompt: the first request
 gets 409 with the warnings the terminal would print and their digest, and
 only a request that echoes that digest and types the run ID is recorded, so

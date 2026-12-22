@@ -150,7 +150,8 @@ def _pending_reviews(view, records):
                 continue
             if item["action"] == "flag" and proposals.flag_state(view, run, item, attempts={})[0] == "closed":
                 continue
-            queue[rid].append({"run": run, "id": item["id"], "action": item["action"]})
+            queue[rid].append({"run": run, "id": item["id"], "action": item["action"],
+                               **({"report": True} if "report_for" in item else {})})
     for record in records:
         record["reviews"] = queue[record["id"]]
 

@@ -68,7 +68,8 @@ class _Approval:
 
     def redeem(self, code) -> bool:
         with self._lock:
-            if self._used or not isinstance(code, str) or not hmac.compare_digest(code, self.code):
+            if (self._used or not isinstance(code, str) or not code.isascii()
+                    or not hmac.compare_digest(code, self.code)):
                 return False
             self._used = True
             self._started = self._seen = self._clock()
@@ -87,7 +88,7 @@ class _Approval:
         except CookieError:
             return False
         morsel = jar.get(self.cookie)
-        if morsel is None or not hmac.compare_digest(morsel.value, self.secret):
+        if morsel is None or not morsel.value.isascii() or not hmac.compare_digest(morsel.value, self.secret):
             return False
         with self._lock:
             now = self._clock()
@@ -195,7 +196,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get_all("X-Tendmem") != ["1"]:
             return self.send_error(403)
         if self.path.startswith("/api/review/"):
-            return self._show_run(self.path.removeprefix("/api/review/"))
+            return self._show_item(self.path.removeprefix("/api/review/"))
         try:
             if self.path == "/api/snapshot":
                 payload = explorer.snapshot(self.server.store)
@@ -232,20 +233,30 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _show_run(self, run):
+    def _visible_item(self, run, item) -> bool:
+        """Whether the explorer itself would list this pending item: its
+        record, cited records and survivor are all eligible to show."""
+        snap = explorer.snapshot(self.server.store)
+        return any(r.get("run") == run and r.get("id") == item
+                   for record in snap.get("records", []) for r in record.get("reviews", []))
+
+    def _show_item(self, rest):
         from . import proposals, review
 
         if not self._signed_in():
             return self.send_error(403)
-        if not proposals.RUN_RE.fullmatch(run):
+        run, _, item = rest.partition("/")
+        if not proposals.RUN_RE.fullmatch(run) or not proposals.ITEM_RE.fullmatch(item):
             return self.send_error(404)
         try:
-            text = review.show(self.server.store, run, fmt="diff")
+            if not self._visible_item(run, item):
+                return self.send_error(404)
+            text = review.show(self.server.store, run, fmt="diff", only=item)
         except StoreError:
             return self.send_error(404)
         except Exception:
             return self.send_error(500)
-        self._json(200, {"run": run, "text": text})
+        self._json(200, {"run": run, "item": item, "text": text})
 
     def do_POST(self):
         """Approval only. Every request must come from the signed-in page."""
@@ -290,6 +301,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         check = browser_person(body.get("confirm"), body.get("detail_sha256"))
         try:
+            # Only an item the explorer itself lists: a decision's warnings
+            # name the records it touches.
+            if not self._visible_item(run, item):
+                return self.send_error(404)
             out = review.decide(self.server.store, run,
                                 accept=[item] if choice == "accept" else [],
                                 reject=[item] if choice == "reject" else [],

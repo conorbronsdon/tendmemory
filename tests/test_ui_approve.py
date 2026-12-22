@@ -75,7 +75,10 @@ def sign_in_cookie(server):
 
 @pytest.fixture
 def mstore(tmp_path, clock, src):
-    return store_on(tmp_path, clock, src, "minimal")
+    store = store_on(tmp_path, clock, src, "minimal")
+    # The page runs only with the ui module on, as `tendmem ui` needs.
+    store.config_change("modules.ui", True)
+    return store
 
 
 def supersede_run(store, src):
@@ -117,7 +120,7 @@ def test_without_approve_there_is_no_sign_in_and_no_write(mstore):
     assert call("/approve-login?code=x", server=server)[0].status == 404
     status, _ = post(server, "/api/decide", {"run": "x"}, ORIGIN, SAME, API, JSON)
     assert status == 403
-    assert call("/api/review/20261207T120000Z-rot-abcdef", API, server=server)[0].status == 403
+    assert call("/api/review/20261207T120000Z-rot-abcdef/rot-001", API, server=server)[0].status == 403
 
 
 # ------------------------------------------------------------ request checks
@@ -160,7 +163,7 @@ def test_snapshot_says_whether_this_page_may_approve(mstore, monkeypatch):
 def test_accept_shows_the_warnings_then_needs_the_run_typed_then_applies(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    shown, _ = call("/api/review/" + run, API, SAME, sign_in_cookie(server), server=server)
+    shown, _ = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_cookie(server), server=server)
     assert shown.status == 200
     body = {"run": run, "item": sid, "decision": "accept"}
     status, ask = post(server, "/api/decide", body)
@@ -338,3 +341,75 @@ def test_sign_out_ends_the_session_and_writes_are_refused(mstore, src):
     # The one-time code cannot start a new session.
     response, _ = call("/approve-login?code=" + server.approval.code, server=server)
     assert response.status == 403
+
+
+# ------------------------------------------------------------ review findings
+
+
+def two_item_run(store, src):
+    first = store.capture(selected_input()).id
+    second = store.capture(selected_input(subject="vendor/acme-hosting/migration-status")).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+
+    def supersede(rid):
+        return {"action": "supersede", "target": rid, "base_sha256": record_digest(store, rid),
+                "reasoning": "The register shows Approved.", "confidence": "high",
+                "evidence": [{"ref": "ops/approvals.md", "select": dict(ACME_ROW),
+                              "quote": "| Acme Hosting | Approved | 2026-11-30 |"}],
+                "valid_to": "2026-12-07",
+                "successor": {"claim": "The Acme Hosting migration was approved on 2026-11-30."}}
+
+    run = curate.curate(store, "rot", proposals=[supersede(first), supersede(second)]).run
+    items = {i["target"]: i["id"] for i in load_run(store, run)["items"] if i["action"] == "supersede"}
+    return run, (first, items[first]), (second, items[second])
+
+
+def test_the_page_reads_and_decides_only_items_the_explorer_lists(mstore, src, monkeypatch):
+    run, (shown_rid, shown), (hidden_rid, hidden) = two_item_run(mstore, src)
+    # The explorer lists only the first record's item, as it would when the
+    # second record is withheld (sensitive, ineligible or restricted).
+    monkeypatch.setattr(explorer, "snapshot", lambda store: {"records": [
+        {"id": shown_rid, "reviews": [{"run": run, "id": shown, "action": "supersede"}]}]})
+    server = server_for(mstore)
+    cookie = sign_in_cookie(server)
+    ok, data = call("/api/review/%s/%s" % (run, shown), API, SAME, cookie, server=server)
+    text = json.loads(data)["text"]
+    assert ok.status == 200 and shown in text and hidden not in text and hidden_rid not in text
+    no, _ = call("/api/review/%s/%s" % (run, hidden), API, SAME, cookie, server=server)
+    assert no.status == 404
+    status, _ = post(server, "/api/decide", {"run": run, "item": hidden, "decision": "reject"})
+    assert status == 404
+    assert not list((mstore.root / "proposals" / run).glob("decisions/*.json"))
+
+
+def test_show_of_one_item_leaves_out_the_rest_of_the_run(mstore, src):
+    run, (first_rid, first), (second_rid, second) = two_item_run(mstore, src)
+    text = review.show(mstore, run, fmt="diff", only=first)
+    assert first in text and second not in text and second_rid not in text
+    with pytest.raises(StoreError):
+        review.show(mstore, run, only="rot-999")
+
+
+def test_a_flag_cannot_be_accepted_in_the_page(tmp_path, clock, src):
+    from conftest import store_on as standard_store
+
+    store = standard_store(tmp_path, clock, src)
+    store.capture(selected_input())
+    write_files(src, {"ops/approvals.md": APPROVED})
+    run = curate.curate(store, "rot").run
+    [fid] = [i["id"] for i in load_run(store, run)["items"] if i["action"] == "flag"]
+    server = server_for(store)
+    body = {"run": run, "item": fid, "decision": "accept"}
+    status, ask = post(server, "/api/decide", body)
+    if status == 409:
+        status, _ = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 400
+    assert not list((store.root / "proposals" / run).glob("decisions/*.json"))
+
+
+@pytest.mark.parametrize("cookie", ["Cookie: tendmem_approve_%d=\u00e9" % PORT])
+def test_non_ascii_codes_and_cookies_are_refused_not_crashed(mstore, cookie):
+    server = server_for(mstore)
+    response, _ = call("/approve-login?code=%C3%A9", server=server)
+    assert response.status == 403
+    assert server.approval.holds("tendmem_approve_%d=\u00e9" % PORT) is False

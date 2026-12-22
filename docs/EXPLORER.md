@@ -68,8 +68,10 @@ your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
 which closes it and changes no memory. Before anything is recorded the
 page shows the same warnings `tendmem review` would and asks you to type the
 run ID, as the terminal does. After you accept, **Apply now** applies exactly
-the decision you recorded. A JSON value type and resolving a flag still use
-the terminal.
+the decision you recorded; the page also shows the terminal command for
+the same apply, in case you close it first. A JSON value type, resolving a
+flag and proposals for a new memory still use the terminal. The page shows
+only proposals about memories it lists.
 
 The sign-in ends after 30 minutes without use, after 8 hours in all, or
 when you press **Sign out**. Signing in again needs a new start in the

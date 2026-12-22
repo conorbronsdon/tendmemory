@@ -555,7 +555,7 @@ function approval(item) {
   const show = button("", async () => {
     show.disabled = true;
     try {
-      const run = await request("review/" + item.run);
+      const run = await request("review/" + item.run + "/" + item.id);
       box.replaceChildren(element("pre","proposal",run.text), form(item, status), status);
     } catch {
       status.textContent = "The proposal could not be read. Refresh and try again.";
@@ -568,7 +568,7 @@ function approval(item) {
 
 function form(item, status) {
   const wrap = element("div","decide");
-  if (item.action === "flag") {
+  if (item.action === "flag" && !item.report) {
     // Acknowledging closes the flag and writes nothing. Resolving one needs
     // a successor or a retraction, which the terminal asks for.
     wrap.append(element("p","muted","Acknowledge closes this flag and changes no memory. To resolve it, use the terminal."),
@@ -583,7 +583,9 @@ function form(item, status) {
   label.append(statement);
   const accept = button("", () => decide(item, "accept", statement.value.trim(), wrap, status), "Accept");
   const reject = button("", () => decide(item, "reject", "", wrap, status), "Reject");
-  wrap.append(label, element("div","actions", accept, reject));
+  // A conflict report is accepted (close the conflict) or rejected; it takes
+  // no statement.
+  wrap.append(...(item.report ? [] : [label]), element("div","actions", accept, reject));
   return wrap;
 }
 
@@ -591,6 +593,7 @@ async function decide(item, decision, statement, wrap, status, confirm) {
   const body = {run:item.run, item:item.id, decision};
   if (statement && decision === "accept") body.statement = statement;
   if (confirm) Object.assign(body, confirm);
+  status.textContent = "";
   wrap.querySelectorAll("button").forEach(b => b.disabled = true);
   const {status:code, data} = await post("decide", body);
   wrap.querySelectorAll("button").forEach(b => b.disabled = false);
@@ -616,6 +619,7 @@ async function decide(item, decision, statement, wrap, status, confirm) {
   }
   const apply = button("", async () => {
     apply.disabled = true;
+    status.textContent = "";
     const {status:done, data:result} = await post("apply", {run:item.run, review_sha256:data.review_sha256});
     if (done !== 200) {
       status.textContent = result.error || "Nothing was applied.";
@@ -628,7 +632,11 @@ async function decide(item, decision, statement, wrap, status, confirm) {
       ...notes.map(n => element("p","muted",n)));
     refresh();
   }, "Apply now");
-  wrap.replaceChildren(element("p","","Recorded your decision."), apply);
+  // If this page closes before Apply now, the decision stays recorded and
+  // the same apply runs from a terminal.
+  wrap.replaceChildren(element("p","","Recorded your decision."), apply,
+    element("p","muted","If you leave this page first, apply it from a terminal:"),
+    command("tendmem apply " + item.run + " --confirm " + data.review_sha256));
 }
 
 function evidence(r, panel) {

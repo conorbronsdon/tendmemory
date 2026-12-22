@@ -778,8 +778,14 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 
 
 @refuses_unfinished_restore
-def show(store, run: str, fmt: str = "text"):
+def show(store, run: str, fmt: str = "text", only=None):
+    """only: render that one item and nothing else of the run (no other
+    item, no gate rejections), for a page that may show only some records."""
     data = load_run(store, run)
+    if only is not None:
+        data = dict(data, items=[i for i in data["items"] if i["id"] == only], rejected=[])
+        if not data["items"]:
+            raise _err("no item %s in run %s" % (only, run))
     done = decided(store, run, data)
     if any(i["action"] == "flag" for i in data["items"]):
         attempts = recheck_attempts(store)
@@ -789,8 +795,9 @@ def show(store, run: str, fmt: str = "text"):
     if fmt == "json":
         return {"run": run, "curator": data["curator"], "items": data["items"], "rejected": data["rejected"],
                 "decided": done}
-    out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
-           % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
+    out = (["[run %s | curator %s | item %s]" % (run, data.get("curator"), only)] if only is not None else
+           ["[run %s | curator %s | %d items | %d rejected by the gate]"
+            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))])
     ancestors = startup_ancestors(store, [i.get("original", i) for i in data["items"]])
     for item in data["items"]:
         out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run, ancestors)
