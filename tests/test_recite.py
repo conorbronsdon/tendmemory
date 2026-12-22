@@ -432,3 +432,18 @@ def test_a_file_in_a_subdirectory_of_one_repository(tmp_path, clock):
     commit_files(repo, {"analytics/goals.md": GOALS.replace("10,470 |", "10,470 | 10,557 |")})
     assert store.recite(rid, ref, dict(LABEL))["id"] == rid
     assert _state(store, rid) == "verified"
+
+
+def test_thousands_of_repeated_lines_do_not_stall_a_recite(tmp_path, clock):
+    import time
+
+    pad = "\n" * 40000
+    text = "# Goals\n" + pad + GOALS.split("# Goals\n", 1)[1] + pad
+    repo = make_repo(tmp_path / "pad", {"goals.md": text})
+    store = store_on(tmp_path, clock, repo)
+    rid = _pointer(store)
+    commit_files(repo, {"goals.md": ("-\n" * 40000) + text.replace("10,470 |", "10,470 | 10,557 |")})
+    started = time.monotonic()
+    # Lines inserted above the row shift it; the diff still carries it.
+    assert store.recite(rid, "goals.md", dict(LABEL))["id"] == rid
+    assert time.monotonic() - started < 30
