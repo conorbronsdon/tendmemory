@@ -2145,7 +2145,9 @@ Numbered after slice C's 71 to 93.
     passages new. The log holds digests only, so a rejected add's names come
     from its run, and only while the run's item still has the digests the
     log recorded. If the run is gone or was edited, the logged digests
-    alone decide.
+    alone decide. On a case-sensitive file system where two current names
+    differ only by case, neither is taken for the renamed file, so that
+    rename does count as a new path.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
     (no selector), and a digest of each cited locator. Accepted limits:

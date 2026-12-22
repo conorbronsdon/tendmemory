@@ -768,6 +768,19 @@ def test_a_case_only_rename_does_not_evade_an_earlier_add(pstore, src, state):
     assert (pstore.root / "proposals" / first.run / "proposals.json").read_bytes() == stored
 
 
+@pytest.mark.parametrize("decoy_first", [True, False])
+def test_a_conflicting_log_entry_does_not_hide_a_rejection(pstore, src, decoy_first):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    review.decide(pstore, first.run, reject=["pattern-001"], confirm_as_person=True)
+    log = pstore.root / "rejections.jsonl"
+    genuine = log.read_text(encoding="utf-8")
+    decoy = json.dumps(dict(json.loads(genuine), evidence=["0" * 64])) + "\n"
+    log.write_text(decoy + genuine if decoy_first else genuine + decoy, encoding="utf-8")
+    assert len(rejections(pstore)) == 2
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=_rename_by_case(src))])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
 def test_a_case_only_rename_does_not_evade_the_apply_twin_check(pstore, src, monkeypatch):
     from tendmemory import proposals
 

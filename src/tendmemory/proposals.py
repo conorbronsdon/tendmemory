@@ -808,7 +808,9 @@ def repeats_rejection(store, item: dict, respelled: dict | None = None):
         if repeats(key, entry.get("evidence") or []):
             return entry
         if action == "add":
-            name = (entry["run"], entry["item"])
+            # The evidence too: the answer depends on it, and an entry whose
+            # digests don't match its run must not answer for one whose do.
+            name = (entry["run"], entry["item"], tuple(entry["evidence"]))
             if name not in respelled:
                 respelled[name] = _respelled_rejection(store, entry)
             if repeats(key, respelled[name]):
