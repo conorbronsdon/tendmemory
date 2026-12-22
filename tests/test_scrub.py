@@ -179,19 +179,61 @@ def test_ledger_strips_userinfo_and_is_append_only(standard, tmp_path):
     assert state[0]["name"] == "origin" and state[0]["removed_at"]
 
 
-def test_removing_a_remote_the_ledger_never_saw_records_it(standard):
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("fault", ["write", "commit"])
+def test_a_remote_is_removed_only_once_the_ledger_says_so(standard, monkeypatch, recorded, fault):
     git(standard.root, "remote", "add", "byhand", "https://example.com/r.git")
-    ledger = standard.root / "remotes.jsonl"
-    ledger.mkdir()  # a ledger that cannot be written
-    with pytest.raises((StoreError, OSError)):
-        remotes.remove(standard, "byhand")
+    if recorded:
+        standard.doctor()
+
+    def fail(*args, **kw):
+        raise StoreError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(*((remotes, "append", fail) if fault == "write" else (standard, "_commit", fail)))
+        with pytest.raises(StoreError, match="disk full"):
+            remotes.remove(standard, "byhand")
     assert git(standard.root, "remote").split() == ["byhand"]  # git still knows it
-    ledger.rmdir()
+    # A retry removes it, and the committed ledger says so.
     remotes.remove(standard, "byhand")
-    entry, = remotes.ledger_state(standard)
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
+    entry = remotes.ledger_state(standard)[-1]
     assert (entry["name"], entry["url"]) == ("byhand", "https://example.com/r.git")
     assert entry["added_at"] and entry["removed_at"]
-    assert git(standard.root, "remote").strip() == "" and git(standard.root, "status", "--porcelain").strip() == ""
+    assert not remotes.differences(standard, "doctor")
+
+
+def test_removing_a_remote_records_nothing_about_another(standard):
+    remotes.add(standard, "one", "https://example.com/1.git")
+    git(standard.root, "remote", "set-url", "one", "https://example.com/new.git")
+    git(standard.root, "remote", "add", "two", "https://example.com/2.git")
+    remotes.remove(standard, "one")
+    assert [(e["url"], bool(e["removed_at"])) for e in remotes.ledger_state(standard)] == [
+        ("https://example.com/1.git", True), ("https://example.com/new.git", True)]
+    assert git(standard.root, "remote").split() == ["two"]
+    assert [(e["event"], e["name"]) for e in remotes.differences(standard, "doctor")] == [("added", "two")]
+    head = git(standard.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="no remote named absent"):
+        remotes.remove(standard, "absent")
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_a_remote_git_would_not_remove_is_still_recorded_as_configured(standard, monkeypatch):
+    from tendmemory import store as store_module
+    real = store_module._git
+    remotes.add(standard, "one", "https://example.com/1.git")
+
+    def refuse(root, *args, **kw):
+        if args[:2] == ("remote", "remove"):
+            raise StoreError("git refused")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(store_module, "_git", refuse)
+    with pytest.raises(StoreError, match="git refused"):
+        remotes.remove(standard, "one")
+    assert remotes.ledger_state(standard)[-1]["removed_at"] is None
+    assert not remotes.differences(standard, "doctor")
+    assert not git(standard.root, "status", "--porcelain").strip()
 
 
 def test_doctor_adds_a_remote_added_outside_the_tool(standard, tmp_path):

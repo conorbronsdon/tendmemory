@@ -148,13 +148,29 @@ def remove(store, name: str) -> None:
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
-        # Committed before git forgets it: a remote doctor has not seen is
-        # still recorded, whatever fails after this.
-        if sync(store, "tendmem"):
-            _commit_ledger(store, "tendmem remote: ledger")
-        _git(store.root, "remote", "remove", name)
-        sync(store, "tendmem")
-        _commit_ledger(store, "tendmem remote: remove %s" % name)
+        if name not in _git(store.root, "remote").stdout.split("\n"):
+            raise StoreError("git has no remote named %s" % name)
+        # Committed before git forgets the remote, and only about this one:
+        # what the ledger lacks about others is doctor's to record.
+        _record(store, name, _git(store.root, "config", "--get", "remote.%s.url" % name, check=False).stdout)
+        try:
+            _git(store.root, "remote", "remove", name)
+        except StoreError:
+            _record(store, name)  # still configured, so say so again
+            raise
+
+
+def _record(store, name: str, removing: str = "") -> None:
+    """Commit what the ledger lacks about one remote, then that its URL
+    `removing` is removed."""
+    from .store import _ts
+
+    new = [e for e in differences(store, "tendmem") if e["name"] == name]
+    if removing.strip():
+        new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
+                    "at": _ts(store.clock()), "via": "tendmem"})
+    if append(store, new):
+        _commit_ledger(store, "tendmem remote: %s %s" % ("remove" if removing.strip() else "record", name))
 
 
 def doctor(store, report) -> None:
