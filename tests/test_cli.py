@@ -111,6 +111,15 @@ def test_a_format_left_in_the_environment_names_both_variables(tmp_path, capsys,
     assert run(*command) == 1
     err = capsys.readouterr().err
     assert "TENDMEM_TRANSCRIPT_FORMAT is set without TENDMEM_TRANSCRIPT." in err and "unset both" in err
+    # Codex finds its own transcript, so its refusals differ. Each names the variable too.
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "codex")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    for thread in (None, "00000000-0000-0000-0000-000000000000"):
+        monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+        if thread:
+            monkeypatch.setenv("CODEX_THREAD_ID", thread)
+        assert run(*command) == 1
+        assert "unset TENDMEM_TRANSCRIPT_FORMAT" in capsys.readouterr().err
     # The flag still names the flag it needs.
     monkeypatch.delenv("TENDMEM_TRANSCRIPT_FORMAT")
     assert run(*command, "--transcript-format", "claude-code") == 1

@@ -169,13 +169,15 @@ def _transcript(path, fmt=None):
     if path is None and fmt == "codex":
         thread = os.environ.get("CODEX_THREAD_ID")
         if not thread:
-            raise ValueError("--transcript-format codex needs CODEX_THREAD_ID, which Codex sets in its "
-                             "shell, or a transcript file in --transcript or TENDMEM_TRANSCRIPT")
+            raise ValueError("the codex transcript format needs CODEX_THREAD_ID, which Codex sets in its "
+                             "shell, or a transcript file in --transcript or TENDMEM_TRANSCRIPT. To capture "
+                             "without restatement matching, drop --transcript-format and unset "
+                             "TENDMEM_TRANSCRIPT_FORMAT")
         path = transcripts.find_codex_transcript(thread)
         if path is None:
             raise ValueError("no Codex session transcript was found for this thread under %s; "
-                             "capture without --transcript-format, and restatement matching is "
-                             "unavailable" % os.path.join(transcripts.codex_home(), "sessions"))
+                             "to capture without restatement matching, drop --transcript-format and "
+                             "unset TENDMEM_TRANSCRIPT_FORMAT" % os.path.join(transcripts.codex_home(), "sessions"))
     if path is None:
         if fmt is not None:
             raise ValueError("--transcript-format %s needs --transcript FILE" % fmt)
