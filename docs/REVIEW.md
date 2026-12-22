@@ -168,9 +168,9 @@ Rejecting one twin does not stop the other you accepted.
 To replace an undecided add whose source changed, run `tendmem review RUN`
 first. Only if it reports that a selected span changed, accept and apply
 the add: apply then records it as stale and writes nothing. If no selected
-span changed (the edit was elsewhere in the file, or was undone), **apply
-writes the old add as an active record**, which you must retract before the
-replacement can apply. Rejecting the old add instead makes check 7 refuse
+span changed (the edit was elsewhere in the file, or was undone), the
+add is not stale, and **apply can write it as an active record**. If it does,
+retract that record before the replacement can apply. Rejecting the old add instead makes check 7 refuse
 the replacement too, since the replacement still cites its unchanged spans
 (#71). Run the
 curator again for a fresh proposal; a follow-up flag needs an existing
