@@ -50,10 +50,12 @@ def sanitize_name(name: str) -> str:
 
 def configured(store) -> dict:
     """{sanitized name: sanitized url} for the remotes the store's git config names."""
-    from .store import _git
+    from .store import StoreError, _git
 
     out = {}
     proc = _git(store.root, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
+    if proc.returncode not in (0, 1):  # 1: no remote. Else unknown, never "none"
+        raise StoreError("git cannot read the store's remotes, so the ledger was not compared")
     for line in proc.stdout.splitlines():
         key, _, url = line.partition(" ")
         if key.startswith("remote.") and key.endswith(".url"):
@@ -74,7 +76,8 @@ def events(store) -> list:
             continue
         if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
                 and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
-            out.append(entry)
+            # An earlier version may have recorded an unsafe name as given.
+            out.append(dict(entry, name=sanitize_name(entry["name"])))
     return out
 
 
@@ -187,8 +190,9 @@ def _legacy_names(store):
                 continue
             if top.is_symlink():
                 names.append(kind)
+                continue
+            # A linked folder is reported by name, never followed.
             for here, folders, files in os.walk(top, onerror=fail):
-                # A linked folder is reported by name, never followed.
                 files += [f for f in folders if (Path(here) / f).is_symlink()]
                 names += [(Path(here) / f).relative_to(top).as_posix() for f in files]
     except OSError:

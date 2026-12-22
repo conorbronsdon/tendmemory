@@ -230,6 +230,33 @@ def test_a_remote_name_holding_a_url_is_not_shown(standard):
     assert not remotes.differences(standard, "doctor")  # recorded once, not at every pass
 
 
+def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
+    name = "https://user:hunter2@example.com/r"
+    git(standard.root, "config", "remote.%s.url" % name, "https://example.com/r.git")
+    remotes.append(standard, [{"event": "added", "name": name, "url": "https://example.com/r.git",
+                               "at": "2026-01-01T00:00:00Z", "via": "doctor"}])
+    assert not remotes.differences(standard, "doctor")
+    git(standard.root, "config", "--remove-section", "remote.%s" % name)
+    event, = remotes.differences(standard, "doctor")
+    assert event["event"] == "removed" and "hunter2" not in json.dumps(event)
+
+
+def test_a_config_git_cannot_read_never_marks_a_remote_removed(standard, monkeypatch):
+    from types import SimpleNamespace
+
+    from tendmemory import store as store_module
+
+    git(standard.root, "remote", "add", "backup", "https://example.com/mem.git")
+    standard.doctor()
+    before = (standard.root / remotes.LEDGER).read_bytes()
+    real = store_module._git
+    monkeypatch.setattr(store_module, "_git", lambda root, *args, **kw: (
+        SimpleNamespace(returncode=128, stdout="", stderr="") if args[:2] == ("config", "--get-regexp")
+        else real(root, *args, **kw)))
+    assert any("cannot read the store's remotes" in w for w in standard.doctor().warnings)
+    assert (standard.root / remotes.LEDGER).read_bytes() == before
+
+
 def test_a_linked_folder_of_remote_files_is_reported(standard, tmp_path):
     (tmp_path / "team").mkdir()
     (standard.root / ".git" / "remotes").mkdir(exist_ok=True)
