@@ -181,12 +181,16 @@ def test_ledger_strips_userinfo_and_is_append_only(standard, tmp_path):
 
 def test_removing_a_remote_the_ledger_never_saw_records_it(standard):
     git(standard.root, "remote", "add", "byhand", "https://example.com/r.git")
-    with pytest.raises(StoreError):
-        remotes.remove(standard, "absent")
-    assert not (standard.root / "remotes.jsonl").exists()
+    ledger = standard.root / "remotes.jsonl"
+    ledger.mkdir()  # a ledger that cannot be written
+    with pytest.raises((StoreError, OSError)):
+        remotes.remove(standard, "byhand")
+    assert git(standard.root, "remote").split() == ["byhand"]  # git still knows it
+    ledger.rmdir()
     remotes.remove(standard, "byhand")
     entry, = remotes.ledger_state(standard)
-    assert entry["name"] == "byhand" and entry["added_at"] and entry["removed_at"]
+    assert (entry["name"], entry["url"]) == ("byhand", "https://example.com/r.git")
+    assert entry["added_at"] and entry["removed_at"]
     assert git(standard.root, "remote").strip() == "" and git(standard.root, "status", "--porcelain").strip() == ""
 
 
