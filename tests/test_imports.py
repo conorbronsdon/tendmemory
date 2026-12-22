@@ -358,18 +358,24 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
     assert report["counts"] == {"rule": 41, "fact": 15, "untyped": 2, "index": 1, "withheld": 0}
     row, = [n for n in report["notes"] if n["source"] == "memory/rule-01.md"]
+    kinds = [n["kind"] for n in report["notes"]]
+    assert kinds == sorted(kinds, key=["rule", "fact", "untyped", "index"].index)
     assert row == {"source": "memory/rule-01.md", "kind": "rule", "type": "feedback", "name": "a-note",
                    "description": "What it says."}
     assert git(sstore.root, "rev-parse", "HEAD") == head and not inbox.pending(sstore)
     assert git(sstore.root, "status", "--porcelain") == ""
     assert cli.main(["import", "memory", "--by-note"]) == 0
-    assert "41 rules, 15 facts, 2 with no known type. 1 index files skipped" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "41 rules, 15 facts, 2 with no known type. 1 index files skipped" in out
+    assert "rule     feedback   memory/rule-01.md  a-note: What it says." in out
     assert "only lists notes" in run(sstore, monkeypatch, capsys, "memory", "--by-note", "--stage", "0" * 64, code=1)
 
 
 @pytest.mark.parametrize("name, content", [
     ("mail.md", note("user", body="Write to dana@example.com.")),
     ("escaped.md", note("user", description='"dana\\u0040example.com"')),
+    ("elsewhere.md", '---\nname: a\nowner:\n  - "dana\\u0040example.com"\n---\nText.\n'),
+    ("binary.md", "---\nname: a\nowner: !!binary ZGFuYUBleGFtcGxlLmNvbQ==\n---\nText.\n"),
     ("dana@example.com.md", note("user")),
     ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
     ("bytes.md", b"\xff\xfe"),
@@ -383,6 +389,17 @@ def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypat
     assert report["counts"]["withheld"] == 1 and report["counts"]["fact"] == 1
     text = json.dumps(report)
     assert name not in text and "dana" not in text and "AKIA" not in text
+
+
+def test_by_note_keeps_an_unknown_type_and_bounds_aliases(sstore, src):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "odd.md").write_text(note("preference"), encoding="utf-8")
+    layers = ["a0: &a0 [x, x]"] + ["a%d: &a%d [*a%d, *a%d]" % (n, n, n - 1, n - 1) for n in range(1, 60)]
+    (folder / "deep.md").write_text("---\n%s\ntype: user\n---\nText.\n" % "\n".join(layers), encoding="utf-8")
+    fact, odd = imports.survey(sstore, "memory")["notes"]
+    assert (fact["source"], fact["kind"]) == ("memory/deep.md", "fact")
+    assert (odd["kind"], odd["type"], odd["name"]) == ("untyped", "preference", "a-note")
 
 
 def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, monkeypatch):

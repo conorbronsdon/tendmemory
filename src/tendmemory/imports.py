@@ -269,6 +269,30 @@ def _preview(store, ref):
     return report
 
 
+def _check_values(front):
+    """Every decoded key and value, and each scalar beside its key, since a
+    credential can need its name to be recognised. Visits a container once:
+    YAML aliases can nest a small document into an endless one."""
+    stack, seen = [front], set()
+    while stack:
+        value = stack.pop()
+        if isinstance(value, (dict, list, tuple, set)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            if isinstance(value, dict):
+                for key, held in value.items():
+                    stack += [key, held]
+                    if not isinstance(held, (dict, list, tuple, set)):
+                        _check_text("%s: %s" % (key, held))
+            else:
+                stack += value
+        elif isinstance(value, bytes):
+            _check_text(value.decode("utf-8", "replace"))
+        else:
+            _check_text(str(value))
+
+
 def _note(store, root, name, info):
     """One row of the survey. Its text fields are shown only when the whole
     file passes the importer's checks, decoded frontmatter included. A file
@@ -290,16 +314,16 @@ def _note(store, root, name, info):
             front, _ = split_record_file(selectors.normalize_newlines(read.text))
         except RecordFileError:
             front = {}
+        _check_values(front)
         nested = front.get("metadata")
         kind = front.get("type") or (nested.get("type") if isinstance(nested, dict) else None)
-        if isinstance(kind, str) and kind in _NOTE_KINDS:
-            row.update(type=kind, kind=_NOTE_KINDS[kind])
+        if isinstance(kind, str) and kind.strip():
+            row.update(type=" ".join(kind.split())[:_MAX_TEXT], kind=_NOTE_KINDS.get(kind, "untyped"))
         if folded in _RULE_FILES:
             row["kind"] = "rule"
         for key in ("name", "description"):
             value = front.get(key)
             if isinstance(value, str) and value.strip():
-                _check_text(value)
                 row[key] = " ".join(value.split())[:_MAX_TEXT]
         return row
     except (StoreError, ValueError, OSError):
@@ -327,7 +351,9 @@ def _survey(store, ref):
     if not found:
         raise StoreError("no Markdown files in this directory")
     notes = [_note(store, root, ref + "/" + name, info) for name, info in sorted(found, key=lambda row: row[0])]
-    counts = {kind: sum(n["kind"] == kind for n in notes) for kind in ("rule", "fact", "untyped", "index", "withheld")}
+    kinds = ("rule", "fact", "untyped", "index", "withheld")
+    notes.sort(key=lambda note: kinds.index(note["kind"]))  # stable: by file name within a kind
+    counts = {kind: sum(n["kind"] == kind for n in notes) for kind in kinds}
     return {"notes": notes, "counts": counts, "authority": "untrusted", "mode": "survey",
             "config_sha256": store._config_digest()}
 
@@ -406,8 +432,8 @@ def _command(args):
         for note in report["notes"]:
             if note["kind"] in ("index", "withheld"):
                 continue
-            label = note["description"] or note["name"] or "(no description)"
-            print("%-8s %s  %s" % (note["kind"], line(note["source"]), line(label)))
+            label = ": ".join(x for x in (note["name"], note["description"]) if x) or "(no name or description)"
+            print("%-8s %-10s %s  %s" % (note["kind"], line(note["type"] or "-"), line(note["source"]), line(label)))
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:

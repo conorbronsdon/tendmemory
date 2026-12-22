@@ -85,7 +85,7 @@ tendmem --store memory import notes --by-note
 
 This lists one row per Markdown file directly inside the folder, using the
 `name`, `description` and `type` in its frontmatter (`type` may also sit
-under `metadata`). It writes and stages nothing.
+under `metadata`). Rules come first. It writes and stages nothing.
 
 | Kind | Which notes |
 |---|---|
