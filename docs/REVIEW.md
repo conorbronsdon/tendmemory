@@ -167,7 +167,8 @@ Rejecting one twin does not stop the other you accepted.
 
 To replace an undecided add whose source changed, run `tendmem review RUN`
 first. Only if it reports that a selected span changed, accept and apply
-the add: apply then records it as stale and writes nothing. If no selected
+the add. Apply reads the spans again: if they still differ, it records the
+add as stale and writes nothing. Check its result. If no selected
 span changed (the edit was elsewhere in the file, or was undone), the
 add is not stale, and **apply can write it as an active record**. If it does,
 retract that record before the replacement can apply. Rejecting the old add instead makes check 7 refuse
