@@ -1,6 +1,7 @@
 """The tendmem command line, end to end."""
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 import pytest
 
@@ -156,13 +157,23 @@ def test_an_unknown_id_says_where_ids_are_shown(tmp_path, capsys, command, given
     capsys.readouterr()
     assert run("--store", store, command, given) == 1
     out, err = capsys.readouterr()
-    assert not out and "refused: " in err and "tendmem recall WORDS shows each one in brackets" in err
-    assert ("--valid-at DATE" in err and "--believed-at DATE" in err) == (command == "history")
+    assert not out and "refused: " in err and "tendmem recall WORDS shows each current one in brackets" in err
+    assert "--believed-at DATE" in err and ("--valid-at DATE" in err) == (command == "history")
     assert "project-tests-fast" not in err      # never guesses or names a record
     # Following the hint works.
     assert run("--store", store, "recall", "make") == 0
     assert "project-tests-fast" in capsys.readouterr().out
     assert run("--store", store, command, "project-tests-fast") == 0
+    if command == "history":
+        today = datetime.now(timezone.utc).date().isoformat()
+        capsys.readouterr()
+        assert run("--store", store, "history", "--believed-at", today) == 0
+        assert "[history project-tests-fast" in capsys.readouterr().out
+        # With a date, a mistyped ID is refused too, never answered with "no records".
+        for when in ("--valid-at", "--believed-at"):
+            assert run("--store", store, "history", given, when, today) == 1
+            assert "in brackets" in capsys.readouterr().err
+            assert run("--store", store, "history", "project-tests-fast", when, today) == 0
 
 
 def test_doctor_mentions_contradiction_checks_in_a_large_store(tmp_path, capsys, monkeypatch):
@@ -180,8 +191,8 @@ def test_doctor_mentions_contradiction_checks_in_a_large_store(tmp_path, capsys,
     assert run("--store", store, "doctor") == 0
     out = capsys.readouterr().out
     assert "contradiction checks are off, with 1 records held" in out
-    fix = out.split("run: tendmem ")[1].splitlines()[0]
-    assert run("--store", store, *fix.split()) == 0
+    on, plan = out.split("on with tendmem ")[1].splitlines()[0].split(", then give your agent the plan from tendmem ")
+    assert run("--store", store, *on.split()) == 0 and run("--store", store, *plan.split()) == 0
     capsys.readouterr()
     assert run("--store", store, "doctor") == 0
     assert "contradiction checks are off" not in capsys.readouterr().out

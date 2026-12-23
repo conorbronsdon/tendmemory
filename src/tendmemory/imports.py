@@ -22,7 +22,7 @@ from .recordfile import split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
 from .spans import span_digest
-from .store import CONTRADICTION_ON, CaptureInput, SourceInput, Store, StoreError, refuses_unfinished_restore
+from .store import CONTRADICTION_ON, CONTRADICTION_RUN, CaptureInput, SourceInput, Store, StoreError, refuses_unfinished_restore
 from .textsafe import fold, line
 
 _MAX_FILES = 50
@@ -565,7 +565,8 @@ def _command(args):
             print("Stopped at item %d. %s" % (result["stopped_at"], result["reason"]))
     if unchecked:
         print("Contradiction checks are off, so nothing looks for imported memories that disagree. After you "
-              "apply these, run: " + CONTRADICTION_ON, file=sys.stderr)
+              "apply these, turn them on with %s, then give your agent the plan from %s"
+              % (CONTRADICTION_ON, CONTRADICTION_RUN), file=sys.stderr)
     if result["stopped_at"]:
         return EXIT_PARTIAL if result["staged"] else EXIT_REFUSED
     return 0

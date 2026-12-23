@@ -327,8 +327,8 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     sha = out.split("--stage ")[1].split()[0]
     assert cli.main([*command, "--stage", sha, "--item", "1"]) == 0
     out, err = capsys.readouterr()
-    fix = err.split("Contradiction checks are off")[1].split("run: tendmem ")[1].strip()
-    assert cli.main(["--store", "memory", *fix.split()]) == 0
+    on, plan = err.split("on with tendmem ")[1].strip().split(", then give your agent the plan from tendmem ")
+    assert cli.main(["--store", "memory", *on.split()]) == 0 and cli.main(["--store", "memory", *plan.split()]) == 0
     capsys.readouterr()
     assert "From the store directory" in out and "inbox show" in out and "Build with make." not in out
     assert cli.main(["--store", "memory", "inbox", "list"]) == 0

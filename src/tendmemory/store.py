@@ -719,6 +719,7 @@ class Eligibility:
 # doctor mentions the contradiction curator from this many records.
 MANY_RECORDS = 100
 CONTRADICTION_ON = "tendmem config set curators.contradiction on"
+CONTRADICTION_RUN = "tendmem curate contradiction --plan"
 
 
 @dataclass
@@ -3691,7 +3692,8 @@ class Store:
         held = sum(1 for _ in self.iter_record_files(("records",)))
         if held >= MANY_RECORDS and not cfg.curator_enabled(self.config, "contradiction"):
             report.info.append("contradiction checks are off, with %d records held. To look for memories that "
-                               "disagree, run: %s" % (held, CONTRADICTION_ON))
+                               "disagree, turn them on with %s, then give your agent the plan from %s"
+                               % (held, CONTRADICTION_ON, CONTRADICTION_RUN))
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)

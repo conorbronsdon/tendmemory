@@ -306,7 +306,8 @@ def cmd_recall(args) -> int:
     return 0
 
 
-_FIND_ID = "This needs a record ID. tendmem recall WORDS shows each one in brackets"
+_FIND_ID = ("This needs a record ID. tendmem recall WORDS shows each current one in brackets, and "
+            "tendmem history --believed-at DATE lists those the store held on a day")
 
 
 def cmd_why(args) -> int:
@@ -344,7 +345,7 @@ def cmd_history(args) -> int:
     try:
         result = history(store, args.id, args.valid_at, args.believed_at)
     except NoRecord as exc:
-        raise StoreError("%s. %s. To see the whole store on a day, use --valid-at DATE or --believed-at DATE"
+        raise StoreError("%s. %s. --valid-at DATE lists what was true on a day instead"
                          % (exc, _FIND_ID)) from None
     if args.json:
         _json_out(result)
