@@ -48,6 +48,7 @@ CAPTURE = """([links, reading]) => {
   page.querySelector("title").textContent = "Memory explorer, recorded copy | tendmemory";
   page.querySelector("#checked").textContent = "Recorded copy";
   page.querySelector("#checked").removeAttribute("role");
+  page.querySelector("#results").setAttribute("aria-label", "Results");  // arrow keys need the script
   page.querySelector("body").classList.toggle("reading", reading);
   for (const old of find("button")) {
     const name = old.querySelector(".title,.connection strong")?.textContent
