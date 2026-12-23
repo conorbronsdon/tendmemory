@@ -174,6 +174,7 @@ class GateContext:
     review: dict | None = None       # at apply: {"run", "seq", "by", "statements"}
     reserved: set | None = None      # at curate: ids open adds already hold (pattern)
     applied: list | None = None      # at apply: (run, item, digests) of applied adds, loaded once
+    respelled: dict = field(default_factory=dict)   # rejected adds under their files' current names
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -679,8 +680,8 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         # a rejection and counts as the same file.
         # The canonical name passes the same shape checks as the proposal;
         # one that does not is not stored, and the ref stays as given.
-        canonical = _canonical_ref(store, norm["ref"])
-        if canonical != norm["ref"] and not (personal_data_shapes(canonical) or find_credentials(canonical)):
+        canonical = _stored_ref(store, norm["ref"])
+        if canonical != norm["ref"]:
             # Classify the spelling that is stored: registry matching is
             # exact, so curate, review and apply must see the same ref.
             norm, entry, why_not = _evidence(store, dict(e, ref=canonical), n, payload["claim"], {}, ctx,
@@ -706,7 +707,7 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         raise _Reject("an add rests on spans in at least %d different files; one place is not a pattern"
                       % pattern.MIN_EVIDENCE)
     item["evidence"] = evidence
-    if ctx.phase == "curate" and repeats_rejection(store, item):
+    if ctx.phase == "curate" and repeats_rejection(store, item, ctx.respelled):
         raise _Reject("repeats a rejected proposal with no new evidence (check 7)")
     if ctx.phase == "apply":
         # One correction is one record: an add is refused when an add that
@@ -764,6 +765,36 @@ def _canonical_ref(store, ref):
         return ref
     rel = "/".join(spelled)
     return rel if rel and is_local_ref(rel) else ref
+
+
+def _stored_ref(store, ref):
+    """The spelling of a ref a run stores: the canonical one, unless that
+    holds a personal-data or credential shape; then the ref as given."""
+    from .credentials import find_credentials
+    from .sidecar import personal_data_shapes
+
+    canonical = _canonical_ref(store, ref)
+    return ref if personal_data_shapes(canonical) or find_credentials(canonical) else canonical
+
+
+def respell(store, item: dict) -> dict:
+    """A stored add with each evidence ref in the spelling a new add would
+    store now. An add's span digests bind the file name, so a file renamed
+    only by case would otherwise no longer match itself (issue 78). For
+    comparison keys only; the stored item and its digests never change."""
+    if item.get("action") != "add":
+        return item
+
+    def now(ref):
+        try:
+            current = _stored_ref(store, ref)
+        except ValueError:  # a name this file system cannot encode
+            return ref
+        # Case only: a link put at the old name leads to another file, which
+        # the earlier add never cited.
+        return current if current.casefold() == ref.casefold() else ref
+
+    return dict(item, evidence=[dict(e, ref=now(e["ref"])) for e in item["evidence"]])
 
 
 def _strings(value):

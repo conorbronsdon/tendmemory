@@ -2142,6 +2142,15 @@ Numbered after slice C's 71 to 93.
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape
     is not stored; the ref stays as given.
+    Stored refs keep the spelling of their day, so before comparing, open,
+    applied and rejected adds are put under their files' current names by
+    the same rule (issue 78): renaming a file by case only does not make its
+    passages new. The log holds digests only, so a rejected add's names come
+    from its run, and only while the run's item still has the digests the
+    log recorded. If the run is gone or was edited, the logged digests
+    alone decide. On a case-sensitive file system where two current names
+    differ only by case, neither is taken for the renamed file, so that
+    rename does count as a new path.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
     (no selector), and a digest of each cited locator. Accepted limits:

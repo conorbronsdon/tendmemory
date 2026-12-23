@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from conftest import basic_input, commit_files
-from tendmemory import curate, pattern, review
+from tendmemory import curate, gate, pattern, review
+from tendmemory import proposals as proposals_module
 from tendmemory.cli import main
 from tendmemory.proposals import ProposalError, load_run, record_digest, rejections
 from tendmemory.store import StoreError
@@ -743,6 +744,88 @@ def test_another_spelling_of_a_path_does_not_evade_a_rejection(pstore, src, resp
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
 
 
+def _rename_by_case(src):
+    """Rename both session files by case only. The old name still folds to
+    the new one, so this runs on case-sensitive file systems too."""
+    for name in ("a", "b"):
+        (src / "notes" / ("session-%s.md" % name)).rename(src / "notes" / ("Session-%s.md" % name.upper()))
+    return [heading("notes/Session-A.md"), heading("notes/Session-B.md")]
+
+
+@pytest.mark.parametrize("state", ["rejected", "open", "applied"])
+def test_a_case_only_rename_does_not_evade_an_earlier_add(pstore, src, state):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    if state == "rejected":
+        review.decide(pstore, first.run, reject=["pattern-001"], confirm_as_person=True)
+    elif state == "applied":
+        assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    stored = (pstore.root / "proposals" / first.run / "proposals.json").read_bytes()
+    result = curate.curate(pstore, "pattern", proposals=[
+        add(subject="project/infra/commit-checks", evidence=_rename_by_case(src))])
+    assert not result.items
+    assert {"rejected": "check 7", "open": "awaits review in " + first.run,
+            "applied": "applied in " + first.run}[state] in result.rejected[0]["reasons"][0]
+    assert (pstore.root / "proposals" / first.run / "proposals.json").read_bytes() == stored
+
+
+@pytest.mark.parametrize("decoy_first", [True, False])
+def test_a_conflicting_log_entry_does_not_hide_a_rejection(pstore, src, decoy_first):
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    review.decide(pstore, first.run, reject=["pattern-001"], confirm_as_person=True)
+    log = pstore.root / "rejections.jsonl"
+    genuine = log.read_text(encoding="utf-8")
+    decoy = json.dumps(dict(json.loads(genuine), evidence=["0" * 64])) + "\n"
+    log.write_text(decoy + genuine if decoy_first else genuine + decoy, encoding="utf-8")
+    assert len(rejections(pstore)) == 2
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=_rename_by_case(src))])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def test_a_case_only_rename_does_not_evade_the_apply_twin_check(pstore, src, monkeypatch):
+    from tendmemory import proposals
+
+    first = curate.curate(pstore, "pattern", proposals=[add()])
+    assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
+    evidence = _rename_by_case(src)
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False)
+        twin = curate.curate(pstore, "pattern", proposals=[add(subject="project/infra/commit-checks",
+                                                              evidence=evidence)])
+    result = accept_and_apply(pstore, twin.run)
+    assert not result.applied and result.refused[0]["reasons"] == [
+        "an add with the same evidence applied in %s and its record is active" % first.run]
+
+
+def test_twins_in_one_apply_match_after_a_case_only_rename(pstore, src, monkeypatch):
+    from tendmemory import proposals
+
+    if not (src / "notes" / "Session-B.md").exists():
+        pytest.skip("this file system is case-sensitive, so the reviewed refs no longer read")
+    with monkeypatch.context() as m:
+        m.setattr(proposals, "repeats", lambda *args: False)
+        run = curate.curate(pstore, "pattern", proposals=[
+            add(), add(subject="project/infra/commit-checks")]).run
+    decision = review.decide(pstore, run, accept=["pattern-001", "pattern-002"], confirm_as_person=True)
+    _rename_by_case(src)
+    result = review.apply(pstore, run, decision["review_sha256"])
+    assert result.applied == ["pattern-001"] and [r["id"] for r in result.refused] == ["pattern-002"]
+
+
+def test_a_run_edited_after_its_rejection_does_not_widen_it(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    path = pstore.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    commit_files(src, {"notes/session-c.md": "# C\n\n## Correction\n\nUse make test-fast once more.\n"})
+    other = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/session-b.md"), heading("notes/session-c.md")])])
+    data["items"][0]["evidence"] = other.items[0]["evidence"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_run(pstore, run)  # still a valid run, with other evidence
+    entry, = rejections(pstore)
+    assert proposals_module._respelled_rejection(pstore, entry) == []
+
+
 def test_a_kept_add_records_the_on_disk_spelling(pstore, src, respell):
     kept = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("Notes/SESSION-A.md"), heading("notes/session-b.md")])])
@@ -1285,3 +1368,43 @@ def test_other_evidence_under_any_subject_is_still_its_own_change(pstore, src, s
         assert accept_and_apply(pstore, first.run).applied == ["pattern-001"]
     result = curate.curate(pstore, "pattern", proposals=[other, new_file])
     assert [i["record"]["subject"] for i in result.items] == [OTHER, "project/infra/fast-tests"], result.rejected
+
+
+def test_a_stored_ref_the_file_system_cannot_encode_keeps_its_spelling(pstore, monkeypatch):
+    """An edited old run must not stop a later pattern pass."""
+    import pathlib
+
+    resolve = pathlib.Path.resolve
+
+    def unencodable(self, strict=False):
+        if "\ud800" in str(self):
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return resolve(self, strict)
+
+    item = add(evidence=[heading("notes/\ud800.md"), heading("NOTES/session-b.md")])
+    monkeypatch.setattr(pathlib.Path, "resolve", unencodable)
+    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/\ud800.md", "notes/session-b.md"]
+
+
+def test_an_edited_unencodable_ref_does_not_refuse_an_unrelated_add(pstore, src):
+    run = curate.curate(pstore, "pattern", proposals=[add()]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    path = pstore.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["items"][0]["evidence"][0]["ref"] = "notes/\ud800.md"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_run(pstore, run)  # still passes the stored shape checks
+    entry, = rejections(pstore)
+    assert proposals_module._respelled_rejection(pstore, entry) == []
+    for name in ("c", "d"):
+        commit_files(src, {"notes/session-%s.md" % name: "# %s\n\n## Correction\n\nUse tabs in %s.\n" % (name, name)})
+    other = curate.curate(pstore, "pattern", proposals=[add(subject="project/style/tabs", evidence=[
+        heading("notes/session-c.md"), heading("notes/session-d.md")])])
+    assert len(other.items) == 1, other.rejected
+
+
+def test_a_name_that_now_leads_to_another_file_is_not_a_case_rename(pstore, monkeypatch):
+    monkeypatch.setattr(gate, "_stored_ref", lambda store, ref: {
+        "notes/session-a.md": "notes/other.md", "notes/session-b.md": "Notes/Session-B.md"}[ref])
+    item = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md")])
+    assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/session-a.md", "Notes/Session-B.md"]

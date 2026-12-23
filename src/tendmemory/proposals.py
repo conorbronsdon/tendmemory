@@ -778,13 +778,46 @@ def repeats(key: tuple, theirs) -> bool:
     return bool(spans <= theirs or (files and files <= theirs and spans & theirs))
 
 
-def repeats_rejection(store, item: dict):
-    """The rejection entry this item repeats with no new evidence, or None."""
+def _respelled_rejection(store, entry: dict) -> list:
+    """A rejected add's digests with its files under their current names, or
+    [] when the run cannot say. The log keeps digests only, so the names come
+    from the run, and only while its item still has the digests the log
+    recorded: an edited run cannot widen a rejection."""
+    from .gate import respell
+
+    try:
+        items = load_run(store, entry["run"])["items"]
+    except ProposalError:
+        return []
+    item = next((i for i in items if i["id"] == entry["item"]), None)
+    try:
+        if item is None or item["action"] != "add" or _digests(item) != entry["evidence"]:
+            return []
+        return _digests(respell(store, item))
+    except ValueError:  # an edited ref no digest can encode
+        return []
+
+
+def repeats_rejection(store, item: dict, respelled: dict | None = None):
+    """The rejection entry this item repeats with no new evidence, or None.
+    An add is also compared with each rejected add as its files are named
+    now; `respelled` keeps those digests for the rest of the pass."""
+    respelled = {} if respelled is None else respelled
     action, target = rejection_key(item)
     key = evidence_key(item)
     for entry in rejections(store):
-        if _same_rejection(action, target, entry) and repeats(key, entry.get("evidence") or []):
+        if not _same_rejection(action, target, entry):
+            continue
+        if repeats(key, entry.get("evidence") or []):
             return entry
+        if action == "add":
+            # The evidence too: the answer depends on it, and an entry whose
+            # digests don't match its run must not answer for one whose do.
+            name = (entry["run"], entry["item"], tuple(entry["evidence"]))
+            if name not in respelled:
+                respelled[name] = _respelled_rejection(store, entry)
+            if repeats(key, respelled[name]):
+                return entry
     return None
 
 
