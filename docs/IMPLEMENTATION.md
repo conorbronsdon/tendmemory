@@ -2111,7 +2111,9 @@ Numbered after slice C's 71 to 93.
     an open add in an earlier run, an add kept earlier in the pass, or an
     add that applied and whose record (stamped with that run's id) is
     still active, so one recurring correction is one change however its
-    subject is worded. The applied adds come from the record read the open
+    subject is worded. Curate compares an applied add in both directions,
+    as apply does (issue 79), and an open add in one, so a person can still
+    choose a wider add over an open narrower one. The applied adds come from the record read the open
     check already makes for each accepted add, so the rule reads no extra
     run or record; an applied add whose record was retracted, superseded
     or erased holds nothing, and a run refused whole holds nothing either.

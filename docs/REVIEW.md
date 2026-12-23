@@ -162,10 +162,17 @@ two repeat each other by the span rule either way: accepting both of two
 twins writes one record, whichever applies first. Two adds can both be
 written only if they share no span, or each cites a file the other does
 not and neither covers all of the other's spans.
-Rejecting one twin does not stop the other you accepted. To replace an
-undecided add whose source changed, accept and apply it first so apply
-records it as stale; rejecting it instead makes check 7 refuse the
-replacement too, since the replacement still cites its unchanged spans
+Curate already refuses an add that would lose to an applied one this way.
+Rejecting one twin does not stop the other you accepted.
+
+To replace an undecided add whose source changed, run `tendmem review RUN`
+first. Only if it reports that a selected span changed, accept and apply
+the add. Apply reads the spans again: if they still differ, it records the
+add as stale and writes nothing. Check its result. If no selected
+span changed (the edit was elsewhere in the file, or was undone), the
+add is not stale, and **apply can write it as an active record**. If it does,
+retract that record before the replacement can apply. Rejecting the old add instead makes check 7 refuse
+the replacement too, since the replacement still cites its unchanged spans
 (#71). Run the
 curator again for a fresh proposal; a follow-up flag needs an existing
 record, so `--follow-up` does not apply to an add.

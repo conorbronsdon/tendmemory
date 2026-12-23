@@ -779,7 +779,10 @@ not. An add sharing no span with it is judged on its own. A span is its text in 
 The same span rule keeps one recurring correction to one change whatever
 its subject: an add that repeats an add kept earlier in the pass, one
 still open in an earlier run, or one that applied and whose record is
-still active is refused, under any subject. Rejections are checked at
+still active is refused, under any subject. An applied add is compared in
+both directions at curate, as at apply, so a wider add that apply would
+refuse is never sent to review; an open one is compared in one direction,
+so a person can still choose the wider add. Rejections are checked at
 curate. At apply an add is refused if it and an add whose record is still
 active repeat each other by that rule in either direction, so twins
 accepted together write one record whatever the apply order. Two adds can
