@@ -718,8 +718,9 @@ class Eligibility:
 
 # doctor mentions the contradiction curator from this many records.
 MANY_RECORDS = 100
-CONTRADICTION_ON = "tendmem config set curators.contradiction on"
-CONTRADICTION_RUN = "tendmem curate contradiction --plan"
+# --store . keeps a TENDMEM_STORE set to another store from taking these.
+CONTRADICTION_ON = "tendmem --store . config set curators.contradiction on"
+CONTRADICTION_RUN = "tendmem --store . curate contradiction --plan"
 
 
 @dataclass

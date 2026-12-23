@@ -194,9 +194,13 @@ def test_doctor_mentions_contradiction_checks_in_a_large_store(tmp_path, capsys,
     on, plan = out.split("on with tendmem ")[1].splitlines()[0].split(", then give your agent the plan from tendmem ")
     # As printed, from the directory it names.
     assert "from the store directory" in out
-    monkeypatch.delenv("TENDMEM_STORE", raising=False)
+    other = str(tmp_path / "other")
+    assert run("init", other) == 0
+    before = (tmp_path / "other" / "config.yaml").read_bytes()
+    monkeypatch.setenv("TENDMEM_STORE", other)
     monkeypatch.chdir(store)
     assert run(*on.split()) == 0 and run(*plan.split()) == 0
+    assert (tmp_path / "other" / "config.yaml").read_bytes() == before
     capsys.readouterr()
     assert run("--store", store, "doctor") == 0
     assert "contradiction checks are off" not in capsys.readouterr().out

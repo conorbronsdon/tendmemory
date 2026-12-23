@@ -330,7 +330,7 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     on, plan = err.split("on with tendmem ")[1].strip().split(", then give your agent the plan from tendmem ")
     assert "from the store directory" in err
     with monkeypatch.context() as there:       # as printed, from the directory it names
-        there.delenv("TENDMEM_STORE", raising=False)
+        there.setenv("TENDMEM_STORE", str(tmp_path / "elsewhere"))
         there.chdir("memory")
         assert cli.main(on.split()) == 0 and cli.main(plan.split()) == 0
     capsys.readouterr()
