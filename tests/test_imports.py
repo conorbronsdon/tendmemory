@@ -633,9 +633,13 @@ def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, mo
 
 def test_no_contradiction_notice_when_the_curator_is_on_or_nothing_is_staged(sstore, src, monkeypatch, capsys):
     (src / "notes.md").write_text("- Builds use make.\n", encoding="utf-8")
+    args = ["--store", str(sstore.root), "import", "notes.md"]
+    # Off, with nothing staged.
+    assert cli.main([*args, "--stage", "0" * 64, "--json"]) == 1
+    out, err = capsys.readouterr()
+    assert "ontradiction" not in out + err
     assert cli.main(["--store", str(sstore.root), "config", "set", "curators.contradiction", "on"]) == 0
     capsys.readouterr()
-    args = ["--store", str(sstore.root), "import", "notes.md"]
     assert cli.main([*args, "--json"]) == 0
     sha = json.loads(capsys.readouterr().out)["sha256"]
     assert cli.main([*args, "--stage", "0" * 64]) == 1

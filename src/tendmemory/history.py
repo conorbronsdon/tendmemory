@@ -175,7 +175,9 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
     elif rid is not None:
         # An id narrows a store-wide date query to that record's chain.
         chain = {r.get("id") for r in _chain(store, rid)}
-        if not chain:   # a mistyped id is not an answer about that day
+        if not chain and rid in {r.get("id") for r in records}:
+            chain = {rid}   # held that day, and its file is gone since
+        if not chain:       # a mistyped id is not an answer about that day
             raise NoRecord("no record %s" % rid)
         records = [r for r in records if r.get("id") in chain]
     return {"class": "history", "evidence": False, "notice": NOT_EVIDENCE,
