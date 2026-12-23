@@ -1,3 +1,35 @@
+# Releases
+
+## Publish a pre-release
+
+An alpha or beta goes to PyPI so people can install a fixed version. It does
+not claim any of the 1.0 gates below.
+
+**Once, by the maintainer**
+
+1. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/):
+   project `tendmemory`, owner `conorbronsdon`, repository `tendmemory`,
+   workflow `publish.yml`, environment `pypi`. No token is created or stored.
+2. In the repository settings, create the environment `pypi`. Add the
+   maintainer as a required reviewer and allow only tags that match `v*`.
+
+**For each release**
+
+1. In a pull request, set the version in `pyproject.toml`,
+   `src/tendmemory/__init__.py` and `npm/package.json`
+   (`python npm/check_version.py` checks them) and put the date in the
+   [changelog](../CHANGELOG.md).
+2. After it merges and CI passes on `main`, tag that commit `v` plus the
+   version, such as `v0.1.0a1`, and push the tag.
+3. The [publish workflow](../.github/workflows/publish.yml) builds the
+   package, installs the wheel in a clean environment and runs the packaged
+   checks. It then waits for the maintainer to approve the upload.
+4. Install the published version on a clean machine, then create the GitHub
+   release from the tag, marked as a pre-release.
+
+PyPI never accepts the same version twice. If a release is broken, yank it
+and publish the next number.
+
 # Checking the 1.0 release evidence
 
 The [roadmap](ROADMAP.md#10-freeze-and-feedback) defines the exit criteria.

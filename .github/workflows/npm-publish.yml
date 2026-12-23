@@ -1,0 +1,55 @@
+# Publishes the npx launcher. Started by hand, after the Python version it runs
+# is on PyPI, and waits for approval in the `npm-publish` environment.
+# See npm/RELEASING.md.
+name: npm-publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm exchanges for a publish credential
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Versions match
+        run: python npm/check_version.py
+      - name: Version check tests
+        run: python npm/test_check_version.py
+      - name: Launcher tests
+        working-directory: npm
+        run: npm test
+      - name: The pinned version is on PyPI
+        run: |
+          pin=$(node -p "require('./npm/package.json').tendmemory.pythonVersion")
+          curl -fsS "https://pypi.org/pypi/tendmemory/${pin}/json" > /dev/null
+      - name: npm supports trusted publishing
+        run: |
+          node -e "
+            const [a,b,c] = require('child_process').execFileSync('npm', ['--version']).toString().trim().split('.').map(Number);
+            if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) { console.error('npm 11.5.1+ needed'); process.exit(1); }
+          "
+      - name: Publish
+        working-directory: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          case "$version" in
+            *-*) tag=next ;;
+            *) tag=latest ;;
+          esac
+          npm publish --access public --provenance --tag "$tag"

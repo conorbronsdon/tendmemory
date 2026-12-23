@@ -1,13 +1,25 @@
 [build-system]
-requires = ["hatchling>=1.18"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "tendmemory"
-version = "0.1.0.dev0"
+version = "0.1.0a1"
 description = "Agent memory that reads the source before it answers, and expires what it cannot check."
-readme = "README.md"
+readme = "PYPI.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Conor Bronsdon" }]
+keywords = ["agents", "memory", "coding-agents", "mcp", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
 requires-python = ">=3.10"
 dependencies = [
   "pyyaml>=6.0",
@@ -19,10 +31,23 @@ dependencies = [
 test = ["pytest>=7"]
 keyring = ["keyring>=24"]
 
+[project.urls]
+Homepage = "https://tendmemory.com/"
+Documentation = "https://tendmemory.com/docs/INSTALL"
+Source = "https://github.com/conorbronsdon/tendmemory"
+Issues = "https://github.com/conorbronsdon/tendmemory/issues"
+Changelog = "https://github.com/conorbronsdon/tendmemory/blob/main/CHANGELOG.md"
+
 [project.scripts]
 tendmem = "tendmemory.cli:main"
 
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4" # upload tools do not accept 2.5 yet
+include = ["/src", "/tests", "/conformance", "/eval", "/examples", "/docs", "/ci",
+  "/CHANGELOG.md", "/PYPI.md", "/README.md", "/SECURITY.md", "/CONTRIBUTING.md", "/LICENSE", "/NOTICE"]
+
 [tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4" # upload tools do not accept 2.5 yet
 packages = ["src/tendmemory"]
 
 [tool.pytest.ini_options]
