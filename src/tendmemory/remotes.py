@@ -85,31 +85,45 @@ def _output(git, store, good, *args):
     return proc.stdout if proc.returncode in good else None
 
 
-def events(store) -> list:
+def _read(store) -> str | None:
+    """The ledger's text as it is on disk, or None when there is no file. One
+    that cannot be read is never taken for an empty one."""
+    from .store import StoreError
+
     try:
-        text = read_text(store.root / LEDGER)
-    except OSError:
-        return []
-    out = []
-    for line in text.splitlines():
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
-                and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
-            # An earlier version recorded every name as given, unsafe or not.
-            out.append(dict(entry, name=sanitize_name(entry["name"])))
-    return out
+        return read_text(store.root / LEDGER)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise StoreError("remotes.jsonl cannot be read (%s)" % type(exc).__name__) from None
 
 
-def ledger_state(store, pending=()) -> list:
+def _event(row: str) -> dict | None:
+    """The event on one line of the ledger, or None when it holds none."""
+    try:
+        entry = json.loads(row)
+    except ValueError:
+        return None
+    if isinstance(entry, dict) and entry.get("event") in ("added", "removed") \
+            and isinstance(entry.get("name"), str) and isinstance(entry.get("url"), str):
+        # An earlier version recorded every name as given, unsafe or not.
+        return dict(entry, name=sanitize_name(entry["name"]))
+    return None
+
+
+def events(store, text=None) -> list:
+    """The events in the ledger, or in text when the caller has read it."""
+    text = _read(store) if text is None else text
+    return [e for e in map(_event, (text or "").split("\n")) if e]
+
+
+def ledger_state(store, pending=(), text=None) -> list:
     """One entry per remote in the ledger: name, url, added_at,
     removed_at (None while it is configured), in the order first seen.
     pending adds events not yet written, so a caller can show the state
     before it decides to append them."""
     out = []
-    for e in events(store) + list(pending):
+    for e in events(store, text) + list(pending):
         open_ = [x for x in out if x["name"] == e["name"] and x["url"] == e["url"] and x["removed_at"] is None]
         if e["event"] == "added" and (not open_ or e["name"] == HIDDEN):
             out.append({"name": e["name"], "url": e["url"], "added_at": e.get("at"), "removed_at": None})
@@ -118,13 +132,13 @@ def ledger_state(store, pending=()) -> list:
     return out
 
 
-def differences(store, via: str) -> list:
+def differences(store, via: str, text=None) -> list:
     """The events that would bring the ledger in line with git's remotes."""
     from .store import _ts
 
     at = _ts(store.clock())
     now = configured(store)
-    state = ledger_state(store)
+    state = ledger_state(store, text=text)
     out = []
     for entry in state:
         if entry["removed_at"] is not None:
@@ -136,6 +150,10 @@ def differences(store, via: str) -> list:
     for name, url in now:
         out.append({"event": "added", "name": name, "url": url, "at": at, "via": via})
     return out
+
+
+def _line(event: dict) -> str:
+    return json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
 
 
 def append(store, new) -> bool:
@@ -157,7 +175,7 @@ def append(store, new) -> bool:
         if cut:  # an earlier write stopped partway: never add to its line
             fh.write("\n")
         for e in new:
-            fh.write(json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n")
+            fh.write(_line(e))
     return True
 
 
@@ -174,15 +192,18 @@ def _commit_ledger(store, message: str, expect=None) -> None:
     store._commit([path], message, expect=None if expect is None else {path: expect})
 
 
-def _as_stored(store, data: bytes) -> set:
-    """What Git may hold for a ledger of these bytes, as (mode, blob id):
-    them exactly, or with CRLF stored as LF. Anything else, such as a clean
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def _as_stored(store, text: str) -> set:
+    """What Git may hold for a ledger with this text, as (mode, blob id): its
+    bytes exactly, or with CRLF stored as LF. Anything else, such as a clean
     filter that drops an event, is another ledger."""
     from .store import _blob_id, _git
 
-    head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
-    return {(mode, _blob_id(blob, head)) for mode in ("100644", "100755")
-            for blob in (data, data.replace(b"\r\n", b"\n"))}
+    data, head = text.encode("utf-8"), _git(store.root, "rev-parse", "HEAD").stdout.strip()
+    return {(mode, _blob_id(blob, head)) for mode in ("100644", "100755") for blob in (data, _lf(data))}
 
 
 def _committed(store):
@@ -191,6 +212,61 @@ def _committed(store):
 
     found = _git(store.root, "ls-tree", "HEAD", "--", LEDGER).stdout.split()
     return (found[0], found[2]) if found else None
+
+
+def _staged(store) -> list:
+    """The ledger's (mode, blob id) for each entry in the index: one, or none,
+    or several in an unresolved merge."""
+    from .store import _git
+
+    rows = _git(store.root, "ls-files", "-s", "--", LEDGER).stdout.splitlines()
+    return [tuple(row.split()[:2]) for row in rows]
+
+
+def _baseline(store) -> tuple:
+    """(the ledger's text or None, its entry in HEAD, its entries in the
+    index), read once, before `_record` writes anything. The rule: the file
+    is HEAD's ledger, with nothing after it but whole events, and the index
+    holds one of those two. Then committing the file with more events at its
+    end loses nothing that was committed, staged or written."""
+    from .erase import _git_bytes
+    from .sidecar import SidecarError, guard_paths
+    from .store import StoreError
+
+    def refuse(why):
+        raise StoreError("%s. Nothing was changed, and the remote is still in git" % why)
+
+    try:
+        guard_paths(store.root, [store.root / LEDGER])
+        text = _read(store)
+    except (SidecarError, StoreError) as exc:
+        refuse(exc)
+    head, staged = _committed(store), _staged(store)
+    restore = ("`git checkout %s-- remotes.jsonl` in the store brings the %s one back"
+               % (("HEAD ", "committed") if head else ("", "staged")))
+    if text is None:
+        if head or staged:
+            refuse("remotes.jsonl is missing. " + restore)
+        return None, None, []
+    mine = _as_stored(store, text)
+    old = b""
+    if head in mine:
+        old = _lf(text.encode("utf-8"))
+    elif head:
+        old = _lf(_git_bytes(store, "cat-file", "blob", head[1]))
+    data = _lf(text.encode("utf-8"))
+    added = data[len(old):]
+    if not data.startswith(old) or (added and old and not old.endswith(b"\n") and not added.startswith(b"\n")):
+        refuse("remotes.jsonl does not start with the ledger that is committed, so committing it would lose "
+               "history. A Git filter on it can cause this too. Compare them with `git diff HEAD -- remotes.jsonl`; "
+               + restore)
+    if any(row.strip() and not _event(row) for row in added.decode("utf-8").split("\n")):
+        refuse("remotes.jsonl has an uncommitted line that is not a whole event, as an interrupted write leaves. "
+               "Complete that line or delete it")
+    if len(staged) > 1 or (staged[0] if staged else None) not in mine | {head}:
+        refuse("the staged remotes.jsonl is neither the committed one nor the file, and would be lost. Commit it, "
+               "or unstage it with `git reset -- remotes.jsonl`")
+    return text, head, staged
 
 
 def add(store, name: str, url: str) -> None:
@@ -206,7 +282,7 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
-        configured(store)  # refuses before git adds one it could not record
+        differences(store, "tendmem")  # refuses before git adds one it could not record
         _git(store.root, "remote", "add", "--", name, url)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: add %s" % name)
@@ -231,80 +307,87 @@ def remove(store, name: str) -> str:
             raise StoreError("git has no remote named %s" % safe if safe == name else "git has no such remote")
         # Committed before git forgets the remote, and only about this one:
         # what the ledger lacks about others is doctor's to record.
-        _record(store, safe, url)
+        held = _record(store, safe, url)
         if _git(store.root, "remote", "remove", "--", name, check=False).returncode:
             _record(store, safe)  # still configured, so say so again
             raise StoreError("git could not remove the remote %s" % safe)
         if safe == HIDDEN and url is None:  # an entry under that name can be another remote's
             return "it had no fetch URL, so remotes.jsonl may not hold it"
-        if url is None and not any(e["name"] == safe for e in ledger_state(store)):
+        if url is None and not any(e["name"] == safe for e in held):
             return "it had no fetch URL, so remotes.jsonl does not hold it"
         return "remotes.jsonl keeps it as a former remote"
 
 
-def _record(store, name: str, removing: str | None = None) -> None:
+def _record(store, name: str, removing: str | None = None) -> list:
     """Commit what the ledger lacks about one remote (its recorded name),
-    then that its URL `removing` is removed. An empty URL is one git holds;
-    None is no URL. Returns only once HEAD holds the ledger as it is on
-    disk, events an interrupted run left there included. On any failure the
-    file and its index entry are put back."""
-    from .store import StoreError, _git, _ts
+    then that its URL `removing` is removed, and return the ledger's events.
+    An empty URL is one git holds; None is no URL. Returns only once HEAD
+    holds them all, those an interrupted run left in the file included. On
+    any failure the file and its index entry are put back."""
+    from .store import StoreError, _ts
 
-    path = store.root / LEDGER
-    if _committed(store) and not path.exists():
-        raise StoreError("remotes.jsonl is missing. `git checkout HEAD -- remotes.jsonl` in the store brings it "
-                         "back. The remote is still in git")
-    new = [e for e in differences(store, "tendmem") if e["name"] == name]
+    text, head, staged = _baseline(store)
+    new = [e for e in differences(store, "tendmem", text or "") if e["name"] == name]
     if removing is not None:
         new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
                     "at": _ts(store.clock()), "via": "tendmem"})
-    before = path.stat().st_size if path.exists() else None
-    staged = _git(store.root, "ls-files", "-s", "--", LEDGER).stdout.split()
-    if len(staged) > 4:
-        raise StoreError("remotes.jsonl has an unresolved merge. The remote is still in git")
-    try:
-        append(store, new)
-        if not path.exists():
-            return  # nothing to record, now or before
-        data = path.read_bytes()  # read before the check below, so the commit is bound to what it checks
-        if new and events(store)[-len(new):] != new:
-            raise StoreError("remotes.jsonl does not read back with this change")
-        wanted = _as_stored(store, data)
-        if _committed(store) not in wanted:
+    if text is None and not new:
+        return []
+    whole = text or ""
+    if new:  # as `append` writes it
+        whole += ("\n" if whole and not whole.endswith("\n") else "") + "".join(map(_line, new))
+    wanted = _as_stored(store, whole)
+    if head not in wanted:
+        try:
+            append(store, new)
+            if _read(store) != whole:
+                raise StoreError("remotes.jsonl does not read back with this change")
             _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name), wanted)
             if _committed(store) not in wanted:  # `git commit` reads the file again
-                raise StoreError("the committed remotes.jsonl does not hold this change")
-    except BaseException as exc:
-        _put_back(store, before, staged)
-        if isinstance(exc, StoreError):
-            raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s"
-                             % exc) from None
-        raise
+                raise StoreError("the commit Git made does not hold this change. Look at it with `git show`")
+        except BaseException as exc:
+            left = _put_back(store, text, head, staged, wanted)
+            if not isinstance(exc, Exception):
+                raise
+            raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s%s"
+                             % (exc, left)) from None
+    return events(store, whole)
 
 
-def _put_back(store, size, staged) -> None:
-    """Undo an append: the ledger's size (None: no file) and its index entry
-    (`ls-files -s` fields). Not when HEAD already holds the ledger."""
-    import contextlib
-
+def _put_back(store, text, head, staged, wanted) -> str:
+    """Undo a failed `_record`, and return what could not be undone, as a
+    sentence for the person, or "". Once HEAD has moved, the index follows it."""
     from .store import StoreError, _git
 
-    path = store.root / LEDGER
-    with contextlib.suppress(OSError, StoreError):
-        if path.exists() and _committed(store) in _as_stored(store, path.read_bytes()):
-            return
-    with contextlib.suppress(OSError):
-        if size is None:
+    path, left = store.root / LEDGER, []
+    try:
+        now = _committed(store)
+        if now in wanted:
+            return ""
+        if now == head:
+            # One command, so no failure can drop the entry. It is written even
+            # when the blob is the same: Git can have kept the longer file's
+            # size, and would call this one changed by its size alone.
+            entry = ["--add", "--cacheinfo", "%s,%s,%s" % (*staged[0], LEDGER)] if staged \
+                else ["--force-remove", "--", LEDGER]
+            _git(store.root, "update-index", *entry, check=False)
+            if _staged(store) != staged:
+                left.append("its entry in the index")
+    except (OSError, StoreError):
+        left.append("its entry in the index")
+    try:
+        if text is None:
             path.unlink(missing_ok=True)
-        elif path.stat().st_size > size:
-            os.truncate(path, size)
-    # A new entry, even when the blob is the same: Git can have kept the longer
-    # file's size, and would call this one changed by its size alone.
-    with contextlib.suppress(OSError, StoreError):
-        _git(store.root, "update-index", "--force-remove", "--", LEDGER, check=False)
-        if staged:
-            _git(store.root, "update-index", "--add", "--cacheinfo", "%s,%s,%s" % (staged[0], staged[1], LEDGER),
-                 check=False)
+        elif (_read(store) or "").startswith(text):
+            os.truncate(path, len(text.encode("utf-8")))
+        if _read(store) != text:
+            left.append("the file")
+    except (OSError, StoreError):
+        left.append("the file")
+    if not left:
+        return ""
+    return (". remotes.jsonl could not be put back as it was (%s). Before you try again, check it with `git status` "
+            "and `git diff HEAD -- remotes.jsonl`" % " and ".join(left))
 
 
 def private_problem(store) -> str | None:

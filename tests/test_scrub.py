@@ -228,17 +228,12 @@ def test_a_ledger_write_cut_off_anywhere_loses_no_remote(standard, monkeypatch, 
                 raise OSError("disk full")
             return True
 
-        whole = point == "last newline" or (recorded and point == "no newline")
         with monkeypatch.context() as patch:
             patch.setattr(remotes, "append", cut)
-            if raises or not whole:
-                with pytest.raises(OSError if raises else StoreError):
-                    remotes.remove(standard, name)
-                assert git(standard.root, "remote").split() == [name]
-            else:
-                remotes.remove(standard, name)  # every event reads back, so nothing is lost
-        if git(standard.root, "remote").strip():
-            remotes.remove(standard, name)
+            with pytest.raises(StoreError, match="disk full" if raises else "does not read back"):
+                remotes.remove(standard, name)
+            assert git(standard.root, "remote").split() == [name]
+        remotes.remove(standard, name)
         assert not git(standard.root, "remote").strip()
         assert not git(standard.root, "status", "--porcelain").strip()
         entry = remotes.ledger_state(standard)[-1]
@@ -342,19 +337,178 @@ def test_a_missing_ledger_stops_the_removal(standard, capsys):
     assert git(standard.root, "remote").split() == ["zbackup"] and committed_events(standard) == ["added"]
 
 
-def test_a_refusal_keeps_a_staged_ledger_change(standard):
+def ledger_line(name, event="added"):
+    return (json.dumps({"event": event, "name": name, "url": "https://example.com/%s.git" % name}) + "\n").encode()
+
+
+def ledger_place(store):
+    """Everything a refused removal must leave alone."""
+    path = store.root / "remotes.jsonl"
+    return (git(store.root, "rev-parse", "HEAD"), git(store.root, "ls-files", "-s", "--", "remotes.jsonl"),
+            path.read_bytes() if path.exists() else None, (store.root / ".git" / "config").read_bytes())
+
+
+def test_a_shortened_ledger_is_not_committed_over_its_history(standard, capsys):
+    for name in ("one", "two", "three"):
+        remotes.add(standard, name, "https://example.com/%s.git" % name)
+    ledger = standard.root / "remotes.jsonl"
+    ledger.write_bytes(ledger.read_bytes().splitlines(True)[-1])
+    before, run = ledger_place(standard), ["--store", str(standard.root), "remote", "remove", "three"]
+    assert main(run) != 0 and ledger_place(standard) == before
+    assert "does not start with the ledger that is committed" in capsys.readouterr().err
+    git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")  # as the message says
+    assert main(run) == 0 and committed_events(standard) == ["added"] * 3 + ["removed"]
+
+
+def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(standard, monkeypatch, capsys):
+    run, real, reads = lost_its_url(standard), remotes.read_text, []
+
+    def once(path):
+        reads.append(path)
+        if len(reads) == 1:
+            raise PermissionError("held by another program")
+        return real(path)
+
+    before = ledger_place(standard)
+    monkeypatch.setattr(remotes, "read_text", once)
+    assert main(run) != 0 and ledger_place(standard) == before
+    assert "remotes.jsonl cannot be read" in capsys.readouterr().err
+    assert main(run) == 0 and committed_events(standard) == ["added", "removed"]
+
+
+def test_doctor_and_scrub_do_not_read_an_unreadable_ledger_as_empty(standard, leaked, person, monkeypatch):
+    def fail(path):
+        raise PermissionError("held by another program")
+
+    before = ledger_place(standard)
+    monkeypatch.setattr(remotes, "read_text", fail)
+    assert any("remotes.jsonl cannot be read" in w for w in standard.doctor().warnings)
+    with pytest.raises(StoreError, match="remotes.jsonl cannot be read"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert ledger_place(standard) == before
+
+
+def test_a_staged_ledger_that_differs_from_the_file_is_not_lost(standard, capsys):
     run, ledger = lost_its_url(standard), standard.root / "remotes.jsonl"
     original = ledger.read_bytes()
-    ledger.write_bytes(original + b"staged\n")
+    ledger.write_bytes(original + ledger_line("staged"))
     git(standard.root, "add", "remotes.jsonl")
-    ledger.write_bytes(original + b"staged\nand more\n")
-    entry = git(standard.root, "ls-files", "-s", "--", "remotes.jsonl")
-    (standard.root / ".git" / "info").mkdir(exist_ok=True)
-    (standard.root / ".git" / "info" / "attributes").write_text("remotes.jsonl filter=drop\n", encoding="utf-8")
-    git(standard.root, "config", "filter.drop.clean", "sed s/removed/changed/")
-    assert main(run) != 0
-    assert git(standard.root, "ls-files", "-s", "--", "remotes.jsonl") == entry
-    assert ledger.read_bytes() == original + b"staged\nand more\n"
+    ledger.write_bytes(original + ledger_line("unstaged"))
+    before = ledger_place(standard)
+    assert main(run) != 0 and ledger_place(standard) == before
+    assert "the staged remotes.jsonl is neither the committed one nor the file" in capsys.readouterr().err
+
+
+def test_a_removal_is_refused_or_loses_nothing_in_every_ledger_state(standard):
+    """HEAD, the index and the file each hold one of five ledgers, and the
+    file can also be unreadable."""
+    root, ledger = standard.root, standard.root / "remotes.jsonl"
+    git(root, "remote", "add", "out", "https://example.com/out.git")
+    old, new = [ledger_line(n) for n in ("a", "b")], ledger_line("c")
+    texts = {"absent": None, "same": b"".join(old), "extended": b"".join(old) + new, "cut": old[0],
+             "different": ledger_line("x") + old[1]}
+    base, commits, index = git(root, "rev-parse", "HEAD").strip(), {}, {}
+    for state, text in texts.items():
+        if text is not None:
+            ledger.write_bytes(text)
+            git(root, "add", "remotes.jsonl")
+            git(root, "commit", "-q", "-m", "test: " + state)
+        commits[state] = git(root, "rev-parse", "HEAD").strip()
+        index[state] = (root / ".git" / "index").read_bytes()
+        git(root, "reset", "-q", "--hard", base)
+    config, removed = (root / ".git" / "config").read_bytes(), 0
+    branch = root / ".git" / git(root, "symbolic-ref", "HEAD").strip()
+    for file in [*texts, "unreadable"]:
+        for head in texts:
+            for staged in texts:
+                branch.write_text(commits[head] + "\n", encoding="utf-8")
+                (root / ".git" / "index").write_bytes(index[staged])
+                (root / ".git" / "config").write_bytes(config)
+                if ledger.is_dir():
+                    ledger.rmdir()
+                ledger.unlink(missing_ok=True)
+                if file == "unreadable":
+                    ledger.mkdir()
+                elif texts[file] is not None:
+                    ledger.write_bytes(texts[file])
+                state, had = (head, staged, file), texts[head] or b""
+                mine = b"" if file == "unreadable" else texts[file] or b""
+                # Only then does committing the file lose neither HEAD's events nor what is staged.
+                safe = file != "unreadable" and staged in (head, file) and mine.startswith(had) \
+                    and (file != "absent" or head == staged == "absent")
+                try:
+                    remotes.remove(standard, "out")
+                except StoreError:
+                    assert not safe, state
+                    assert branch.read_text(encoding="utf-8").strip() == commits[head], state
+                    assert (root / ".git" / "index").read_bytes() == index[staged], state
+                    assert (root / ".git" / "config").read_bytes() == config, state
+                    assert ledger.is_dir() if file == "unreadable" else (
+                        ledger.read_bytes() if ledger.exists() else None) == texts[file], state
+                else:
+                    assert safe, state
+                    now = git(root, "show", "HEAD:remotes.jsonl").encode()
+                    assert now.startswith(mine) and ledger.read_bytes() == now, state
+                    assert [(e["event"], e["name"]) for e in map(json.loads, now[len(mine):].splitlines())] == [
+                        ("added", "out"), ("removed", "out")], state
+                    assert b'"out"' not in (root / ".git" / "config").read_bytes(), state
+                    removed += 1
+    # By HEAD: 9 when absent (the file absent, or 4 ledgers staged or not), 3 same, 1 extended, 5 cut, 1 different.
+    assert removed == 19
+
+
+def test_a_half_written_last_line_is_neither_joined_nor_dropped(standard, capsys):
+    run, ledger = lost_its_url(standard), standard.root / "remotes.jsonl"
+    original = ledger.read_bytes()
+    ledger.write_bytes(original + ledger_line("half")[:30])
+    before = ledger_place(standard)
+    assert main(run) != 0 and ledger_place(standard) == before
+    assert "an uncommitted line that is not a whole event" in capsys.readouterr().err
+    # A whole event that lacks only its line ending stays an event of its own.
+    ledger.write_bytes(original + ledger_line("whole").rstrip())
+    assert main(run) == 0
+    now = git(standard.root, "show", "HEAD:remotes.jsonl").encode()
+    assert now.startswith(original + ledger_line("whole")) and ledger.read_bytes() == now
+    assert json.loads(now.splitlines()[-1])["event"] == "removed"
+
+
+def test_a_committed_half_line_stays_and_does_not_stop_a_removal(standard):
+    run, ledger = lost_its_url(standard), standard.root / "remotes.jsonl"
+    text = ledger.read_bytes() + ledger_line("half")[:30]
+    ledger.write_bytes(text)  # as an earlier version could commit it
+    git(standard.root, "commit", "-q", "-m", "test: half a line", "--", "remotes.jsonl")
+    assert main(run) == 0
+    now = git(standard.root, "show", "HEAD:remotes.jsonl").encode()
+    assert now.startswith(text + b"\n") and json.loads(now.splitlines()[-1])["event"] == "removed"
+
+
+@pytest.mark.parametrize("part", ["index", "file"])
+def test_an_incomplete_rollback_is_reported(standard, monkeypatch, capsys, part):
+    run, lock = lost_its_url(standard), standard.root / ".git" / "index.lock"
+
+    def commit(self, paths, message, dates=None, expect=None):
+        git(self.root, "add", "remotes.jsonl")
+        if part == "index":
+            lock.write_text("", encoding="utf-8")
+        raise StoreError("commit failed")
+
+    def fail(*args):
+        raise PermissionError("held by another program")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "_commit", commit)
+        if part == "file":
+            patch.setattr(remotes.os, "truncate", fail)
+        assert main(run) != 0
+    said = capsys.readouterr().err
+    assert "commit failed" in said and "could not be put back" in said
+    assert ("its entry in the index" in said) == (part == "index") and ("(the file)" in said) == (part == "file")
+    assert git(standard.root, "remote").split() == ["zbackup"]
+    if part == "index":  # the next run says what to do, and then it works
+        lock.unlink()
+        assert main(run) != 0 and "`git reset -- remotes.jsonl`" in capsys.readouterr().err
+        git(standard.root, "reset", "-q", "--", "remotes.jsonl")
+    assert main(run) == 0 and committed_events(standard) == ["added", "removed"]
 
 
 def test_a_remote_whose_name_starts_with_a_dash_can_be_removed(standard):
