@@ -2,6 +2,8 @@
 import subprocess
 import sys
 
+import pytest
+
 from tendmemory.cli import main
 
 
@@ -73,3 +75,55 @@ def test_cli_with_a_relative_store_path(tmp_path, monkeypatch, capsys):
     status = subprocess.run(["git", "status", "--porcelain"], cwd=tmp_path / "mem", capture_output=True,
                             text=True, check=True).stdout
     assert status == ""
+
+
+@pytest.mark.parametrize("profile, given, flags", [
+    ("standard", [], ["--invalidated-if", "source_changed:The cited span changes."]),
+    ("standard", ["--type", "episodic", "--invalidated-if", "event:The trial ends."], ["--event-stage", "done"]),
+    ("standard", ["--mode", "pointer", "--invalidated-if", "event:The file moves."],
+     ["--pointer", "https://example.com/limits", "--pointer-select", '{"kind": "heading", "heading": "Limits"}']),
+    ("strict", ["--invalidated-if", "event:The limit changes."], ["--reader", "team"]),
+])
+def test_a_refused_capture_names_the_flag_to_pass(tmp_path, capsys, profile, given, flags):
+    store = str(tmp_path / "mem")
+    extra = ["--principal", "alice"] if profile == "strict" else []
+    assert run("init", store, "--profile", profile, *extra) == 0
+    command = ["--store", store, "capture", "--claim", "The limit is written down.", "--subject", "vendor/x/limit",
+               "--source", "session:a", *given]
+    capsys.readouterr()
+    assert run(*command) == 1
+    err = capsys.readouterr().err
+    assert ("is missing" in err or "needs" in err) and all(f in err for f in flags if f.startswith("--")), err
+    if "source_changed" in flags[1]:
+        assert ' '.join([flags[0], '"%s"' % flags[1]]) in err
+    # Following the message works.
+    assert run(*command, *flags) == 0, capsys.readouterr().err
+
+
+def test_a_format_left_in_the_environment_names_both_variables(tmp_path, capsys, monkeypatch):
+    store = str(tmp_path / "mem")
+    assert run("init", store, "--profile", "minimal") == 0
+    command = ["--store", store, "capture", "--claim", "Run the tests.", "--subject", "project/tests",
+               "--source", "session:a"]
+    monkeypatch.delenv("TENDMEM_TRANSCRIPT", raising=False)
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "claude-code")
+    capsys.readouterr()
+    assert run(*command) == 1
+    err = capsys.readouterr().err
+    assert "TENDMEM_TRANSCRIPT_FORMAT is set without TENDMEM_TRANSCRIPT." in err and "unset both" in err
+    # Codex finds its own transcript, so its refusals differ. Each names the variable too.
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "codex")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    for thread in (None, "00000000-0000-0000-0000-000000000000"):
+        monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+        if thread:
+            monkeypatch.setenv("CODEX_THREAD_ID", thread)
+        assert run(*command) == 1
+        assert "unset TENDMEM_TRANSCRIPT_FORMAT" in capsys.readouterr().err
+    # The flag still names the flag it needs.
+    monkeypatch.delenv("TENDMEM_TRANSCRIPT_FORMAT")
+    assert run(*command, "--transcript-format", "claude-code") == 1
+    assert "--transcript-format claude-code needs --transcript FILE" in capsys.readouterr().err
+    assert run(*command) == 0
+    assert run(*command, "--pointer", "https://example.com/limits") == 1
+    assert "--pointer needs --mode pointer" in capsys.readouterr().err
