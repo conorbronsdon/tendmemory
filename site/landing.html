@@ -10,6 +10,11 @@
 <meta property="og:url" content="https://tendmemory.com/">
 <meta property="og:title" content="tendmemory: agent memory that checks its sources">
 <meta property="og:description" content="Open source agent memory that reads the source before it answers, and expires what it cannot check.">
+<meta property="og:image" content="https://tendmemory.com/art/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A gardener checks the tag on one wilted plant in a bed of healthy ones">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="landing.css">
@@ -26,7 +31,7 @@
     </a>
     <nav aria-label="Site">
       <a href="overview.html">Docs</a>
-      <a href="https://github.com/conorbronsdon/tendmemory">GitHub</a>
+      <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> GitHub</a>
     </nav>
   </div>
 </header>
@@ -35,9 +40,22 @@
     <div>
       <h1>Agent memory that reads the source before it answers</h1>
       <p class="lead">Saving a memory is easy. Keeping it true is harder. tendmemory ties a saved fact to the source it came from. A fresh recall checks that source again and holds the fact back if the source has changed. Facts it can’t check come up for review and expire.</p>
-      <p class="actions"><a class="primary" href="#play">Try it here</a> <a href="#try">Run the demo</a> <a href="https://github.com/conorbronsdon/tendmemory">View on GitHub</a></p>
+      <p class="actions"><a class="primary" href="#play">Try it here</a> <a href="#try">Run the demo</a> <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> View on GitHub</a></p>
       <p class="fine">Open source under Apache-2.0. Pre-release, so expect rough edges.</p>
     </div>
+    <picture>
+      <source media="(max-width: 60rem)" srcset="art/garden-small.webp" width="1000" height="934">
+      <img src="art/garden.webp" width="2000" height="1125" alt="A garden bed at night, every plant with its own tag. By lantern light, a gardener checks the tag on the one plant that has wilted.">
+    </picture>
+  </section>
+
+  <section id="how">
+    <h2>A fact needs tending</h2>
+    <ul class="steps">
+      <li><img src="art/tie.webp" width="960" height="720" alt="A seedling whose tag is tied to an open book among its roots"><h3>Tie it to a source</h3><p>Link a saved fact to the line, table row or field it came from.</p></li>
+      <li><img src="art/check.webp" width="960" height="720" alt="A magnifying glass over a green plant finds one withered leaf"><h3>Check it before use</h3><p>A fresh recall reads that source again. If it changed, the old answer is held back.</p></li>
+      <li><img src="art/prune.webp" width="960" height="720" alt="Secateurs cut a withered stem away from new growth"><h3>Let old facts go</h3><p>Facts that can’t be checked expire. Corrections are drafted for a person to accept or reject.</p></li>
+    </ul>
     <figure class="check">
       <figcaption>Should the agent remind the board to approve Corvane Hosting?</figcaption>
       <dl>
@@ -48,7 +66,7 @@
     </figure>
   </section>
 
-  <section id="play">
+  <section id="play" class="band">
     <h2>Change the source, then ask</h2>
     <p>An agent saved that Corvane Hosting is pending approval. The vendor register is where that fact came from. Edit the register, then see what the agent gets back.</p>
     <div class="play">
@@ -216,6 +234,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
   </section>
 
   <section id="build">
+    <img src="art/greenhouse.webp" width="2000" height="1125" loading="lazy" alt="">
     <h2>Build it with me</h2>
     <p>tendmemory is early, so what confuses you in the first ten minutes is worth telling me. <a href="https://github.com/conorbronsdon/tendmemory/issues/new/choose">Open an issue</a> with a question or a problem. To write some code, pick a <a href="https://github.com/conorbronsdon/tendmemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22">good first issue</a> and read <a href="https://github.com/conorbronsdon/tendmemory/blob/main/CONTRIBUTING.md">how to contribute</a> and <a href="docs/DESIGN.html">the design decisions so far</a>.</p>
   </section>

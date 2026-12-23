@@ -164,6 +164,9 @@ class RealRepoBuild(unittest.TestCase):
         self.assertIn(f"\n{command}\n", readme)
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             self.assertTrue((self.out / name).is_file())
+        # Every picture the page names is served, and every picture served is used.
+        self.assertEqual(set(re.findall(r'\bart/[^\s",]+', home)),
+                         {"art/" + p.name for p in (self.out / "art").iterdir()})
 
     def test_home_guides_and_runtime_walkthroughs(self):
         home = (self.out / "overview.html").read_text(encoding="utf-8")

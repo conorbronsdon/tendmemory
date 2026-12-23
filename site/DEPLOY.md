@@ -57,6 +57,7 @@ npm/RELEASING.html      from npm/RELEASING.md
 schema/*.json           every JSON file whose $id starts with https://tendmemory.com/
 style.css, landing.css, favicon.svg, explorer.png, _headers
 explorer/*              the recorded explorer screens
+art/*                   the home page's pictures, made with an image model
 ```
 
 Add a guide to `GUIDES` in `site/build_site.py` to choose its navigation
