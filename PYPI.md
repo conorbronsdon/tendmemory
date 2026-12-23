@@ -15,16 +15,16 @@ before you upgrade.
 
 ## Try it
 
-You need Python 3.10 or newer and Git. The package is `tendmemory`; the
-command it installs is `tendmem`.
+You need Python 3.10 or newer, Git and [uv](https://docs.astral.sh/uv/). The
+package is `tendmemory`; the command it installs is `tendmem`.
 
 ```sh
 uvx --from tendmemory tendmem ui --demo
 ```
 
 That opens a local demo with made-up data. It needs no model, API key or
-account. To keep the command, run `uv tool install tendmemory` or
-`pipx install tendmemory`.
+account. To keep the command, run `uv tool install tendmemory`. Without
+uv, use `pipx install tendmemory` and then `tendmem ui --demo`.
 
 ## Next steps
 
