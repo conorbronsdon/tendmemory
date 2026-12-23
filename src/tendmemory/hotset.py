@@ -103,7 +103,9 @@ def record_line(rid, record, authority, labels=()) -> str:
 def _room(rid, record, line) -> int:
     """How many bytes this line can grow without anyone editing the record:
     a first verified date, `below profile` after a profile change, and the
-    label for a source that changed or cannot be read."""
+    label for a source that changed or cannot be read. Only a restore, into
+    an empty store, writes the `export` basis, so a record here has that
+    label already or never gains it."""
     review = record.get("review") if isinstance(record.get("review"), dict) else {}
     last = review.get("last_verified") if isinstance(review.get("last_verified"), dict) else {}
     if not last.get("at"):

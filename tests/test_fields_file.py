@@ -26,7 +26,7 @@ def memory(tmp_path):
     return Store.init(tmp_path / "memory", source_root=str(src))[0]
 
 
-# Records the arguments of the command and of every process it starts.
+# Records the arguments of the command and of every process Tend starts itself.
 SPY = """
 import json, subprocess, sys
 seen, real = [list(sys.argv)], subprocess.Popen.__init__
@@ -41,8 +41,14 @@ sys.exit(code)
 """
 
 
-@pytest.mark.parametrize("stdin", [False, True])
-def test_no_private_text_is_in_any_process_argument(memory, tmp_path, stdin):
+FLAGS = ["--claim", FIELDS["claim"], "--subject", FIELDS["subject"], "--external-source", "notes/clinic.md",
+         "--select", json.dumps(FIELDS["sources"][0]["select"]), "--body", FIELDS["body"],
+         "--entity", "pat-example", "--invalidated-if", FIELDS["invalidated_if"][0]]
+
+
+@pytest.mark.parametrize("given", ["file", "stdin", "flags"])
+def test_no_private_text_is_in_any_process_argument(memory, tmp_path, given):
+    """The flags are the control: the same check finds all of it there."""
     fields = tmp_path / "fields.json"
     fields.write_text(json.dumps(FIELDS), encoding="utf-8")
     spy, seen = tmp_path / "spy.py", tmp_path / "seen.json"
@@ -50,12 +56,15 @@ def test_no_private_text_is_in_any_process_argument(memory, tmp_path, stdin):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TENDMEM_")}
     env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
     done = subprocess.run([sys.executable, str(spy), str(seen), "--store", str(memory.root), "capture", "--sensitive",
-                           "--stance", "reported", "--fields-file", "-" if stdin else str(fields)],
-                          input=json.dumps(FIELDS) if stdin else None, capture_output=True, text=True, env=env)
+                           "--stance", "reported",
+                           *{"file": ["--fields-file", str(fields)], "stdin": ["--fields-file", "-"],
+                             "flags": FLAGS}[given]],
+                          input=json.dumps(FIELDS) if given == "stdin" else None, capture_output=True, text=True, env=env)
     assert done.returncode == 0, done.stderr
     calls = json.loads(seen.read_text(encoding="utf-8"))
     assert len(calls) > 2 and any("commit" in call for call in calls)
-    assert not [text for text in PRIVATE if text in json.dumps(calls, ensure_ascii=False).replace("\\\"", '"')]
+    text = "\n".join(arg for call in calls for arg in ([call] if isinstance(call, str) else call))
+    assert [x for x in PRIVATE if x in text] == (list(PRIVATE) if given == "flags" else [])
     assert not [text for text in PRIVATE if text in done.stdout + done.stderr + git(memory.root, "log", "-p", "--all")]
 
 
@@ -67,9 +76,7 @@ def test_the_file_gives_the_same_record_as_the_flags(memory, tmp_path):
     assert main(["--store", str(memory.root), "capture", "--stance", "reported", "--not-sensitive",
                  "--fields-file", str(fields)]) == 0
     assert main(["--store", str(other.root), "capture", "--stance", "reported", "--not-sensitive",
-                 "--claim", FIELDS["claim"], "--subject", FIELDS["subject"], "--external-source", "notes/clinic.md",
-                 "--select", json.dumps(FIELDS["sources"][0]["select"]), "--body", FIELDS["body"],
-                 "--entity", "pat-example", "--invalidated-if", FIELDS["invalidated_if"][0]]) == 0
+                 *FLAGS]) == 0
     (_, a, abody), (_, b, bbody) = (s.load("personal-pat-appointments") for s in (memory, other))
 
     def timeless(value):
@@ -101,6 +108,27 @@ def test_a_bad_file_is_refused_without_repeating_it(memory, tmp_path, capsys, te
     assert main(["--store", str(memory.root), "capture", "--sensitive", "--fields-file", str(fields)]) == 1
     out = capsys.readouterr()
     assert "refused: --fields-file" in out.err and "SECRET" not in out.out + out.err
+    assert not list(memory.iter_record_files())
+
+
+@pytest.mark.parametrize("change", [
+    {"subject": "Zebra !!"}, {"claim": ""}, {"claim": "Zebra AKIAIOSFODNN7EXAMPLE"},
+    {"sources": [{"external_source": "notes/zebra.md", "select": {"kind": "lines", "from": 1, "to": 1}}]},
+    {"sources": [{"external_source": "notes/clinic.md", "select": {"kind": "zebra"}}]},
+    {"sources": [{"external_source": "notes/clinic.md", "select": {"kind": "heading", "heading": "Zebra"}}]},
+    {"sources": [{"external_source": "notes/clinic.md", "select": {"kind": "lines", "from": 3, "to": 3},
+                  "quote": "zebra"}]},
+    {"invalidated_if": ["zebra:zebra"]}, {"invalidated_if": ["date_reached:zebra"]},
+])
+def test_a_later_refusal_does_not_repeat_the_file_either(memory, tmp_path, capsys, change):
+    fields = tmp_path / "fields.json"
+    fields.write_text(json.dumps(dict(FIELDS, **change)), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["--store", str(memory.root), "capture", "--sensitive", "--stance", "reported",
+                 "--fields-file", str(fields)]) == 1
+    out = capsys.readouterr()
+    shown = out.out + out.err
+    assert "refused: " in out.err and "zebra" not in shown.lower() and not [x for x in PRIVATE if x in shown]
     assert not list(memory.iter_record_files())
 
 
