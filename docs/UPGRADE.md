@@ -1,7 +1,8 @@
 # Try the file store preview with an existing store
 
-This development build still reports `0.1.0.dev0`. Record the Git revision
-or wheel checksum as well as the package version. The record spec remains
+The first alpha reports `0.1.0a1`. Builds from GitHub between releases report
+the last release number, so for those record the Git revision or wheel
+checksum too. What changed is in the [changelog](../CHANGELOG.md). The record spec remains
 `1.0`. That number is independent of the software release.
 
 ## Curator settings

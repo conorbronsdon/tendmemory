@@ -14,7 +14,7 @@ body:
     attributes:
       label: Version
       description: Output of `tendmem --version`, plus your OS and Python version.
-      placeholder: tendmem 0.1.0.dev0, Windows 11, Python 3.12
+      placeholder: tendmem 0.1.0a1, Windows 11, Python 3.12
     validations:
       required: true
   - type: textarea
