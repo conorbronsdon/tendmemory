@@ -35,7 +35,8 @@ promotion therefore also needs room for that growth on every line, so it can
 be refused before the measured size reaches the limit. `tendmem lint` warns
 when an existing set has too little room left. A person who vouches for a
 record or changes the store's settings can still add a few bytes that this
-doesn't count.
+doesn't count. A memory that drops out, for example at its review date, gives
+up its room, so renewing it later can also take the set over.
 
 When a limit is exceeded, a new session gets no prefix, and its first line
 says `over budget, nothing loaded. Run tendmem hot.` No partial set
