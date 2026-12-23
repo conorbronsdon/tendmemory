@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ def steady(text: str) -> str:
     """Drop what differs between two runs: the date and time of the check."""
     text = re.sub(r"((?:read|tried) )\d{4}-[0-9TZ:-]+", r"\1just now", text)
     text = re.sub(r" \| last check [a-z ]+ \d{4}-\d\d-\d\d", "", text)
-    return text.replace(" | open flag", "").strip()
+    return text.strip()
 
 
 def frames() -> dict[str, str]:
@@ -64,6 +65,10 @@ def frames() -> dict[str, str]:
         pending = subprocess.run(
             ["git", "-C", str(source), "show", "HEAD~1:ops/approvals.md"],
             check=True, capture_output=True).stdout.decode("utf-8").replace("\r\n", "\n")
+        # The demo has already flagged the approval for review. The playground
+        # starts before that, so drop the demo's proposal, not the CLI's words.
+        for run_dir in (demo / "store" / "proposals").glob("*-rot-*"):
+            shutil.rmtree(run_dir)
         found = {}
         for state, text in edits(pending).items():
             register.write_bytes(text.encode("utf-8"))

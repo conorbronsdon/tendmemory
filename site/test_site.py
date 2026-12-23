@@ -136,7 +136,8 @@ class RealRepoBuild(unittest.TestCase):
                                        '<link rel="stylesheet" href="https://x.test/a.css">'),
                          ["script", "img src", "img onerror", "p style", "link href"])
         # The prompt for an agent is the same on the page, in the README and in the guide.
-        prompt = "Set up tendmemory for this project by following https://tendmemory.com/docs/AGENT_SETUP. "
+        prompt = home.split('aria-label="Prompt for your agent"><code>', 1)[1].split("</code>", 1)[0]
+        self.assertIn("Ask me before you", prompt)
         for text in (home, (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
                      (REPO_ROOT / "docs" / "AGENT_SETUP.md").read_text(encoding="utf-8")):
             self.assertEqual(text.count(prompt), 1)

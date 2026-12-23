@@ -67,7 +67,7 @@ tendmem --store STORE suggest --claim "Run the tests with npm test." --json
 ```
 
 Show the person each fact, its file and the text that supports it. *Ask* which
-to keep. Save only those, with the `--source` and `--select` values that
+to keep. If they keep none, skip to step 6. Save only those, with the `--source` and `--select` values that
 `suggest` returned.
 
 ```sh
@@ -82,8 +82,10 @@ lines, or leave that fact out.
 
 ## 5. Show that it works
 
+Recall one of the facts you saved, using a word from its claim or subject.
+
 ```sh
-tendmem --store STORE recall --fresh tests
+tendmem --store STORE recall --fresh WORD
 ```
 
 Show the person the answer. It should say `verified`. If the cited line
