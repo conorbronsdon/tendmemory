@@ -83,7 +83,7 @@ class RealRepoBuild(unittest.TestCase):
 
     def test_every_doc_has_a_page(self):
         expected = {
-            "index.html", "SECURITY.html", "adapters/index.html", "adapters/claude-code/index.html",
+            "index.html", "overview.html", "SECURITY.html", "adapters/index.html", "adapters/claude-code/index.html",
             "adapters/codex/index.html", "sdk/typescript/index.html", "examples/index.html",
             "npm/index.html", "npm/RELEASING.html", "conformance/index.html", "eval/index.html",
             "eval/RULES.html",
@@ -108,8 +108,20 @@ class RealRepoBuild(unittest.TestCase):
                     href = build_site.rel_url(page.output, destination.output)
                     self.assertIn(f'href="{href}"', nav)
 
-    def test_home_guides_and_runtime_walkthroughs(self):
+    def test_landing_page_is_the_home_page_and_runs_nothing(self):
         home = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(home, (REPO_ROOT / "site/landing.html").read_text(encoding="utf-8"))
+        for banned in ("<script", "<style", " style=", 'src="http'):
+            self.assertNotIn(banned, home)
+        # The install line on the page is the one the README gives.
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        command = home.split('aria-label="Demo command"><code>', 1)[1].split("</code>", 1)[0]
+        self.assertIn(f"\n{command}\n", readme)
+        for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
+            self.assertTrue((self.out / name).is_file())
+
+    def test_home_guides_and_runtime_walkthroughs(self):
+        home = (self.out / "overview.html").read_text(encoding="utf-8")
         starts = home.split('aria-label="Quick starts"', 1)[1].split("</nav>", 1)[0]
         for name in ("INSTALL", "EXPLORER", "IMPORT", "MCP"):
             self.assertIn(f'href="docs/{name}.html"', starts)

@@ -7,6 +7,10 @@ schemas anywhere in the repository whose `$id` starts with
 https://tendmemory.com/ are copied to the path their `$id` names, so the
 `$id` resolves once the output is served at the root of tendmemory.com.
 
+site/landing.html is the home page, copied as it is; the README is then the
+docs overview at overview.html. Without a landing page the README is the
+home page. site/_headers sets the response headers on Cloudflare.
+
 Links between pages are rewritten to the built pages. A link to a schema
 points at its published copy. A link to any other file in the repository
 points at that file on GitHub. The build fails on a link to a file that does
@@ -40,6 +44,7 @@ SITE_DIR = Path(__file__).resolve().parent
 SITE_ORIGIN = "https://tendmemory.com/"
 GITHUB_BASE = "https://github.com/conorbronsdon/tendmemory"
 GITHUB_REF = "main"
+LANDING = "site/landing.html"
 
 # Directories never searched for schemas or treated as link targets.
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "_build", ".pytest_cache"}
@@ -148,6 +153,8 @@ def discover_pages(root: Path) -> dict[str, Page]:
                 output = Path(src).with_suffix(".html")
                 if output.stem == "README":
                     output = output.with_name("index.html")
+                if src == "README.md" and (root / LANDING).is_file():
+                    output = Path("overview.html")
                 pages[src] = Page(src, output.as_posix(), nav_label=label, group=group)
     # A new doc is always reachable, even before someone groups it.
     for md in sorted((root / "docs").glob("*.md")):
@@ -440,7 +447,7 @@ TEMPLATE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <link rel="stylesheet" href="{css}">
-</head>
+{icon_link}</head>
 <body>
 <a class="skip" href="#doc-main">Skip to content</a>
 <header>
@@ -520,6 +527,8 @@ def page_html(site: Site, page: Page, body: str) -> str:
         title=html.escape(title),
         css=html.escape(rel_url(page.output, "style.css")),
         home=html.escape(rel_url(page.output, "index.html")),
+        icon_link=(f'<link rel="icon" href="{html.escape(rel_url(page.output, "favicon.svg"))}">\n'
+                   if (site.root / LANDING).is_file() else ""),
         github=GITHUB_BASE,
         group=html.escape(page.group),
         nav=navigation(site, page),
@@ -634,6 +643,10 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(page_html(site, page, bodies[src]), encoding="utf-8", newline="\n")
     shutil.copyfile(SITE_DIR / "style.css", out / "style.css")
+    if (root / LANDING).is_file():
+        shutil.copyfile(root / LANDING, out / "index.html")
+        for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
+            shutil.copyfile(SITE_DIR / name, out / name)
 
     site.errors.extend(check_links(out))
     if site.errors:
