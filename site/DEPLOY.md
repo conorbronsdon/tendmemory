@@ -7,9 +7,11 @@ named `site`, but deploys nothing.
 
 ## Deploy
 
-From a clean checkout of `main`, signed in to Wrangler:
+From a clean checkout of `main`, with Python 3.11 or newer in a virtual
+environment and signed in to Wrangler:
 
 ```sh
+python -m pip install --require-hashes -r site/requirements.txt
 python site/test_site.py
 python site/build_site.py --out site/_build
 npx wrangler deploy --config site/wrangler.jsonc
