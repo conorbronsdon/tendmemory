@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 SITE = Path(__file__).resolve().parent
 OUT = SITE / "explorer"
@@ -52,9 +52,9 @@ CAPTURE = """([links, reading]) => {
   for (const old of find("button")) {
     const name = old.querySelector(".title,.connection strong")?.textContent
       ?? [...old.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join("").trim();
-    const key = old.id === "back" || old.id === "prev" || old.id === "next" ? "#" + old.id
+    const key = ["back", "prev", "next", "source-filter"].includes(old.id) ? "#" + old.id
       : old.classList.contains("related") ? "#source"
-      : old.classList.contains("connection") ? old.querySelector("strong").textContent
+      : old.classList.contains("connection") ? "related " + old.querySelector("strong").textContent
       : name;
     const current = ["aria-pressed", "aria-selected"].some(a => old.getAttribute(a) === "true");
     const href = !old.disabled && (current && old.closest("#filters,#views") ? "index.html" : links[key]);
@@ -82,51 +82,60 @@ def style() -> str:
 
 
 def record(page) -> dict[str, str]:
-    """Every screen by file name."""
+    """Every screen by file name. A filter keeps its own pages, so it stays on
+    while a visitor moves between memories and tabs."""
     names = page.locator(".row .title").all_inner_texts()
     slugs = {name: name.split()[0].lower() for name in names}
     if len(set(slugs.values())) != len(names):
         raise SystemExit("two memories would share a file name")
-    shared = {**{n: s + ".html" for n, s in slugs.items()}, **{n: f + ".html" for n, f in FILTERS.items()},
-              "All memories": "index.html", "Clear filters": "index.html", "#source": "source.html", "#back": "index.html"}
     screens = {}
 
-    def save(name: str, selected: str, order: list[str], reading: bool) -> None:
-        at = order.index(selected) if selected in order else -1
-        links = dict(shared)
+    def save(name: str, view: str, selected: str, rows: list[str], reading: bool) -> None:
+        def at(memory: str) -> str:
+            return (view + "-" if view else "") + slugs[memory]
+
+        # Like the explorer, a related memory opens in the full list.
+        links = {n: at(n) + ".html" for n in rows} | {"related " + n: slugs[n] + ".html" for n in names}
+        links |= {label: file + ".html" for label, file in FILTERS.items()}
+        links |= {"All memories": "index.html", "Clear filters": "index.html", "#source": "source.html", "#source-filter": "index.html",
+                  "#back": (view or "index") + ".html"}
         if selected:
-            links |= {t: f"{slugs[selected]}{'' if t == 'Evidence' else '-' + t.lower()}.html#detail" for t in TABS}
-        if at > 0:
-            links["#prev"] = slugs[order[at - 1]] + ".html"
-        if 0 <= at < len(order) - 1:
-            links["#next"] = slugs[order[at + 1]] + ".html"
+            links |= {t: f"{at(selected)}{'' if t == 'Evidence' else '-' + t.lower()}.html#detail" for t in TABS}
+            here = rows.index(selected)
+            if here > 0:
+                links["#prev"] = at(rows[here - 1]) + ".html"
+            if here < len(rows) - 1:
+                links["#next"] = at(rows[here + 1]) + ".html"
         html = "<!doctype html>\n" + page.evaluate(CAPTURE, [links, reading]) + "\n"
         html, n = re.subn(r"(<body[^>]*>)", lambda m: m[1] + "\n  " + NOTE, html, count=1)
         if n != 1 or re.search(r"unavailable|Loading|Checking|[A-Z]:\\|/Users/|/home/|/tmp/", html):
             raise SystemExit(f"{name}: unexpected text in the recorded page")
         screens[name] = html
 
-    def shown() -> tuple[str, list[str]]:
-        page.wait_for_timeout(300)
+    def walk(view: str) -> None:
+        page.wait_for_timeout(150)
         rows = page.locator(".row .title").all_inner_texts()
-        return (page.locator(".row[aria-current=true] .title").inner_text() if rows else ""), rows
+        if rows:
+            page.locator(".row").first.click()
+        save((view or "index") + ".html", view, rows[0] if rows else "", rows, False)
+        for i, name in enumerate(rows):
+            page.locator(".row").nth(i).click()
+            for tab in TABS:
+                page.locator(f"#tab-{tab}").click()
+                expect(page.locator("#tab-panel")).not_to_contain_text("Loading")
+                page.wait_for_timeout(100)
+                file = (view + "-" if view else "") + slugs[name] + ("" if tab == "Evidence" else "-" + tab.lower())
+                save(file + ".html", view, name, rows, True)
+            page.locator("#tab-Evidence").click()
 
-    save("index.html", *shown(), False)
-    for name in names:
-        page.locator(".row", has_text=name).first.click()
-        for tab in TABS:
-            page.locator(f"#tab-{tab}").click()
-            page.wait_for_timeout(700)
-            save(slugs[name] + ("" if tab == "Evidence" else "-" + tab.lower()) + ".html", *shown(), True)
-        page.locator("#tab-Evidence").click()
-    page.locator(".row", has_text=names[0]).first.click()
+    walk("")
     page.locator(".related").first.click()
-    save("source.html", *shown(), False)
+    walk("source")
     page.locator("#source-filter").click()
     for label, file in FILTERS.items():
         button = page.locator("#filters button, #views button", has_text=label).first
         button.click()
-        save(file + ".html", *shown(), False)
+        walk(file)
         button.click()
     return screens
 
