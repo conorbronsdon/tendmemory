@@ -43,7 +43,7 @@ can be saved before the memory changes.
 | --- | --- | --- |
 | `suggest` | Find supporting text in [one project](SELECTOR_HINTS.md) or start a [guided capture](SELECTORS.md). | Read by default. Guided save writes. |
 | `capture` | Save a claim or a pointer to a fact that changes often. | Write a record or inbox draft |
-| `import` | Preview [local notes](IMPORT.md) and select items to keep. | Staging commits drafts |
+| `import` | Preview [local notes](IMPORT.md) and select items to keep. `--by-note` only sorts a memory folder by note type. | Staging commits drafts |
 | `inbox` | Inspect [proposed captures](INBOX.md) before they enter recall. | Read. A person applies or declines. |
 
 ## Find and inspect

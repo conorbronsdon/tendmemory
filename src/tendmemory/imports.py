@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import re
 
+import yaml
+
 from . import authority, gate, selectors
 from .credentials import find_credentials
 from .proposals import digest
@@ -28,6 +30,15 @@ _MAX_TEXT = 500
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _FENCE = re.compile(r"^((?:>\s*|(?:[-*+]|\d+[.)])\s+)*)(`{3,}|~{3,})")
 _RULE_FILES = {"agents.md", "claude.md"}
+# --by-note: a runtime's memory directory, one row per file, never staged.
+_MAX_NOTES = 2000
+_MAX_NOTES_BYTES = 16 * 1024 * 1024
+# Work spent checking one note's frontmatter: each step through its nodes,
+# and each character of the text and of the key and value pairs checked. Longer
+# frontmatter is not parsed at all: parsing it is slower than any check here.
+_MAX_WORK = 256 * 1024
+_INDEX_FILE = "memory.md"
+_NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
 _HELD = {"split": "split into shorter, non-empty notes",
          "rule": "instruction file, review separately",
          "duplicate": "already seen"}
@@ -42,19 +53,19 @@ def _check_text(text):
     text.encode("utf-8")  # exclude unpaired surrogates
 
 
+def _local(store, root, name):
+    _check_text(name)
+    if root.ref_problem(name) or root.link_problem(name):
+        raise StoreError("import requires a plain path relative to the configured source root")
+    kind, _, path = gate.locate(store, name)
+    if kind != "ok":
+        raise StoreError("import cannot read a memory store or a path outside the source root")
+    return path
+
+
 def _files(store, ref):
     root = store.source_root(remote_sources=False)
-
-    def local(name):
-        _check_text(name)
-        if root.ref_problem(name) or root.link_problem(name):
-            raise StoreError("import requires a plain path relative to the configured source root")
-        kind, _, path = gate.locate(store, name)
-        if kind != "ok":
-            raise StoreError("import cannot read a memory store or a path outside the source root")
-        return path
-
-    path = local(ref)
+    path = _local(store, root, ref)
     if path.is_dir():
         refs = []
         for child in path.iterdir():
@@ -69,7 +80,7 @@ def _files(store, ref):
         refs = [ref]
     total = 0
     for name in refs:
-        path = local(name)
+        path = _local(store, root, name)
         info = path.stat()
         if not path.is_file() or info.st_nlink != 1:
             raise StoreError("import needs a regular file without links")
@@ -264,14 +275,189 @@ def _preview(store, ref):
     return report
 
 
+def _front(text):
+    """The frontmatter's {key: node}, once every scalar in it passes the
+    text checks, alone and beside the text of every key it sits under. Reads
+    the parsed nodes and never loads them: loading expands merge keys without
+    limit and drops all but the last value of a repeated key."""
+    lines = text.split("\n")
+    if lines[0].strip() != "---":
+        return {}
+    # The same delimiters _markdown accepts, and the same refusal.
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in {"---", "..."}), None)
+    if end is None:
+        raise StoreError("unterminated Markdown frontmatter")
+    front = "\n".join(lines[1:end])
+    if len(front) > _MAX_WORK:
+        raise StoreError("import withheld: frontmatter is too large to check")
+    try:
+        root = yaml.compose(front, yaml.SafeLoader)
+    except yaml.YAMLError:
+        # Its type is lost and its escapes are unread, so it can't be listed.
+        raise StoreError("import withheld: frontmatter is not valid YAML") from None
+    except RecursionError:
+        raise StoreError("import withheld: frontmatter is nested too deeply") from None
+    left = _MAX_WORK  # nesting and aliases can repeat a small key or value very many times
+
+    def spend(amount=1):
+        nonlocal left
+        left -= amount
+        if left < 0:
+            raise StoreError("import withheld: frontmatter is too large to check")
+
+    for node in _nodes(root, spend):
+        if isinstance(node, yaml.ScalarNode):
+            if node.tag == "tag:yaml.org,2002:binary":
+                raise StoreError("import withheld: binary frontmatter")
+            spend(len(node.value))
+            _check_text(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                names = []
+                for part in _nodes(key, spend):
+                    if isinstance(part, yaml.ScalarNode):
+                        spend(len(part.value))
+                        names.append(part.value)
+                if not isinstance(key, yaml.ScalarNode):  # YAML allows [api, key] as a key
+                    names.append("-".join(names))
+                for part in _nodes(value, spend):
+                    if isinstance(part, yaml.ScalarNode):
+                        for name in names:
+                            spend(1 + len(name) + len(part.value))
+                            _check_text("%s: %s" % (name, part.value))
+    return _mapping(root)
+
+
+def _nodes(root, spend):
+    """Every node at or under root, once and in order: an alias shares its
+    node. Each step is spent, a repeat that is skipped too."""
+    stack, seen = [root], set()
+    while stack:
+        spend()
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        if isinstance(node, yaml.MappingNode):
+            for key, value in reversed(node.value):
+                stack += (value, key)
+        elif isinstance(node, yaml.SequenceNode):
+            stack += reversed(node.value)
+
+
+def _mapping(node):
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    return {key.value: value for key, value in node.value if isinstance(key, yaml.ScalarNode)}
+
+
+def _string(node):
+    """A string scalar on one line, or None."""
+    if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:str":
+        return " ".join(node.value.split())[:_MAX_TEXT] or None
+    return None
+
+
+def _shown(note):
+    """The line the survey prints for a note. `_note` checks this same text,
+    because fields that pass alone can join into a credential here."""
+    label = ": ".join(x for x in (note["name"], note["description"]) if x) or "(no name or description)"
+    return "%-8s %-10s %s  %s" % (note["kind"], line(note["type"] or "-"), line(note["source"]), line(label))
+
+
+class _OverBudget(Exception):
+    """The notes hold more than one survey reads."""
+
+
+def _note(store, root, name, budget):
+    """One row of the survey. The file's own name and its text are shown only
+    when the name and the whole file pass the importer's checks, decoded
+    frontmatter included. Any failure below, the name's included, returns the
+    one `withheld` row, which carries neither: the file is only counted.
+    Reads the way `_files` does. Returns the row and the file's size."""
+    size = 0
+    withheld = {"source": None, "kind": "withheld", "type": None, "name": None, "description": None}
+    try:
+        _check_text(name)
+        path = _local(store, root, name)
+        info = path.stat()
+        if not path.is_file() or info.st_nlink != 1:
+            return withheld, size
+        read = root.read(name)
+        size = max(info.st_size, len(read.text.encode("utf-8")) if read.ok else 0)
+        if size > budget:  # it can have grown since the folder was listed
+            raise _OverBudget
+        if not read.ok or gate._history_class(read.text):
+            return withheld, size
+        _check_text(read.text)
+        row = dict(withheld, source=name, kind="untyped")
+        folded = path.name.casefold()
+        front = _front(selectors.normalize_newlines(read.text))
+        if folded == _INDEX_FILE:
+            return dict(row, kind="index"), size
+        kind = _string(front.get("type")) or _string(_mapping(front.get("metadata")).get("type"))
+        row.update(type=kind, kind="rule" if folded in _RULE_FILES else _NOTE_KINDS.get(kind, "untyped"),
+                   name=_string(front.get("name")), description=_string(front.get("description")))
+        _check_text(_shown(row))
+        return row, size
+    except (StoreError, ValueError, OSError):
+        return withheld, size
+
+
+def _survey(store, ref):
+    store._require_receipted_config()
+    if not store.config["modules"].get("import-restore"):
+        raise StoreError("import requires the import-restore module")
+    root = store.source_root(remote_sources=False)
+    folder = _local(store, root, ref)
+    if not folder.is_dir():
+        raise StoreError("--by-note needs a directory of Markdown notes")
+    too_much = "use a directory with at most %d Markdown files and %d MiB in total" % (
+        _MAX_NOTES, _MAX_NOTES_BYTES // (1024 * 1024))
+    found, total = [], 0
+    for child in folder.iterdir():
+        if child.suffix.lower() != ".md" or child.name.startswith("."):
+            continue
+        if child.is_dir() and not child.is_symlink():  # a link is counted as withheld
+            continue
+        total += child.lstat().st_size
+        found.append(child.name)
+        if len(found) > _MAX_NOTES or total > _MAX_NOTES_BYTES:
+            raise StoreError(too_much)
+    if not found:
+        raise StoreError("no Markdown files in this directory")
+    notes, budget = [], _MAX_NOTES_BYTES  # counted again as read: a file can grow after its size was taken
+    for name in sorted(found):
+        try:
+            note, size = _note(store, root, ref + "/" + name, budget)
+        except _OverBudget:
+            raise StoreError(too_much) from None
+        budget -= size
+        notes.append(note)
+    kinds = ("rule", "fact", "untyped", "index", "withheld")
+    notes.sort(key=lambda note: kinds.index(note["kind"]))  # stable: by file name within a kind
+    counts = {kind: sum(n["kind"] == kind for n in notes) for kind in kinds}
+    return {"notes": notes, "counts": counts, "authority": "untrusted", "mode": "survey",
+            "config_sha256": store._config_digest()}
+
+
+def survey(store, ref):
+    """What a runtime's memory directory holds, one row per note file: its
+    frontmatter name, description and type, and whether that type marks a
+    rule or a fact. Read-only, and it stages nothing: the type is foreign
+    metadata, so it sorts notes for a person and decides nothing."""
+    return preview(store, ref, report_of=_survey)
+
+
 @refuses_unfinished_restore
-def preview(store, ref):
+def preview(store, ref, *, report_of=None):
     try:
         # A long-lived Store can predate a module or source-root change.
         # Reopen without taking a write lock and bind the plan to that config.
         before = store._config_digest()
         view = Store(store.root, clock=store.clock, runtime=store.runtime)
-        report = _preview(view, ref)
+        report = (report_of or _preview)(view, ref)
         if report["config_sha256"] != before:
             raise StoreError("configuration changed during import. Preview again")
         return report
@@ -319,6 +505,25 @@ def _command(args):
     from .cli import EXIT_PARTIAL, EXIT_REFUSED, _json_out, _store
 
     store = _store(args)
+    if args.by_note:
+        if args.stage is not None or args.item:
+            raise StoreError("--by-note only lists notes. Stage items from a plain import preview")
+        report = survey(store, args.path)
+        if args.json:
+            _json_out(report)
+            return 0
+        print("Notes by type · untrusted data · no writes")
+        for note in report["notes"]:
+            if note["kind"] in ("index", "withheld"):
+                continue
+            print(_shown(note))
+        print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
+              "{withheld} withheld.".format(**report["counts"]))
+        if report["counts"]["withheld"]:
+            print("Withheld files are unreadable, links, over 2 MiB, have broken frontmatter, or have a "
+                  "name or text that looks like personal data or a credential. Their names are not shown.")
+        print("Types come from each note and prove nothing. Nothing was staged.")
+        return 0
     if args.stage is None:
         if args.item:
             raise StoreError("--item requires --stage and the preview digest")
@@ -364,5 +569,7 @@ def add_parser(sub):
     parser.add_argument("--stage", metavar="SHA256", help="stage ready notes from this exact preview into Git")
     parser.add_argument("--item", action="append", type=int, metavar="NUMBER",
                         help="stage only this item (repeatable). Default is all ready items, up to 20")
+    parser.add_argument("--by-note", action="store_true",
+                        help="only list a memory directory's notes by type: rules, facts and untyped")
     parser.add_argument("--json", action="store_true")
     parser.set_defaults(func=_command)
