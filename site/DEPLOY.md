@@ -56,6 +56,7 @@ eval/RULES.html         from eval/RULES.md
 npm/RELEASING.html      from npm/RELEASING.md
 schema/*.json           every JSON file whose $id starts with https://tendmemory.com/
 style.css, landing.css, favicon.svg, explorer.png, _headers
+explorer/*              the recorded explorer screens
 ```
 
 Add a guide to `GUIDES` in `site/build_site.py` to choose its navigation
@@ -69,6 +70,14 @@ declare `$id`s `https://tendmemory.com/schema/record-schema.json` and
 `https://tendmemory.com/schema/sidecar-schema.json`, and a validator that
 fetches a `$id` expects the schema there. So the site must be served at the
 root of `tendmemory.com`, not under a subpath.
+
+## Recorded explorer
+
+`site/explorer/` is a click-through copy of `tendmem ui --demo`, linked from
+the home page. The pages are saved screens and run no script. After a change
+to the explorer or its demo data, record them again with
+`python site/record_explorer.py` and look at them before committing. It needs
+`playwright` and Chrome.
 
 ## Headers
 

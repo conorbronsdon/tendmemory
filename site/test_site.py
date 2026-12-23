@@ -10,6 +10,7 @@ install.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import textwrap
@@ -111,6 +112,7 @@ class RealRepoBuild(unittest.TestCase):
             f"docs/{p.stem}.html" for p in (REPO_ROOT / "docs").glob("*.md")
         }
         built = {p.relative_to(self.out).as_posix() for p in self.out.rglob("*.html")}
+        expected |= {"explorer/" + p.name for p in (REPO_ROOT / "site/explorer").glob("*.html")}
         self.assertEqual(built, expected)
 
     def test_offline_pages_and_navigation(self):
@@ -127,6 +129,21 @@ class RealRepoBuild(unittest.TestCase):
                 for destination in self.site.pages.values():
                     href = build_site.rel_url(page.output, destination.output)
                     self.assertIn(f'href="{href}"', nav)
+
+    def test_recorded_explorer_runs_nothing_and_every_screen_is_reachable(self):
+        pages = {p.name: p.read_text(encoding="utf-8") for p in (self.out / "explorer").glob("*.html")}
+        self.assertIn("corvane.html", pages)
+        for name, page in pages.items():
+            with self.subTest(page=name):
+                self.assertEqual(active_markup(page), [])
+                self.assertIn("<strong>Recorded copy.</strong>", page)
+        found, todo = set(), ["index.html"]
+        while todo:
+            name = todo.pop()
+            if name not in found:
+                found.add(name)
+                todo += re.findall(r'href="([a-z-]+\.html)', pages[name])
+        self.assertEqual(found, set(pages))
 
     def test_landing_page_is_the_home_page_and_runs_nothing(self):
         home = (self.out / "index.html").read_text(encoding="utf-8")
