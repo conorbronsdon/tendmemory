@@ -16,13 +16,13 @@ import copy
 import hashlib
 import json
 import re
-from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import lru_cache
 from importlib import resources
 
 import jsonschema
 from referencing import Registry, Resource
+
+from .quickcheck import Unsupported, compile_schema, plain
 
 PROFILES = ("minimal", "standard", "strict")
 AUTHORITY_TAG = "AUTHORITY MODULE"
@@ -38,8 +38,6 @@ def _load(name: str) -> dict:
 RECORD_SCHEMA = _load("record-schema.json")
 SIDECAR_SCHEMA = _load("sidecar-schema.json")
 RECORD_ID = RECORD_SCHEMA["$id"]
-jsonschema.Draft202012Validator.check_schema(RECORD_SCHEMA)
-jsonschema.Draft202012Validator.check_schema(SIDECAR_SCHEMA)
 
 
 def _authority_blocks(schema: dict) -> list:
@@ -63,6 +61,13 @@ def record_validator(profile: str, authority: bool | None = None) -> jsonschema.
 def build_validator(schema: dict, profile: str, authority: bool | None = None) -> jsonschema.Draft202012Validator:
     """record_validator for any record schema shaped like RECORD_SCHEMA (the
     migrate module builds one per spec version). Not cached."""
+    wrapper, root = _profile_schema(schema, profile, authority)
+    return jsonschema.Draft202012Validator(wrapper, registry=_registry(root))
+
+
+def _profile_schema(schema: dict, profile: str, authority: bool | None) -> tuple:
+    """(the schema to validate against, the record schema its references
+    resolve in) for a profile."""
     if profile not in PROFILES:
         raise ValueError("unknown profile: %s" % profile)
     if authority is None:
@@ -70,17 +75,15 @@ def build_validator(schema: dict, profile: str, authority: bool | None = None) -
     record_id = schema["$id"]
     if profile == "minimal":
         if not authority:
-            return jsonschema.Draft202012Validator(schema, registry=_registry(schema))
-        wrapper = {"allOf": [{"$ref": record_id}] + copy.deepcopy(_authority_blocks(schema))}
-        return jsonschema.Draft202012Validator(wrapper, registry=_registry(schema))
+            return schema, schema
+        return {"allOf": [{"$ref": record_id}] + copy.deepcopy(_authority_blocks(schema))}, schema
     if not authority:
         schema = copy.deepcopy(schema)
         std = schema["$defs"]["profile_standard"]
         std["allOf"] = [
             b for b in std["allOf"] if not str(b.get("$comment", "")).startswith(AUTHORITY_TAG)
         ]
-    ref = {"$ref": record_id + "#/$defs/profile_" + profile}
-    return jsonschema.Draft202012Validator(ref, registry=_registry(schema))
+    return {"$ref": record_id + "#/$defs/profile_" + profile}, schema
 
 
 @lru_cache(maxsize=None)
@@ -210,87 +213,26 @@ def missing_fields(message: str) -> set:
     return {name for found in _MISSING.findall(message) for name in found.split(", ")}
 
 
-_scan = ContextVar("schema_scan", default=None)
-
-
-@contextmanager
-def profile_scan(profile, authority):
-    """Reuse successful shipped-schema checks within one store read only.
-
-    The standard profile includes the entire root via allOf. Strict includes
-    standard. Turning the authority module off never removes the root.
-    Version-specific validators and migration checks run independently.
-    """
-    passed = set()
-    profiles = RECORD_SCHEMA["$defs"]
-    rooted = ({"$ref": "#"} in profiles["profile_standard"]["allOf"] and
-              {"$ref": "#/$defs/profile_standard"} in profiles["profile_strict"]["allOf"])
-    preferred = record_validator(profile, authority) if rooted else None
-    active = _scan.get()
-    if active is not None and active[0] is preferred:
-        # Lint checks the startup set within its own scan. Reuse only
-        # exact successes for the very same validator. The outer owner
-        # clears the cache on exit, even if the inner pass failed.
-        yield
-        return
-    token = _scan.set((preferred, passed) if rooted else None)
+@lru_cache(maxsize=None)
+def _quick(profile: str, authority: bool | None):
+    """The fast check for a profile, or None when the schema needs more than
+    it covers."""
+    wrapper, root = _profile_schema(RECORD_SCHEMA, profile, authority)
     try:
-        yield
-    finally:
-        passed.clear()
-        _scan.reset(token)
-
-
-def _scan_key(record):
-    """Encode bounded plain JSON trees only. Preserve types, including bool
-    versus int. Reject aliases and non-string keys before JSON encoding."""
-    pending, seen = [record], set()
-    for _ in range(128):
-        if not pending:
-            encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-            return encoded if len(encoded) <= 2048 else None
-        value = pending.pop()
-        if type(value) in (dict, list):
-            if id(value) in seen or len(value) > 128:
-                return None
-            seen.add(id(value))
-            if type(value) is dict:
-                if any(type(k) is not str or len(k) > 2048 for k in value):
-                    return None
-                pending.extend(value.values())
-            else:
-                pending.extend(value)
-        elif type(value) is str:
-            if len(value) > 2048:
-                return None
-        elif type(value) is int:
-            if value.bit_length() > 64:
-                return None
-        elif value is not None and type(value) is not bool:
-            return None
-    return None
+        return compile_schema(wrapper, root)
+    except Unsupported:
+        return None
 
 
 def record_errors(record, profile: str, authority: bool | None = None) -> list:
     """Schema errors for a record's frontmatter. Empty when it validates."""
-    validator = record_validator(profile, authority)
-    scan = _scan.get()
-    if scan is not None:
-        preferred, passed = scan
-        if validator is preferred or validator is record_validator("minimal", False):
-            key = _scan_key(record)
-            if key is not None:
-                if key in passed:
-                    return []
-                if len(passed) < 10_000:
-                    try:
-                        valid = preferred.is_valid(record)
-                    except Exception:  # Preserve the requested validator's diagnostics.
-                        valid = False
-                    if valid:
-                        passed.add(key)
-                        return []
-    return _messages(validator.iter_errors(record))
+    quick = _quick(profile, authority)
+    try:
+        if quick is not None and plain(record) and quick(record):
+            return []
+    except RecursionError:
+        pass  # Let the full validator answer.
+    return _messages(record_validator(profile, authority).iter_errors(record))
 
 
 def sidecar_errors(entry) -> list:

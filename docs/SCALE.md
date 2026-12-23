@@ -172,6 +172,31 @@ Medians were 15.41 seconds for recall, 2.72 for the change check and
 21.82 for lint. This repeat used the local limits and left `--gate`
 off. Retain the complete JSON report for each measurement.
 
+## Faster parsing and validation
+
+Three later changes cut the time a read spends on each record. None of them
+stores anything between commands.
+
+- Plain and single-quoted YAML values with ordinary punctuation, such as
+  commas, semicolons, brackets and apostrophes, use the native parser.
+- A record is first checked by functions compiled from the shipped schema.
+  They can only say that a record is valid. Anything else goes to the full
+  validator, which decides and writes the message.
+- The regex selector skips text where no match could start.
+
+On 2026-12-23, 500 records with three timed rounds on a busy 16-thread
+Windows 11 laptop with Python 3.12 gave these medians in milliseconds.
+The runs came one after the other, so treat the difference as approximate.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Recall | 2839 | 1713 |
+| Check since | 3462 | 3326 |
+| Lint | 4033 | 2684 |
+
+Stores with longer claims gain more, because this workload's short records
+already used the native parser.
+
 ## Establish the 10,000-record CI budgets
 
 Measure on the intended CI runner class first. Keep the candidate revision,

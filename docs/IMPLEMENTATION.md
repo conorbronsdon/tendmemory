@@ -41,6 +41,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/config.py` | Profiles, the module catalogue with dependencies, and loosening classification |
 | `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
 | `src/tendmemory/eligibility.py` | The one eligibility check for default reads; `Store.eligible()` wraps it with the file rules for every read path |
+| `src/tendmemory/quickcheck.py` | A compiled check that a record passes the schema; anything it does not accept goes to the full validator |
 | `src/tendmemory/selectors.py` | The six selector kinds, the exactly-once rule, and the linear-time regex matcher |
 | `src/tendmemory/reader.py` | Reading local sources from the working tree or a commit, as strict UTF-8, inside the source root |
 | `src/tendmemory/checks.py` | Read states, the read budget, and `.derived/checks.json` |
