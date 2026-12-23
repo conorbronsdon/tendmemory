@@ -36,7 +36,6 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   ([#83](https://github.com/conorbronsdon/tendmemory/issues/83),
   [#84](https://github.com/conorbronsdon/tendmemory/issues/84)).
 - Checks for memories that contradict each other are off by default and need
-  an agent to run them. `tendmem import` and `tendmem doctor` show how to turn
-  them on.
+  an agent to run them. [Turn them on](docs/EXISTING_MEMORY.md#after-the-load).
 - The full test suite runs on Linux and Windows for every change. macOS runs
   depend on free hosted machines and are often missed.
