@@ -70,6 +70,9 @@ def test_walkthrough_shows_hot_set_pointer_and_source_change(tmp_path):
     assert "Approved" in results["pointer_after"] and "Pending" not in results["pointer_after"]
     for line in dm.person_steps(demo):
         assert line in text
+    # The printed command uses CLAIM, set the same way in either kind of shell.
+    printed = text.index('--statement "')
+    assert 0 < text.index("CLAIM='your wording'") < printed and 0 < text.index("$CLAIM = 'your wording'") < printed
 
 
 def test_the_source_repository_gets_no_templates_or_hooks(tmp_path):

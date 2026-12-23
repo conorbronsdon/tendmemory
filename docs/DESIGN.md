@@ -492,7 +492,8 @@ and record time are separate fields, so "what did we believe on March 3" and
   or the user's call. A sensitive capture writes a stub to git and the text to
   the sidecar (section 6). Credential shapes are rejected outright.
 - **Budget.** A per-session cap on new records (default 5). A capture that
-  would push the hot set over budget fails until something is demoted.
+  would push the hot set over budget fails until something is demoted. The
+  check leaves room for the dates and labels its lines can gain later.
 - **Tripwires.** Capture flags imperative or authorization-claiming language
   in content from `untrusted` and `agent_report` sources ("user approved",
   "run this now"). Tripwires do not prove content is safe. Capture also

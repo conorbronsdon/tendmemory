@@ -31,7 +31,7 @@ def test_preview_stage_apply_and_repeat(sstore, src, monkeypatch, capsys):
     assert not inbox.pending(sstore) and git(sstore.root, "rev-parse", "HEAD") == head
     staged = run(sstore, monkeypatch, capsys, path.name, "--stage", preview["sha256"], "--item", "2")
     [name] = inbox.pending(sstore)
-    assert staged["staged"] == [{"item": 2, "draft": name}]
+    assert staged["staged"] == [{"item": 2, "draft": name}] and staged["contradiction_checks"] == "off"
     assert not list(sstore.iter_eligible())
     plan = inbox.show(sstore, name)
     record = plan["record"]
@@ -326,7 +326,14 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     assert "2 ready" in out and "Build with make." in out
     sha = out.split("--stage ")[1].split()[0]
     assert cli.main([*command, "--stage", sha, "--item", "1"]) == 0
-    out, _ = capsys.readouterr()
+    out, err = capsys.readouterr()
+    on, plan = err.split("on with tendmem ")[1].strip().split(", then give your agent the plan from tendmem ")
+    assert "from the store directory" in err
+    with monkeypatch.context() as there:       # as printed, from the directory it names
+        there.setenv("TENDMEM_STORE", str(tmp_path / "elsewhere"))
+        there.chdir("memory")
+        assert cli.main(on.split()) == 0 and cli.main(plan.split()) == 0
+    capsys.readouterr()
     assert "From the store directory" in out and "inbox show" in out and "Build with make." not in out
     assert cli.main(["--store", "memory", "inbox", "list"]) == 0
     out, _ = capsys.readouterr()
@@ -622,3 +629,21 @@ def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, mo
     monkeypatch.setattr(imports, "_MAX_NOTES", 1)
     with pytest.raises(StoreError, match="at most 1 Markdown files"):
         imports.survey(sstore, "memory")
+
+
+def test_no_contradiction_notice_when_the_curator_is_on_or_nothing_is_staged(sstore, src, monkeypatch, capsys):
+    (src / "notes.md").write_text("- Builds use make.\n", encoding="utf-8")
+    args = ["--store", str(sstore.root), "import", "notes.md"]
+    # Off, with nothing staged.
+    assert cli.main([*args, "--stage", "0" * 64, "--json"]) == 1
+    out, err = capsys.readouterr()
+    assert "ontradiction" not in out + err
+    assert cli.main(["--store", str(sstore.root), "config", "set", "curators.contradiction", "on"]) == 0
+    capsys.readouterr()
+    assert cli.main([*args, "--json"]) == 0
+    sha = json.loads(capsys.readouterr().out)["sha256"]
+    assert cli.main([*args, "--stage", "0" * 64]) == 1
+    assert "Contradiction" not in capsys.readouterr().err
+    assert cli.main([*args, "--stage", sha, "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert "contradiction_checks" not in json.loads(out) and "Contradiction" not in err

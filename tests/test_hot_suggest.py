@@ -125,9 +125,12 @@ def test_a_label_counts_toward_the_byte_limit(standard, capsys, monkeypatch, at_
     hand_write(standard, directory, record, body, commit=True)
     assert standard.eligible(rid, standard._record_path(rid)[1]).labels == ["checked at export"]
     size = hot_budget.inspect(standard, promote=rid)["after"]["bytes"]
-    monkeypatch.setattr(hotset, "MAX_BYTES", size - 1)
+    found = standard.eligible(rid, standard._record_path(rid)[1])
+    room = []
+    hotset.lines(standard, extra=(rid, found.record, found.authority, found.labels), room=room)
+    monkeypatch.setattr(hotset, "MAX_BYTES", size + sum(room) - 1)
     assert "over its budget" in hotset.promotion_problem(standard, rid)
-    monkeypatch.setattr(hotset, "MAX_BYTES", size)
+    monkeypatch.setattr(hotset, "MAX_BYTES", size + sum(room))
     run, iid = propose(standard, rid, capsys)
     assert review.apply(standard, run, accept(standard, run, iid)).applied == [iid]
     loaded = hotset.load(standard)

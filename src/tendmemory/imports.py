@@ -9,10 +9,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sys
 
 import yaml
 
 from . import authority, gate, selectors
+from . import config as cfg
 from .credentials import find_credentials
 from .proposals import digest
 from .reader import MAX_BYTES
@@ -20,7 +22,7 @@ from .recordfile import split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
 from .spans import span_digest
-from .store import CaptureInput, SourceInput, Store, StoreError, refuses_unfinished_restore
+from .store import CONTRADICTION_ON, CONTRADICTION_RUN, CaptureInput, SourceInput, Store, StoreError, refuses_unfinished_restore
 from .textsafe import fold, line
 
 _MAX_FILES = 50
@@ -549,7 +551,10 @@ def _command(args):
                 print("This batch requires an item selection. Preview again after staging.")
         return 0
     result = stage(store, args.path, args.stage, args.item)
+    unchecked = bool(result["staged"]) and not cfg.curator_enabled(store.config, "contradiction")
     if args.json:
+        if unchecked:
+            result["contradiction_checks"] = "off"
         _json_out(result)
     else:
         if result["staged"]:
@@ -558,6 +563,10 @@ def _command(args):
             print("Item %d → tendmem inbox show %s" % (item["item"], item["draft"]))
         if result["stopped_at"]:
             print("Stopped at item %d. %s" % (result["stopped_at"], result["reason"]))
+    if unchecked:
+        print("Contradiction checks are off, so nothing looks for imported memories that disagree. After you "
+              "apply these, from the store directory turn them on with %s, then give your agent the plan from %s"
+              % (CONTRADICTION_ON, CONTRADICTION_RUN), file=sys.stderr)
     if result["stopped_at"]:
         return EXIT_PARTIAL if result["staged"] else EXIT_REFUSED
     return 0
