@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 
-from .recall import _Search, stems, words
+from .recall import _Search, word_forms, words
 from .store import Eligibility
 
 _Row = tuple[str, Eligibility]
@@ -72,13 +72,14 @@ class SearchIndex:
                 self._private.add(i)
                 continue
             for field in _fields(found.record):
-                for token in stems(field):
+                for token in word_forms(field):
                     self._postings[token].add(i)
 
     def _positions(self, search: _Search):
         if not search.terms:
             return range(self._snapshot[1])
-        postings = [self._postings.get(term, set()) for term in search.terms]
+        postings = [set().union(*(self._postings.get(form, ()) for form in accepted))
+                    for accepted in search.terms.values()]
         if search.all_terms:
             postings.sort(key=len)
             hits = postings[0].intersection(*postings[1:])

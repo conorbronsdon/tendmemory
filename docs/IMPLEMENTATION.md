@@ -506,8 +506,9 @@ a capture to supply.
 33. **Recall ranking.** Each distinct query word found in the subject,
     entities or claim scores 2, plus 1 if the subject has it; a query with
     `/` that prefixes the subject adds 10. A word counts once however many
-    fields repeat it, so matching more of the question wins. Plurals, `-ed`
-    and `-ing` are ignored for ASCII words of four letters or more. With
+    fields repeat it, so matching more of the question wins. A word
+    also matches its plural, `-ed` and `-ing` forms if it is ASCII and has
+    four letters or more. With
     `--match any`, filler words are dropped unless nothing else is left.
     There is no word-rarity weighting, because that would let one record's
     words change another's score. The score of a record depends on that record alone, so adding

@@ -101,8 +101,9 @@ Dashes, slashes and underscores split words. Matching ignores case and
 recognizes equivalent Unicode spellings. A search for `STRASSE` finds
 `Straße` and `café` keeps its accent.
 
-Common English endings are ignored, so `approvals` and `approved` both find
-"approve". `approval` is a different word and does not. Words in other
+Plurals and the endings `-ed` and `-ing` match in either direction, so
+`approvals` finds "approval" and `approved` finds "approve". `approval` and
+`approve` are different words, and neither finds the other. Words in other
 scripts or with accents must match whole. For instance, `東京` finds a
 standalone `東京` and skips `東京都`.
 
@@ -166,9 +167,9 @@ produce a receipt for each time the frame was served.
 
 ## Read the results
 
-By default, each distinct matching word scores 3 points in the subject, 2 in the
-entities and 1 in the claim. A slash-containing query that prefixes the
-subject adds 10. Repeating a word never adds points. Ties use down-weight,
+By default, each distinct matching word scores 2 points, plus 1 if it is in
+the subject. A slash-containing query that prefixes the subject adds 10.
+Repeating a word never adds points. Ties use down-weight,
 hot status, importance and finally the record ID. Browsing a subtree gives
 every match the same score. Untrusted records always follow the others
 within each result.

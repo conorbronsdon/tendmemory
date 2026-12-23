@@ -39,15 +39,16 @@ RESOLVED_CLASS = "untrusted"  # unless the approved registry declares every retu
 
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
 _SUBJECT = RECORD_SCHEMA["properties"]["subject"]
-# Words a question carries that say nothing about its topic. Words that can
-# change a meaning ("no", "not", "off") or name a task ("use", "work") stay.
+# Words a question carries that say nothing about its topic. Words that set an
+# order, a condition or a limit ("before", "if", "only", "not") stay.
 _FILLER = frozenset("""
-a about after again all also am an and any are as at be been before being between both but by can could
-d did do does doing during each few for from further get had has have he her here him his how i if in into
-is it its let ll m me more most my nor now of on once only or other our out over re s same she should so
-some such t than that the their them then there these they this those through to too under until up us ve
-very was we were what when where which while who whom whose why will with would you your
+a about also am an and are as at be been being but by can could d did do does doing for from had has have
+he her here him his how i in into is it its let ll m me my of on or our re s she should so some such t
+than that the their them then there these they this those to ve very was we were what when where which
+who whom whose why will with would you your
 """.split())
+# Not the plural of "new", nor a form of "even".
+_WHOLE = frozenset(("news", "evening"))
 
 
 def words(text) -> list[str]:
@@ -72,32 +73,32 @@ def words(text) -> list[str]:
     return result
 
 
-def stem(word: str) -> str:
-    """Drop a plural, -ed or -ing ending, so "commits" finds "commit".
-    English only. Short words, numbers and non-ASCII words stay whole."""
-    if len(word) < 4 or not word.isascii() or not word.isalpha():
-        return word
+def forms(word: str) -> set[str]:
+    """The word, and what it may be a plural, -ed or -ing form of. Two words
+    match when they share a form: "planned" finds "plan", and "plane" does
+    not. English only. Short words, numbers and non-ASCII words stay whole."""
+    result = {word}
+    if len(word) < 4 or not word.isascii() or not word.isalpha() or word in _WHOLE:
+        return result
     if word.endswith("ies") and len(word) > 4:
-        word = word[:-3] + "y"
+        result.add(word[:-3] + "y")
     elif word.endswith(("sses", "shes", "ches", "xes", "zes")):
-        word = word[:-2]
+        result.update((word[:-2], word[:-1]))  # "boxes" and "caches"
     elif word.endswith("s") and not word.endswith(("ss", "us", "is")):
-        word = word[:-1]
+        result.add(word[:-1])
     for ending in ("ing", "ed"):
         root = word.removesuffix(ending)
         if root != word and len(root) >= 3 and re.search("[aeiouy]", root):
-            # "planned" and "plan", but "called" and "call".
-            word = root[:-1] if len(root) > 3 and root[-1] == root[-2] and root[-1] not in "lsz" else root
-            break
-    if len(word) > 3 and word[-1] == "e":
-        word = word[:-1]
-    if len(word) > 3 and word[-1] == "y":
-        word = word[:-1] + "i"
-    return word
+            result.update((root, root + "e"))
+            if ending == "ed" and root.endswith("i"):
+                result.add(root[:-1] + "y")
+            if len(root) > 3 and root[-1] == root[-2] and root[-1] not in "lsz":
+                result.add(root[:-1])
+    return result
 
 
-def stems(text) -> set[str]:
-    return {stem(word) for word in words(text)}
+def word_forms(text) -> set[str]:
+    return {form for word in words(text) for form in forms(word)}
 
 
 def _subject_prefix(subject: str | None) -> str | None:
@@ -120,10 +121,14 @@ class _Search:
         self.subject = _subject_prefix(subject)
         self.all_terms = match == "all"
         typed = words(query)
-        # Every word counts when all must match, or when there is only filler.
-        topic = typed if self.all_terms else [word for word in typed if word not in _FILLER] or typed
-        self.terms = frozenset(map(stem, topic))
-        self.path = query.strip().lower() if self.terms and "/" in query else None
+        path = query.strip().lower()
+        self.path = path if typed and "/" in path and not re.search(r"\s", path) else None
+        # Every word counts in a path, when all must match, or when there is only filler.
+        topic = typed if self.all_terms or self.path else [word for word in typed if word not in _FILLER] or typed
+        self.terms = {word: forms(word) for word in topic}
+
+    def _found(self, present: set[str]) -> set[str]:
+        return {word for word, accepted in self.terms.items() if not accepted.isdisjoint(present)}
 
     def score(self, record: dict) -> int:
         subject = record.get("subject") or ""
@@ -132,10 +137,10 @@ class _Search:
                 return 0
             if not self.terms:
                 return 1  # Browsing a subtree. Use the usual tie breakers.
-        key = self.terms & stems(subject)
-        text = self.terms & stems(record.get("claim")).union(*map(stems, record.get("entities") or []))
-        found = key | text
-        if self.all_terms and len(found) != len(self.terms):
+        key = self._found(word_forms(subject))
+        found = key | self._found(word_forms(record.get("claim")).union(
+            *map(word_forms, record.get("entities") or [])))
+        if not found or self.all_terms and len(found) != len(self.terms):
             return 0
         # A word counts once, however many fields repeat it. Matching more of
         # the question beats matching one word everywhere.

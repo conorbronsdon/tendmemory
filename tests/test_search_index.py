@@ -24,7 +24,7 @@ def scores(rows, query="", subject=None, match="any"):
     ("", "ops"), ("ops/ac", None), ("CAFÉ", "ops/acme"), ("failed", "ops"),
     ("OPS/ACME/", None), ("Straße 東京", None), ("first café", "ops"),
     ("unknown", None), ("cafe", None), ("first 東京", "ops/acme"),
-    ("東京", None), ("café STRASSE", None), ("OPS", "ops-one"),
+    ("東京", None), ("café STRASSE", None), ("OPS", "ops-one"), ("the/foo", None), ("planes planned", None),
 ])
 def test_postings_preserve_all_and_only_lexical_matches(query, subject, match):
     rows = [
@@ -33,10 +33,14 @@ def test_postings_preserve_all_and_only_lexical_matches(query, subject, match):
         row("three", "CAFÉ", subject="ops/acme-hosting", entities=["東京 Straße"]),
         row("four", "first 東京", subject="ops/acme/other", sensitive=True),
         row("five", "failed", subject="ops-one", entities=["search"]),
+        row("six", "The planned visit", subject="the/foobar"),
+        row("seven", "A plane", subject="ops-one"),
     ]
     search = _Search(query, subject, match)
     expected = [rid for rid, found in rows if search.score(found.record) > 0]
     assert list(scores(rows, query, subject, match)) == expected
+    if query == "the/foo" and match == "any":
+        assert "six" in expected
 
 
 def test_phrase_boundaries_normalization_and_entity_match():
@@ -175,7 +179,7 @@ def test_batch_rechecks_locked_and_expired_records(standard, monkeypatch, tmp_pa
     monkeypatch.setattr(SearchIndex, "__init__", inspect)
     hits, = recall_many(standard, ["北口"], subject="ops")
     assert ids(hits) == [private.id]
-    assert "北口" not in indexed[0] and "secret" not in indexed[0] and "ordinari" in indexed[0]
+    assert "北口" not in indexed[0] and "secret" not in indexed[0] and "ordinary" in indexed[0]
     monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "other-keys"))
     locked, scope = recall_many(standard, ["北口", ""], subject="ops")
     assert ids(locked) == [] and ids(scope) == [other.id]

@@ -34,14 +34,16 @@ def test_query_weights_and_path_bonus():
 
 @pytest.mark.parametrize("typed, stored", [
     ("commits", "commit"), ("committed", "committing"), ("policies", "policy"), ("releases", "released"),
-    ("planned", "plan"), ("caching", "cached"), ("boxes", "box"), ("processes", "process"), ("called", "call")])
+    ("planned", "plan"), ("caching", "cached"), ("boxes", "box"), ("processes", "process"), ("called", "call"),
+    ("approvals", "approval"), ("approved", "approve"), ("carried", "carry"), ("caches", "cache"), ("planes", "plane")])
 def test_common_english_endings_match_both_ways(typed, stored):
     assert score({"claim": stored}, typed) == score({"claim": typed}, stored) == 2
 
 
 @pytest.mark.parametrize("typed, stored", [
     ("status", "statue"), ("bus", "bu"), ("red", "r"), ("string", "str"), ("cafés", "café"),
-    ("v2s", "v2"), ("approval", "approve"), ("needs", "nee")])
+    ("v2s", "v2"), ("approval", "approve"), ("needs", "nee"),
+    ("plan", "plane"), ("news", "new"), ("evening", "even")])
 def test_different_words_stay_different(typed, stored):
     assert score({"claim": stored}, typed) == 0
 
@@ -53,10 +55,19 @@ def test_filler_is_dropped_only_when_other_words_are_left():
     assert score({"claim": "Do not deploy on Friday."}, "is it not") == 2
 
 
+@pytest.mark.parametrize("word", ["before", "after", "only", "if", "not", "no", "until", "all"])
+def test_words_that_change_the_meaning_still_count(word):
+    assert score({"claim": f"Deploy {word} review."}, f"deploy {word} review") == 6
+    assert score({"claim": "Deploy review."}, f"deploy {word} review") == 4
+
+
 def test_match_all_still_requires_every_typed_word(standard):
     standard.capture(basic_input(claim="Reviews close on Friday."))
     assert recall(standard, "the review", match="any").entries
     assert not recall(standard, "the review", match="all").entries
+    # Two words that look alike are still two words.
+    assert score({"claim": "plan"}, "plan plane") == 2
+    assert not recall(standard, "review news close new", match="all").entries
     assert recall(standard, "review closed", match="all").entries
 
 
