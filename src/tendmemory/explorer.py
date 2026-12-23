@@ -122,8 +122,9 @@ def _summary(found, root, context, today):
 def _pending_reviews(view, records):
     """Expose identifiers and actions only, never stored proposal text.
 
-    The evidence panel independently checks current local sources. Decisions
-    and proposed changes stay in the terminal and static review document.
+    The evidence panel independently checks current local sources. Proposal
+    text and decisions go through the terminal, the static review document,
+    or the signed-in page of `ui --approve` (ui.py), never this snapshot.
     """
     queue = {r["id"]: [] for r in records}
     for run in proposals.iter_runs(view):
@@ -149,7 +150,8 @@ def _pending_reviews(view, records):
                 continue
             if item["action"] == "flag" and proposals.flag_state(view, run, item, attempts={})[0] == "closed":
                 continue
-            queue[rid].append({"run": run, "id": item["id"], "action": item["action"]})
+            queue[rid].append({"run": run, "id": item["id"], "action": item["action"],
+                               **({"report": True} if "report_for" in item else {})})
     for record in records:
         record["reviews"] = queue[record["id"]]
 

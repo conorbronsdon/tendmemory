@@ -2127,7 +2127,9 @@ Numbered after slice C's 71 to 93.
     an open add in an earlier run, an add kept earlier in the pass, or an
     add that applied and whose record (stamped with that run's id) is
     still active, so one recurring correction is one change however its
-    subject is worded. The applied adds come from the record read the open
+    subject is worded. Curate compares an applied add in both directions,
+    as apply does (issue 79), and an open add in one, so a person can still
+    choose a wider add over an open narrower one. The applied adds come from the record read the open
     check already makes for each accepted add, so the rule reads no extra
     run or record; an applied add whose record was retracted, superseded
     or erased holds nothing, and a run refused whole holds nothing either.
@@ -2156,6 +2158,15 @@ Numbered after slice C's 71 to 93.
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape
     is not stored; the ref stays as given.
+    Stored refs keep the spelling of their day, so before comparing, open,
+    applied and rejected adds are put under their files' current names by
+    the same rule (issue 78): renaming a file by case only does not make its
+    passages new. The log holds digests only, so a rejected add's names come
+    from its run, and only while the run's item still has the digests the
+    log recorded. If the run is gone or was edited, the logged digests
+    alone decide. On a case-sensitive file system where two current names
+    differ only by case, neither is taken for the renamed file, so that
+    rename does count as a new path.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
     (no selector), and a digest of each cited locator. Accepted limits:
@@ -2330,7 +2341,66 @@ current spans and review digest before a person integrates it. The explorer
 projects records through `explorer.py` without remote readers or sidecar
 access. It checks all comparable sources independently of the recall budget.
 
-Run `pytest -q tests/test_explorer.py tests/test_ui.py tests/test_mcp.py`.
+With `ui --approve` (DESIGN decision 53), `serve` first runs
+`person.require_person` with the phrase `approve`, so it binds nothing
+without an interactive terminal and the typed phrase. It then prints a
+one-time sign-in link, `http://127.0.0.1:PORT/#approve=CODE`. The code sits
+in the fragment, which the browser never sends to the server or in a
+Referer. The page strips it from the address at once and posts it to `POST
+/api/sign-in`, which redeems it once, under a lock and with a constant-time
+compare, for a session token in a `no-store` body; a wrong code does not use
+it up. The page keeps the token in sessionStorage and sends it as
+`X-Tendmem-Session`. There is no cookie: cookies are shared by every port on
+127.0.0.1, so another local web service the person opens would receive one,
+while sessionStorage is kept per origin, port included, and per tab. A new
+tab is read only. A browser copies sessionStorage into a duplicated tab and
+into a same-origin tab the page opens, so those carry the session: the
+boundary is this origin in this browser, not one tab. Signing in again needs
+a new terminal start. `POST /api/decide` and `POST /api/apply` require the exact `Host` and
+`Origin`, `Sec-Fetch-Site: same-origin`, `X-Tendmem: 1`, a JSON content type,
+and the session header, or 403 (`sign-in` needs all but the session); then a `Content-Length` from 1 to 16 KiB, or 411
+when missing and 413 when out of range, all before the body is read. `GET
+/api/review/RUN/ITEM` needs the session header and returns the summary text of
+that one item (`review.show(only=)`) and the digest of the stored proposal it
+was rendered from, never the rest of the run, the gate's
+rejections or a record diff, which would carry the whole record file; a
+retraction shows its kind and reason, and text with a credential shape is
+withheld in favour of the terminal, and `decide` refuses that item with
+400. It and `decide` serve only an item the explorer itself
+lists, so a run that also holds items about withheld records shows none of
+them. Proposals for a new record (a `pattern` add) have no record in the
+queue yet and are decided at the terminal. A conflict report offers accept
+or reject. A held successor is accepted with its claim in the statement or with the
+wording box ticked, as `--confirm-successor` does. `POST /api/apply` runs
+only a decision this sign-in recorded; an earlier terminal decision may
+accept items the page never showed. After a decision is recorded the page
+also shows the store path as text and `tendmem apply RUN --confirm DIGEST`
+to run in that folder, so closing the tab before **Apply now** loses
+nothing; the path is never quoted into a command for a shell the server
+cannot know. Codes and tokens that are not ASCII are refused before the
+constant-time compare. `decide` accepts, rejects or acknowledges one item. It calls `review.decide`
+with a `person` callable in place of the terminal prompt: the first request
+gets 409 with the warnings the terminal would print and their digest, and
+only a request that echoes that digest and types the run ID is recorded, so
+a warning that changed since it was shown is asked again. Every request also
+echoes the proposal digest (`item_sha256`), and `review.decide(shown=)`
+compares it, under the store lock, with the proposal it is about to record,
+so one that changed after the page showed it is refused. The two digests
+guard against stale text, not against the session holder: a client
+holding the token can compute them, so the token is the boundary, as the
+terminal itself is for `tendmem review`. A decide or apply runs under a lock
+that sign-out also takes, and checks the session again after reading the
+body, so none starts after the session ends. `review.decide`
+refuses a JSON value type through this path. Snapshot adds `approve: true`
+only for a request with the session header. The session ends after 30 minutes
+without a signed-in request, after 8 hours in all, or at `POST
+/api/sign-out`, and once ended stays ended: the one-time code is spent, so
+signing in again needs a new terminal start. A decision made in the page
+adds `via: browser` to its commit message. The decision record itself is
+unchanged: it is a closed shape that older versions read, and an extra key
+would make them refuse the whole run.
+
+Run `pytest -q tests/test_explorer.py tests/test_ui.py tests/test_ui_approve.py tests/test_mcp.py`.
 For an optional end-to-end check, put the installed `tendmem` on PATH and
 run `node ci/explorer-smoke.cjs` with Playwright and Chromium installed.
 Set `CHROMIUM_PATH` to use a system binary.

@@ -17,7 +17,7 @@ from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
 from . import remote
-from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, CaptureRejected, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -161,16 +161,23 @@ def _transcript(path, fmt=None):
         path = os.environ.get("TENDMEM_TRANSCRIPT") or None
     if fmt is None:
         fmt = os.environ.get("TENDMEM_TRANSCRIPT_FORMAT") or None
+        if fmt not in (None, "codex") and path is None:
+            # Never ignored: a lost transcript path would silently turn off
+            # restatement matching.
+            raise ValueError("TENDMEM_TRANSCRIPT_FORMAT is set without TENDMEM_TRANSCRIPT. Set both, or "
+                             "unset both to capture without restatement matching")
     if path is None and fmt == "codex":
         thread = os.environ.get("CODEX_THREAD_ID")
         if not thread:
-            raise ValueError("--transcript-format codex needs CODEX_THREAD_ID, which Codex sets in its "
-                             "shell, or --transcript FILE")
+            raise ValueError("the codex transcript format needs CODEX_THREAD_ID, which Codex sets in its "
+                             "shell, or a transcript file in --transcript or TENDMEM_TRANSCRIPT. To capture "
+                             "without restatement matching, drop --transcript-format and unset "
+                             "TENDMEM_TRANSCRIPT_FORMAT")
         path = transcripts.find_codex_transcript(thread)
         if path is None:
             raise ValueError("no Codex session transcript was found for this thread under %s; "
-                             "capture without --transcript-format, and restatement matching is "
-                             "unavailable" % os.path.join(transcripts.codex_home(), "sessions"))
+                             "to capture without restatement matching, drop --transcript-format and "
+                             "unset TENDMEM_TRANSCRIPT_FORMAT" % os.path.join(transcripts.codex_home(), "sessions"))
     if path is None:
         if fmt is not None:
             raise ValueError("--transcript-format %s needs --transcript FILE" % fmt)
@@ -208,13 +215,30 @@ def cmd_capture(args) -> int:
     return _save_capture(store, inp)
 
 
+# The capture flag for each record field a refusal can call missing.
+_CAPTURE_FLAGS = {
+    "invalidated_if": 'say when the claim stops holding, for example '
+                      '--invalidated-if "source_changed:The cited span changes."',
+    "access": "name who may read it with --reader NAME",
+    "event_stage": "add --event-stage considered, planned, done or cancelled",
+}
+
+
 def _save_capture(store, inp, **kwargs):
+    from .schema import missing_fields
+
     try:
         result = store.capture(inp, **kwargs)
     except SubjectHeld as exc:
         print(str(exc), file=sys.stderr)
         print(exc.existing_id)
         return EXIT_REFUSED
+    except CaptureRejected as exc:
+        missing = missing_fields(str(exc))
+        hints = [hint for field, hint in _CAPTURE_FLAGS.items() if field in missing]
+        if not hints:
+            raise
+        raise CaptureRejected("%s. To fix it, %s" % (exc, "; ".join(hints))) from None
     for w in result.warnings:
         print("warning: " + w, file=sys.stderr)
     where = "inbox proposal" if result.inbox else "record"
@@ -228,7 +252,11 @@ def _pointer(args):
     if args.pointer is None:
         if args.pointer_select or args.read_before or args.if_unreadable:
             raise ValueError("--pointer-select, --read-before and --if-unreadable need --pointer")
+        if args.mode == "pointer":
+            raise ValueError("--mode pointer needs --pointer REF and --pointer-select JSON")
         return None
+    if args.mode != "pointer":
+        raise ValueError("--pointer needs --mode pointer")
     if not args.pointer_select:
         raise ValueError("--pointer needs --pointer-select")
     pointer = {"ref": args.pointer, "select": args.pointer_select}
@@ -643,13 +671,13 @@ def cmd_ui(args) -> int:
         if args.store:
             raise ValueError("choose either --store or ui --demo")
         with demo.preview() as store:
-            return ui.serve(store, args.port)
+            return ui.serve(store, args.port, approve=args.approve)
     store = Store(args.store or os.environ.get("TENDMEM_STORE") or os.getcwd(), runtime=args.runtime)
     if store.config_warning:
         print("warning: " + store.config_warning, file=sys.stderr)
     if not store.config["modules"].get("ui"):
         raise StoreError("ui is off. Enable it with tendmem config set modules.ui true")
-    return ui.serve(store, args.port)
+    return ui.serve(store, args.port, approve=args.approve)
 
 
 def cmd_adapter(args) -> int:
@@ -1492,6 +1520,8 @@ def _add_cli_surface(sub) -> None:
     s = sub.add_parser("ui", help="explore memories and source checks in a local browser")
     s.add_argument("--demo", action="store_true", help="explore a temporary vendor approval store")
     s.add_argument("--port", type=int, default=0, help="loopback port (default: choose a free port)")
+    s.add_argument("--approve", action="store_true",
+                   help="also accept or reject review items in the page, on a free port (a person starts it at a terminal)")
     s.set_defaults(func=cmd_ui)
 
     s = sub.add_parser("sample", help="a random sample of eligible records for a person to look at")

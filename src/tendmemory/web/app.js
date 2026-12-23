@@ -87,8 +87,16 @@ function definitions(pairs) {
     element("dt", "", key), element("dd", "", value ?? "—"))));
 }
 
+// The approval token lives in this origin's sessionStorage (this port only;
+// a duplicated tab inherits a copy) and travels in a header, never in a cookie.
+const TOKEN = "tendmem-approve";
+function apiHeaders(extra) {
+  const token = sessionStorage.getItem(TOKEN);
+  return Object.assign({"X-Tendmem":"1"}, token ? {"X-Tendmem-Session":token} : {}, extra || {});
+}
+
 async function request(path, signal) {
-  const response = await fetch("/api/" + path, {headers:{"X-Tendmem":"1"}, cache:"no-store",signal});
+  const response = await fetch("/api/" + path, {headers:apiHeaders(), cache:"no-store",signal});
   if (!response.ok) throw new Error("Unavailable");
   return response.json();
 }
@@ -517,12 +525,151 @@ function reviews(r) {
   const box = element("details", "pending");
   box.append(element("summary", "", "Pending review · " + r.reviews.length));
   box.open = active === "queue";
-  box.append(element("p","muted","Inspect the proposed changes in your store directory. A flag leaves the memory unchanged."));
+  box.append(element("p","muted", store.approve ?
+    "Read the proposed change, then accept or reject it here. A flag leaves the memory unchanged." :
+    "Inspect the proposed changes in your store directory. A flag leaves the memory unchanged."));
   for (const item of r.reviews) {
     box.append(element("strong","",readable(item.action) + " · " + item.id),
-      command("tendmem review " + item.run + " --format diff"));
+      store.approve ? approval(item) : command("tendmem review " + item.run + " --format diff"));
   }
   return box;
+}
+
+// Browser approval (tendmem ui --approve). Every server text goes in as
+// textContent; the run and item IDs are kernel-validated.
+async function post(path, body) {
+  // The request may have arrived even though its answer did not.
+  const lost = {status:0, data:{error:"The connection to tendmem was lost, so this may or may not have been recorded. " +
+    "Check that tendmem ui is still running, then refresh to see the current state."}};
+  let response, data;
+  try {
+    response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
+      headers:apiHeaders({"Content-Type":"application/json"}), body:JSON.stringify(body)});
+  } catch { return lost; }
+  try { data = await response.json(); } catch {
+    if (response.ok) return lost;
+    data = {};
+  }
+  if (response.status === 403 && path !== "sign-in") {
+    sessionStorage.removeItem(TOKEN);
+    data = {error:"Your approval session has ended. Start tendmem ui --approve again in a terminal to sign in."};
+    $("mode").textContent = "Read only";
+    $("signout").hidden = true;
+  }
+  return {status:response.status, data};
+}
+
+async function signOut() {
+  const {status} = await post("sign-out", {});
+  if (status === 0) {
+    $("mode").textContent = "Sign-out not confirmed: tendmem did not answer";
+    return;
+  }
+  sessionStorage.removeItem(TOKEN);
+  $("signout").hidden = true;
+  refresh();
+}
+
+function approval(item) {
+  const box = element("div","approval");
+  const status = element("p","muted");
+  status.setAttribute("aria-live","polite");
+  const show = button("", async () => {
+    show.disabled = true;
+    try {
+      const run = await request("review/" + item.run + "/" + item.id);
+      // A withheld proposal is decided only at the terminal.
+      box.replaceChildren(element("pre","proposal",run.text), ...(run.withheld ? [] : [form({...item, shown:run.item_sha256}, status)]), status);
+    } catch {
+      status.textContent = "The proposal could not be read. Refresh and try again.";
+      show.disabled = false;
+    }
+  }, "Read the proposal");
+  box.append(show, status);
+  return box;
+}
+
+function form(item, status) {
+  const wrap = element("div","decide");
+  if (item.action === "flag" && !item.report) {
+    // Acknowledging closes the flag and writes nothing. Resolving one needs
+    // a successor or a retraction, which the terminal asks for.
+    wrap.append(element("p","muted","Acknowledge closes this flag and changes no memory. To resolve it, use the terminal."),
+      command("tendmem review " + item.run + " --resolve " + item.id + "=..."),
+      element("div","actions", button("", () => decide(item, "acknowledge", "", wrap, status), "Acknowledge")));
+    return wrap;
+  }
+  const label = element("label","","Your statement, in your own words (needed to accept most changes)");
+  const statement = element("textarea","");
+  statement.maxLength = 500;
+  statement.rows = 3;
+  label.append(statement);
+  // A successor claim must appear word for word in the statement, or the
+  // person confirms its wording as shown, as --confirm-successor does.
+  const wording = element("label","wording");
+  const confirmWording = element("input","");
+  confirmWording.type = "checkbox";
+  wording.append(confirmWording, document.createTextNode(" I confirm the new claim's wording as shown above"));
+  const accept = button("", () => decide(item, "accept", statement.value.trim(), wrap, status, null,
+    confirmWording.checked), "Accept");
+  const reject = button("", () => decide(item, "reject", "", wrap, status), "Reject");
+  // A conflict report is accepted (close the conflict) or rejected; it takes
+  // no statement.
+  wrap.append(...(item.report ? [] : [label]), ...(item.action === "supersede" ? [wording] : []),
+    element("div","actions", accept, reject));
+  return wrap;
+}
+
+async function decide(item, decision, statement, wrap, status, confirm, wording) {
+  // The digest names the exact proposal read above; a changed one is refused.
+  const body = {run:item.run, item:item.id, decision, item_sha256:item.shown};
+  if (statement && decision === "accept") body.statement = statement;
+  if (wording && decision === "accept") body.confirm_successor = true;
+  if (confirm) Object.assign(body, confirm);
+  status.textContent = "";
+  wrap.querySelectorAll("button").forEach(b => b.disabled = true);
+  const {status:code, data} = await post("decide", body);
+  wrap.querySelectorAll("button").forEach(b => b.disabled = false);
+  if (code === 409) {
+    const typed = element("input","");
+    typed.autocomplete = "off";
+    const go = button("", () => decide(item, decision, statement, wrap, status,
+      {confirm:typed.value, detail_sha256:data.detail_sha256}, wording), "Confirm");
+    const label = element("label","","Type " + data.phrase + " to confirm");
+    label.append(typed);
+    wrap.replaceChildren(element("p","",data.what + "."),
+      data.detail ? element("pre","proposal",data.detail) : "", label, element("div","actions",go));
+    typed.focus();
+    return;
+  }
+  if (code !== 200) {
+    status.textContent = data.error || "The decision was not recorded.";
+    return;
+  }
+  if (data.report || decision !== "accept") {
+    wrap.replaceChildren(element("p","","Recorded. Nothing to apply."));
+    return refresh();
+  }
+  const apply = button("", async () => {
+    apply.disabled = true;
+    status.textContent = "";
+    const {status:done, data:result} = await post("apply", {run:item.run, review_sha256:data.review_sha256});
+    if (done !== 200) {
+      status.textContent = result.error || "Nothing was applied.";
+      apply.disabled = false;
+      return;
+    }
+    const notes = [...(result.stale || []), ...(result.refused || [])];
+    wrap.replaceChildren(element("p","",(result.applied || []).length ?
+      "Applied " + result.applied.join(", ") + "." : "Nothing was applied."),
+      ...notes.map(n => element("p","muted",n)));
+    refresh();
+  }, "Apply now");
+  // If this page closes before Apply now, the decision stays recorded and
+  // the same apply runs from a terminal.
+  wrap.replaceChildren(element("p","","Recorded your decision."), apply,
+    element("p","muted","If you leave this page first, apply it from a terminal in the store folder, " + data.store + ":"),
+    command(data.apply_command));
 }
 
 function evidence(r, panel) {
@@ -755,6 +902,8 @@ function clearSnapshot() {
 
 // A browser may freeze this document while navigating away. Drop the
 // snapshot before that happens, and re-check eligibility on return.
+$("signout").addEventListener("click", signOut);
+
 window.addEventListener("pagehide", () => {
   snapshotRequest?.abort();
   snapshotRequest = null;
@@ -783,6 +932,8 @@ async function refresh() {
         sourceCounts.set(ref, (sourceCounts.get(ref) || 0) + 1);
     }
     $("scope").textContent = store.scope;
+    $("mode").textContent = store.approve ? "Approving reviews" : "Read only";
+    $("signout").hidden = !store.approve;
     $("checked").textContent = "Checked " + new Date(store.checked_at).toLocaleTimeString();
     $("notice").textContent = "Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.";
     $("inbox").hidden = false;
@@ -833,6 +984,8 @@ window.addEventListener("popstate", () => {
 document.addEventListener("keydown", event => {
   if (document.querySelector("dialog[open]") || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   const target = event.target;
+  // Typing in a statement or confirmation box is text, not a shortcut.
+  if (target !== $("query") && (target.isContentEditable || ["TEXTAREA","INPUT","SELECT"].includes(target.tagName))) return;
   if (event.key === "?" && target !== $("query")) {
     event.preventDefault();
     $("help").click();
@@ -866,5 +1019,15 @@ document.addEventListener("keydown", event => {
     toResults();
   }
 });
+// The terminal's one-time link carries its code in the fragment, which never
+// reaches the server. Strip it from the address at once, then trade it.
+async function signIn() {
+  if (!location.hash.startsWith("#approve=")) return;
+  const code = location.hash.slice("#approve=".length);
+  history.replaceState(null, "", location.pathname + location.search);
+  const {status, data} = await post("sign-in", {code});
+  if (status === 200 && typeof data.token === "string") sessionStorage.setItem(TOKEN, data.token);
+}
+
 restoreView();
-refresh();
+signIn().finally(refresh);

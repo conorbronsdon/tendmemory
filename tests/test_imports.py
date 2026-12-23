@@ -1,10 +1,14 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
+import random
+import sys
 from pathlib import Path
 import pytest
 
 from conftest import git
 from tendmemory import cli, history, imports, inbox, person
+from tendmemory.credentials import find_credentials
+from tendmemory.reader import SourceRoot
 from tendmemory.sdk import Memory
 from tendmemory.spans import span_digest
 from tendmemory.store import Store, StoreError
@@ -331,3 +335,290 @@ def test_import_guide_in_a_new_store(tmp_path, monkeypatch, capsys):
     assert draft in out
     assert memory.review_draft(draft)["selected_spans"] == ["- Build with make."]
     assert not memory.recall("Build").entries
+
+
+def link(new, target):
+    try:
+        new.hardlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("no hard links here")
+
+
+def note(kind=None, nested=False, body="Text.", name="a-note", description="What it says."):
+    front = "name: %s\ndescription: %s\n" % (name, description)
+    if kind:
+        front += ("metadata:\n  type: %s\n" if nested else "type: %s\n") % kind
+    return "---\n%s---\n%s\n" % (front, body)
+
+
+def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monkeypatch, capsys):
+    folder = src / "memory"
+    folder.mkdir()
+    for n in range(40):
+        (folder / ("rule-%02d.md" % n)).write_text(note("feedback", nested=n % 2), encoding="utf-8")
+    for n, kind in enumerate(["project", "reference", "user"] * 5):
+        (folder / ("fact-%02d.md" % n)).write_text(note(kind, body="One.\n\nTwo.\n\n- Three."), encoding="utf-8")
+    (folder / "MEMORY.md").write_text("- [A](rule-00.md)\n- [B](fact-00.md)\n", encoding="utf-8")
+    (folder / "CLAUDE.md").write_text("Always run tests.\n", encoding="utf-8")
+    (folder / "plain.md").write_text("No frontmatter.\n", encoding="utf-8")
+    (folder / "odd.md").write_text(note("[feedback]"), encoding="utf-8")
+    (folder / "skip.txt").write_text("x", encoding="utf-8")
+    (folder / ".hidden.md").write_text(note("user"), encoding="utf-8")
+    head = git(sstore.root, "rev-parse", "HEAD")
+    with pytest.raises(StoreError, match="at most 50"):
+        imports.preview(sstore, "memory")
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert report["counts"] == {"rule": 41, "fact": 15, "untyped": 2, "index": 1, "withheld": 0}
+    row, = [n for n in report["notes"] if n["source"] == "memory/rule-01.md"]
+    kinds = [n["kind"] for n in report["notes"]]
+    assert kinds == sorted(kinds, key=["rule", "fact", "untyped", "index"].index)
+    assert row == {"source": "memory/rule-01.md", "kind": "rule", "type": "feedback", "name": "a-note",
+                   "description": "What it says."}
+    assert git(sstore.root, "rev-parse", "HEAD") == head and not inbox.pending(sstore)
+    assert git(sstore.root, "status", "--porcelain") == ""
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    out = capsys.readouterr().out
+    assert "41 rules, 15 facts, 2 with no known type. 1 index files skipped" in out
+    assert "rule     feedback   memory/rule-01.md  a-note: What it says." in out
+    assert "only lists notes" in run(sstore, monkeypatch, capsys, "memory", "--by-note", "--stage", "0" * 64, code=1)
+
+
+@pytest.mark.parametrize("name, content", [
+    ("mail.md", note("user", body="Write to dana@example.com.")),
+    ("escaped.md", note("user", description='"dana\\u0040example.com"')),
+    ("elsewhere.md", '---\nname: a\nowner:\n  - "dana\\u0040example.com"\n---\nText.\n'),
+    ("MEMORY.md", note(description='"dana\\u0040example.com"')),
+    ("repeated.md", '---\nname: "dana\\u0040example.com"\nname: Safe\n---\nText.\n'),
+    ("equal.md", '---\ntrue: "dana\\u0040example.com"\nyes: safe\n---\nText.\n'),
+    ("nested.md", '---\nname: a\nx:\n  "pass\\u0077ord": longpassword\n  password: {}\n---\nText.\n'),
+    ("list.md", "---\nname: a\npassword:\n  - longpassword123\n---\nText.\n"),
+    ("flow.md", "---\nname: a\napi_key: [first, longpassword123]\n---\nText.\n"),
+    ("flow-back.md", "---\nname: a\napi_key: [longpassword123, last]\n---\nText.\n"),
+    ("map.md", "---\nname: a\npassword:\n  old:\n    value: longpassword123\n---\nText.\n"),
+    ("inner.md", "---\nname: a\nold:\n  - x: {password: [longpassword123]}\n---\nText.\n"),
+    ("as-key.md", "---\nname: a\npassword:\n  longpassword123: old\n---\nText.\n"),
+    ("listed-key.md", "---\nname: a\n? [old, password]\n: longpassword123\n---\nText.\n"),
+    ("mixed.md", "---\nname: a\nk: &k [{note: x}, {deep: [longpassword123]}]\npassword: *k\n---\nText.\n"),
+    ("binary.md", "---\nname: a\nowner: !!binary ZGFuYUBleGFtcGxlLmNvbQ==\n---\nText.\n"),
+    ("dana@example.com.md", note("user")),
+    ("key.md", note("project", body="AKIA" + "ABCDEFGHIJKLMNOP")),
+    ("bytes.md", b"\xff\xfe"),
+    ("broken.md", '---\nname: "dana\\u0040example.com"\ntype: feedback\nx: [\n---\nText.\n'),
+    ("open.md", "---\nname: a\ntype: feedback\nText.\n"),
+])
+def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypatch, capsys, name, content):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "good.md").write_text(note("project"), encoding="utf-8")
+    (folder / name).write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert report["counts"]["withheld"] == 1 and report["counts"]["fact"] == 1
+    text = json.dumps(report)
+    assert name not in text and not [s for s in ("dana", "AKIA", "longpassword") if s in text]
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    shown = capsys.readouterr()
+    assert "1 withheld." in shown.out and "Their names are not shown." in shown.out
+    assert not [private for private in (name, "dana", "AKIA") if private in shown.out + shown.err]
+
+
+def test_by_note_refuses_a_private_folder_name_without_repeating_it(sstore, src, monkeypatch, capsys):
+    (src / "dana@example.com").mkdir()
+    (src / "dana@example.com" / "one.md").write_text(note("project"), encoding="utf-8")
+    monkeypatch.chdir(sstore.root)
+    assert cli.main(["import", "dana@example.com", "--by-note"]) != 0
+    shown = capsys.readouterr()
+    assert "import withheld" in shown.err and "dana" not in shown.out + shown.err
+
+
+def test_by_note_counts_the_bytes_it_reads(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    for name in ("one.md", "two.md"):
+        (folder / name).write_text(note("project"), encoding="utf-8")
+    monkeypatch.setattr(imports, "_MAX_NOTES_BYTES", 400)
+    assert len(imports.survey(sstore, "memory")["notes"]) == 2  # the listed sizes fit
+    real = SourceRoot.read
+
+    def grown(root, name, *args):  # after every size was taken, so only the bytes read can tell
+        (src / name).write_text(note("project", body="x" * 300), encoding="utf-8")
+        return real(root, name, *args)
+
+    monkeypatch.setattr(SourceRoot, "read", grown)
+    with pytest.raises(StoreError, match="MiB in total"):
+        imports.survey(sstore, "memory")
+
+
+@pytest.mark.parametrize("opening, closing", [("---", "---  "), ("--- ", "...")])
+def test_by_note_reads_every_delimiter_plain_import_does(sstore, src, opening, closing):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "one.md").write_text("%s\nname: a\ntype: feedback\n%s\nText.\n" % (opening, closing), encoding="utf-8")
+    (one,) = imports.survey(sstore, "memory")["notes"]
+    assert (one["kind"], one["name"]) == ("rule", "a")
+
+
+def test_by_note_keeps_an_unknown_type_and_bounds_aliases(sstore, src):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "odd.md").write_text(note("preference"), encoding="utf-8")
+    merges = ["m0: &m0 {k: v}"] + ["m%d: &m%d {<<: [*m%d, *m%d]}" % (n, n, n - 1, n - 1) for n in range(1, 60)]
+    (folder / "merge.md").write_text("---\n%s\ntype: user\n---\nText.\n" % "\n".join(merges), encoding="utf-8")
+    (folder / "quoted.md").write_text(note('" feedback "'), encoding="utf-8")
+    layers = ["a0: &a0 [x, x]"] + ["a%d: &a%d [*a%d, *a%d]" % (n, n, n - 1, n - 1) for n in range(1, 60)]
+    (folder / "deep.md").write_text("---\n%s\ntype: user\n---\nText.\n" % "\n".join(layers), encoding="utf-8")
+    rule, fact, merged, odd = imports.survey(sstore, "memory")["notes"]
+    assert (merged["source"], merged["kind"]) == ("memory/merge.md", "fact")
+    assert (rule["kind"], rule["type"]) == ("rule", "feedback")
+    assert (fact["source"], fact["kind"]) == ("memory/deep.md", "fact")
+    assert (odd["kind"], odd["type"], odd["name"]) == ("untyped", "preference", "a-note")
+
+
+def test_by_note_bounds_the_pairs_it_checks(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    # 150 keys, each over every key and value below it.
+    deep = "".join("%sk%d:\n" % (" " * n, n) for n in range(150)) + " " * 150 + "end: x\n"
+    (folder / "deep.md").write_text("---\n%s---\nText.\n" % deep, encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1
+    checked, real = [], imports._check_text
+    monkeypatch.setattr(imports, "_check_text", lambda text: (checked.append(text), real(text)))
+    monkeypatch.setattr(imports, "_MAX_WORK", 20000)  # more than its length, less than its 11,325 pairs need
+    assert len(deep) < 20000 and imports.survey(sstore, "memory")["counts"]["withheld"] == 1
+    assert 150 < len(checked) < 5000
+
+
+def test_by_note_never_parses_frontmatter_over_its_limit(sstore, src, monkeypatch):
+    (src / "memory").mkdir()
+    note = src / "memory" / "one.md"
+    parsed, real = [], imports.yaml.compose
+    monkeypatch.setattr(imports.yaml, "compose", lambda *a, **kw: (parsed.append(1), real(*a, **kw))[1])
+    monkeypatch.setattr(imports, "_MAX_WORK", 1000)
+    note.write_text("---\nname: a\n%s\n---\nText.\n" % ("#" * 1000), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1 and not parsed
+    # At the limit it is parsed, and a long note under short frontmatter is not refused.
+    note.write_text("---\nname: a\n%s\n---\n%s\n" % ("#" * 992, "Text. " * 500), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1 and parsed
+
+
+# Each makes "password" or "api key" a mapping key: plain, escaped, tagged, an
+# alias, or a list or mapping that YAML also allows as a key.
+_KEYS = ("password", '"pass\\u0077ord"', "!x password", "*word", "[old, password]", "{old: password}",
+         "{password: old}", "[[old], {a: [password]}]", "[api, key]", "{api: key}", "[[api], [key]]",
+         "[*api, *key]", "&k%d [1, password]", "[null, password]")
+_VALUES = ("longpassword123", '"long\\u0070assword123"', "!x longpassword123", "'longpassword123'", "123456789012",
+           "*long", "&v%d longpassword123")
+_ANCHORS = "anchors: [&word password, &api api, &key key, &long longpassword123]\n"
+
+
+def _buried(rng, n):
+    """One frontmatter with a secret-shaped key over a value: the key at a
+    random depth, the value at a random depth below it."""
+    def wrap(text):
+        for _ in range(rng.randrange(5)):
+            text = rng.choice(("[%s]", "[a, %s, b]", "{c: %s}", "{? [d, e] : %s}", "{? {f: g} : [%s]}",
+                               "{? %s : h}", "[{i: j}, %s]")) % text
+        return text
+
+    def fill(text):
+        return text % n if "%d" in text else text
+
+    key, value = fill(rng.choice(_KEYS)), fill(rng.choice(_VALUES))
+    return _ANCHORS + "deep: " + wrap("{? %s : %s}" % (key, wrap(value))) + "\n"
+
+
+def test_by_note_pairs_every_kind_of_key_with_every_value_beneath_it():
+    rng = random.Random(99)
+    for n in range(1500):
+        front = _buried(rng, n)
+        with pytest.raises(StoreError, match="credential"):
+            imports._front("---\n%s---\n" % front)
+            pytest.fail("not withheld:\n" + front)
+        # The same shape with an ordinary key is read, so it is the pair that is refused.
+        plain = front.replace("pass\\u0077ord", "colour").replace("password}", "colour}")
+        for word, other in ((" password", " colour"), ("[password", "[colour"), ("{password", "{colour"),
+                            ("api", "red"), ("key", "blue")):
+            plain = plain.replace(word, other)
+        assert "deep" in imports._front("---\n%s---\n" % plain), plain
+
+
+_EMPTY = ",".join(["[]"] * 500)
+
+
+@pytest.mark.parametrize("front", [
+    "? &k [%s]\n: 1\n" % _EMPTY + "? *k\n: 1\n" * 300,  # a key with no text, repeated
+    "e: &e []\n? &k [%s]\n: 1\n" % ",".join(["*e"] * 500) + "? *k\n: 1\n" * 300,  # and one that repeats one alias
+    "v: &v [%s]\n" % _EMPTY + "? []\n: *v\n" * 300,  # a value with no text, under keys with none
+    "v: &v [%s]\n" % _EMPTY + "a: *v\n" * 300,
+    "? &k [%s]\n: 1\n" % ",".join(["ab"] * 500) + "? *k\n: 1\n" * 300,  # text on both sides
+])
+def test_by_note_spends_every_step_from_its_limit(sstore, src, monkeypatch, front):
+    (src / "memory").mkdir()
+    (src / "memory" / "one.md").write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
+    limit, steps = 5000, 0
+    assert len(front) < limit  # so it is parsed, and the check itself has to stop
+    monkeypatch.setattr(imports, "_MAX_WORK", limit)
+
+    def count(frame, event, arg):  # lines the check really runs, whatever it says it spent
+        nonlocal steps
+        if frame.f_code.co_name not in ("_front", "_nodes", "spend"):
+            return None
+        steps += event == "line"
+        return count
+
+    before = sys.gettrace()
+    sys.settrace(count)
+    try:
+        report = imports.survey(sstore, "memory")
+    finally:
+        sys.settrace(before)
+    assert report["counts"]["withheld"] == 1
+    # The fixed part reads the front matter's lines once. The rest is a few lines a step.
+    assert steps < 15 * limit + 5 * front.count("\n")
+
+
+def test_by_note_checks_each_line_as_it_is_printed(sstore, src, monkeypatch, capsys):
+    rng = random.Random(7)
+    folder = src / "memory"
+    folder.mkdir()
+    ordinary = ["colour", "build", "make it blue"]
+    parts = ordinary + ["password", "old password", "api_key", "password:", "longpassword123", "longpassword123 x"]
+    secret = 0
+    for n in range(400):
+        # Quoted, so only the printed line can join one field to the next.
+        fields = {key: rng.choice(parts) for key in ("type", "name", "description") if rng.random() < 0.9}
+        front = "".join('%s: "%s"\n' % item for item in rng.sample(sorted(fields.items()), len(fields)))
+        (folder / ("n%03d.md" % n)).write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
+        label = ": ".join(fields[key] for key in ("name", "description") if key in fields)
+        secret += bool(find_credentials(label))
+    assert secret > 20
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    printed = [text for text in capsys.readouterr().out.splitlines() if "memory/n" in text]
+    assert not [text for text in printed if find_credentials(text)]
+    listed = [n for n in report["notes"] if n["kind"] != "withheld"]
+    assert len(listed) == len(printed) and secret <= report["counts"]["withheld"] < 200
+    for n in listed:  # and --json holds no pair that a reader would join the same way
+        assert not find_credentials("%s: %s" % (n["name"], n["description"]))
+
+
+def test_by_note_leaves_out_a_folder_named_like_a_note(sstore, src):
+    (src / "memory" / "archive.md").mkdir(parents=True)
+    with pytest.raises(StoreError, match="no Markdown files"):
+        imports.survey(sstore, "memory")
+    (src / "memory" / "one.md").write_text(note("project"), encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"] == {
+        "rule": 0, "fact": 1, "untyped": 0, "index": 0, "withheld": 0}
+
+
+def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "one.md").write_text(note("project"), encoding="utf-8")
+    link(folder / "two.md", folder / "one.md")
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 2
+    for ref in ("../memory", "memory/one.md", str(folder)):
+        with pytest.raises(StoreError):
+            imports.survey(sstore, ref)
+    monkeypatch.setattr(imports, "_MAX_NOTES", 1)
+    with pytest.raises(StoreError, match="at most 1 Markdown files"):
+        imports.survey(sstore, "memory")

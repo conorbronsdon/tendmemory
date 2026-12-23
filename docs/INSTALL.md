@@ -4,6 +4,9 @@ You need Python 3.10 or newer and Git. The Python package is `tendmemory`.
 The command it installs is **`tendmem`**. Nothing is published to PyPI
 yet, so every route installs from GitHub or from a checkout.
 
+To have a coding agent do the setup and ask you at each step, give it
+[this prompt](AGENT_SETUP.md).
+
 ## Quick start without a checkout
 
 With pipx, install the command straight from GitHub.

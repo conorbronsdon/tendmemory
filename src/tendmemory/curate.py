@@ -498,7 +498,9 @@ def _pattern_runs(store):
     """(run, data, accepted ids, written) for every pattern run that loads;
     a run refused whole is skipped (choice 72). written maps each accepted
     add with a usable target to _written_by: None unless its record is on
-    disk stamped with this run's id, else whether that record is active."""
+    disk stamped with this run's id, else whether that record is active.
+    Each add's evidence is given under its files' current names, for
+    comparison with a new add's (gate.respell)."""
     from .proposals import ProposalError, load_run
 
     for run in iter_runs(store):
@@ -512,6 +514,7 @@ def _pattern_runs(store):
         accepted = {entry["id"] for _, _, decision in data["decisions"] for entry in decision["accepted"]}
         written = {iid: _written_by(store, targets[iid], run) for iid in accepted
                    if isinstance(targets.get(iid), str)}
+        data = dict(data, items=[gt.respell(store, item) for item in data["items"]])
         yield run, data, accepted, written
 
 
@@ -546,11 +549,12 @@ def _pending_adds(store) -> tuple:
     after a failure the curator may propose it again from fresh spans. A
     run refused whole is not read (choice 72). Returns that map, the
     kernel-assigned ids the open adds hold, which a new add may not take,
-    and a list of (run, digests, applied) for check 7's span rule
+    and a list of (run, (spans, files), applied) for check 7's span rule
     (proposals.repeats): each open add's span and file digests, applied
     False, and each add this run applied whose record is still active,
     applied True. A new add repeating either is refused whatever its
-    subject. An applied add whose record was retracted, superseded or
+    subject, and so is one that an applied add repeats: apply compares
+    those two both ways and would refuse it after review. An applied add whose record was retracted, superseded or
     erased holds nothing: the record no longer stands, and a retracted
     claim is refused on its own.
 
@@ -564,7 +568,7 @@ def _pending_adds(store) -> tuple:
     span rule adds no run or record read. A run refused whole holds
     nothing here either."""
     from .pattern import subject_key
-    from .proposals import _digests
+    from .proposals import evidence_key
     from .review_queue import audit_history, verified
 
     out, held, spans, audit = {}, set(), [], None
@@ -585,9 +589,9 @@ def _pending_adds(store) -> tuple:
             if item["id"] not in closed:
                 out.setdefault(subject_key(item["record"]["subject"]), run)
                 held.add(item["target"])
-                spans.append((run, set(_digests(item)), False))
+                spans.append((run, evidence_key(item), False))
             elif written.get(item["id"]) is True:
-                spans.append((run, set(_digests(item)), True))
+                spans.append((run, evidence_key(item), True))
     return out, held, spans
 
 
@@ -697,10 +701,14 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                         continue
                     # ...nor under another subject: check 7's span rule
                     # against open adds, adds kept earlier in this pass and
-                    # applied adds whose record is still active.
-                    from .proposals import _digests, evidence_key, repeats
+                    # applied adds whose record is still active. An applied
+                    # add is compared both ways, as apply compares it; an
+                    # open one is not, so a person can choose the wider add.
+                    from .proposals import evidence_key, repeats
                     mine = evidence_key(item)
-                    twin = next(((run, applied) for run, theirs, applied in holding if repeats(mine, theirs)), None)
+                    twin = next(((run, applied) for run, (spans, files), applied in holding
+                                 if repeats(mine, spans | files)
+                                 or (applied and repeats((spans, files), mine[0] | mine[1]))), None)
                     if twin is not None:
                         why = ("an add with the same evidence applied in %s and its record is active" if twin[1]
                                else "an add with the same evidence awaits review in %s")
@@ -713,7 +721,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     # Only a kept add holds its subject for the rest of the pass.
                     adding[key] = "this pass"
                     rctx.reserved.add(item["target"])
-                    holding.append(("this pass", set(_digests(item)), False))
+                    holding.append(("this pass", mine, False))
                 item.pop("id", None)
                 item = {"id": "%s-%03d" % (curator, len(items) + 1), **item}
                 if result.outcome == gt.FLAG:

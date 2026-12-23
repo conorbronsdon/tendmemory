@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -197,6 +198,16 @@ def _messages(errors) -> list:
         if line not in out:
             out.append(line)
     return out
+
+
+_MISSING = re.compile(r"(?:^|[ ;])top level: is missing ([a-z_]+(?:, [a-z_]+)*)")
+
+
+def missing_fields(message: str) -> set:
+    """The top-level fields a message built from record_errors calls missing
+    (_describe's `required` line), so a caller can name its own way to give
+    one."""
+    return {name for found in _MISSING.findall(message) for name in found.split(", ")}
 
 
 _scan = ContextVar("schema_scan", default=None)

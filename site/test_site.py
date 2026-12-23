@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -38,6 +39,25 @@ def repo_ids() -> dict[str, list[Path]]:
         if isinstance(data, dict) and isinstance(data.get("$id"), str):
             ids.setdefault(data["$id"], []).append(path)
     return ids
+
+
+def active_markup(page: str) -> list[str]:
+    """Markup in a page that would run code, set styles inline or load from
+    another host."""
+    found: list[str] = []
+
+    class Finder(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag in {"script", "style", "iframe", "object", "embed", "base"}:
+                found.append(tag)
+            if tag == "link" and dict(attrs).get("rel", "").lower() != "canonical" and "//" in (dict(attrs).get("href") or ""):
+                found.append("link href")
+            for name, value in attrs:
+                if name.startswith("on") or name == "style" or name in {"src", "srcset"} and "//" in (value or ""):
+                    found.append(f"{tag} {name}")
+
+    Finder().feed(page)
+    return found
 
 
 def write_tree(root: Path, files: dict[str, str]) -> None:
@@ -83,7 +103,7 @@ class RealRepoBuild(unittest.TestCase):
 
     def test_every_doc_has_a_page(self):
         expected = {
-            "index.html", "SECURITY.html", "adapters/index.html", "adapters/claude-code/index.html",
+            "index.html", "overview.html", "SECURITY.html", "adapters/index.html", "adapters/claude-code/index.html",
             "adapters/codex/index.html", "sdk/typescript/index.html", "examples/index.html",
             "npm/index.html", "npm/RELEASING.html", "conformance/index.html", "eval/index.html",
             "eval/RULES.html",
@@ -108,8 +128,28 @@ class RealRepoBuild(unittest.TestCase):
                     href = build_site.rel_url(page.output, destination.output)
                     self.assertIn(f'href="{href}"', nav)
 
-    def test_home_guides_and_runtime_walkthroughs(self):
+    def test_landing_page_is_the_home_page_and_runs_nothing(self):
         home = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(home, (REPO_ROOT / "site/landing.html").read_text(encoding="utf-8"))
+        self.assertEqual(active_markup(home), [])
+        self.assertEqual(active_markup('<SCRIPT>x</SCRIPT><img src="//x.test/a" OnError=x><p style="a">'
+                                       '<link rel="stylesheet" href="https://x.test/a.css">'),
+                         ["script", "img src", "img onerror", "p style", "link href"])
+        # The prompt for an agent is the same on the page, in the README and in the guide.
+        prompt = home.split('aria-label="Prompt for your agent"><code>', 1)[1].split("</code>", 1)[0]
+        self.assertIn("Ask me before you", prompt)
+        for text in (home, (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                     (REPO_ROOT / "docs" / "AGENT_SETUP.md").read_text(encoding="utf-8")):
+            self.assertEqual(text.count(prompt), 1)
+        # The install line on the page is the one the README gives.
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        command = home.split('aria-label="Demo command"><code>', 1)[1].split("</code>", 1)[0]
+        self.assertIn(f"\n{command}\n", readme)
+        for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
+            self.assertTrue((self.out / name).is_file())
+
+    def test_home_guides_and_runtime_walkthroughs(self):
+        home = (self.out / "overview.html").read_text(encoding="utf-8")
         starts = home.split('aria-label="Quick starts"', 1)[1].split("</nav>", 1)[0]
         for name in ("INSTALL", "EXPLORER", "IMPORT", "MCP"):
             self.assertIn(f'href="docs/{name}.html"', starts)

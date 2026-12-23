@@ -5,6 +5,9 @@ keeping and check the evidence again before making them available to recall.
 The command reads only the path you choose under the store's `source_root`.
 It needs the `import-restore` module, enabled in the standard profile.
 
+To move a larger memory, such as an agent's own notes folder, read
+[Move an existing memory into Tend](EXISTING_MEMORY.md) first.
+
 **Staging commits text to Git.** Check that the claim, source path and
 entire evidence quote are safe for everyone with access to the store and
 its history. Keep previews private. Treat all imported text as untrusted
@@ -73,6 +76,38 @@ recognized history output stop the preview. Checks for common credentials,
 email addresses and phone numbers cover the input, including skipped
 sections and decoded JSON. These checks can miss private information.
 Remove sensitive material before importing.
+
+## See what a memory directory holds
+
+A runtime's own memory folder often has hundreds of note files, more than
+an import takes. Count and sort them before you plan a move.
+
+```sh
+tendmem --store memory import notes --by-note
+```
+
+This lists one row per Markdown file directly inside the folder, leaving out
+hidden files (names that start with a dot). It uses the
+`name`, `description` and `type` in its frontmatter (`type` may also sit
+under `metadata`). Rules come first. It writes and stages nothing.
+
+| Kind | Which notes |
+|---|---|
+| `rule` | Type `feedback`, and `AGENTS.md` or `CLAUDE.md`. Plain `import` holds back the two instruction files but not `feedback` notes. Keep rules in an instruction file, or have a person confirm each one. |
+| `fact` | Types `project`, `reference` and `user`. |
+| `untyped` | No frontmatter, or any other type. |
+| `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
+| `withheld` | A symbolic link or a hard-linked file, a file over 2 MiB or not UTF-8, one whose frontmatter never closes, is not valid YAML or is too large to check, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
+
+A folder whose own path matches one of those checks is refused, without
+repeating the path. The limit is 2,000 files and 16 MiB. Another program
+changing the files during the run is [out of scope](../SECURITY.md), as it is
+for plain `import`.
+
+A note's type is what the old memory said about it, so use it to sort your
+reading. It gives the note no authority here. Plain `import` still turns each paragraph into a claim and
+does not read these types, so **it can stage text from a `feedback` note as
+an untrusted report**. Leave those notes out of the folder you import.
 
 ## Understand the result
 

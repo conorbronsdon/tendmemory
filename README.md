@@ -11,6 +11,9 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
+[tendmemory.com](https://tendmemory.com/) has the overview, a playground and
+these docs.
+
 **Pre-release.** The local file store, CLI, review tools and explorer
 work today and install from GitHub. Nothing is on PyPI or npm yet, and the
 Python and TypeScript clients are provisional. CI runs the suite on Linux,
@@ -56,7 +59,20 @@ python -m pip install .
 python -m tendmemory.demo
 ```
 
-None of these steps needs a model or an API key.
+### Have your agent set this up
+
+Paste this into a coding agent, from the project you want it to remember:
+
+```text
+Set up tendmemory for this project by following https://tendmemory.com/docs/AGENT_SETUP. Ask me before you install anything, create the store, save a memory or change your own settings.
+```
+
+It follows [a short guide](docs/AGENT_SETUP.md), saves only the facts you
+pick and leaves every confirmation to you.
+
+### What the demo shows
+
+None of the demo steps needs a model or an API key.
 [The install guide](docs/INSTALL.md) has more detail for each platform.
 
 Should the agent send an approval reminder? The short demo checks a
@@ -129,6 +145,7 @@ The `tendmem` command can:
 | Find the right command | [Command guide and write behavior](docs/COMMANDS.md) |
 | Check a backup or move a store | [Preview a restore](docs/RESTORE.md) |
 | Bring in existing notes safely | [Preview and stage an import](docs/IMPORT.md) |
+| Move over an old agent memory | [Triage, then capture](docs/EXISTING_MEMORY.md) |
 | Find a memory by words or subject | [Search](docs/SEARCH.md) |
 | Ask several questions in one scan | [Batch recall and ranking](docs/INDEX.md) |
 | Keep a summary within its parents’ readership | [Inherited readers on files](docs/ACCESS.md) |

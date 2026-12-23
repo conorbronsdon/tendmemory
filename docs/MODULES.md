@@ -779,7 +779,10 @@ not. An add sharing no span with it is judged on its own. A span is its text in 
 The same span rule keeps one recurring correction to one change whatever
 its subject: an add that repeats an add kept earlier in the pass, one
 still open in an earlier run, or one that applied and whose record is
-still active is refused, under any subject. Rejections are checked at
+still active is refused, under any subject. An applied add is compared in
+both directions at curate, as at apply, so a wider add that apply would
+refuse is never sent to review; an open one is compared in one direction,
+so a person can still choose the wider add. Rejections are checked at
 curate. At apply an add is refused if it and an add whose record is still
 active repeat each other by that rule in either direction, so twins
 accepted together write one record whatever the apply order. Two adds can
@@ -831,7 +834,11 @@ and cannot integrate.
 
 **ui.** It starts as a static page: `review --format html` writes one HTML
 file from a proposal run, with each record before and after and its evidence
-inline, and the person still accepts through the CLI. The served version is a
+inline, and the person still accepts through the CLI. `tendmem ui --approve`
+adds review decisions to the served page (DESIGN decision 53): accept,
+reject or acknowledge one item, then apply the recorded decision. Configuration changes,
+erase, scrub, restore, flag resolutions and JSON value types stay at the
+terminal. The served version is a
 local web page on the loopback interface with three views:
 configuration (toggles, protections off, pending changes), the review queue
 (record, evidence quote, and selected span side by side), and history.

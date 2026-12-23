@@ -9,9 +9,10 @@ from datetime import timedelta
 import pytest
 
 from conftest import REGISTER, basic_input, commit_files, git, hand_write, selected_input, write_files
-from tendmemory import adapters, checking, hotset, reader, session, sidecar_capture
+from tendmemory import adapters, checking, checks, hotset, reader, session, sidecar_capture
 from tendmemory.cli import main
 from tendmemory.restore import marker_path
+from tendmemory.store import Store
 from test_remote_readers import at_terminal, freeze_value, results, rstore  # noqa: F401
 
 REF = "ops/approvals.md"
@@ -313,3 +314,29 @@ def test_budget_skips_whole_compares_and_keeps_smaller_ones(sstore, src, monkeyp
     monkeypatch.setattr(adapters, "MAX_SOURCE_READS", 2)
     line = cue(sstore, capsys)
     assert "partial check" in line and expensive not in line and cheap in line
+
+
+@pytest.mark.parametrize("layout", ["repositories", "plain"])
+def test_a_source_root_that_is_not_one_repository_says_why(tmp_path, clock, monkeypatch, capsys, layout):
+    root = tmp_path / "mirrors"
+    for name in ("one", "two"):
+        write_files(root / name, {REF: REGISTER})
+        if layout == "repositories":
+            git(root / name, "init", "-q")
+    several, _ = Store.init(tmp_path / "several", source_root=str(root), clock=clock)
+    source = selected_input().sources[0]
+    source.ref = "one/" + REF
+    rid = several.capture(selected_input(sources=[source])).id
+    ran = []
+    real = reader._git_bytes
+    monkeypatch.setattr(reader, "_git_bytes", lambda repo, *args: ran.append(repo) or real(repo, *args))
+    line = cue(several, capsys)
+    if layout == "repositories":
+        assert "looks like a folder of Git checkouts" in line and "recall --resolve" in line
+        assert "one" not in line.split() and str(root) not in line
+    else:
+        assert line == PREFIX + "source Git history unavailable]"
+    assert not mark(several).exists() and set(ran) <= {root.resolve()}
+    # The layout the message names still reads each record's own source.
+    write_files(root / "one", CHANGED)
+    assert checking.check_all(several).states[rid].state == checks.CHANGED

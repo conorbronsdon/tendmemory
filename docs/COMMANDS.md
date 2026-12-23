@@ -33,7 +33,7 @@ can be saved before the memory changes.
 | Command | Use it to | Effect |
 | --- | --- | --- |
 | `init` | Create a separate Git store beside your project. | Write |
-| `ui` | Compare saved claims and current sources in the [local explorer](EXPLORER.md). | Read via a local server |
+| `ui` | Compare saved claims and current sources in the [local explorer](EXPLORER.md). Add `--approve` to accept or reject review items in the page. | Read via a local server. With `--approve`, a person started at a terminal records decisions. |
 | `status` | Find [deadlines and pending work](STATUS.md) without fetching sources. | Read |
 | `doctor` | Diagnose setup, Git and configuration problems. | Read |
 
@@ -43,7 +43,7 @@ can be saved before the memory changes.
 | --- | --- | --- |
 | `suggest` | Find supporting text in [one project](SELECTOR_HINTS.md) or start a [guided capture](SELECTORS.md). | Read by default. Guided save writes. |
 | `capture` | Save a claim or a pointer to a fact that changes often. | Write a record or inbox draft |
-| `import` | Preview [local notes](IMPORT.md) and select items to keep. | Staging commits drafts |
+| `import` | Preview [local notes](IMPORT.md) and select items to keep. `--by-note` only sorts a memory folder by note type. | Staging commits drafts |
 | `inbox` | Inspect [proposed captures](INBOX.md) before they enter recall. | Read. A person applies or declines. |
 
 ## Find and inspect

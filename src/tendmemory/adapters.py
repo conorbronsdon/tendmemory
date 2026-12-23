@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -37,6 +38,9 @@ from .store import RECORD_ID_RE, StoreError
 
 MAX_SOURCE_READS = 32
 MAX_IDS = 5
+MAX_ROOT_ENTRIES = 1000
+_SEVERAL = ("not compared: source_root looks like a folder of Git checkouts, a layout this check does not support yet"
+            " | verify with tendmem recall --resolve SUBJECT")
 _MARK = re.compile(rb"([a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64})\n")
 
 
@@ -81,12 +85,24 @@ def _compare(root, base, head, records):
     return " | ".join(parts)
 
 
+def _holds_repositories(path) -> bool:
+    """Whether a source root that is not a work tree has one directly under
+    it. Looks at names only, through no link, and runs no Git there."""
+    with os.scandir(path) as entries:
+        for entry in itertools.islice(entries, MAX_ROOT_ENTRIES):
+            if entry.is_dir(follow_symlinks=False) and os.path.lexists(os.path.join(entry.path, ".git")):
+                return True
+    return False
+
+
 def _changes(store, records, epoch, who):
     root = store.source_root()
     if not root.configured:
         return ""
-    if root.problem() or root.root_link_problem() or not reader.is_work_tree(root.root):
+    if root.problem() or root.root_link_problem():
         return "source Git history unavailable"
+    if not reader.is_work_tree(root.root):
+        return _SEVERAL if _holds_repositories(root.root) else "source Git history unavailable"
     head = reader.resolve_commit(root.root, "HEAD")
     key = hashlib.sha256(os.fsencode(os.path.normcase(root.root))).hexdigest()
     current = ("%s %s\n" % (key, head)).encode("ascii")
