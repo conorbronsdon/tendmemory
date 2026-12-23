@@ -11,6 +11,8 @@
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
+[tendmemory.com](https://tendmemory.com/) has the overview and these docs.
+
 **Pre-release.** The local file store, CLI, review tools and explorer
 work today and install from GitHub. Nothing is on PyPI or npm yet, and the
 Python and TypeScript clients are provisional. CI runs the suite on Linux,

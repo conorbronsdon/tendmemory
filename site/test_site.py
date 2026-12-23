@@ -50,8 +50,10 @@ def active_markup(page: str) -> list[str]:
         def handle_starttag(self, tag, attrs):
             if tag in {"script", "style", "iframe", "object", "embed", "base"}:
                 found.append(tag)
+            if tag == "link" and dict(attrs).get("rel", "").lower() != "canonical" and "//" in (dict(attrs).get("href") or ""):
+                found.append("link href")
             for name, value in attrs:
-                if name.startswith("on") or name == "style" or name == "src" and "//" in (value or ""):
+                if name.startswith("on") or name == "style" or name in {"src", "srcset"} and "//" in (value or ""):
                     found.append(f"{tag} {name}")
 
     Finder().feed(page)
@@ -130,8 +132,9 @@ class RealRepoBuild(unittest.TestCase):
         home = (self.out / "index.html").read_text(encoding="utf-8")
         self.assertEqual(home, (REPO_ROOT / "site/landing.html").read_text(encoding="utf-8"))
         self.assertEqual(active_markup(home), [])
-        self.assertEqual(active_markup('<SCRIPT>x</SCRIPT><img src="//x.test/a" OnError=x><p style="a">'),
-                         ["script", "img src", "img onerror", "p style"])
+        self.assertEqual(active_markup('<SCRIPT>x</SCRIPT><img src="//x.test/a" OnError=x><p style="a">'
+                                       '<link rel="stylesheet" href="https://x.test/a.css">'),
+                         ["script", "img src", "img onerror", "p style", "link href"])
         # The install line on the page is the one the README gives.
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         command = home.split('aria-label="Demo command"><code>', 1)[1].split("</code>", 1)[0]
