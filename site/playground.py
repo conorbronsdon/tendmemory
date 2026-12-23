@@ -23,6 +23,11 @@ ASKS = {
 }
 
 
+def command(ask: str) -> str:
+    store, args = ASKS[ask]
+    return " ".join(["tendmem --store", store, *args])
+
+
 def edits(pending: str) -> dict[str, str]:
     """The register in each state. `pending` is the text both stores saved from."""
     lines = pending.splitlines(keepends=True)
@@ -51,10 +56,9 @@ def frames() -> dict[str, str]:
     def run(args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            try:
-                cli.main(args)
-            except SystemExit:
-                pass
+            code = cli.main(args)
+        if code:
+            raise RuntimeError("tendmem %s exited %s: %s" % (" ".join(args), code, out.getvalue()))
         return out.getvalue()
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

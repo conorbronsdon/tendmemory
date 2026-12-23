@@ -79,21 +79,21 @@
       <div class="answer" aria-live="polite">
         <div class="out" id="out-same-recall">
           <p>The source still matches, so the saved fact comes back marked verified.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall corvane
 
 [memory corvane-approval-pending | FACT | agent_report | verified]
 The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</code></pre>
         </div>
         <div class="out" id="out-same-fresh">
           <p>The source still matches, so the saved fact comes back marked verified.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall --fresh corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall --fresh corvane
 
 [memory corvane-approval-pending | FACT | agent_report | verified]
 The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</code></pre>
         </div>
         <div class="out" id="out-same-pointer">
           <p>A pointer saves where to look, not the answer. It reads the row now.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane --resolve
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store pointer-store recall corvane --resolve
 
 [memory corvane-approval-status-pointer | POINTER | agent_report | verified | read before answering]
 Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Date.
@@ -104,7 +104,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
         </div>
         <div class="out" id="out-approved-recall">
           <p>The row changed. The saved fact still comes back, with a warning that it may be stale.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall corvane
 
 [memory corvane-approval-pending | FACT | agent_report | source changed]
 Stored claim may be stale. Check the current source before answering or acting.
@@ -112,13 +112,13 @@ The Corvane Hosting vendor migration is pending approval in the approvals regist
         </div>
         <div class="out" id="out-approved-fresh">
           <p>The row changed, so the saved fact is held back. Ask this way before acting.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall --fresh corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall --fresh corvane
 
 [recall | 1 withheld for lack of fresh evidence | Check the current source or ask before acting.]</code></pre>
         </div>
         <div class="out" id="out-approved-pointer">
           <p>The pointer reads the new status. Nothing had to be corrected.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane --resolve
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store pointer-store recall corvane --resolve
 
 [memory corvane-approval-status-pointer | POINTER | agent_report | verified | read before answering]
 Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Date.
@@ -129,21 +129,21 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
         </div>
         <div class="out" id="out-other-recall">
           <p>Another vendor’s row changed. This fact is tied to its own row, so it still checks out.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall corvane
 
 [memory corvane-approval-pending | FACT | agent_report | verified]
 The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</code></pre>
         </div>
         <div class="out" id="out-other-fresh">
           <p>Another vendor’s row changed. This fact is tied to its own row, so it still checks out.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall --fresh corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall --fresh corvane
 
 [memory corvane-approval-pending | FACT | agent_report | verified]
 The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</code></pre>
         </div>
         <div class="out" id="out-other-pointer">
           <p>Another vendor’s row changed. The pointer still reads the right one.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane --resolve
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store pointer-store recall corvane --resolve
 
 [memory corvane-approval-status-pointer | POINTER | agent_report | verified | read before answering]
 Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Date.
@@ -154,7 +154,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
         </div>
         <div class="out" id="out-removed-recall">
           <p>The row is gone. The saved fact still comes back, with a warning that it may be stale.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall corvane
 
 [memory corvane-approval-pending | FACT | agent_report | source changed]
 Stored claim may be stale. Check the current source before answering or acting.
@@ -162,13 +162,13 @@ The Corvane Hosting vendor migration is pending approval in the approvals regist
         </div>
         <div class="out" id="out-removed-fresh">
           <p>The row is gone, so the saved fact is held back.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall --fresh corvane
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store store recall --fresh corvane
 
 [recall | 1 withheld for lack of fresh evidence | Check the current source or ask before acting.]</code></pre>
         </div>
         <div class="out" id="out-removed-pointer">
           <p>The row is gone, so the agent is told to say the value is unknown.</p>
-          <pre tabindex="0" aria-label="Command output"><code>$ tendmem recall corvane --resolve
+          <pre tabindex="0" aria-label="Command output"><code>$ tendmem --store pointer-store recall corvane --resolve
 
 [memory corvane-approval-status-pointer | POINTER | agent_report | verified | read before answering]
 Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Date.
@@ -179,7 +179,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
         </div>
       </div>
     </div>
-    <p class="fine">These are the real commands’ answers on made-up data, recorded ahead of time with the check times left out. Nothing runs in your browser.</p>
+    <p class="fine">These are the real commands’ answers on made-up data, recorded ahead of time with the check times left out. Nothing runs in your browser. <code>tendmem init --demo</code> creates both stores: one holds a copy of the status, the other a pointer to the row.</p>
   </section>
 
   <section id="try">

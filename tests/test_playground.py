@@ -31,7 +31,7 @@ class Frames(HTMLParser):
 def test_playground_shows_what_the_cli_answers():
     page = Frames()
     page.feed((ROOT / "site" / "landing.html").read_text(encoding="utf-8"))
-    want = {name: "$ tendmem %s\n\n%s" % (" ".join(playground.ASKS[name.split("-")[1]][1]), text)
+    want = {name: "$ %s\n\n%s" % (playground.command(name.split("-")[1]), text)
             for name, text in playground.frames().items()}
     assert len(want) == 12
     assert page.found == want

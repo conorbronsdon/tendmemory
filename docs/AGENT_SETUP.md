@@ -33,7 +33,8 @@ is empty, ask the person to set it. Do not make one up.
 
 ## 2. Install the command
 
-*Ask*, then run one of these.
+If `tendmem --version` already prints a version, go to step 3. Otherwise
+*ask*, then run one of these.
 
 ```sh
 uv tool install git+https://github.com/conorbronsdon/tendmemory
@@ -71,11 +72,12 @@ to keep. If they keep none, skip to step 6. Save only those, with the `--source`
 `suggest` returned.
 
 ```sh
-tendmem --store STORE capture --subject project/tests \
-  --claim "Run the tests with npm test." \
-  --source package.json --select '{"kind":"json_path","path":"$.scripts.test"}' \
-  --invalidated-if "source_changed:The test script changes."
+tendmem --store STORE capture --subject project/tests --claim "Run the tests with npm test." --source package.json --select '{"kind":"json_path","path":"$.scripts.test"}' --invalidated-if "source_changed:The test script changes."
 ```
+
+Windows PowerShell 5.1 drops the double quotes inside the JSON. There, put a
+backslash before each one:
+`'{\"kind\":\"json_path\",\"path\":\"$.scripts.test\"}'`.
 
 If `suggest` finds nothing, choose a [selector](SELECTORS.md) for the exact
 lines, or leave that fact out.
