@@ -565,7 +565,7 @@ def _command(args):
             print("Stopped at item %d. %s" % (result["stopped_at"], result["reason"]))
     if unchecked:
         print("Contradiction checks are off, so nothing looks for imported memories that disagree. After you "
-              "apply these, turn them on with %s, then give your agent the plan from %s"
+              "apply these, from the store directory turn them on with %s, then give your agent the plan from %s"
               % (CONTRADICTION_ON, CONTRADICTION_RUN), file=sys.stderr)
     if result["stopped_at"]:
         return EXIT_PARTIAL if result["staged"] else EXIT_REFUSED

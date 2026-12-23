@@ -3692,7 +3692,7 @@ class Store:
         held = sum(1 for _ in self.iter_record_files(("records",)))
         if held >= MANY_RECORDS and not cfg.curator_enabled(self.config, "contradiction"):
             report.info.append("contradiction checks are off, with %d records held. To look for memories that "
-                               "disagree, turn them on with %s, then give your agent the plan from %s"
+                               "disagree, from the store directory turn them on with %s, then give your agent the plan from %s"
                                % (held, CONTRADICTION_ON, CONTRADICTION_RUN))
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
