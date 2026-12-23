@@ -2334,7 +2334,8 @@ a new terminal start. `POST /api/decide` and `POST /api/apply` require the exact
 and the session header, or 403 (`sign-in` needs all but the session); then a `Content-Length` from 1 to 16 KiB, or 411
 when missing and 413 when out of range, all before the body is read. `GET
 /api/review/RUN/ITEM` needs the session header and returns the summary text of
-that one item (`review.show(only=)`), never the rest of the run, the gate's
+that one item (`review.show(only=)`) and the digest of the stored proposal it
+was rendered from, never the rest of the run, the gate's
 rejections or a record diff, which would carry the whole record file; a
 retraction shows its kind and reason, and text with a credential shape is
 withheld in favour of the terminal, and `decide` refuses that item with
@@ -2354,9 +2355,12 @@ constant-time compare. `decide` accepts, rejects or acknowledges one item. It ca
 with a `person` callable in place of the terminal prompt: the first request
 gets 409 with the warnings the terminal would print and their digest, and
 only a request that echoes that digest and types the run ID is recorded, so
-a warning that changed since it was shown is asked again. The digest
-guards against stale warnings, not against the session holder: a client
-holding the token can compute it, so the token is the boundary, as the
+a warning that changed since it was shown is asked again. Every request also
+echoes the proposal digest (`item_sha256`), and `review.decide(shown=)`
+compares it, under the store lock, with the proposal it is about to record,
+so one that changed after the page showed it is refused. The two digests
+guard against stale text, not against the session holder: a client
+holding the token can compute them, so the token is the boundary, as the
 terminal itself is for `tendmem review`. A decide or apply runs under a lock
 that sign-out also takes, and checks the session again after reading the
 body, so none starts after the session ends. `review.decide`

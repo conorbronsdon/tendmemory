@@ -538,10 +538,18 @@ function reviews(r) {
 // Browser approval (tendmem ui --approve). Every server text goes in as
 // textContent; the run and item IDs are kernel-validated.
 async function post(path, body) {
-  const response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
-    headers:apiHeaders({"Content-Type":"application/json"}), body:JSON.stringify(body)});
-  let data = {};
-  try { data = await response.json(); } catch { data = {}; }
+  // The request may have arrived even though its answer did not.
+  const lost = {status:0, data:{error:"The connection to tendmem was lost, so this may or may not have been recorded. " +
+    "Check that tendmem ui is still running, then refresh to see the current state."}};
+  let response, data;
+  try {
+    response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
+      headers:apiHeaders({"Content-Type":"application/json"}), body:JSON.stringify(body)});
+  } catch { return lost; }
+  try { data = await response.json(); } catch {
+    if (response.ok) return lost;
+    data = {};
+  }
   if (response.status === 403 && path !== "sign-in") {
     sessionStorage.removeItem(TOKEN);
     data = {error:"Your approval session has ended. Start tendmem ui --approve again in a terminal to sign in."};
@@ -552,7 +560,11 @@ async function post(path, body) {
 }
 
 async function signOut() {
-  await post("sign-out", {});
+  const {status} = await post("sign-out", {});
+  if (status === 0) {
+    $("mode").textContent = "Sign-out not confirmed: tendmem did not answer";
+    return;
+  }
   sessionStorage.removeItem(TOKEN);
   $("signout").hidden = true;
   refresh();
@@ -567,7 +579,7 @@ function approval(item) {
     try {
       const run = await request("review/" + item.run + "/" + item.id);
       // A withheld proposal is decided only at the terminal.
-      box.replaceChildren(element("pre","proposal",run.text), ...(run.withheld ? [] : [form(item, status)]), status);
+      box.replaceChildren(element("pre","proposal",run.text), ...(run.withheld ? [] : [form({...item, shown:run.item_sha256}, status)]), status);
     } catch {
       status.textContent = "The proposal could not be read. Refresh and try again.";
       show.disabled = false;
@@ -609,7 +621,8 @@ function form(item, status) {
 }
 
 async function decide(item, decision, statement, wrap, status, confirm, wording) {
-  const body = {run:item.run, item:item.id, decision};
+  // The digest names the exact proposal read above; a changed one is refused.
+  const body = {run:item.run, item:item.id, decision, item_sha256:item.shown};
   if (statement && decision === "accept") body.statement = statement;
   if (wording && decision === "accept") body.confirm_successor = true;
   if (confirm) Object.assign(body, confirm);

@@ -69,7 +69,8 @@ it. Signing in again needs a new terminal start. **Pending review** now shows **
 your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
 which closes it and changes no memory. Before anything is recorded the
 page shows the same warnings `tendmem review` would and asks you to type the
-run ID, as the terminal does. After you accept, **Apply now** applies exactly
+run ID, as the terminal does. If the proposal changed after you read it, the
+page records nothing and asks you to read it again. After you accept, **Apply now** applies exactly
 the decision you recorded; the page also shows the terminal command for
 the same apply, in case you close it first. A JSON value type, resolving a
 flag and proposals for a new memory still use the terminal. The page shows

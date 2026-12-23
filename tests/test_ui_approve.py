@@ -17,7 +17,7 @@ import pytest
 
 from tendmemory import curate, explorer, person, review, ui
 from tendmemory.person import PersonRequired
-from tendmemory.proposals import load_run, record_digest
+from tendmemory.proposals import digest, load_run, record_digest
 
 from conftest import ACME_ROW, REGISTER, selected_input, store_on, write_files
 
@@ -61,6 +61,15 @@ def sign_in(server):
     assert response.status == 200 and "Set-Cookie" not in response.headers
     assert response.headers["Cache-Control"] == "no-store"
     return "X-Tendmem-Session: " + json.loads(body)["token"]
+
+
+def item_sha256(store, run, item):
+    return digest([i for i in load_run(store, run)["items"] if i["id"] == item][0])
+
+
+def as_read(store, run, item, decision, **extra):
+    """A decision on the proposal as it stands now, as the page sends it."""
+    return {"run": run, "item": item, "decision": decision, "item_sha256": item_sha256(store, run, item), **extra}
 
 
 def post(server, path, body, *headers):
@@ -193,9 +202,9 @@ def test_snapshot_says_whether_this_page_may_approve(mstore, monkeypatch):
 def test_accept_shows_the_warnings_then_needs_the_run_typed_then_applies(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    shown, _ = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_token(server), server=server)
+    shown, data = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_token(server), server=server)
     assert shown.status == 200
-    body = {"run": run, "item": sid, "decision": "accept"}
+    body = {"run": run, "item": sid, "decision": "accept", "item_sha256": json.loads(data)["item_sha256"]}
     status, ask = post(server, "/api/decide", body)
     assert status == 409 and ask["phrase"] == run and "detail_sha256" in ask
     assert not list((mstore.root / "proposals" / run).glob("decisions/*.json"))
@@ -213,7 +222,7 @@ def test_accept_shows_the_warnings_then_needs_the_run_typed_then_applies(mstore,
 def test_reject_records_through_the_same_check(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    body = {"run": run, "item": sid, "decision": "reject"}
+    body = as_read(mstore, run, sid, "reject")
     status, ask = post(server, "/api/decide", body)
     assert status == 409
     status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
@@ -222,14 +231,70 @@ def test_reject_records_through_the_same_check(mstore, src):
 
 
 @pytest.mark.parametrize("body", [
-    {"run": "not a run", "item": "rot-001", "decision": "accept"},
-    {"run": "20261207T120000Z-rot-abcdef", "item": "../x", "decision": "accept"},
-    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "resolve"},
-    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "accept", "statement": 5},
+    {"run": "not a run", "item": "rot-001", "decision": "accept", "item_sha256": "0" * 64},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "../x", "decision": "accept", "item_sha256": "0" * 64},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "resolve", "item_sha256": "0" * 64},
+    {"run": "20261207T120000Z-rot-abcdef", "item": "rot-001", "decision": "accept", "statement": 5, "item_sha256": "0" * 64},
 ])
 def test_only_accept_or_reject_of_one_valid_item(mstore, body):
     status, _ = post(server_for(mstore), "/api/decide", body)
     assert status == 400
+
+
+@pytest.mark.parametrize("sha", [None, 5, "", "0" * 63, "0" * 64 + "\n", "Z" * 64])
+def test_a_decision_must_name_the_proposal_it_read(mstore, src, sha):
+    _, run, sid = supersede_run(mstore, src)
+    body = as_read(mstore, run, sid, "reject")
+    body.pop("item_sha256")
+    status, _ = post(server_for(mstore), "/api/decide", body if sha is None else dict(body, item_sha256=sha))
+    assert status == 400
+
+
+def edit_successor(store, run, sid, claim):
+    """Change what the proposal says and leave its warnings as they were."""
+    path = store.root / "proposals" / run / "proposals.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    [item] = [i for i in data["items"] if i["id"] == sid]
+    item["successor"]["claim"] = claim
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("when", ["before the warnings", "after the warnings"])
+@pytest.mark.parametrize("decision", ["accept", "reject"])
+def test_a_proposal_changed_after_it_was_shown_is_not_decided(mstore, src, when, decision):
+    _, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    body = as_read(mstore, run, sid, decision)
+    changed = "The Acme Hosting migration was approved on 2026-11-29."
+    if when == "before the warnings":
+        edit_successor(mstore, run, sid, changed)
+        status, out = post(server, "/api/decide", body)
+    else:
+        status, ask = post(server, "/api/decide", body)
+        assert status == 409
+        edit_successor(mstore, run, sid, changed)
+        # The warnings are the same, so only the proposal digest can tell.
+        again, same = post(server, "/api/decide", as_read(mstore, run, sid, decision))
+        assert again == 409 and same["detail_sha256"] == ask["detail_sha256"]
+        status, out = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 400 and "changed after it was shown" in out["error"]
+    assert not list((mstore.root / "proposals" / run).glob("decisions/*.json"))
+
+
+def test_the_shown_digest_and_text_come_from_one_read(mstore, src, monkeypatch):
+    _, run, sid = supersede_run(mstore, src)
+    before = item_sha256(mstore, run, sid)
+    show = review.show
+
+    def swapped(store, *args, **kwargs):
+        edit_successor(store, run, sid, "A different claim.")
+        return show(store, *args, **kwargs)
+
+    monkeypatch.setattr(review, "show", swapped)
+    server = server_for(mstore)
+    _, data = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_token(server), server=server)
+    reply = json.loads(data)
+    assert reply["item_sha256"] == before and "A different claim" not in reply["text"]
 
 
 def test_the_terminal_path_is_unchanged(mstore, src, monkeypatch):
@@ -277,7 +342,7 @@ def test_a_flag_can_be_acknowledged_but_not_accepted_in_the_page(tmp_path, clock
     run = curate.curate(store, "rot").run
     [fid] = [i["id"] for i in load_run(store, run)["items"] if i["action"] == "flag"]
     server = server_for(store)
-    body = {"run": run, "item": fid, "decision": "acknowledge"}
+    body = as_read(store, run, fid, "acknowledge")
     status, ask = post(server, "/api/decide", body)
     assert status == 409
     status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
@@ -294,7 +359,7 @@ def test_a_browser_decision_says_so_in_its_record_and_commit(mstore, src):
 
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    body = {"run": run, "item": sid, "decision": "reject"}
+    body = as_read(mstore, run, sid, "reject")
     _, ask = post(server, "/api/decide", body)
     status, _ = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
     assert status == 200
@@ -366,7 +431,7 @@ def test_sign_out_ends_the_session_and_writes_are_refused(mstore, src):
     server = server_for(mstore)
     status, out = post(server, "/api/sign-out", {})
     assert status == 200 and out["signed_out"]
-    status, _ = post(server, "/api/decide", {"run": run, "item": sid, "decision": "reject"})
+    status, _ = post(server, "/api/decide", as_read(mstore, run, sid, "reject"))
     assert status == 403
     # The one-time code cannot start a new session.
     assert redeem(server, server.approval.code)[0].status == 403
@@ -406,7 +471,7 @@ def test_the_page_reads_and_decides_only_items_the_explorer_lists(mstore, src, m
     assert ok.status == 200 and shown in text and hidden not in text and hidden_rid not in text
     no, _ = call("/api/review/%s/%s" % (run, hidden), API, SAME, cookie, server=server)
     assert no.status == 404
-    status, _ = post(server, "/api/decide", {"run": run, "item": hidden, "decision": "reject"})
+    status, _ = post(server, "/api/decide", as_read(mstore, run, hidden, "reject"))
     assert status == 404
     assert not list((mstore.root / "proposals" / run).glob("decisions/*.json"))
 
@@ -428,7 +493,7 @@ def test_a_flag_cannot_be_accepted_in_the_page(tmp_path, clock, src):
     run = curate.curate(store, "rot").run
     [fid] = [i["id"] for i in load_run(store, run)["items"] if i["action"] == "flag"]
     server = server_for(store)
-    body = {"run": run, "item": fid, "decision": "accept"}
+    body = as_read(store, run, fid, "accept")
     status, ask = post(server, "/api/decide", body)
     if status == 409:
         status, _ = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
@@ -466,7 +531,7 @@ def test_a_withheld_record_s_proposal_is_never_shown_or_decided(sstore, clock):
     cookie = sign_in_token(server)
     shown, data = call("/api/review/%s/%s" % (run, iid), API, SAME, cookie, server=server)
     assert shown.status == 404 and b"old project" not in data
-    status, _ = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
+    status, _ = post(server, "/api/decide", as_read(sstore, run, iid, "reject"))
     assert status == 404
     assert not list((sstore.root / "proposals" / run).glob("decisions/*.json"))
 
@@ -492,7 +557,7 @@ def test_the_page_applies_only_decisions_it_recorded(mstore, src):
 def test_the_fallback_command_runs_in_the_named_store_folder(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)
-    body = {"run": run, "item": sid, "decision": "accept", "statement": "The register shows it approved."}
+    body = as_read(mstore, run, sid, "accept", statement="The register shows it approved.")
     _, ask = post(server, "/api/decide", body)
     status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
     assert status == 200
@@ -504,7 +569,7 @@ def test_the_fallback_command_runs_in_the_named_store_folder(mstore, src):
 def test_confirm_successor_must_be_a_flag(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     status, _ = post(server_for(mstore), "/api/decide",
-                     {"run": run, "item": sid, "decision": "accept", "confirm_successor": "yes"})
+                     as_read(mstore, run, sid, "accept", confirm_successor="yes"))
     assert status == 400
 
 
@@ -523,7 +588,7 @@ def test_a_credential_shaped_proposal_is_withheld_and_decided_only_at_the_termin
     reply = json.loads(data)
     assert shown.status == 200 and reply["withheld"] is True and "vendor asked" not in reply["text"]
     assert reply["text"].endswith("tendmem review %s" % reply["run"])
-    status, out = post(server, "/api/decide", {"run": run, "item": iid, "decision": "reject"})
+    status, out = post(server, "/api/decide", as_read(sstore, run, iid, "reject"))
     assert status == 400 and "terminal" in out["error"]
     assert not list((sstore.root / "proposals" / run).glob("decisions/*.json"))
 

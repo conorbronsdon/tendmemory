@@ -269,7 +269,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return self.send_error(404)
             # The summary, never the record diff: a diff carries the whole
             # record file, body included, which the explorer does not show.
-            text = review.show(self.server.store, run, fmt="text", only=item)
+            # One read gives both the text and the digest a decision must echo.
+            data = proposals.load_run(self.server.store, run)
+            text = review.show(self.server.store, run, fmt="text", only=item, data=data)
+            [shown] = [proposals.digest(i) for i in data["items"] if i["id"] == item]
             if self._withheld(text):
                 text = ("This proposal holds credential-shaped text, so the page does not show it. "
                         "Read and decide it at the terminal: tendmem review %s" % run)
@@ -278,7 +281,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         except Exception:
             return self.send_error(500)
-        self._json(200, {"run": run, "item": item, "text": text})
+        self._json(200, {"run": run, "item": item, "text": text, "item_sha256": shown})
 
     def do_POST(self):
         """Approval only. Every request must come from the signed-in page."""
@@ -320,8 +323,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         run, item, choice = body.get("run"), body.get("item"), body.get("decision")
         statement, wording = body.get("statement"), body.get("confirm_successor", False)
+        shown = body.get("item_sha256")
         if (not isinstance(run, str) or not proposals.RUN_RE.fullmatch(run) or not isinstance(item, str)
                 or not proposals.ITEM_RE.fullmatch(item) or choice not in ("accept", "reject", "acknowledge")
+                or not isinstance(shown, str) or not proposals._HEX64.fullmatch(shown)
                 or statement is not None and not isinstance(statement, str)
                 or not isinstance(wording, bool)):
             return self.send_error(400)
@@ -342,7 +347,7 @@ class _Handler(BaseHTTPRequestHandler):
                                 acknowledge=[item] if choice == "acknowledge" else [],
                                 statements={item: statement} if statement else None, person=check,
                                 confirm_successors=[item] if wording and choice == "accept" else (),
-                                via="browser")
+                                via="browser", shown={item: shown})
         except _ConfirmFirst as ask:
             return self._json(409, {"phrase": visible(ask.phrase), "what": visible(ask.what),
                                     "detail": visible(ask.detail), "detail_sha256": _detail_digest(ask.detail)})

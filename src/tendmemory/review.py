@@ -137,7 +137,7 @@ def _verify_report(store, report):
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
            confirm_as_person=False, successors=None, confirm_successors=(), person=None,
-           via=None) -> dict:
+           via=None, shown=None) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
     "review_sha256", "path"}: the digest `apply --confirm` takes.
 
@@ -145,7 +145,11 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
     (phrase, what, detail) that returns only once the person has seen
     detail and typed phrase somewhere else, and raises PersonRequired
     otherwise. The browser approval page passes one (ui.py, DESIGN
-    decision 53). A JSON binding still needs the terminal."""
+    decision 53). A JSON binding still needs the terminal.
+
+    shown, when given, maps each decided item to the digest of the proposal
+    the person read. It is compared under the store lock with the proposal
+    this call records, so a proposal that changed since is refused."""
     from .person import require_person
     from .proposals import DECISION_CHANNELS
 
@@ -172,6 +176,9 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 raise _err("run %s has no item %s" % (run, iid))
             if iid in done:
                 raise _err("%s was already decided (%s)" % (iid, done[iid]))
+            if shown is not None and shown.get(iid) != digest(items[iid]):
+                raise _err("the proposal %s changed after it was shown; nothing was recorded. Read it again before "
+                           "you decide" % iid)
         reports = [iid for iid in accept if "report_for" in items[iid]]
         if any("report_for" in items[i] for i in acknowledge + list(resolve)):
             raise _err("accept or reject a conflict report")
@@ -778,10 +785,11 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 
 
 @refuses_unfinished_restore
-def show(store, run: str, fmt: str = "text", only=None):
+def show(store, run: str, fmt: str = "text", only=None, data=None):
     """only: render that one item and nothing else of the run (no other
-    item, no gate rejections), for a page that may show only some records."""
-    data = load_run(store, run)
+    item, no gate rejections), for a page that may show only some records.
+    data: the run as load_run returned it, when the caller already read it."""
+    data = load_run(store, run) if data is None else data
     # Decision state comes from the whole run: verified() compares against it.
     done = decided(store, run, data)
     if only is not None:
