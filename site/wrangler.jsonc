@@ -1,0 +1,12 @@
+{
+  // tendmemory.com: static files only, no Worker code. See DEPLOY.md.
+  "name": "tendmemory-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./_build", "not_found_handling": "none" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "tendmemory.com", "custom_domain": true },
+    { "pattern": "www.tendmemory.com", "custom_domain": true }
+  ]
+}
