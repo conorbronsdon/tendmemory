@@ -649,6 +649,7 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
         shutil.copyfile(root / LANDING, out / "index.html")
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             shutil.copyfile(SITE_DIR / name, out / name)
+        shutil.copytree(SITE_DIR / "art", out / "art")
         (out / "explorer").mkdir(exist_ok=True)
         for path in [*(SITE_DIR / "explorer").glob("*.html"), SITE_DIR / "explorer/explorer.css"]:
             shutil.copyfile(path, out / "explorer" / path.name)

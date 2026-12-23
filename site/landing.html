@@ -10,6 +10,11 @@
 <meta property="og:url" content="https://tendmemory.com/">
 <meta property="og:title" content="tendmemory: agent memory that checks its sources">
 <meta property="og:description" content="Open source agent memory that reads the source before it answers, and expires what it cannot check.">
+<meta property="og:image" content="https://tendmemory.com/art/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A gardener checks the tag on one wilted plant in a bed of healthy ones">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="landing.css">
@@ -38,6 +43,19 @@
       <p class="actions"><a class="primary" href="#play">Try it here</a> <a href="#try">Run the demo</a> <a href="https://github.com/conorbronsdon/tendmemory">View on GitHub</a></p>
       <p class="fine">Open source under Apache-2.0. Pre-release, so expect rough edges.</p>
     </div>
+    <picture>
+      <source media="(max-width: 60rem)" srcset="art/garden-small.webp" width="1000" height="934">
+      <img src="art/garden.webp" width="2000" height="1125" alt="A garden bed at night, every plant with its own tag. By lantern light, a gardener checks the tag on the one plant that has wilted.">
+    </picture>
+  </section>
+
+  <section id="how">
+    <h2>A fact needs tending</h2>
+    <ul class="steps">
+      <li><img src="art/tie.webp" width="960" height="720" alt="A seedling whose tag is tied to an open book among its roots"><h3>Tie it to a source</h3><p>Link a saved fact to the line, table row or field it came from.</p></li>
+      <li><img src="art/check.webp" width="960" height="720" alt="A magnifying glass over a green plant finds one withered leaf"><h3>Check it before use</h3><p>A fresh recall reads that source again. If it changed, the old answer is held back.</p></li>
+      <li><img src="art/prune.webp" width="960" height="720" alt="Secateurs cut a withered stem away from new growth"><h3>Let old facts go</h3><p>Facts that can’t be checked expire. Corrections are drafted for a person to accept or reject.</p></li>
+    </ul>
     <figure class="check">
       <figcaption>Should the agent remind the board to approve Corvane Hosting?</figcaption>
       <dl>
@@ -48,7 +66,7 @@
     </figure>
   </section>
 
-  <section id="play">
+  <section id="play" class="band">
     <h2>Change the source, then ask</h2>
     <p>An agent saved that Corvane Hosting is pending approval. The vendor register is where that fact came from. Edit the register, then see what the agent gets back.</p>
     <div class="play">
@@ -216,6 +234,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
   </section>
 
   <section id="build">
+    <img src="art/greenhouse.webp" width="2000" height="1125" loading="lazy" alt="">
     <h2>Build it with me</h2>
     <p>tendmemory is early, so what confuses you in the first ten minutes is worth telling me. <a href="https://github.com/conorbronsdon/tendmemory/issues/new/choose">Open an issue</a> with a question or a problem. To write some code, pick a <a href="https://github.com/conorbronsdon/tendmemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22">good first issue</a> and read <a href="https://github.com/conorbronsdon/tendmemory/blob/main/CONTRIBUTING.md">how to contribute</a> and <a href="docs/DESIGN.html">the design decisions so far</a>.</p>
   </section>
