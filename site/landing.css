@@ -20,6 +20,8 @@
 .landing .bar .brand { font: 700 1.6rem var(--serif); letter-spacing: -.045em; }
 .landing .brand svg { color: #bde5ba; }
 .landing .bar nav { display: flex; gap: 1.5rem; }
+.landing .bar nav a { display: inline-flex; align-items: center; }
+.mark { flex: none; margin-right: .45rem; }
 .landing .bar nav a:hover { background: none; text-decoration: underline; }
 .landing header a:focus-visible { outline-color: #ffc383; }
 .landing main { max-width: none; margin: 0; padding: 0; }
