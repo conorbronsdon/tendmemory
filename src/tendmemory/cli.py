@@ -1486,7 +1486,7 @@ def _add_cli_surface(sub) -> None:
     s.add_argument("--demo", action="store_true", help="explore a temporary vendor approval store")
     s.add_argument("--port", type=int, default=0, help="loopback port (default: choose a free port)")
     s.add_argument("--approve", action="store_true",
-                   help="also accept or reject review items in the page (a person starts it at a terminal)")
+                   help="also accept or reject review items in the page, on a free port (a person starts it at a terminal)")
     s.set_defaults(func=cmd_ui)
 
     s = sub.add_parser("sample", help="a random sample of eligible records for a person to look at")

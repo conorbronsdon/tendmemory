@@ -321,6 +321,15 @@ def test_approve_needs_a_person_at_a_terminal_before_anything_binds(monkeypatch)
     bind.assert_not_called()
 
 
+def test_approve_refuses_a_chosen_port_before_asking_or_binding(monkeypatch):
+    bind, ask = Mock(), Mock()
+    monkeypatch.setattr(ui, "_Server", bind)
+    monkeypatch.setattr(person, "require_person", ask)
+    with pytest.raises(StoreError, match="free port"):
+        ui.serve(None, port=PORT, approve=True)
+    assert not bind.called and not ask.called
+
+
 def test_approve_prints_a_one_time_link_after_the_typed_confirmation(monkeypatch, capsys):
     monkeypatch.setattr(ui.ThreadingHTTPServer, "__init__", Mock())
     monkeypatch.setattr(ui._Server, "server_port", PORT, raising=False)

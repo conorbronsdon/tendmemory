@@ -96,7 +96,11 @@ constrained" and avoids "enforced" for that reason.
   can satisfy it. It is a speed bump, not authentication. Browser approval
   (`tendmem ui --approve`) is the same strength: it starts only from an
   interactive terminal with a typed phrase, and an agent that controls the
-  terminal or drives the user's browser can still approve through it.
+  terminal or drives the user's browser can still approve through it. So
+  can a service worker that another local web page left in that browser on
+  the same port. Approval takes a free port and refuses `--port`, so that
+  port cannot be known ahead, but a page that ran on many ports could still
+  have left one there. A new private window has no earlier workers.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach. A key

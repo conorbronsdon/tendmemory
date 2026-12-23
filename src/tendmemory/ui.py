@@ -399,7 +399,13 @@ class _Server(ThreadingHTTPServer):
 def serve(store: Store, port: int = 0, approve: bool = False) -> int:
     """Print the chosen URL and serve until Ctrl-C. With approve, first
     require a person at an interactive terminal (person.require_person),
-    then print a one-time sign-in link for the browser."""
+    then print a one-time sign-in link for the browser.
+
+    Approval always takes a free port. A service worker left in the browser
+    by an earlier page on a port can answer for the next one there, code
+    and all, so the port must not be one that could be known ahead."""
+    if approve and port:
+        raise StoreError("--approve always uses a free port: leave out --port")
     if approve:
         from .person import require_person
 

@@ -65,7 +65,8 @@ Run `tendmem --store PATH ui --approve` in your own terminal. It asks you to
 type `approve` there, then prints a sign-in link that works once. Open it in
 your browser. The sign-in belongs to that tab. A tab you open yourself is
 read only, but a duplicate of the signed-in tab carries the sign-in with
-it. Signing in again needs a new terminal start. **Pending review** now shows **Read the proposal**, a box for
+it. Signing in again needs a new terminal start. It always uses a free port, so
+`--port` is refused; [Security](../SECURITY.md) says why. **Pending review** now shows **Read the proposal**, a box for
 your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
 which closes it and changes no memory. Before anything is recorded the
 page shows the same warnings `tendmem review` would and asks you to type the
