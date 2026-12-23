@@ -102,7 +102,7 @@ def line_digest_ok(line: str) -> bool:
 
 def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
     """(rules, facts): the hot record lines from eligible records, plus an
-    `extra` (id, record, authority) a capture is about to add.
+    `extra` (id, record, authority, and any labels) about to be added.
 
     Any record file that cannot be read refuses the whole set: an
     unreadable file might be a hot record, so a set without it is partial.
@@ -124,7 +124,8 @@ def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
     found = [(rid, f.record, f.authority, list(f.labels)) for rid, f in judged
              if f.eligible and _is_hot(f.record)]
     if extra is not None:
-        found.append((extra[0], extra[1], extra[2], []))
+        rid, record, authority, *labels = extra
+        found.append((rid, record, authority, list(*labels)))
     rules, facts = [], []
     for rid, record, authority, labels in sorted(found, key=lambda x: x[0]):
         # Untrusted content never enters the hot set (decision 15), whatever
@@ -258,7 +259,8 @@ def promotion_problem(store, rid) -> str | None:
         return "this record already has a startup line"
     if store._validate_for_profile(found.record):
         return "repair the record to meet the store profile before adding it. Run tendmem lint"
-    rules, facts = lines(store, extra=(rid, found.record, found.authority))
+    # With its labels: the next load renders them, so they count here too.
+    rules, facts = lines(store, extra=(rid, found.record, found.authority, found.labels))
     problem = _over_budget(rules, facts, render(store, rules, facts))
     return problem and problem + " with this record added. Remove another line first with tendmem hot --demote ID"
 

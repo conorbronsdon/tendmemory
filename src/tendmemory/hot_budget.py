@@ -49,7 +49,7 @@ def inspect(store, demote=None, promote=None):
             raise StoreError(problem)
         found = view.eligible(promote, view._record_path(promote)[1])
         report["promote"] = promote
-        report["after"] = _size(view, *hotset.lines(view, extra=(promote, found.record, found.authority)))
+        report["after"] = _size(view, *hotset.lines(view, extra=(promote, found.record, found.authority, found.labels)))
     return report
 
 

@@ -117,6 +117,22 @@ def test_the_limit_holds_at_request_and_at_apply(standard, capsys, monkeypatch, 
         hot_budget._request(standard, second, "promote_hot")
 
 
+def test_a_label_counts_toward_the_byte_limit(standard, capsys, monkeypatch, at_terminal):
+    rid = add(standard, 1)
+    directory, record, body = standard.load(rid)
+    record["review"]["last_verified"] = {"at": "2026-12-01T00:00:00Z", "basis": "export"}
+    hand_write(standard, directory, record, body, commit=True)
+    assert standard.eligible(rid, standard._record_path(rid)[1]).labels == ["checked at export"]
+    size = hot_budget.inspect(standard, promote=rid)["after"]["bytes"]
+    monkeypatch.setattr(hotset, "MAX_BYTES", size - 1)
+    assert "over its budget" in hotset.promotion_problem(standard, rid)
+    monkeypatch.setattr(hotset, "MAX_BYTES", size)
+    run, iid = propose(standard, rid, capsys)
+    assert review.apply(standard, run, accept(standard, run, iid)).applied == [iid]
+    loaded = hotset.load(standard)
+    assert loaded.ok and "checked at export" in loaded.text and len(loaded.text.encode()) == size
+
+
 def test_a_rejected_request_is_not_repeated_and_blocks_nothing_else(standard, at_terminal):
     rid = add(standard, 1)
     request = hot_budget._request(standard, rid, "promote_hot")
