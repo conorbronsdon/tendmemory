@@ -169,8 +169,18 @@ def sync(store, via: str) -> list:
     return new
 
 
-def _commit_ledger(store, message: str) -> None:
-    store._commit([store.root / LEDGER], message)
+def _commit_ledger(store, message: str, data: bytes | None = None) -> None:
+    """data, when given, is what the ledger must hold in the commit, whatever
+    its line endings: Git may store a CRLF file as LF. A clean filter could
+    drop an event from the commit, and is refused."""
+    path, expect = store.root / LEDGER, None
+    if data is not None:
+        from .store import _blob_id, _git
+
+        head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+        expect = {path: {(mode, _blob_id(blob, head)) for mode in ("100644", "100755")
+                         for blob in (data, data.replace(b"\r\n", b"\n"))}}
+    store._commit([path], message, expect=expect)
 
 
 def add(store, name: str, url: str) -> None:
@@ -225,17 +235,32 @@ def remove(store, name: str) -> str:
 def _record(store, name: str, removing: str | None = None) -> None:
     """Commit what the ledger lacks about one remote (its recorded name),
     then that its URL `removing` is removed. An empty URL is one git holds;
-    None is no URL."""
-    from .store import StoreError, _ts
+    None is no URL. Refuses when the commit would not hold those events, and
+    takes them back out of the file."""
+    from .store import StagedMismatch, StoreError, _git, _ts
 
     new = [e for e in differences(store, "tendmem") if e["name"] == name]
     if removing is not None:
         new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
                     "at": _ts(store.clock()), "via": "tendmem"})
+    path = store.root / LEDGER
+    before = path.stat().st_size if path.exists() else None
     if append(store, new):
+        data = path.read_bytes()  # read before the check below, so the commit is bound to what it checks
         if events(store)[-len(new):] != new:
             raise StoreError("remotes.jsonl does not read back with this change; the remote is still in git")
-        _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name))
+        try:
+            _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name), data)
+        except StagedMismatch as exc:
+            if before is None:
+                path.unlink()
+            else:
+                os.truncate(path, before)
+            # Git can have kept the longer file's size, and would call this one
+            # changed by its size alone. Take the entry from HEAD again.
+            _git(store.root, "update-index", "--force-remove", "--", LEDGER, check=False)
+            _git(store.root, "reset", "-q", "--", LEDGER, check=False)
+            raise StoreError("%s. The remote is still in git" % exc) from None
 
 
 def private_problem(store) -> str | None:

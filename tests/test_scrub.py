@@ -246,6 +246,62 @@ def test_a_ledger_write_cut_off_anywhere_loses_no_remote(standard, monkeypatch, 
         assert not remotes.differences(standard, "doctor")
 
 
+@pytest.mark.parametrize("clean", ["sed s/removed/changed/", "sed /removed/d", "cat"])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_filter_that_changes_the_ledger_stops_the_removal(standard, capsys, recorded, clean):
+    git(standard.root, "remote", "add", "byhand", "https://example.com/r.git")
+    if recorded:
+        standard.doctor()
+    ledger = standard.root / "remotes.jsonl"
+    before, head = ledger.read_bytes() if recorded else None, git(standard.root, "rev-parse", "HEAD")
+    (standard.root / ".git" / "info").mkdir(exist_ok=True)
+    (standard.root / ".git" / "info" / "attributes").write_text("remotes.jsonl filter=drop\n", encoding="utf-8")
+    git(standard.root, "config", "filter.drop.clean", clean)
+    run = ["--store", str(standard.root), "remote", "remove", "byhand"]
+    if clean != "cat":  # which changes nothing, so it is no reason to refuse
+        capsys.readouterr()
+        assert main(run) != 0
+        said = capsys.readouterr().err
+        assert "what Git staged for remotes.jsonl" in said and "The remote is still in git" in said
+        assert git(standard.root, "remote").split() == ["byhand"]
+        assert git(standard.root, "rev-parse", "HEAD") == head
+        # The file and the index are as they were, so nothing blocks the next command.
+        assert (ledger.read_bytes() if ledger.exists() else None) == before
+        assert not git(standard.root, "diff", "--cached", "--name-only").strip()
+        git(standard.root, "config", "--remove-section", "filter.drop")
+        assert not git(standard.root, "status", "--porcelain").strip()
+    assert main(run) == 0
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
+    committed = [json.loads(row) for row in git(standard.root, "show", "HEAD:remotes.jsonl").splitlines()]
+    assert [e["event"] for e in committed] == ["added", "removed"]
+
+
+@pytest.mark.parametrize("crlf_file", [False, True])
+@pytest.mark.parametrize("setting", ["autocrlf=true", "autocrlf=input", "text=auto", "text eol=crlf", "text eol=lf",
+                                     "-text"])
+def test_line_endings_git_converts_do_not_stop_a_removal(standard, setting, crlf_file):
+    remotes.add(standard, "one", "https://example.com/1.git")
+    remotes.add(standard, "two", "https://example.com/2.git")
+    ledger = standard.root / "remotes.jsonl"
+    if setting.startswith("autocrlf"):  # a store made before it had .gitattributes
+        git(standard.root, "rm", "-q", ".gitattributes")
+        git(standard.root, "commit", "-q", "-m", "test: no attributes")
+        git(standard.root, "config", "core.autocrlf", setting.split("=")[1])
+    else:
+        (standard.root / ".git" / "info").mkdir(exist_ok=True)
+        (standard.root / ".git" / "info" / "attributes").write_text("remotes.jsonl %s\n" % setting, encoding="utf-8")
+    if crlf_file:  # as a checkout leaves it, and then tendmem appends a line ending in LF
+        ledger.write_bytes(ledger.read_bytes().replace(b"\n", b"\r\n"))
+    for name in ("one", "two"):
+        remotes.remove(standard, name)
+    assert not git(standard.root, "remote").strip()
+    committed = subprocess.run(["git", "-C", str(standard.root), "show", "HEAD:remotes.jsonl"],
+                               capture_output=True, check=True).stdout
+    assert (b"\r\n" in committed) == (crlf_file and setting == "-text")  # Git did convert the others
+    assert [json.loads(row)["event"] for row in committed.splitlines()] == ["added", "added", "removed", "removed"]
+    assert all(e["removed_at"] for e in remotes.ledger_state(standard))
+
+
 def test_a_remote_with_an_empty_url_is_recorded_as_removed(standard):
     git(standard.root, "config", "remote.e.url", "")
     remotes.remove(standard, "e")

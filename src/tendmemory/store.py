@@ -60,6 +60,11 @@ class StoreError(Exception):
     """An operation was refused. The message says why."""
 
 
+class StagedMismatch(StoreError):
+    """Git staged something other than what the command recorded, so nothing
+    was committed and the index was put back."""
+
+
 _HELD_KEYS = {"confirmation", "claim_sha256"}
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
@@ -1630,10 +1635,11 @@ class Store:
 
         Pathspecs are literal: a path git has not seen is never read as a
         glob, so `inbox/new[1].json` cannot take `inbox/new1.json` with it.
-        expect, when given, is {path: (mode, blob id)} or {path: None} for a
-        path that must be absent: after staging, the index must hold exactly
-        that, or nothing is committed (erase binds its commit to the bytes it
-        recorded this way)."""
+        expect, when given, is {path: (mode, blob id)}, {path: a set of those}
+        when any of them will do, or {path: None} for a path that must be
+        absent: after staging, the index must hold exactly that, or nothing is
+        committed and StagedMismatch is raised (erase binds its commit to the
+        bytes it recorded this way)."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
@@ -1642,7 +1648,8 @@ class Store:
             problem = self._staged_mismatch(expect)
             if problem:
                 _git(self.root, "reset", "-q", "--", *rel, check=False)
-                raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
+                raise StagedMismatch("what Git staged for %s is not what this command recorded (a Git filter "
+                                     "or attribute can change it); nothing was committed" % problem)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
              extra_env=dates or self._commit_dates())
 
@@ -1656,7 +1663,7 @@ class Store:
             if entries:
                 meta = entries[0].split("\t", 1)[0].split()
                 got = (meta[0], meta[1]) if len(entries) == 1 and meta[2] == "0" else ("?", "?")
-            if got != want:
+            if got not in (want if isinstance(want, set) else (want,)):
                 return rel
         return None
 
