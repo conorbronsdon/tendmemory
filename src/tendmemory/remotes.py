@@ -169,18 +169,28 @@ def sync(store, via: str) -> list:
     return new
 
 
-def _commit_ledger(store, message: str, data: bytes | None = None) -> None:
-    """data, when given, is what the ledger must hold in the commit, whatever
-    its line endings: Git may store a CRLF file as LF. A clean filter could
-    drop an event from the commit, and is refused."""
-    path, expect = store.root / LEDGER, None
-    if data is not None:
-        from .store import _blob_id, _git
+def _commit_ledger(store, message: str, expect=None) -> None:
+    path = store.root / LEDGER
+    store._commit([path], message, expect=None if expect is None else {path: expect})
 
-        head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
-        expect = {path: {(mode, _blob_id(blob, head)) for mode in ("100644", "100755")
-                         for blob in (data, data.replace(b"\r\n", b"\n"))}}
-    store._commit([path], message, expect=expect)
+
+def _as_stored(store, data: bytes) -> set:
+    """What Git may hold for a ledger of these bytes, as (mode, blob id):
+    them exactly, or with CRLF stored as LF. Anything else, such as a clean
+    filter that drops an event, is another ledger."""
+    from .store import _blob_id, _git
+
+    head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+    return {(mode, _blob_id(blob, head)) for mode in ("100644", "100755")
+            for blob in (data, data.replace(b"\r\n", b"\n"))}
+
+
+def _committed(store):
+    """The ledger's (mode, blob id) in HEAD, or None."""
+    from .store import _git
+
+    found = _git(store.root, "ls-tree", "HEAD", "--", LEDGER).stdout.split()
+    return (found[0], found[2]) if found else None
 
 
 def add(store, name: str, url: str) -> None:
@@ -208,7 +218,7 @@ def remove(store, name: str) -> str:
     from .store import StoreError, _git
 
     # Any name git holds can be removed, not only one `add` would take.
-    if not name or name.startswith("-"):
+    if not name:
         raise StoreError("not a remote name")
     with store._lock():
         store._require_receipted_config()
@@ -222,7 +232,7 @@ def remove(store, name: str) -> str:
         # Committed before git forgets the remote, and only about this one:
         # what the ledger lacks about others is doctor's to record.
         _record(store, safe, url)
-        if _git(store.root, "remote", "remove", name, check=False).returncode:
+        if _git(store.root, "remote", "remove", "--", name, check=False).returncode:
             _record(store, safe)  # still configured, so say so again
             raise StoreError("git could not remove the remote %s" % safe)
         if safe == HIDDEN and url is None:  # an entry under that name can be another remote's
@@ -235,32 +245,66 @@ def remove(store, name: str) -> str:
 def _record(store, name: str, removing: str | None = None) -> None:
     """Commit what the ledger lacks about one remote (its recorded name),
     then that its URL `removing` is removed. An empty URL is one git holds;
-    None is no URL. Refuses when the commit would not hold those events, and
-    takes them back out of the file."""
-    from .store import StagedMismatch, StoreError, _git, _ts
+    None is no URL. Returns only once HEAD holds the ledger as it is on
+    disk, events an interrupted run left there included. On any failure the
+    file and its index entry are put back."""
+    from .store import StoreError, _git, _ts
 
+    path = store.root / LEDGER
+    if _committed(store) and not path.exists():
+        raise StoreError("remotes.jsonl is missing. `git checkout HEAD -- remotes.jsonl` in the store brings it "
+                         "back. The remote is still in git")
     new = [e for e in differences(store, "tendmem") if e["name"] == name]
     if removing is not None:
         new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
                     "at": _ts(store.clock()), "via": "tendmem"})
-    path = store.root / LEDGER
     before = path.stat().st_size if path.exists() else None
-    if append(store, new):
+    staged = _git(store.root, "ls-files", "-s", "--", LEDGER).stdout.split()
+    if len(staged) > 4:
+        raise StoreError("remotes.jsonl has an unresolved merge. The remote is still in git")
+    try:
+        append(store, new)
+        if not path.exists():
+            return  # nothing to record, now or before
         data = path.read_bytes()  # read before the check below, so the commit is bound to what it checks
-        if events(store)[-len(new):] != new:
-            raise StoreError("remotes.jsonl does not read back with this change; the remote is still in git")
-        try:
-            _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name), data)
-        except StagedMismatch as exc:
-            if before is None:
-                path.unlink()
-            else:
-                os.truncate(path, before)
-            # Git can have kept the longer file's size, and would call this one
-            # changed by its size alone. Take the entry from HEAD again.
-            _git(store.root, "update-index", "--force-remove", "--", LEDGER, check=False)
-            _git(store.root, "reset", "-q", "--", LEDGER, check=False)
-            raise StoreError("%s. The remote is still in git" % exc) from None
+        if new and events(store)[-len(new):] != new:
+            raise StoreError("remotes.jsonl does not read back with this change")
+        wanted = _as_stored(store, data)
+        if _committed(store) not in wanted:
+            _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name), wanted)
+            if _committed(store) not in wanted:  # `git commit` reads the file again
+                raise StoreError("the committed remotes.jsonl does not hold this change")
+    except BaseException as exc:
+        _put_back(store, before, staged)
+        if isinstance(exc, StoreError):
+            raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s"
+                             % exc) from None
+        raise
+
+
+def _put_back(store, size, staged) -> None:
+    """Undo an append: the ledger's size (None: no file) and its index entry
+    (`ls-files -s` fields). Not when HEAD already holds the ledger."""
+    import contextlib
+
+    from .store import StoreError, _git
+
+    path = store.root / LEDGER
+    with contextlib.suppress(OSError, StoreError):
+        if path.exists() and _committed(store) in _as_stored(store, path.read_bytes()):
+            return
+    with contextlib.suppress(OSError):
+        if size is None:
+            path.unlink(missing_ok=True)
+        elif path.stat().st_size > size:
+            os.truncate(path, size)
+    # A new entry, even when the blob is the same: Git can have kept the longer
+    # file's size, and would call this one changed by its size alone.
+    with contextlib.suppress(OSError, StoreError):
+        _git(store.root, "update-index", "--force-remove", "--", LEDGER, check=False)
+        if staged:
+            _git(store.root, "update-index", "--add", "--cacheinfo", "%s,%s,%s" % (staged[0], staged[1], LEDGER),
+                 check=False)
 
 
 def private_problem(store) -> str | None:

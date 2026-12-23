@@ -276,6 +276,107 @@ def test_a_filter_that_changes_the_ledger_stops_the_removal(standard, capsys, re
     assert [e["event"] for e in committed] == ["added", "removed"]
 
 
+def lost_its_url(store):
+    remotes.add(store, "zbackup", "https://example.com/r.git")
+    git(store.root, "config", "remote.zbackup.pushurl", "https://example.com/p.git")
+    git(store.root, "config", "--unset", "remote.zbackup.url")
+    return ["--store", str(store.root), "remote", "remove", "zbackup"]
+
+
+def committed_events(store):
+    return [json.loads(row)["event"] for row in git(store.root, "show", "HEAD:remotes.jsonl").splitlines()]
+
+
+def test_a_retry_after_a_failed_commit_still_commits_the_removal(standard, capsys):
+    run, ledger = lost_its_url(standard), standard.root / "remotes.jsonl"
+    before, lock = ledger.read_bytes(), standard.root / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")
+    assert main(run) != 0
+    said, after = capsys.readouterr().err, ledger.read_bytes()
+    assert git(standard.root, "remote").split() == ["zbackup"]
+    lock.unlink()
+    status = git(standard.root, "status", "--porcelain").strip()
+    assert main(run) == 0
+    assert committed_events(standard) == ["added", "removed"]
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
+    assert "The remote is still in git" in said and after == before and not status  # and the failure left no trace
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_removal_an_interrupted_run_left_uncommitted_is_committed(standard, staged):
+    run = lost_its_url(standard)
+    remotes.append(standard, remotes.differences(standard, "tendmem"))  # then the process was killed
+    if staged:
+        git(standard.root, "add", "remotes.jsonl")
+    assert committed_events(standard) == ["added"] and not remotes.differences(standard, "tendmem")
+    lock = standard.root / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")
+    assert main(run) != 0 and git(standard.root, "remote").split() == ["zbackup"]
+    lock.unlink()
+    assert main(run) == 0
+    assert committed_events(standard) == ["added", "removed"]
+    assert not git(standard.root, "remote").strip() and not git(standard.root, "status", "--porcelain").strip()
+
+
+def test_a_commit_that_holds_another_ledger_stops_the_removal(standard, monkeypatch):
+    # `git commit` reads the file again after the check, so a filter could change its answer.
+    run, real = lost_its_url(standard), standard._commit
+
+    def commit(self, paths, message, dates=None, expect=None):
+        ledger = self.root / "remotes.jsonl"
+        data = ledger.read_bytes()
+        ledger.write_bytes(data.replace(b"removed", b"changed"))
+        real(paths, message)
+        ledger.write_bytes(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "_commit", commit)
+        assert main(run) != 0
+    assert git(standard.root, "remote").split() == ["zbackup"]
+
+
+def test_a_missing_ledger_stops_the_removal(standard, capsys):
+    run = lost_its_url(standard)
+    (standard.root / "remotes.jsonl").unlink()
+    assert main(run) != 0 and "remotes.jsonl is missing" in capsys.readouterr().err
+    assert git(standard.root, "remote").split() == ["zbackup"] and committed_events(standard) == ["added"]
+
+
+def test_a_refusal_keeps_a_staged_ledger_change(standard):
+    run, ledger = lost_its_url(standard), standard.root / "remotes.jsonl"
+    original = ledger.read_bytes()
+    ledger.write_bytes(original + b"staged\n")
+    git(standard.root, "add", "remotes.jsonl")
+    ledger.write_bytes(original + b"staged\nand more\n")
+    entry = git(standard.root, "ls-files", "-s", "--", "remotes.jsonl")
+    (standard.root / ".git" / "info").mkdir(exist_ok=True)
+    (standard.root / ".git" / "info" / "attributes").write_text("remotes.jsonl filter=drop\n", encoding="utf-8")
+    git(standard.root, "config", "filter.drop.clean", "sed s/removed/changed/")
+    assert main(run) != 0
+    assert git(standard.root, "ls-files", "-s", "--", "remotes.jsonl") == entry
+    assert ledger.read_bytes() == original + b"staged\nand more\n"
+
+
+def test_a_remote_whose_name_starts_with_a_dash_can_be_removed(standard):
+    git(standard.root, "config", "remote.-backup.url", "https://example.com/r.git")
+    assert main(["--store", str(standard.root), "remote", "remove", "--", "-backup"]) == 0
+    assert not git(standard.root, "remote").strip() and committed_events(standard) == ["added", "removed"]
+
+
+def test_remote_add_succeeds_when_git_cannot_list_the_remotes_after_it(tmp_path, capsys, monkeypatch):
+    from types import SimpleNamespace
+
+    from tendmemory import store as store_module
+
+    store = str(tmp_path / "mem")
+    assert main(["init", store, "--scope", "private"]) == 0
+    real = store_module._git
+    monkeypatch.setattr(store_module, "_git", lambda root, *args, **kw: (
+        SimpleNamespace(returncode=128, stdout="", stderr="") if args == ("remote",) else real(root, *args, **kw)))
+    assert main(["--store", store, "remote", "add", "origin", "https://example.com/mem.git"]) == 0
+    assert "warning: this store's scope is private, but git cannot list" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("crlf_file", [False, True])
 @pytest.mark.parametrize("setting", ["autocrlf=true", "autocrlf=input", "text=auto", "text eol=crlf", "text eol=lf",
                                      "-text"])
