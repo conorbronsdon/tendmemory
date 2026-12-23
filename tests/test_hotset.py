@@ -253,6 +253,62 @@ def test_eligibility_labels_are_rendered(standard, monkeypatch):
     assert "stored system_of_record; source changed" in line and hotset.line_digest_ok(line)
 
 
+def test_admission_leaves_room_for_every_label_and_date(standard, monkeypatch):
+    """A set that was accepted cannot vanish because its lines were later
+    checked, relabelled or left below a new profile (issue 89)."""
+    from tendmemory.store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL
+
+    ids = [hot(standard, n) for n in (1, 2)]
+    path = standard._record_path(ids[0])[1]
+    room = []
+    rules, facts = hotset.lines(standard, room=room)
+    size = len(hotset.render(standard, rules, facts).encode("utf-8"))
+    assert len(room) == 2 and min(room) > 0
+    record = standard.eligible(ids[0], path).record
+    dated = dict(record, review=dict(record["review"], last_verified={
+        "at": "2026-12-01T00:00:00Z", "source_ref": "notes.md", "basis": "live"}))
+    plain = hotset.record_line(ids[0], record, "agent_report")
+    grown = hotset.record_line(ids[0], dated, "agent_report", ["below profile"])
+    assert len(grown.encode()) - len(plain.encode()) == room[0]
+    # Every class a stored class can fall to, with either source label.
+    for stored in ("system_of_record", "principal_statement"):
+        high = dict(record, authority=stored)
+        line = hotset.record_line(ids[0], high, stored)
+        for low in ("principal_statement", "agent_report"):
+            if hotset.auth.RANK[low] < hotset.auth.RANK[stored]:
+                for label in (SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL):
+                    worst = hotset.record_line(ids[0], dict(dated, authority=stored), low,
+                                               [label % stored, "below profile"])
+                    assert len(worst.encode()) <= len(line.encode()) + hotset._room(ids[0], high, line)
+    # The new line itself fits, but not with room to grow: refused, and the set still loads.
+    extra = dict(record, id="hot-3", subject="project/infra/hot-3")
+    more = []
+    rules, facts = hotset.lines(standard, extra=("hot-3", extra, "agent_report"), room=more)
+    now = len(hotset.render(standard, rules, facts).encode("utf-8"))
+    monkeypatch.setattr(hotset, "MAX_BYTES", now + sum(more) - 1)
+    with pytest.raises(CaptureRejected, match="could grow to %d" % (now + sum(more))):
+        hotset.check_capture(standard, "hot-3", extra, "agent_report")
+    assert hotset.load(standard).ok
+    monkeypatch.setattr(hotset, "MAX_BYTES", now + sum(more))
+    hotset.check_capture(standard, "hot-3", extra, "agent_report")
+    # A set accepted before this rule is reported while it still loads.
+    monkeypatch.setattr(hotset, "MAX_BYTES", size)
+    report = standard.lint()
+    assert [w for w in report.warnings if "could grow to" in w] and not [e for e in report.errors if "hot set" in e]
+
+
+def test_the_session_start_line_says_when_the_set_is_over_budget(standard, monkeypatch, capsys):
+    from tendmemory.adapters import session_start
+
+    rid = hot(standard, 1)
+    monkeypatch.setattr(hotset, "MAX_LINES", 0)
+    assert session_start(standard, hook=True) == 0
+    assert capsys.readouterr().out == "[hot set | over budget, nothing loaded. Run tendmem hot.]\n"
+    (standard.root / "records" / (rid + ".md")).write_bytes(b"\xff\xfe not a record")
+    assert session_start(standard, hook=True) == 0
+    assert capsys.readouterr().out == "[hot set | nothing loaded. Run tendmem doctor for details.]\n"
+
+
 def test_a_record_directory_that_is_a_file_refuses_the_load(standard):
     hot(standard, 1)
     history = standard.root / "history"

@@ -103,6 +103,7 @@ tendmem init [PATH] [--profile minimal|standard|strict] [--import-mode propose|a
 tendmem init ... [--source-root PATH]
 tendmem capture --claim TEXT --subject SUBJECT --source REF [--quote TEXT] [--select JSON] [--external-source REF] ...
                 [--quote-file PATH|-] [--body TEXT | --body-file PATH|-]
+tendmem capture --fields-file PATH|- [--sensitive] ...
                 [--mode pointer --pointer REF --pointer-select JSON [--read-before answer|act] [--if-unreadable say_unknown|ask]]
 tendmem get ID [--json]
 tendmem recall QUERY... [--resolve] [--budget TOKENS] [--read-budget READS] [--json]
@@ -2570,6 +2571,12 @@ N+1 (lane iss). **Capture text from a file or stdin (issue 15).**
     CRLF to LF). The text then becomes the same capture input the inline
     flag gives, so every check, the credential scan and the invisible
     character tripwire included, runs on it unchanged.
+    `--fields-file PATH` (issue 101) reads the claim, subject and sources,
+    and optionally the body, entities and `invalidated_if`, from one strict
+    JSON object, so a private capture puts none of them in the process
+    arguments. It replaces those flags and is refused beside them. Each
+    source says `source` or `external_source`, as the flags do, so a file
+    can't leave the channel out. A refusal never repeats the file's text.
 
 N+2 (lane iss). **Renewal writes through the atomic replace (issue 19).**
     `renew` and `renew_by_person` write a record with

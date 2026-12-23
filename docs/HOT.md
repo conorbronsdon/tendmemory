@@ -29,7 +29,16 @@ applies to the resulting set.
   sidecars. A live load may differ if remote verification, labels or
   eligibility change.
 
-When a limit is exceeded, a new session gets no prefix. No partial set
+A line can grow without anyone editing its record. It gains a date once its
+source is checked, and a label if that source changes. A capture or a
+promotion therefore also needs room for that growth on every line, so it can
+be refused before the measured size reaches the limit. `tendmem lint` warns
+when an existing set has too little room left. A person who vouches for a
+record or changes the store's settings can still add a few bytes that this
+doesn't count.
+
+When a limit is exceeded, a new session gets no prefix, and its first line
+says `over budget, nothing loaded. Run tendmem hot.` No partial set
 or stale cached copy is served. A [restore preview](RESTORE.md) estimates
 the cost of marked candidates before any records are written.
 

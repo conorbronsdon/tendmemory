@@ -27,10 +27,11 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass
 
+from . import authority as auth
 from . import config as cfg
 from .read_receipts import record_load
 from .recall import inline
-from .store import StoreError, _git, derived_write_problem
+from .store import SOURCE_UNREADABLE_LABEL, StoreError, _git, derived_write_problem
 from .textsafe import visible
 
 # DESIGN section 12: 100 lines and 10 KB, whichever is hit first. Lines are
@@ -44,11 +45,16 @@ class HotSetError(StoreError):
     pass
 
 
+class OverBudget(HotSetError):
+    pass
+
+
 @dataclass
 class HotLoad:
     text: str | None
     reason: str | None = None
     regenerated: bool = False
+    over_budget: bool = False
 
     @property
     def ok(self) -> bool:
@@ -94,20 +100,36 @@ def record_line(rid, record, authority, labels=()) -> str:
     return "- %s | sha256:%s" % (body, digest)
 
 
+def _room(rid, record, line) -> int:
+    """How many bytes this line can grow without anyone editing the record:
+    a first verified date, `below profile` after a profile change, and the
+    label for a source that changed or cannot be read."""
+    review = record.get("review") if isinstance(record.get("review"), dict) else {}
+    last = review.get("last_verified") if isinstance(review.get("last_verified"), dict) else {}
+    if not last.get("at"):
+        record = dict(record, review=dict(review, last_verified=dict(last, at="0000-00-00")))
+    stored = record.get("authority") if record.get("authority") in auth.CLASSES else "agent_report"
+    labels = ["below profile"] + (["checked at export"] if last.get("basis") == "export" else [])
+    grown = [(stored, labels)] + [(c, [SOURCE_UNREADABLE_LABEL % stored] + labels) for c in auth.CLASSES
+                                  if c != "untrusted" and auth.RANK[c] < auth.RANK[stored]]
+    return max(0, max(len(record_line(rid, record, c, x).encode("utf-8")) for c, x in grown)
+               - len(line.encode("utf-8")))
+
+
 def line_digest_ok(line: str) -> bool:
     """Whether a hot set line carries the digest of its own text."""
     body, sep, digest = line[2:].rpartition(" | sha256:")
     return line.startswith("- ") and bool(sep) and hashlib.sha256(body.encode("utf-8")).hexdigest()[:16] == digest
 
 
-def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
+def lines(store, extra=None, *, served=None, session_records=None, room=None) -> tuple:
     """(rules, facts): the hot record lines from eligible records, plus an
     `extra` (id, record, authority, and any labels) about to be added.
 
     Any record file that cannot be read refuses the whole set: an
     unreadable file might be a hot record, so a set without it is partial.
     Each line carries the record's eligibility labels, `stored X; source
-    changed` included."""
+    changed` included. A `room` list collects how far each line can grow."""
     judged = store.judge_record_files(include_sensitive=False)
     bad = sorted(rid for rid, f in judged if f.unreadable)
     if bad:
@@ -139,17 +161,22 @@ def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
         line = record_line(rid, record, authority, labels)
         if served is not None:
             served.append((rid, line))
+        if room is not None:
+            room.append(_room(rid, record, line))
         (rules if record.get("type") == "procedural" else facts).append(line)
     return rules, facts
 
 
-def _over_budget(rules, facts, text) -> str | None:
+def _over_budget(rules, facts, text, room=0) -> str | None:
     count = len(rules) + len(facts)
     size = len(text.encode("utf-8"))
     if count > MAX_LINES:
         return "the hot set has %d lines, over its budget of %d" % (count, MAX_LINES)
     if size > MAX_BYTES:
         return "the hot set is %d bytes, over its budget of %d" % (size, MAX_BYTES)
+    if size + room > MAX_BYTES:
+        return ("the hot set is %d bytes and could grow to %d as its records gain dates and labels, over its "
+                "budget of %d" % (size, size + room, MAX_BYTES))
     return None
 
 
@@ -180,7 +207,7 @@ def generate(store, *, served=None, session_records=None) -> str:
     text = render(store, rules, facts)
     problem = _over_budget(rules, facts, text)
     if problem:
-        raise HotSetError(problem + "; run tendmem hot to inspect the budget and review a demotion")
+        raise OverBudget(problem + "; run tendmem hot to inspect the budget and review a demotion")
     return text
 
 
@@ -227,7 +254,7 @@ def load(store, *, session_id=None, session_records=None) -> HotLoad:
         regenerated = _write(store, text)
         store._read_end(epoch)
     except (StoreError, OSError, ValueError) as exc:
-        return HotLoad(None, "%s; nothing loaded from the hot set" % exc)
+        return HotLoad(None, "%s; nothing loaded from the hot set" % exc, over_budget=isinstance(exc, OverBudget))
     if session_records is not None:
         session_records.extend(pending)
     record_load(store, served, session_id=session_id)
@@ -236,9 +263,12 @@ def load(store, *, session_id=None, session_records=None) -> HotLoad:
 
 def check_capture(store, rid, record, authority) -> None:
     """Raise when adding this record would put the hot set over budget
-    (DESIGN section 5, Budget: the capture fails until something is demoted)."""
-    rules, facts = lines(store, extra=(rid, record, authority))
-    problem = _over_budget(rules, facts, render(store, rules, facts))
+    (DESIGN section 5, Budget: the capture fails until something is demoted).
+    Room for the dates and labels every line can gain counts too, so the set
+    cannot outgrow the budget later with no new line added."""
+    room = []
+    rules, facts = lines(store, extra=(rid, record, authority), room=room)
+    problem = _over_budget(rules, facts, render(store, rules, facts), sum(room))
     if problem:
         from .store import CaptureRejected
 
@@ -260,8 +290,9 @@ def promotion_problem(store, rid) -> str | None:
     if store._validate_for_profile(found.record):
         return "repair the record to meet the store profile before adding it. Run tendmem lint"
     # With its labels: the next load renders them, so they count here too.
-    rules, facts = lines(store, extra=(rid, found.record, found.authority, found.labels))
-    problem = _over_budget(rules, facts, render(store, rules, facts))
+    room = []
+    rules, facts = lines(store, extra=(rid, found.record, found.authority, found.labels), room=room)
+    problem = _over_budget(rules, facts, render(store, rules, facts), sum(room))
     return problem and problem + " with this record added. Remove another line first with tendmem hot --demote ID"
 
 
@@ -269,10 +300,16 @@ def lint_findings(store, report) -> None:
     """`lint` (DESIGN section 5, Curators): the hot set is under budget.
     It cannot be out of sync, since every load regenerates it."""
     try:
-        rules, facts = lines(store)
-        problem = _over_budget(rules, facts, render(store, rules, facts))
+        room = []
+        rules, facts = lines(store, room=room)
+        text = render(store, rules, facts)
+        problem = _over_budget(rules, facts, text)
+        grows = _over_budget(rules, facts, text, sum(room))
     except (StoreError, OSError, ValueError) as exc:
         report.errors.append("the hot set cannot be regenerated: %s" % exc)
         return
     if problem:
         report.errors.append(problem + "; a hot load returns nothing until a record is demoted")
+    elif grows:
+        report.warnings.append(grows + "; past the budget a hot load returns nothing. Run tendmem hot and "
+                                       "demote a record")
