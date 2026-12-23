@@ -471,6 +471,13 @@ def matches_saved_change(flag, item):
         {k: v for k, v in item.items() if k != "review_source"})
 
 
+# How a person confirmed a decision, when not at the terminal (the default).
+# Recorded in the decision's commit message only: the decision record is a
+# closed shape older versions read, and an extra key would make them refuse
+# the whole run.
+DECISION_CHANNELS = ("browser",)
+
+
 def _decision_shape(run: str, seq: int, data) -> None:
     _need(_object({"run": lambda v: v == run, "seq": lambda v: _int(v) and v == seq, "by": _text, "at": _text,
                    "accepted": lambda v: isinstance(v, list), "rejected": _list(_item_id),

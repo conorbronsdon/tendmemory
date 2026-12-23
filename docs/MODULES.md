@@ -834,7 +834,11 @@ and cannot integrate.
 
 **ui.** It starts as a static page: `review --format html` writes one HTML
 file from a proposal run, with each record before and after and its evidence
-inline, and the person still accepts through the CLI. The served version is a
+inline, and the person still accepts through the CLI. `tendmem ui --approve`
+adds review decisions to the served page (DESIGN decision 53): accept,
+reject or acknowledge one item, then apply the recorded decision. Configuration changes,
+erase, scrub, restore, flag resolutions and JSON value types stay at the
+terminal. The served version is a
 local web page on the loopback interface with three views:
 configuration (toggles, protections off, pending changes), the review queue
 (record, evidence quote, and selected span side by side), and history.

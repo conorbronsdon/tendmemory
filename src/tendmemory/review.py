@@ -136,10 +136,25 @@ def _verify_report(store, report):
 
 
 def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, statements=None,
-           confirm_as_person=False, successors=None, confirm_successors=()) -> dict:
+           confirm_as_person=False, successors=None, confirm_successors=(), person=None,
+           via=None, shown=None) -> dict:
     """Record a person's decisions on items of a run. Returns {"seq",
-    "review_sha256", "path"}: the digest `apply --confirm` takes."""
+    "review_sha256", "path"}: the digest `apply --confirm` takes.
+
+    person, when given, replaces the terminal check: a callable
+    (phrase, what, detail) that returns only once the person has seen
+    detail and typed phrase somewhere else, and raises PersonRequired
+    otherwise. The browser approval page passes one (ui.py, DESIGN
+    decision 53). A JSON binding still needs the terminal.
+
+    shown, when given, maps each decided item to the digest of the proposal
+    the person read. It is compared under the store lock with the proposal
+    this call records, so a proposal that changed since is refused."""
     from .person import require_person
+    from .proposals import DECISION_CHANNELS
+
+    if via is not None and (via not in DECISION_CHANNELS or person is None):
+        raise _err("a decision channel goes with a person check other than the terminal")
 
     accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
     resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
@@ -161,6 +176,9 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 raise _err("run %s has no item %s" % (run, iid))
             if iid in done:
                 raise _err("%s was already decided (%s)" % (iid, done[iid]))
+            if shown is not None and shown.get(iid) != digest(items[iid]):
+                raise _err("the proposal %s changed after it was shown; nothing was recorded. Read it again before "
+                           "you decide" % iid)
         reports = [iid for iid in accept if "report_for" in items[iid]]
         if any("report_for" in items[i] for i in acknowledge + list(resolve)):
             raise _err("accept or reject a conflict report")
@@ -222,8 +240,13 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
         detail = "\n".join(filter(None, notices))
-        require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
-                       detail or None)
+        if person is not None and any("bind_json" in items[iid] for iid in accept):
+            raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
+        if person is None:
+            require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
+                           detail or None)
+        else:
+            person(run, "Recording review decisions on run %s" % run, detail or None)
         if reports or "original" in resolve.values():
             _require_verified(store, run, data)
         for iid in reports:
@@ -274,7 +297,8 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
                 paths.append(append_rejection(store, run, items[iid]))
             store._commit(sorted(set(paths), key=str),
                           "tendmem review: run %s decision %d\n\naccepted: %d\nrejected: %d\nacknowledged: %d\n"
-                          "review-sha256: %s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha))
+                          "review-sha256: %s%s" % (run, seq, len(accepted), len(reject), len(acknowledge), sha,
+                                                   "\nvia: %s" % via if via else ""))
         except BaseException:
             store._unstage(paths)
             os.remove(path)
@@ -761,9 +785,18 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 
 
 @refuses_unfinished_restore
-def show(store, run: str, fmt: str = "text"):
-    data = load_run(store, run)
+def show(store, run: str, fmt: str = "text", only=None, data=None):
+    """only: render that one item and nothing else of the run (no other
+    item, no gate rejections), for a page that may show only some records.
+    data: the run as load_run returned it, when the caller already read it."""
+    data = load_run(store, run) if data is None else data
+    # Decision state comes from the whole run: verified() compares against it.
     done = decided(store, run, data)
+    if only is not None:
+        data = dict(data, items=[i for i in data["items"] if i["id"] == only], rejected=[])
+        if not data["items"]:
+            raise _err("no item %s in run %s" % (only, run))
+        done = {k: v for k, v in done.items() if k == only}
     if any(i["action"] == "flag" for i in data["items"]):
         attempts = recheck_attempts(store)
         for item in data["items"]:
@@ -772,8 +805,9 @@ def show(store, run: str, fmt: str = "text"):
     if fmt == "json":
         return {"run": run, "curator": data["curator"], "items": data["items"], "rejected": data["rejected"],
                 "decided": done}
-    out = ["[run %s | curator %s | %d items | %d rejected by the gate]"
-           % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))]
+    out = (["[run %s | curator %s | item %s]" % (run, data.get("curator"), only)] if only is not None else
+           ["[run %s | curator %s | %d items | %d rejected by the gate]"
+            % (run, data.get("curator"), len(data["items"]), len(data.get("rejected") or []))])
     ancestors = startup_ancestors(store, [i.get("original", i) for i in data["items"]])
     for item in data["items"]:
         out += _render_item(store, item, done.get(item["id"]), fmt == "diff", run, ancestors)
@@ -892,6 +926,12 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
     warning = delivery_warning(store, item.get("original", item), ancestors=ancestors)
     if warning:
         lines.append("  " + warning)
+    if item.get("action") == "retract":
+        lines.append("  retraction: %s (%s)" % (item.get("kind"), {
+            "never_true": "the claim was never true", "withdrawn": "withdrawn on request"}.get(
+                item.get("kind"), "kind not stated")))
+        if item.get("reason"):
+            lines.append("  reason given: " + " ".join(str(item["reason"]).split()))
     if item.get("reasoning"):
         lines.append("  The curator wrote (not evidence): " + " ".join(item["reasoning"].split()))
     for reason in item.get("gate") or []:

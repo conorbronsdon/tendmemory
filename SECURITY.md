@@ -93,7 +93,14 @@ constrained" and avoids "enforced" for that reason.
   forging them is out of scope, as forging a receipt is.
 - **Not authentication of a person.** The person gate checks for an
   interactive terminal and a typed phrase, so an agent that controls a TTY
-  can satisfy it. It is a speed bump, not authentication.
+  can satisfy it. It is a speed bump, not authentication. Browser approval
+  (`tendmem ui --approve`) is the same strength: it starts only from an
+  interactive terminal with a typed phrase, and an agent that controls the
+  terminal or drives the user's browser can still approve through it. So
+  can a service worker that another local web page left in that browser on
+  the same port. Approval takes a free port and refuses `--port`, so that
+  port cannot be known ahead, but a page that ran on many ports could still
+  have left one there. A new private window has no earlier workers.
 - **Not attestable erasure on plain files.** Erasing a sensitive record
   destroys its key on this machine. The tool cannot prove that no backup
   holds a copy. Each erase receipt lists what it could not reach. A key
@@ -140,7 +147,8 @@ constrained" and avoids "enforced" for that reason.
   provider. Reads can update derived caches and use configured remote readers.
 - The [local explorer](docs/EXPLORER.md) binds to loopback and never makes
   remote reads. Any local process can read the served data. Use it on a
-  trusted machine, avoid forwarding the port, and close the tab after use.
+  trusted machine, avoid forwarding the port, and close the tab and any
+  duplicate of it after use.
   Neither interface opens sensitive sidecar entries.
 - Selectors use bounded patterns matched in linear time. Locators with path
   traversal are rejected.
