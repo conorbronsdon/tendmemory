@@ -8,7 +8,8 @@ https://tendmemory.com/ are copied to the path their `$id` names, so the
 `$id` resolves once the output is served at the root of tendmemory.com.
 
 site/landing.html is the home page, copied as it is; the README is then the
-docs overview at overview.html. Without a landing page the README is the
+docs overview at overview.html. site/explorer/ holds the recorded explorer
+screens, also copied as they are. Without a landing page the README is the
 home page. site/_headers sets the response headers on Cloudflare.
 
 Links between pages are rewritten to the built pages. A link to a schema
@@ -648,6 +649,9 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
         shutil.copyfile(root / LANDING, out / "index.html")
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             shutil.copyfile(SITE_DIR / name, out / name)
+        (out / "explorer").mkdir(exist_ok=True)
+        for path in [*(SITE_DIR / "explorer").glob("*.html"), SITE_DIR / "explorer/explorer.css"]:
+            shutil.copyfile(path, out / "explorer" / path.name)
 
     site.errors.extend(check_links(out))
     if site.errors:
