@@ -34,7 +34,7 @@
   <section class="hero">
     <div>
       <h1>Agent memory that reads the source before it answers</h1>
-      <p class="lead">Saving a memory is easy. Keeping it true is harder. tendmemory ties each fact to the file it came from. A fresh recall checks that file again and holds back a claim whose source has changed.</p>
+      <p class="lead">Saving a memory is easy. Keeping it true is harder. tendmemory ties a saved fact to the source it came from. A fresh recall checks that source again and holds the fact back if the source has changed. Facts it can’t check come up for review and expire.</p>
       <p class="actions"><a class="primary" href="#try">Try the demo</a> <a href="https://github.com/conorbronsdon/tendmemory">View on GitHub</a></p>
       <p class="fine">Open source under Apache-2.0. Pre-release, so expect rough edges.</p>
     </div>
@@ -43,7 +43,7 @@
       <dl>
         <div><dt>The agent saved, Oct 5</dt><dd><s>The Corvane Hosting migration is pending approval.</s></dd></div>
         <div><dt>The register says now</dt><dd><mark>Approved</mark>, 2026-11-18</dd></div>
-        <div class="result"><dt>Fresh recall</dt><dd>Saved claim withheld: the source changed. No reminder goes out.</dd></div>
+        <div class="result"><dt>Fresh recall</dt><dd>Saved claim withheld: the source changed. Check the current source before acting.</dd></div>
       </dl>
     </figure>
   </section>
