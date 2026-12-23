@@ -2,7 +2,8 @@
 (docs/DESIGN.md sections 5 and 7).
 
 Matching is deterministic and lexical: query words against a record's
-subject, entities and claim. The score of a record depends on that record
+subject, entities and claim, ignoring common English endings and, when any
+word may match, filler such as "who" and "the". The score of a record depends on that record
 alone, never on other records (no corpus statistics), so adding records,
 untrusted ones included, cannot reorder the others (DESIGN section 7, rule 1;
 conformance test 26). Untrusted records are listed after the others, in their
@@ -38,6 +39,15 @@ RESOLVED_CLASS = "untrusted"  # unless the approved registry declares every retu
 
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
 _SUBJECT = RECORD_SCHEMA["properties"]["subject"]
+# Words a question carries that say nothing about its topic. Words that can
+# change a meaning ("no", "not", "off") or name a task ("use", "work") stay.
+_FILLER = frozenset("""
+a about after again all also am an and any are as at be been before being between both but by can could
+d did do does doing during each few for from further get had has have he her here him his how i if in into
+is it its let ll m me more most my nor now of on once only or other our out over re s same she should so
+some such t than that the their them then there these they this those through to too under until up us ve
+very was we were what when where which while who whom whose why will with would you your
+""".split())
 
 
 def words(text) -> list[str]:
@@ -62,6 +72,34 @@ def words(text) -> list[str]:
     return result
 
 
+def stem(word: str) -> str:
+    """Drop a plural, -ed or -ing ending, so "commits" finds "commit".
+    English only. Short words, numbers and non-ASCII words stay whole."""
+    if len(word) < 4 or not word.isascii() or not word.isalpha():
+        return word
+    if word.endswith("ies") and len(word) > 4:
+        word = word[:-3] + "y"
+    elif word.endswith(("sses", "shes", "ches", "xes", "zes")):
+        word = word[:-2]
+    elif word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        word = word[:-1]
+    for ending in ("ing", "ed"):
+        root = word.removesuffix(ending)
+        if root != word and len(root) >= 3 and re.search("[aeiouy]", root):
+            # "planned" and "plan", but "called" and "call".
+            word = root[:-1] if len(root) > 3 and root[-1] == root[-2] and root[-1] not in "lsz" else root
+            break
+    if len(word) > 3 and word[-1] == "e":
+        word = word[:-1]
+    if len(word) > 3 and word[-1] == "y":
+        word = word[:-1] + "i"
+    return word
+
+
+def stems(text) -> set[str]:
+    return {stem(word) for word in words(text)}
+
+
 def _subject_prefix(subject: str | None) -> str | None:
     if subject is None:
         return None
@@ -81,7 +119,10 @@ class _Search:
         self.query = query
         self.subject = _subject_prefix(subject)
         self.all_terms = match == "all"
-        self.terms = frozenset(words(query))
+        typed = words(query)
+        # Every word counts when all must match, or when there is only filler.
+        topic = typed if self.all_terms else [word for word in typed if word not in _FILLER] or typed
+        self.terms = frozenset(map(stem, topic))
         self.path = query.strip().lower() if self.terms and "/" in query else None
 
     def score(self, record: dict) -> int:
@@ -91,13 +132,14 @@ class _Search:
                 return 0
             if not self.terms:
                 return 1  # Browsing a subtree. Use the usual tie breakers.
-        key = self.terms.intersection(words(subject))
-        names = record.get("entities") or []
-        entities = self.terms.intersection(word for name in names for word in words(name))
-        claim = self.terms.intersection(words(record.get("claim")))
-        if self.all_terms and len(key | entities | claim) != len(self.terms):
+        key = self.terms & stems(subject)
+        text = self.terms & stems(record.get("claim")).union(*map(stems, record.get("entities") or []))
+        found = key | text
+        if self.all_terms and len(found) != len(self.terms):
             return 0
-        total = 3 * len(key) + 2 * len(entities) + len(claim)
+        # A word counts once, however many fields repeat it. Matching more of
+        # the question beats matching one word everywhere.
+        total = 2 * len(found) + len(key)
         if self.path and isinstance(subject, str) and subject.startswith(self.path):
             total += 10
         return total
@@ -485,7 +527,8 @@ def render_result(result: RecallResult) -> str:
             section = "untrusted"
         out.append(render(entry))
     if not result.entries and not result.omitted and not result.withheld:
-        out.append("[recall | no eligible record matched]\n")
+        hint = " | Try other words for the same thing" if result.query else ""
+        out.append(f"[recall | no eligible record matched{hint}]\n")
     if result.omitted:
         more = "more " if result.entries else ""
         noun = "record" if result.omitted == 1 else "records"

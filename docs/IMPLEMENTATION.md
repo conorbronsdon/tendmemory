@@ -503,9 +503,14 @@ a capture to supply.
     one. No public method accepts a memo: `Store.eligible(rid, path)` always
     makes its own and runs the restore checks (choice 50), so a caller
     cannot pass one that skips them.
-33. **Recall ranking.** Query words against the subject (3 points a word),
-    entities (2) and claim (1); a query with `/` that prefixes the subject
-    adds 10. The score of a record depends on that record alone, so adding
+33. **Recall ranking.** Each distinct query word found in the subject,
+    entities or claim scores 2, plus 1 if the subject has it; a query with
+    `/` that prefixes the subject adds 10. A word counts once however many
+    fields repeat it, so matching more of the question wins. Plurals, `-ed`
+    and `-ing` are ignored for ASCII words of four letters or more. With
+    `--match any`, filler words are dropped unless nothing else is left.
+    There is no word-rarity weighting, because that would let one record's
+    words change another's score. The score of a record depends on that record alone, so adding
     records, untrusted ones included, cannot reorder the others. Ties break
     on down-weight, then id. Untrusted records (recomputed class) come after
     all others under their own section line. Output is cut by rank at the

@@ -175,7 +175,7 @@ def test_batch_rechecks_locked_and_expired_records(standard, monkeypatch, tmp_pa
     monkeypatch.setattr(SearchIndex, "__init__", inspect)
     hits, = recall_many(standard, ["北口"], subject="ops")
     assert ids(hits) == [private.id]
-    assert "北口" not in indexed[0] and "secret" not in indexed[0] and "ordinary" in indexed[0]
+    assert "北口" not in indexed[0] and "secret" not in indexed[0] and "ordinari" in indexed[0]
     monkeypatch.setenv("TENDMEM_KEY_DIR", str(tmp_path / "other-keys"))
     locked, scope = recall_many(standard, ["北口", ""], subject="ops")
     assert ids(locked) == [] and ids(scope) == [other.id]
