@@ -18,8 +18,10 @@ nothing to a store with a few checked memories, connected read-only.
   and let them run it.
 - **Never save secrets or personal data.** No passwords, keys, tokens,
   addresses or private messages.
-- If a command fails, show its message and stop. Do not work around a
-  refusal.
+- If a command that installs, creates or saves something fails, show its
+  message and stop. Do not work around a refusal. The checks in steps 1 and 2
+  may fail; that only means something is missing.
+- **Quote every path** you fill in, such as `"C:/Users/Sam Lee/project"`.
 
 ## 1. Check what is installed
 
@@ -29,7 +31,7 @@ If something is missing, tell the person and link its install page.
 
 Run `git config --get user.name` and `git config --get user.email` outside
 the project. The store records its changes in Git and needs both. If either
-is empty, ask the person to set it. Do not make one up.
+is missing, ask the person to set it. Do not make one up.
 
 ## 2. Install the command
 
@@ -51,7 +53,7 @@ one. Suggest a folder beside the project, such as `../PROJECT-memory`.
 *Ask*, then run this with absolute paths in place of `STORE` and `PROJECT`.
 
 ```sh
-tendmem init STORE --source-root PROJECT
+tendmem init "STORE" --source-root "PROJECT"
 ```
 
 The files a memory cites are looked up inside `PROJECT`.
@@ -64,15 +66,15 @@ file states plainly, for example the command that runs the tests. For each
 one, find the part of the file that says so. This writes nothing.
 
 ```sh
-tendmem --store STORE suggest --claim "Run the tests with npm test." --json
+tendmem --store "STORE" suggest --claim "Run the tests with npm test." --json
 ```
 
 Show the person each fact, its file and the text that supports it. *Ask* which
-to keep. If they keep none, skip to step 6. Save only those, with the `--source` and `--select` values that
-`suggest` returned.
+to keep. If they keep none, skip to step 6. Save only those, with the
+`--source` and `--select` values that `suggest` returned.
 
 ```sh
-tendmem --store STORE capture --subject project/tests --claim "Run the tests with npm test." --source package.json --select '{"kind":"json_path","path":"$.scripts.test"}' --invalidated-if "source_changed:The test script changes."
+tendmem --store "STORE" capture --subject project/tests --claim "Run the tests with npm test." --source package.json --select '{"kind":"json_path","path":"$.scripts.test"}' --invalidated-if "source_changed:The test script changes."
 ```
 
 Windows PowerShell 5.1 drops the double quotes inside the JSON. There, put a
@@ -87,7 +89,7 @@ lines, or leave that fact out.
 Recall one of the facts you saved, using a word from its claim or subject.
 
 ```sh
-tendmem --store STORE recall --fresh WORD
+tendmem --store "STORE" recall --fresh WORD
 ```
 
 Show the person the answer. It should say `verified`. If the cited line
@@ -95,7 +97,7 @@ changes later, the same command holds the memory back.
 
 ## 6. Connect yourself
 
-`tendmem --store STORE mcp` serves the store over MCP with read tools only.
+`tendmem --store "STORE" mcp` serves the store over MCP with read tools only.
 Show the entry for your own client from [the MCP guide](MCP.md), with the
 absolute paths filled in. *Ask* before you add it. The person may need to
 restart the client.
@@ -105,8 +107,9 @@ restart the client.
 Tell the person where the store is, what you saved and what you changed.
 Then point them to these.
 
-- `tendmem --store STORE ui` opens the [explorer](EXPLORER.md) to read what
+- `tendmem --store "STORE" ui` opens the [explorer](EXPLORER.md) to read what
   is saved.
-- `tendmem --store STORE check` compares every memory with its source.
-- To undo the setup, remove the MCP entry, delete the store folder and run
+- `tendmem --store "STORE" check` compares every memory with its source.
+- To undo the setup, remove the MCP entry and delete the store folder. Only if
+  you installed the command in step 2, also give them
   `uv tool uninstall tendmemory` or `pipx uninstall tendmemory`.
