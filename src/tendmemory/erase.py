@@ -231,7 +231,7 @@ def _blob_of(store, data: bytes) -> str:
     return _blob_id(data, _git_bytes(store, "rev-parse", "HEAD").decode("ascii").strip())
 
 
-def _git_bytes(store, *args) -> bytes:
+def _git_bytes(store, *args, stdin=None) -> bytes:
     """Raw stdout of a git command in the store (blob bytes, -z listings)."""
     import subprocess
 
@@ -239,7 +239,7 @@ def _git_bytes(store, *args) -> bytes:
 
     env = git_env()
     proc = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), *args],
-                          cwd=str(store.root), capture_output=True, env=env)
+                          cwd=str(store.root), capture_output=True, env=env, input=stdin)
     if proc.returncode != 0:
         raise StoreError("git %s failed" % args[0])
     return proc.stdout

@@ -187,9 +187,43 @@ def sync(store, via: str) -> list:
     return new
 
 
-def _commit_ledger(store, message: str, expect=None) -> None:
-    path = store.root / LEDGER
-    store._commit([path], message, expect=None if expect is None else {path: expect})
+def _commit_ledger(store, message: str) -> None:
+    store._commit([store.root / LEDGER], message)
+
+
+def _commit_staged(store, base: str, message: str, wanted) -> None:
+    """Commit the ledger alone, on top of base. `git commit -- PATH` reads the
+    file through its filter a second time, so what it commits can differ from
+    what was checked. Here the file is staged once, that entry is checked, and
+    the commit is base's tree with only that entry changed. HEAD moves only if
+    it is still at base. Other staged files stay staged."""
+    from .erase import _git_bytes
+    from .store import StoreError, _git, _refuse_config_hooks, commit_identity
+
+    root, path = store.root, LEDGER.encode("ascii")
+    _refuse_config_hooks(root)
+    identity = commit_identity(root)
+    signing = _git(root, "config", "--type=bool", "--get", "commit.gpgsign", check=False)
+    if signing.returncode not in (0, 1):
+        raise StoreError("could not read commit.gpgsign: %s" % signing.stderr.strip())
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # git refuses a commit of one path here too
+        if (root / ".git" / name).exists():
+            raise StoreError("a merge or cherry-pick is in progress in the store. Finish or abort it first")
+    _git(root, "add", "-A", "--", LEDGER)
+    staged = _staged(store)
+    if len(staged) != 1 or staged[0] not in wanted:
+        raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter or "
+                         "attribute can change it); nothing was committed")
+    rows = [row for row in _git_bytes(store, "ls-tree", "-z", base).split(b"\0")
+            if row and row.partition(b"\t")[2] != path]
+    rows.append(b"%s blob %s\t%s" % (staged[0][0].encode(), staged[0][1].encode(), path))
+    tree = _git_bytes(store, "mktree", "-z", stdin=b"\0".join(rows) + b"\0").decode("ascii").strip()
+    sign = ["-S"] if signing.stdout.strip() == "true" else []
+    made = _git(root, "commit-tree", *sign, "-p", base, "-m", message, tree, identity=identity,
+                extra_env=store._commit_dates()).stdout.strip()
+    if _git(root, "update-ref", "-m", "commit: " + message, "HEAD", made, base, check=False).returncode:
+        raise StoreError("git could not move HEAD to the new commit. Another commit may have been made at the same "
+                         "time, or HEAD is locked; nothing was committed")
 
 
 def _lf(data: bytes) -> bytes:
@@ -206,11 +240,11 @@ def _as_stored(store, text: str) -> set:
     return {(mode, _blob_id(blob, head)) for mode in ("100644", "100755") for blob in (data, _lf(data))}
 
 
-def _committed(store):
-    """The ledger's (mode, blob id) in HEAD, or None."""
+def _committed(store, commit="HEAD"):
+    """The ledger's (mode, blob id) in a commit, or None."""
     from .store import _git
 
-    found = _git(store.root, "ls-tree", "HEAD", "--", LEDGER).stdout.split()
+    found = _git(store.root, "ls-tree", commit, "--", LEDGER).stdout.split()
     return (found[0], found[2]) if found else None
 
 
@@ -223,50 +257,67 @@ def _staged(store) -> list:
     return [tuple(row.split()[:2]) for row in rows]
 
 
+def _lost_history(store, commit: str, old: bytes) -> bool:
+    """Whether an earlier commit held a ledger that the committed one, old,
+    does not start with. Restoring from that commit would then lose events."""
+    from .erase import _git_bytes
+
+    log = _git_bytes(store, "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "--full-history", "-m",
+                     commit, "--", LEDGER).decode("utf-8", "replace")
+    blobs = {row.split()[3] for row in log.splitlines() if row.startswith(":")}
+    return any(not old.startswith(_lf(_git_bytes(store, "cat-file", "blob", blob)))
+               for blob in blobs if blob.strip("0"))
+
+
 def _baseline(store) -> tuple:
-    """(the ledger's text or None, its entry in HEAD, its entries in the
-    index), read once, before `_record` writes anything. The rule: the file
-    is HEAD's ledger, with nothing after it but whole events, and the index
-    holds one of those two. Then committing the file with more events at its
-    end loses nothing that was committed, staged or written."""
+    """(the commit HEAD names, the ledger's text or None, its entry in that
+    commit, its entries in the index), read once, before `_record` writes
+    anything. The rule: the file is HEAD's ledger, with nothing after it but
+    whole events, and the index holds one of those two, with HEAD's mode. Then
+    committing the file with more events at its end loses nothing that was
+    committed, staged or written."""
     from .erase import _git_bytes
     from .sidecar import SidecarError, guard_paths
-    from .store import StoreError
+    from .store import StoreError, _git
 
-    def refuse(why):
-        raise StoreError("%s. Nothing was changed, and the remote is still in git" % why)
+    def refuse(why, advice=""):
+        if advice and head and _lost_history(store, base, old):
+            advice = (". The committed ledger lacks events that an earlier commit holds, so do not restore the file "
+                      "or the index from HEAD. `git log -p -- remotes.jsonl` shows every version")
+        raise StoreError("%s%s. Nothing was changed, and the remote is still in git" % (why, advice))
 
+    head, old = None, b""
     try:
         guard_paths(store.root, [store.root / LEDGER])
         text = _read(store)
     except (SidecarError, StoreError) as exc:
         refuse(exc)
-    head, staged = _committed(store), _staged(store)
-    restore = ("`git checkout %s-- remotes.jsonl` in the store brings the %s one back"
-               % (("HEAD ", "committed") if head else ("", "staged")))
+    base = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+    head, staged = _committed(store, base), _staged(store)
+    if head:
+        old = _lf(_git_bytes(store, "cat-file", "blob", head[1]))
     if text is None:
         if head or staged:
-            refuse("remotes.jsonl is missing. " + restore)
-        return None, None, []
-    mine = _as_stored(store, text)
-    old = b""
-    if head in mine:
-        old = _lf(text.encode("utf-8"))
-    elif head:
-        old = _lf(_git_bytes(store, "cat-file", "blob", head[1]))
+            source = "" if staged and staged != [head] else "HEAD "
+            refuse("remotes.jsonl is missing", ". `git checkout %s-- remotes.jsonl` in the store brings the %s one "
+                   "back" % (source, "committed" if source else "staged"))
+        return base, None, None, []
     data = _lf(text.encode("utf-8"))
     added = data[len(old):]
     if not data.startswith(old) or (added and old and not old.endswith(b"\n") and not added.startswith(b"\n")):
         refuse("remotes.jsonl does not start with the ledger that is committed, so committing it would lose "
-               "history. A Git filter on it can cause this too. Compare them with `git diff HEAD -- remotes.jsonl`; "
-               + restore)
+               "history. A Git filter on it can cause this too. Compare them with `git diff HEAD -- remotes.jsonl`",
+               ". `git checkout HEAD -- remotes.jsonl` in the store replaces the file with the committed one")
     if any(row.strip() and not _event(row) for row in added.decode("utf-8").split("\n")):
         refuse("remotes.jsonl has an uncommitted line that is not a whole event, as an interrupted write leaves. "
                "Complete that line or delete it")
-    if len(staged) > 1 or (staged[0] if staged else None) not in mine | {head}:
-        refuse("the staged remotes.jsonl is neither the committed one nor the file, and would be lost. Commit it, "
-               "or unstage it with `git reset -- remotes.jsonl`")
-    return text, head, staged
+    if len(staged) > 1 or (staged[0] if staged else None) not in _as_stored(store, text) | {head}:
+        refuse("the staged remotes.jsonl is neither the committed one nor the file, and would be lost",
+               ". Commit it, or unstage it with `git reset -- remotes.jsonl`")
+    if head and staged[0][0] != head[0]:
+        refuse("a change to the mode of remotes.jsonl is staged",
+               ". Commit it, or unstage it with `git reset -- remotes.jsonl`")
+    return base, text, head, staged
 
 
 def add(store, name: str, url: str) -> None:
@@ -326,7 +377,7 @@ def _record(store, name: str, removing: str | None = None) -> list:
     any failure the file and its index entry are put back."""
     from .store import StoreError, _ts
 
-    text, head, staged = _baseline(store)
+    base, text, head, staged = _baseline(store)
     new = [e for e in differences(store, "tendmem", text or "") if e["name"] == name]
     if removing is not None:
         new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
@@ -342,11 +393,10 @@ def _record(store, name: str, removing: str | None = None) -> list:
             append(store, new)
             if _read(store) != whole:
                 raise StoreError("remotes.jsonl does not read back with this change")
-            _commit_ledger(store, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name), wanted)
-            if _committed(store) not in wanted:  # `git commit` reads the file again
-                raise StoreError("the commit Git made does not hold this change. Look at it with `git show`")
+            _commit_staged(store, base, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
+                           wanted)
         except BaseException as exc:
-            left = _put_back(store, text, head, staged, wanted)
+            left = _put_back(store, text, whole, staged, wanted)
             if not isinstance(exc, Exception):
                 raise
             raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s%s"
@@ -354,31 +404,30 @@ def _record(store, name: str, removing: str | None = None) -> list:
     return events(store, whole)
 
 
-def _put_back(store, text, head, staged, wanted) -> str:
+def _put_back(store, text, whole, staged, wanted) -> str:
     """Undo a failed `_record`, and return what could not be undone, as a
-    sentence for the person, or "". Once HEAD has moved, the index follows it."""
+    sentence for the person, or "". Not when HEAD already holds the ledger."""
     from .store import StoreError, _git
 
     path, left = store.root / LEDGER, []
     try:
-        now = _committed(store)
-        if now in wanted:
+        if _committed(store) in wanted:
             return ""
-        if now == head:
-            # One command, so no failure can drop the entry. It is written even
-            # when the blob is the same: Git can have kept the longer file's
-            # size, and would call this one changed by its size alone.
-            entry = ["--add", "--cacheinfo", "%s,%s,%s" % (*staged[0], LEDGER)] if staged \
-                else ["--force-remove", "--", LEDGER]
-            _git(store.root, "update-index", *entry, check=False)
-            if _staged(store) != staged:
-                left.append("its entry in the index")
+        # One command, so no failure can drop the entry. It is written even
+        # when the blob is the same: Git can have kept the longer file's
+        # size, and would call this one changed by its size alone.
+        entry = ["--add", "--cacheinfo", "%s,%s,%s" % (*staged[0], LEDGER)] if staged \
+            else ["--force-remove", "--", LEDGER]
+        _git(store.root, "update-index", *entry, check=False)
+        if _staged(store) != staged:
+            left.append("its entry in the index")
     except (OSError, StoreError):
         left.append("its entry in the index")
     try:
         if text is None:
-            path.unlink(missing_ok=True)
-        elif (_read(store) or "").startswith(text):
+            if whole.startswith(_read(store) or ""):
+                path.unlink(missing_ok=True)
+        elif whole.startswith(now := _read(store) or "") and now.startswith(text):  # only what this run wrote
             os.truncate(path, len(text.encode("utf-8")))
         if _read(store) != text:
             left.append("the file")
