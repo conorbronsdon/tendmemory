@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
 from . import remote
-from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, CaptureRejected, SourceInput, Store, StoreError, SubjectHeld, valid_id
+from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, CaptureRejected, NoRecord, NoStore, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
 EXIT_INELIGIBLE = 3
@@ -378,11 +379,18 @@ def cmd_recall(args) -> int:
     return 0
 
 
+_FIND_ID = ("This needs a record ID. tendmem recall WORDS shows each current one in brackets, and "
+            "tendmem history --believed-at DATE lists those the store held on a day")
+
+
 def cmd_why(args) -> int:
     from .history import render_why, why
 
     store = _store(args)
-    result = why(store, args.id)
+    try:
+        result = why(store, args.id)
+    except NoRecord as exc:
+        raise StoreError("%s. %s" % (exc, _FIND_ID)) from None
     if args.json:
         _json_out(result)
     else:
@@ -407,7 +415,11 @@ def cmd_history(args) -> int:
     from .history import history, render_history
 
     store = _store(args)
-    result = history(store, args.id, args.valid_at, args.believed_at)
+    try:
+        result = history(store, args.id, args.valid_at, args.believed_at)
+    except NoRecord as exc:
+        raise StoreError("%s. %s. --valid-at DATE lists what was true on a day instead"
+                         % (exc, _FIND_ID)) from None
     if args.json:
         _json_out(result)
     else:
@@ -1246,13 +1258,23 @@ def build_parser() -> argparse.ArgumentParser:
                         super().add_argument(argparse.Action([], name, help=summaries[name]))
                 self.end_section()
 
-    p = argparse.ArgumentParser(
+    class CommandParser(argparse.ArgumentParser):
+        def _check_value(self, action, value):
+            # argparse would list every command. Name the closest one instead.
+            if action.dest != "cmd" or value in action.choices:
+                return super()._check_value(action, value)
+            close = difflib.get_close_matches(value, list(action.choices), n=1)
+            self.error("unknown command %r. %s" % (value, "Did you mean %r?" % close[0] if close
+                                                   else "Run tendmem --help to see them all."))
+
+    p = CommandParser(
         prog="tendmem", formatter_class=CommandHelp,
         description=intro + "\n\n" + "\n".join(layout.format(*row) for row in examples))
     p.add_argument("--version", action="version", version="tendmem " + __version__)
     p.add_argument("--store", help="store directory (default: $TENDMEM_STORE or the current directory)")
     p.add_argument("--runtime", help="runtime name for created_by and receipts (default: $TENDMEM_RUNTIME or cli)")
-    commands = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="COMMAND")
+    commands = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="COMMAND",
+                                 parser_class=argparse.ArgumentParser)
 
     class CommandList:
         # Keep the summaries alongside the individual parser definitions.
@@ -1639,6 +1661,11 @@ def _run(args) -> int:
     except PersonRequired as exc:
         print("refused: %s" % exc, file=sys.stderr)
         return EXIT_PERSON
+    except NoStore as exc:
+        print("refused: %s" % exc, file=sys.stderr)
+        print("Create a store with tendmem init, or choose one with tendmem --store PATH. To look around "
+              "first, run tendmem ui --demo", file=sys.stderr)
+        return EXIT_REFUSED
     except (StoreError, cfg.ConfigError, ValueError) as exc:
         print("refused: %s" % exc, file=sys.stderr)
         return EXIT_REFUSED

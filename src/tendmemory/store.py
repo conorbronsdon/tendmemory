@@ -60,6 +60,14 @@ class StoreError(Exception):
     """An operation was refused. The message says why."""
 
 
+class NoStore(StoreError):
+    """The directory holds no store."""
+
+
+class NoRecord(StoreError):
+    """The text given as a record id names no record."""
+
+
 _HELD_KEYS = {"confirmation", "claim_sha256"}
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
@@ -708,6 +716,13 @@ class Eligibility:
         return self.record is not None and not self.reasons
 
 
+# doctor mentions the contradiction curator from this many records.
+MANY_RECORDS = 100
+# --store . keeps a TENDMEM_STORE set to another store from taking these.
+CONTRADICTION_ON = "tendmem --store . config set curators.contradiction on"
+CONTRADICTION_RUN = "tendmem --store . curate contradiction --plan"
+
+
 @dataclass
 class Report:
     errors: list = field(default_factory=list)
@@ -949,7 +964,7 @@ class Store:
         self.clock = clock or utcnow
         self.runtime = runtime or os.environ.get("TENDMEM_RUNTIME") or "cli"
         if not (self.root / "config.yaml").is_file():
-            raise StoreError("no tendmemory store at %s (no config.yaml)" % self.root)
+            raise NoStore("no tendmemory store at %s (no config.yaml)" % self.root)
         self.config, self.config_warning = self._load_config()
 
     # ------------------------------------------------------------------ init
@@ -3675,6 +3690,11 @@ class Store:
         remotes_doctor(self, report)
         from .subject_policy import report_status
         report_status(self, report)
+        held = sum(1 for _ in self.iter_record_files(("records",)))
+        if held >= MANY_RECORDS and not cfg.curator_enabled(self.config, "contradiction"):
+            report.info.append("contradiction checks are off, with %d records held. To look for memories that "
+                               "disagree, from the store directory turn them on with %s, then give your agent the plan from %s"
+                               % (held, CONTRADICTION_ON, CONTRADICTION_RUN))
         self._registry_lines(report, doctor=True)
         self._receipt_lines(report, doctor=True)
         self._module_lists(report)

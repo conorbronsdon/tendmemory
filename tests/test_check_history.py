@@ -247,6 +247,15 @@ def test_28_valid_at_and_believed_at_return_different_records(sstore, clock):
     believed = [r["id"] for r in history(sstore, believed_at_date="2026-11-15")["records"]]
     assert valid == [late] and believed == []
     believed_dec = [r["id"] for r in history(sstore, believed_at_date="2026-12-08")["records"]]
+    # An id still answers for a day its record was held, after its file is gone.
+    kept = {p: p.read_bytes() for p in sstore.root.glob("*/%s.md" % believed_dec[0])}
+    for path in kept:
+        path.unlink()
+    assert [r["id"] for r in history(sstore, believed_dec[0], believed_at_date="2026-12-08")["records"]] == [believed_dec[0]]
+    with pytest.raises(StoreError, match="no record"):
+        history(sstore, "never-held", believed_at_date="2026-12-08")
+    for path, data in kept.items():
+        path.write_bytes(data)
     assert believed_dec == [late]
     assert sorted(r["id"] for r in history(sstore, believed_at_date="2026-12-12")["records"]) == sorted([late, early])
 
