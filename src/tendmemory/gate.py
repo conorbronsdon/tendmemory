@@ -39,7 +39,7 @@ from pathlib import Path
 from . import authority as auth
 from . import selectors as sel
 from .credentials import credential_findings
-from .proposals import ACTIONS, REVIEW_REF_RE, record_digest, record_file, repeats_rejection
+from .proposals import ACTIONS, REVIEW_REF_RE, hot_change, record_digest, record_file, repeats_rejection
 from .reader import EXCLUDED_DIRS, is_local_ref
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
@@ -54,7 +54,7 @@ APPLIED = ("confirm", "amend", "supersede", "retract", "repoint", "merge", "down
 
 KEYS = {"id", "action", "target", "base_sha256", "reasoning", "evidence", "confidence", "review_tier",
         "valid_to", "valid_from", "successor", "survivor", "survivor_sha256", "kind", "reason", "factor",
-        "cites", "depends_on", "bind_json", "demote_hot", "record"}
+        "cites", "depends_on", "bind_json", "demote_hot", "promote_hot", "record"}
 EVIDENCE_KEYS = {"ref", "select", "quote", "sha256", "authority", "observed_at"}
 SUCCESSOR_KEYS = {"id", "claim", "mode", "pointer", "body"}
 MAX_EVIDENCE = 10
@@ -64,7 +64,7 @@ MAX_REASONING = 2000
 FIELD_TYPES = {"id": str, "action": str, "target": str, "base_sha256": str, "reasoning": str, "evidence": list,
                "confidence": str, "review_tier": int, "valid_to": str, "valid_from": str, "successor": dict,
                "survivor": str, "survivor_sha256": str, "kind": str, "reason": str, "factor": (int, float),
-               "demote_hot": bool, "depends_on": list, "bind_json": dict, "cites": list, "review_source": dict,
+               "demote_hot": bool, "promote_hot": bool, "depends_on": list, "bind_json": dict, "cites": list, "review_source": dict,
                "resolved_from": str, "downgraded_from": str,
                "held_for_person": bool, "record": dict}
 MAX_FIELD_TEXT = 2000
@@ -538,7 +538,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
     if not raw and not store_flag:
         # A retract is held for the person whose request is its evidence. At
         # apply, a person's resolution of a flag rests on their statement.
-        if "demote_hot" in item or action == "retract" or (statement is not None and action in ("confirm", "supersede")):
+        if hot_change(item) or action == "retract" or (statement is not None and action in ("confirm", "supersede")):
             held = True
         else:
             raise _Reject("no evidence (check 1)")
@@ -586,7 +586,7 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
         if "id" in item:
             flag["id"] = item["id"]
         return GateResult(FLAG, [downgrade], flag)
-    item["review_tier"] = 3 if "demote_hot" in item else review_tier(store, action, target, classes, confidence)
+    item["review_tier"] = 3 if hot_change(item) else review_tier(store, action, target, classes, confidence)
     return GateResult(PASS, reasons, item)
 
 
@@ -860,7 +860,7 @@ def _params(store, proposal, action, target, item, ctx) -> None:
     from .store import unsafe_id, valid_id
 
     allowed = {
-        "amend": {"depends_on", "bind_json", "demote_hot"},
+        "amend": {"depends_on", "bind_json", "demote_hot", "promote_hot"},
         "supersede": {"successor", "valid_to", "valid_from"},
         "repoint": {"successor", "valid_to", "valid_from"},
         "retract": {"kind", "reason"},
@@ -868,7 +868,7 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         "down_weight": {"factor", "reason"},
     }.get(action, set())
     given = {k for k in ("successor", "valid_to", "valid_from", "survivor", "survivor_sha256", "kind", "reason",
-                         "factor", "depends_on", "bind_json", "demote_hot")
+                         "factor", "depends_on", "bind_json", "demote_hot", "promote_hot")
              if k in proposal}
     if given - allowed:
         raise _Reject("%s takes no %s" % (action, ", ".join(sorted(given - allowed))))
@@ -881,6 +881,16 @@ def _params(store, proposal, action, target, item, ctx) -> None:
         if store._validate_for_profile(target):
             raise _Reject("repair the record to meet the store profile before demotion. Run tendmem lint")
         item["demote_hot"] = True
+    if "promote_hot" in proposal:
+        from .hotset import promotion_problem
+
+        if (ctx.curator != "propose" or given != {"promote_hot"} or proposal["promote_hot"] is not True
+                or proposal.get("evidence", []) != []):
+            raise _Reject("adding a startup line is a separate request with a statement at review")
+        problem = promotion_problem(store, target["id"])
+        if problem:
+            raise _Reject(problem)
+        item["promote_hot"] = True
     if "bind_json" in proposal:
         from . import bind_json
         from .store import StoreError

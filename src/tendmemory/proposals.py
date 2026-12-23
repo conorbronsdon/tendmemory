@@ -322,9 +322,19 @@ BIND_TYPES = ("string", "number", "boolean", "null", "array", "object")
 valid_binding = _object({"source": lambda i: _int(i) and i >= 0, "type": _one_of(*BIND_TYPES),
                          "preview_sha256": lambda s: isinstance(s, str) and bool(_HEX64.fullmatch(s))})
 
+# A person's request about one record's startup line, never a curator's.
+HOT_CHANGES = ("demote_hot", "promote_hot")
+
+
+def hot_change(item):
+    """Which startup line request an item is, or None."""
+    return next((key for key in HOT_CHANGES if key in item), None)
+
+
 # Every field a stored item may carry, and its check.
 FIELDS = {
     "demote_hot": lambda value: value is True,
+    "promote_hot": lambda value: value is True,
     "bind_json": valid_binding,
     "depends_on": valid_dependencies,
     "id": _item_id, "action": _text, "target": _rid, "base_sha256": _hex, "reasoning": _text,
@@ -351,7 +361,7 @@ FIELDS = {
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
     "confirm": ((), ()),
-    "amend": ((), ("depends_on", "bind_json", "demote_hot")),
+    "amend": ((), ("depends_on", "bind_json", "demote_hot", "promote_hot")),
     "supersede": (("successor",), ("valid_to", "valid_from")),
     "repoint": (("successor",), ("valid_to", "valid_from")),
     "retract": (("kind", "reason"), ()),
@@ -396,7 +406,8 @@ def _item_shape(item, kind: str) -> None:
     if action == "add":
         from .pattern import add_shape_ok
         _need(add_shape_ok(item))
-    if "demote_hot" in item:
+    if hot_change(item):
+        _need(not all(key in item for key in HOT_CHANGES))
         _need(item.get("origin") == "request" and not item["evidence"] and item.get("held_for_person") is True
               and item.get("review_tier") == 3 and "bind_json" not in item and "depends_on" not in item)
     if "bind_json" in item:
@@ -443,7 +454,7 @@ def _proposals_shape(run: str, data) -> None:
     _need("rechecks" not in data or _list(_RECHECK)(data["rechecks"]))
     for item in data["items"]:
         _item_shape(item, "run")
-        if "demote_hot" in item:
+        if hot_change(item):
             _need(data["curator"] == "propose")
         # Only the pattern curator adds, and it does nothing else.
         _need((item["action"] == "add") == (data["curator"] == "pattern"))
@@ -689,8 +700,8 @@ def checked_outcomes(store, run_receipt, applies):
 
 
 def _digests(item: dict) -> list:
-    if item.get("demote_hot") is True:
-        # A demotion is a request about one exact startup record. It
+    if hot_change(item):
+        # A startup line change is a request about one exact startup record. It
         # has no source evidence and never competes with source repairs.
         return [item["base_sha256"]]
     out = []
@@ -713,8 +724,8 @@ def _digests(item: dict) -> list:
 
 
 def rejection_key(item: dict) -> tuple:
-    if item.get("demote_hot") is True:
-        return "demote_hot", item.get("target")
+    if hot_change(item):
+        return hot_change(item), item.get("target")
     action = item.get("downgraded_from") or item.get("action")
     return action, item.get("target")
 

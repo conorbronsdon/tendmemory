@@ -102,7 +102,7 @@ def line_digest_ok(line: str) -> bool:
 
 def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
     """(rules, facts): the hot record lines from eligible records, plus an
-    `extra` (id, record, authority) a capture is about to add.
+    `extra` (id, record, authority, and any labels) about to be added.
 
     Any record file that cannot be read refuses the whole set: an
     unreadable file might be a hot record, so a set without it is partial.
@@ -124,7 +124,8 @@ def lines(store, extra=None, *, served=None, session_records=None) -> tuple:
     found = [(rid, f.record, f.authority, list(f.labels)) for rid, f in judged
              if f.eligible and _is_hot(f.record)]
     if extra is not None:
-        found.append((extra[0], extra[1], extra[2], []))
+        rid, record, authority, *labels = extra
+        found.append((rid, record, authority, list(*labels)))
     rules, facts = [], []
     for rid, record, authority, labels in sorted(found, key=lambda x: x[0]):
         # Untrusted content never enters the hot set (decision 15), whatever
@@ -243,6 +244,25 @@ def check_capture(store, rid, record, authority) -> None:
 
         raise CaptureRejected("this capture would put the hot set over budget (%s); demote a "
                               "record first. Run tendmem hot to inspect line sizes" % problem)
+
+
+def promotion_problem(store, rid) -> str | None:
+    """Why an existing record cannot be given a line in the hot set, or None.
+    Asked when a person requests it and again when the change is applied."""
+    path = store._record_path(rid)[1]
+    found = store.eligible(rid, path) if path is not None else None
+    if found is None or not found.eligible:
+        return "a default read does not return this record, so it cannot load at startup. Run tendmem why " + rid
+    if found.record.get("sensitive") or found.authority in ("untrusted", None):
+        return "sensitive and untrusted records never load at startup"
+    if _is_hot(found.record):
+        return "this record already has a startup line"
+    if store._validate_for_profile(found.record):
+        return "repair the record to meet the store profile before adding it. Run tendmem lint"
+    # With its labels: the next load renders them, so they count here too.
+    rules, facts = lines(store, extra=(rid, found.record, found.authority, found.labels))
+    problem = _over_budget(rules, facts, render(store, rules, facts))
+    return problem and problem + " with this record added. Remove another line first with tendmem hot --demote ID"
 
 
 def lint_findings(store, report) -> None:
