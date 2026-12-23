@@ -58,3 +58,46 @@
 @media (max-width: 52rem) {
   .hero, .reading { grid-template-columns: minmax(0, 1fr); }
 }
+/* Playground: radio buttons choose a frame with :has(), so the page needs no script.
+   A browser without :has() shows every frame. */
+.play { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.2rem 2rem; margin: 1.6rem 0 0; }
+.play fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.play legend { padding: 0 0 .5rem; font-weight: 650; }
+.play label { display: flex; align-items: center; gap: .6rem; min-height: 44px; padding: 0 .8rem; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+.play label + label { border-top: 0; }
+.play label:first-of-type { border-radius: .6rem .6rem 0 0; }
+.play label:last-of-type { border-radius: 0 0 .6rem .6rem; }
+.play label:has(:checked) { background: var(--tint); font-weight: 650; }
+.play input { accent-color: var(--accent); width: 1.1rem; height: 1.1rem; margin: 0; flex: none; }
+.play :is(.register, .answer) { grid-column: 1 / -1; min-width: 0; }
+.play table { width: 100%; margin: 0; font-size: .95rem; }
+.play caption { text-align: left; font-family: ui-monospace, Consolas, monospace; font-size: .9rem; color: var(--muted); padding-bottom: .4rem; }
+.play mark { background: var(--tint); color: var(--accent); font-weight: 650; padding: .05em .35em; border-radius: .25rem; }
+.play .now { display: none; }
+.play:has(#edit-approved:checked) .corvane .was, .play:has(#edit-other:checked) .quoddy .was { display: none; }
+.play:has(#edit-approved:checked) .corvane .now, .play:has(#edit-other:checked) .quoddy .now { display: inline; }
+.play:has(#edit-removed:checked) .corvane { display: none; }
+.out p { margin: 0 0 .6rem; font: 400 1.25rem/1.4 var(--serif); }
+.out pre { margin: 0; font-size: .9rem; }
+.paste code { user-select: all; }
+@supports selector(:has(*)) {
+  .out { display: none; }
+  .play:has(#edit-same:checked):has(#ask-recall:checked) #out-same-recall,
+  .play:has(#edit-same:checked):has(#ask-fresh:checked) #out-same-fresh,
+  .play:has(#edit-same:checked):has(#ask-pointer:checked) #out-same-pointer,
+  .play:has(#edit-approved:checked):has(#ask-recall:checked) #out-approved-recall,
+  .play:has(#edit-approved:checked):has(#ask-fresh:checked) #out-approved-fresh,
+  .play:has(#edit-approved:checked):has(#ask-pointer:checked) #out-approved-pointer,
+  .play:has(#edit-other:checked):has(#ask-recall:checked) #out-other-recall,
+  .play:has(#edit-other:checked):has(#ask-fresh:checked) #out-other-fresh,
+  .play:has(#edit-other:checked):has(#ask-pointer:checked) #out-other-pointer,
+  .play:has(#edit-removed:checked):has(#ask-recall:checked) #out-removed-recall,
+  .play:has(#edit-removed:checked):has(#ask-fresh:checked) #out-removed-fresh,
+  .play:has(#edit-removed:checked):has(#ask-pointer:checked) #out-removed-pointer { display: block; }
+  .answer { min-height: 17rem; }
+}
+@media (max-width: 52rem) {
+  .play { grid-template-columns: minmax(0, 1fr); }
+  .play table { font-size: .84rem; }
+  .play :is(th, td) { padding: .45rem .4rem; }
+}
