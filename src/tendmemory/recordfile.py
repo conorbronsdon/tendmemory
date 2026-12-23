@@ -74,11 +74,13 @@ def split_record_file(text: str):
 # Use LibYAML's safe loader only for the common single-line block form
 # produced by render_record_file. Keep unusual YAML constructs, Unicode
 # line breaks, deep nesting and all diagnostics on the reference path.
-# No directives, anchors, tags, flow collections or multiline values.
+# No directives, anchors, tags, flow collections or multiline values. A plain
+# value starts with a letter, digit, _ or (, and holds printable ASCII with no
+# colon before a space or at the end, and no # after a space.
 _C_SAFE = getattr(yaml, "CSafeLoader", None)
 _SIMPLE_LINE = re.compile(
     r" {0,32}(?:- )?[a-zA-Z_][a-zA-Z0-9_]*:"
-    r"(?: (?:[a-zA-Z0-9_][a-zA-Z0-9_/ .@+%-]*|'[^'\x00-\x1f\x7f]*'))?"
+    r"(?: (?:[a-zA-Z0-9_(](?:[^\x00-\x1f\x7f:#]|:(?=[^ ])|(?<! )#)*|'(?:[^'\x00-\x1f\x7f]|'')*'))?"
 )
 
 

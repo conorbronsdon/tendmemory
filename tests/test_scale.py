@@ -166,48 +166,6 @@ def test_authority_recomputation_revalidates_every_changed_stamp(sstore, missing
         assert len(validated) == 1 and not reasons
 
 
-def test_profile_scan_matches_cold_conformance_diagnostics():
-    from conftest import REPO
-    from tendmemory import schema
-
-    cases = json.loads((REPO / "conformance/record-cases.json").read_text(encoding="utf-8"))["cases"]
-    for case in cases:
-        if case["schema"] != "record":
-            continue
-        record, profile = case["record"], case["profile"]
-        authority = schema.AUTHORITY_PRESET[profile]
-        criteria = [("minimal", False), (profile, authority)]
-        cold = [schema.record_errors(record, *args) for args in criteria]
-        with schema.profile_scan(profile, authority):
-            for _ in range(2):
-                assert [schema.record_errors(record, *args) for args in criteria] == cold, case["name"]
-
-
-def test_profile_scan_distinguishes_types_profiles_and_mutation(sstore):
-    from conftest import basic_input
-    from tendmemory import schema
-
-    rid = sstore.capture(basic_input()).id
-    _, record, _ = sstore.load(rid)
-    with schema.profile_scan("standard", True):
-        assert not schema.record_errors(record, "standard", True)
-        with schema.profile_scan("strict", True):
-            assert schema.record_errors(record, "strict", True)
-        assert schema.record_errors(record, "strict", True)
-        record["schema_version"] = True  # equals 1 in Python, invalid in the schema
-        assert schema.record_errors(record, "standard", True)
-        record["schema_version"] = 1
-        assert not schema.record_errors(record, "standard", True)
-        del record["claim"]
-        assert schema.record_errors(record, "minimal", False)
-
-    shared = []
-    for value in ({1: "x"}, 1.0, "x" * 3000, [shared, shared], list(range(500))):
-        assert schema._scan_key(value) is None
-    shared.append(shared)
-    assert schema._scan_key(shared) is None
-
-
 def test_lint_parse_cache_never_shares_mutable_records_or_errors():
     from tendmemory import recordfile
 
@@ -267,7 +225,7 @@ def test_simple_frontmatter_with_and_without_libyaml(monkeypatch):
         assert calls == [front]
     calls.clear()
     for special in ["claim: café", "claim: !!str yes", "a: &a key\nb: *a", "a: [1,2]",
-                    "note: >\n  hello", "a: 'I''m here'", "a: word # comment", "a: 'a\u0085b'",
+                    "note: >\n  hello", "a: word # comment", "a: 'a\u0085b'",
                     "a: " + "x" * 9000]:
         assert rf._load_frontmatter(special) == rf.yaml.safe_load(special)
     assert not calls
@@ -291,17 +249,52 @@ def test_record_examples_use_identical_yaml_values():
     assert samples
 
 
-def test_nested_startup_check_reuses_lint_validation_only_for_same_profile():
-    from tendmemory import schema
+def _yaml_value(rng):
+    pieces = ["a", "Z", "0", "7", "_", " ", "  ", ":", ": ", "#", " #", ",", ";", "'", "''", '"', "(", ")", "[", "]",
+              "{", "}", "&", "*", "!", "|", ">", "%", "@", "`", "\\", "~", "?", "-", "- ", ".", "=", "$", "<<",
+              "true", "null", "1.5", "2026-12-23", "0x1f", "1:30", "http://x.y/z"]
+    text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 7)))
+    return "'" + text + "'" if rng.random() < 0.3 else text
 
-    with schema.profile_scan("standard", True):
-        owner = schema._scan.get()
-        assert owner is not None
-        with schema.profile_scan("standard", True):
-            assert schema._scan.get() is owner
-        with schema.profile_scan("strict", True):
-            assert schema._scan.get() is not owner
-        with schema.profile_scan("standard", False):
-            assert schema._scan.get() is not owner
-        assert schema._scan.get() is owner
-    assert schema._scan.get() is None
+
+def _outcome(load, front):
+    from tendmemory.recordfile import yaml
+
+    try:
+        return repr(load(front))
+    except (yaml.YAMLError, ValueError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        return type(exc).__name__, mark and (mark.line, mark.column)
+
+
+def test_generated_frontmatter_reads_the_same_on_the_fast_path(monkeypatch):
+    """Punctuation decides where a plain YAML value ends, so the two parsers
+    are compared on values made mostly of it, errors and places included."""
+    import random
+    from tendmemory import recordfile as rf
+
+    if rf._C_SAFE is None:
+        pytest.skip("needs LibYAML")
+    rng, original, fast = random.Random(20261223), rf.yaml.load, []
+
+    def load(text, Loader):
+        if Loader is rf._C_SAFE:
+            fast.append(text)
+        return original(text, Loader=Loader)
+
+    monkeypatch.setattr(rf.yaml, "load", load)
+    for _ in range(2000):
+        front = "claim: %s\nrows:\n  - key: %s\n    other: %s" % tuple(_yaml_value(rng) for _ in range(3))
+        assert _outcome(rf._load_frontmatter, front) == _outcome(rf.yaml.safe_load, front), front
+    assert len(fast) > 100
+
+
+def test_an_ordinary_sentence_takes_the_fast_path(monkeypatch):
+    from tendmemory import recordfile as rf
+
+    if rf._C_SAFE is None:
+        pytest.skip("needs LibYAML")
+    front = "claim: Ask Dana (finance) first; it's $5, or see http://x.y/z#top.\nnote: 'It''s fine: really'"
+    expected = rf.yaml.safe_load(front)
+    monkeypatch.setattr(rf.yaml, "safe_load", lambda _: pytest.fail("took the slow path"))
+    assert rf._load_frontmatter(front) == expected

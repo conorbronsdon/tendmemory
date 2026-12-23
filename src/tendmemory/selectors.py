@@ -537,7 +537,7 @@ def _nullable(node) -> bool:
 
 class _Parser:
     """Recursive-descent parser for the bounded regex subset. Produces an AST:
-    ('char', pred) ('cat', [..]) ('alt', [..]) ('group', n|None, node)
+    ('char', pred, literal or None) ('cat', [..]) ('alt', [..]) ('group', n|None, node)
     ('rep', node, min, max|None, greedy) ('bol',) ('eol',) ('empty',)"""
 
     def __init__(self, pattern):
@@ -621,7 +621,7 @@ class _Parser:
             return self._class()
         if c == ".":
             self.i += 1
-            return ("char", lambda ch: ch != "\n")
+            return ("char", lambda ch: ch != "\n", None)
         if c == "^":
             self.i += 1
             return ("bol",)
@@ -629,11 +629,13 @@ class _Parser:
             self.i += 1
             return ("eol",)
         if c == "\\":
-            return ("char", self._escape(in_class=False))
+            e = self.p[self.i + 1:self.i + 2]
+            pred = self._escape(in_class=False)
+            return ("char", pred, None if _cls_escape(e) else _SIMPLE_ESC.get(e, e))
         if c in ("*", "+", "?", "{"):
             raise RegexError("nothing to repeat at %d" % self.i)
         self.i += 1
-        return ("char", lambda ch, c=c: ch == c)
+        return ("char", lambda ch, c=c: ch == c, c)
 
     def _escape(self, in_class):
         self.i += 1
@@ -693,18 +695,18 @@ class _Parser:
             else:
                 preds.append(lambda ch, lo=lo: ch == lo)
         if negate:
-            return ("char", lambda ch: ch != "\n" and not any(p(ch) for p in preds))
-        return ("char", lambda ch: any(p(ch) for p in preds))
+            return ("char", lambda ch: ch != "\n" and not any(p(ch) for p in preds), None)
+        return ("char", lambda ch: any(p(ch) for p in preds), None)
 
 
 def _compile(node, prog):
     """Append instructions for node to prog. Instructions:
-    ['char', pred] ['split', x, y] ['jmp', x] ['save', n] ['bol'] ['eol'] ['match']"""
+    ['char', pred, literal or None] ['split', x, y] ['jmp', x] ['save', n] ['bol'] ['eol'] ['match']"""
     if len(prog) > MAX_PROGRAM:
         raise RegexError("pattern is too large")
     kind = node[0]
     if kind == "char":
-        prog.append(["char", node[1]])
+        prog.append(["char", node[1], node[2]])
     elif kind == "empty":
         pass
     elif kind in ("bol", "eol"):
@@ -775,6 +777,70 @@ class Program:
         _compile(ast, prog)
         prog += [["save", 1], ["match"]]
         self.prog = prog
+        self._find_starts()
+
+    def _find_starts(self):
+        """What every match must begin with, so search can skip the rest:
+        a line start, then either literal text or one of a set of characters.
+        With neither, any position can start a match."""
+        pc, self.anchored, literal = 0, False, []
+        while True:
+            op = self.prog[pc]
+            if op[0] == "bol" and not literal:
+                self.anchored = True
+            elif op[0] == "char" and op[2] is not None:
+                literal.append(op[2])
+            elif op[0] != "save":
+                break
+            pc += 1
+        self.literal = "".join(literal)
+        self.first, self.can_start = [], {}
+        stack, seen = [0], set()
+        while stack:
+            pc = stack.pop()
+            if pc in seen:
+                continue
+            seen.add(pc)
+            op = self.prog[pc]
+            if op[0] == "char":
+                self.first.append(op[1])
+            elif op[0] == "match":
+                self.first = None  # It can match the empty string.
+                return
+            elif op[0] in ("jmp", "split"):
+                stack.extend(op[1:])
+            else:
+                stack.append(pc + 1)
+
+    def _starts_with(self, ch) -> bool:
+        if ch not in self.can_start:
+            self.can_start[ch] = any(pred(ch) for pred in self.first)
+        return self.can_start[ch]
+
+    def _next_start(self, text, pos):
+        """The first position at or after pos where a match could start, or None."""
+        if not self.anchored:
+            if self.literal:
+                pos = text.find(self.literal, pos)
+                return None if pos < 0 else pos
+            if self.first is None:
+                return pos
+            for i in range(pos, len(text)):
+                if self._starts_with(text[i]):
+                    return i
+            return None
+        while pos <= len(text):
+            if pos and text[pos - 1] != "\n":
+                pos = text.find("\n", pos) + 1
+                if not pos:
+                    return None
+            if self.literal:
+                if text.startswith(self.literal, pos):
+                    return pos
+            elif self.first is None or (pos < len(text) and self._starts_with(text[pos])):
+                return pos
+            pos += 1
+        return None
 
     def _add(self, out, seen, pc, caps, pos, text):
         """Follow non-consuming instructions from pc, in priority order."""
@@ -810,8 +876,10 @@ class Program:
         empty = (None,) * (2 * (self.ngroups + 1))
         n = len(text)
         clist, matched = [], None
-        self._add(clist, set(), 0, empty, start, text)
-        pos = start
+        pos = upcoming = self._next_start(text, start)
+        if pos is None:
+            return None
+        self._add(clist, set(), 0, empty, pos, text)
         while True:
             nlist, nseen = [], set()
             for pc, caps in clist:
@@ -827,7 +895,14 @@ class Program:
                 break
             pos += 1
             if matched is None:
-                self._add(nlist, nseen, 0, empty, pos, text)
+                if upcoming is not None and upcoming < pos:
+                    upcoming = self._next_start(text, pos)
+                if not nlist:
+                    if upcoming is None:
+                        return None
+                    pos, nseen = upcoming, set()
+                if upcoming == pos:
+                    self._add(nlist, nseen, 0, empty, pos, text)
             clist = nlist
             if not clist and matched is not None:
                 break

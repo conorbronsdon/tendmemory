@@ -135,3 +135,34 @@ def test_b1_05_the_skip_is_per_group_and_only_on_python_3_10(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "RE_FIXED", True)
     with pytest.raises(AssertionError):
         _compare(ours, theirs, "x")
+
+
+STARTS = ["", "^", "a", "ab", "^ab", "^a b", "(?:ab|b1)", r"\.", r"^\d", "[ab1]", "a?", "^(?:a|b)", "a{2}", "b+?", " a", "$"]
+
+
+def test_skipping_to_a_possible_start_agrees_with_re():
+    """Search jumps to where a match could begin. Longer, repetitive texts
+    make it jump past false starts, over lines and to the end of the text."""
+    rng = random.Random(20261223)
+    pieces = ["ab", "a b", "aa", "b1", "\n", "\n\n", "\nab", ".", "1", " ", "xyz" * 5]
+    checked = 0
+    for start in STARTS:
+        for rest in ("(b)", "(1*)", r"(\w+)$", "(.*)", "()", r"(\D)b", "(a|$)", "(b?)"):
+            prog = sel.Program(start + rest)
+            for _ in range(12):
+                text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 14)))
+                ours = [tuple(c) for c in prog.matches(text, 100)]
+                _compare(ours, _theirs(start + rest, text, prog.ngroups), (start + rest, text))
+                checked += 1
+    assert checked == len(STARTS) * 8 * 12
+
+
+def test_text_that_cannot_start_a_match_is_skipped(monkeypatch):
+    """The matcher only follows a thread from places a match could begin."""
+    text = "lorem ipsum\n" * 2000 + "port = 8080\n"
+    for pattern in (r"port = (\d+)", r"^port = (\d+)$", r"(\d+)", r"^(p\w+) ="):
+        prog, calls = sel.Program(pattern), []
+        add = prog._add
+        monkeypatch.setattr(prog, "_add", lambda *a: calls.append(1) or add(*a))
+        assert len(prog.matches(text)) == 1
+        assert len(calls) < 7000, pattern

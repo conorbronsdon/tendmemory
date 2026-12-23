@@ -2473,16 +2473,13 @@ class Store:
         Scans every directory that can hold an active record and lets the
         predicate decide, so a file put in the wrong directory by hand is
         still judged by its content, never by where it sits."""
-        from .schema import profile_scan
-
         epoch = self._read_begin()
         memo, judged = self._new_read_memo(), []
-        with profile_scan(self.config["profile"], self.config["modules"].get("authority")):
-            for d, p in self.iter_record_files(RECORD_DIRS):
-                rid = p.stem
-                if not valid_id(rid) or unsafe_id(rid):
-                    continue
-                judged.append((rid, self._eligible_memo(rid, p, memo)))
+        for d, p in self.iter_record_files(RECORD_DIRS):
+            rid = p.stem
+            if not valid_id(rid) or unsafe_id(rid):
+                continue
+            judged.append((rid, self._eligible_memo(rid, p, memo)))
         self._read_end(epoch)
         for rid, found in judged:
             if found.eligible:
@@ -2495,12 +2492,6 @@ class Store:
         be listed raises, so a partial scan is never taken for a whole one.
         For callers that publish a set (the hot set) and must refuse on any
         read failure; default reads keep using iter_eligible."""
-        from .schema import profile_scan
-
-        with profile_scan(self.config["profile"], self.config["modules"].get("authority")):
-            return self._judge_record_files(include_sensitive)
-
-    def _judge_record_files(self, include_sensitive):
         epoch = self._read_begin()
         memo, judged = self._new_read_memo(), []
         # Public surfaces such as the hot set never need a decrypted entry,
@@ -3466,7 +3457,6 @@ class Store:
 
     def lint(self) -> Report:
         from .recordfile import repeated_record_reads
-        from .schema import profile_scan
 
         # lint never fetches (choice 101): every read it makes, the record
         # checks and the hot set's included, goes through one root with no
@@ -3474,7 +3464,7 @@ class Store:
         previous = self._shared_root
         self._shared_root = self.source_root(remote_sources=False)
         try:
-            with repeated_record_reads(), profile_scan(self.config["profile"], self.config["modules"].get("authority")):
+            with repeated_record_reads():
                 return self._lint()
         finally:
             self._shared_root = previous
