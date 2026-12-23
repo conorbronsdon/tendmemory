@@ -49,6 +49,9 @@ who whom whose why will with would you your
 """.split())
 # Not the plural of "new", nor a form of "even".
 _WHOLE = frozenset(("news", "evening"))
+# One short vowel and one consonant. These double before an ending ("hopped"),
+# so a single consonant means a dropped e ("hoped", "used").
+_SHORT_ROOT = re.compile(r"[^aeiouy]*[aeiouy][^aeiouwxy]")
 
 
 def words(text) -> list[str]:
@@ -88,7 +91,9 @@ def forms(word: str) -> set[str]:
         result.add(word[:-1])
     for ending in ("ing", "ed"):
         root = word.removesuffix(ending)
-        if root != word and len(root) >= 3 and re.search("[aeiouy]", root):
+        if root != word and _SHORT_ROOT.fullmatch(root):
+            result.add(root + "e")
+        elif root != word and len(root) >= 3 and re.search("[aeiouy]", root):
             result.update((root, root + "e"))
             if ending == "ed" and root.endswith("i"):
                 result.add(root[:-1] + "y")

@@ -6,7 +6,7 @@ import pytest
 
 from conftest import basic_input, selected_input
 from tendmemory.cli import EXIT_REFUSED, main
-from tendmemory.recall import recall, render_result, score, words
+from tendmemory.recall import _Search, recall, render_result, score, words
 from tendmemory.store import SourceInput
 
 
@@ -35,7 +35,9 @@ def test_query_weights_and_path_bonus():
 @pytest.mark.parametrize("typed, stored", [
     ("commits", "commit"), ("committed", "committing"), ("policies", "policy"), ("releases", "released"),
     ("planned", "plan"), ("caching", "cached"), ("boxes", "box"), ("processes", "process"), ("called", "call"),
-    ("approvals", "approval"), ("approved", "approve"), ("carried", "carry"), ("caches", "cache"), ("planes", "plane")])
+    ("approvals", "approval"), ("approved", "approve"), ("carried", "carry"), ("caches", "cache"), ("planes", "plane"),
+    ("used", "use"), ("using", "uses"), ("hoped", "hope"), ("hopped", "hop"), ("dining", "dine"),
+    ("typed", "type"), ("fixed", "fix"), ("deployed", "deploy"), ("limited", "limit"), ("scheduled", "schedule")])
 def test_common_english_endings_match_both_ways(typed, stored):
     assert score({"claim": stored}, typed) == score({"claim": typed}, stored) == 2
 
@@ -43,7 +45,8 @@ def test_common_english_endings_match_both_ways(typed, stored):
 @pytest.mark.parametrize("typed, stored", [
     ("status", "statue"), ("bus", "bu"), ("red", "r"), ("string", "str"), ("cafés", "café"),
     ("v2s", "v2"), ("approval", "approve"), ("needs", "nee"),
-    ("plan", "plane"), ("news", "new"), ("evening", "even")])
+    ("plan", "plane"), ("news", "new"), ("evening", "even"),
+    ("hoped", "hop"), ("dining", "din"), ("planed", "plan")])
 def test_different_words_stay_different(typed, stored):
     assert score({"claim": stored}, typed) == 0
 
@@ -67,6 +70,7 @@ def test_match_all_still_requires_every_typed_word(standard):
     assert not recall(standard, "the review", match="all").entries
     # Two words that look alike are still two words.
     assert score({"claim": "plan"}, "plan plane") == 2
+    assert _Search("hope hop", match="all").score({"claim": "hoped"}) == 0
     assert not recall(standard, "review news close new", match="all").entries
     assert recall(standard, "review closed", match="all").entries
 

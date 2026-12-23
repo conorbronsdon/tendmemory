@@ -24,7 +24,7 @@ def scores(rows, query="", subject=None, match="any"):
     ("", "ops"), ("ops/ac", None), ("CAFÉ", "ops/acme"), ("failed", "ops"),
     ("OPS/ACME/", None), ("Straße 東京", None), ("first café", "ops"),
     ("unknown", None), ("cafe", None), ("first 東京", "ops/acme"),
-    ("東京", None), ("café STRASSE", None), ("OPS", "ops-one"), ("the/foo", None), ("planes planned", None),
+    ("東京", None), ("café STRASSE", None), ("OPS", "ops-one"), ("the/foo", None), ("planes planned", None), ("use", None), ("din dine", None),
 ])
 def test_postings_preserve_all_and_only_lexical_matches(query, subject, match):
     rows = [
@@ -34,7 +34,7 @@ def test_postings_preserve_all_and_only_lexical_matches(query, subject, match):
         row("four", "first 東京", subject="ops/acme/other", sensitive=True),
         row("five", "failed", subject="ops-one", entities=["search"]),
         row("six", "The planned visit", subject="the/foobar"),
-        row("seven", "A plane", subject="ops-one"),
+        row("seven", "A plane used for dining", subject="ops-one"),
     ]
     search = _Search(query, subject, match)
     expected = [rid for rid, found in rows if search.score(found.record) > 0]

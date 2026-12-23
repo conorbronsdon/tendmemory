@@ -121,8 +121,8 @@ Put the question's words and a few likely alternatives in one search.
 tendmem --store search-demo/store recall supplier hosting vendor contract approval
 ```
 
-A memory that matches more of the words ranks higher, and extra words
-that match nothing do no harm. With `--match all`, they would rule every memory
+A memory that matches more of the words ranks higher. Next to words about
+the topic, extra words that match nothing do no harm. With `--match all`, they would rule every memory
 out. An agent can add the alternatives itself, and the
 [adapter instructions](../adapters/README.md) tell it to.
 
