@@ -19,7 +19,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   the terminal or with `tendmem ui --approve`.
 - A local browser view, a demo with made-up data and an MCP server.
 - Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode.
-- Sensitive memories kept encrypted outside Git, with erase.
+- Sensitive memories kept encrypted outside Git, with erase. They can be
+  captured from a file, so the text stays out of shell history.
 - Import previews, export and restore.
 - Startup memories, with suggestions from `tendmem hot --suggest`.
 
@@ -34,10 +35,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
 - Each owner rule has to be confirmed, and later renewed, one at a time
   ([#83](https://github.com/conorbronsdon/tendmemory/issues/83),
   [#84](https://github.com/conorbronsdon/tendmemory/issues/84)).
-- The standard profile does not look for memories that contradict each other
-  ([#91](https://github.com/conorbronsdon/tendmemory/issues/91)).
-- `capture --sensitive` takes its text on the command line, where shell
-  history can keep it
-  ([#101](https://github.com/conorbronsdon/tendmemory/issues/101)).
+- Checks for memories that contradict each other are off by default and need
+  an agent to run them. `tendmem import` and `tendmem doctor` show how to turn
+  them on.
 - The full test suite runs on Linux and Windows for every change. macOS runs
   depend on free hosted machines and are often missed.
