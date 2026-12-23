@@ -128,6 +128,12 @@ and retrieval settings carry no weight. This importer does not run an
 automatic curator pass. For a Tend store export, use `restore` in an empty
 store to preserve the bundle's records and provenance.
 
+Old notes often keep both a first decision and its replacement. Nothing
+looks for such pairs until you turn on the contradiction curator, which is
+off by default. Staging reminds you while it's off, and `--json` adds
+`"contradiction_checks": "off"`. Apply the notes, then
+[turn it on and run it](EXISTING_MEMORY.md#after-the-load).
+
 ## Recover an interrupted import
 
 Staging rebuilds the preview and checks its digest, including the

@@ -20,7 +20,7 @@ from .recall import escape_line, inline, kind_of
 from .textsafe import visible
 from .read_receipts import sessions_for
 from .recordfile import RecordFileError, split_record_file
-from .store import (RECORD_DIRS, Store, StoreError, _store_git_args, _ts, git_env,
+from .store import (RECORD_DIRS, NoRecord, Store, StoreError, _store_git_args, _ts, git_env,
                     refuses_unfinished_restore, unsafe_id, valid_id)
 
 NOT_EVIDENCE = ("This is history-class output. It describes what the store holds or held. "
@@ -154,7 +154,7 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
     if rid is None and valid_at_date is None and believed_at_date is None:
         raise StoreError("history needs a record id, --valid-at DATE, or --believed-at DATE")
     if rid is not None and (not valid_id(rid) or unsafe_id(rid)):
-        raise StoreError("not a usable record id")
+        raise NoRecord("not a usable record id")
     if valid_at_date is not None and believed_at_date is not None:
         raise StoreError("give --valid-at or --believed-at, not both: they answer different questions")
     notes, records = [], None
@@ -171,7 +171,7 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
     if records is None:
         records = _chain(store, rid)
         if not records:
-            raise StoreError("no record %s" % rid)
+            raise NoRecord("no record %s" % rid)
     elif rid is not None:
         # An id narrows a store-wide date query to that record's chain.
         chain = {r.get("id") for r in _chain(store, rid)}
@@ -225,10 +225,10 @@ def render_history(result: dict) -> str:
 def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> dict:
     """Everything the store knows about one record, as history-class output."""
     if not valid_id(rid) or unsafe_id(rid):
-        raise StoreError("not a usable record id")
+        raise NoRecord("not a usable record id")
     d, path = store._record_path(rid)
     if path is None:
-        raise StoreError("no record %s" % rid)
+        raise NoRecord("no record %s" % rid)
     try:
         record, _ = split_record_file(store._read_record_text(path))
     except (OSError, UnicodeDecodeError, RecordFileError) as exc:

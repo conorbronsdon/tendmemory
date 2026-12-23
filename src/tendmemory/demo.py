@@ -238,7 +238,10 @@ def script(demo: Demo, results: dict) -> str:
         p("\n7. The rot curator flagged the changed row. No memory has been changed.\n")
         p("   From the value store directory, inspect the evidence:\n\n")
         p("   tendmem review %s\n" % results["review_run"])
-        p("   To replace the claim, set CLAIM to your own wording, then in a POSIX shell run:\n\n")
+        p("   To replace the claim, first set CLAIM to your own wording.\n\n")
+        p("   In a POSIX shell    CLAIM='your wording'\n")
+        p("   In PowerShell       $CLAIM = 'your wording'\n\n")
+        p("   Then, in the same shell, run:\n\n")
         p('   tendmem review %s --resolve %s=supersede --statement "%s=$CLAIM" '
           '--successor "%s=$CLAIM" --confirm-as-person\n' %
           (results["review_run"], results["flag"], results["flag"], results["flag"]))

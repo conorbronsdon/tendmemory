@@ -127,3 +127,61 @@ def test_a_format_left_in_the_environment_names_both_variables(tmp_path, capsys,
     assert run(*command) == 0
     assert run(*command, "--pointer", "https://example.com/limits") == 1
     assert "--pointer needs --mode pointer" in capsys.readouterr().err
+
+
+def test_a_missing_store_says_how_to_make_choose_or_try_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TENDMEM_STORE", raising=False)
+    assert run("recall", "deploy") == 1
+    err = capsys.readouterr().err
+    assert "refused: no tendmemory store at" in err and "(no config.yaml)" in err
+    assert all(s in err for s in ("tendmem init", "tendmem --store PATH", "tendmem ui --demo"))
+
+
+@pytest.mark.parametrize("typed, said", [("recal", "Did you mean 'recall'?"), ("xyzzy", "Run tendmem --help")])
+def test_a_mistyped_command_names_the_closest_one(capsys, typed, said):
+    with pytest.raises(SystemExit) as stop:
+        run(typed, "deploy")
+    err = capsys.readouterr().err
+    assert stop.value.code == 2 and "unknown command '%s'. %s" % (typed, said) in err and "choose from" not in err
+
+
+@pytest.mark.parametrize("command", ["why", "history"])
+@pytest.mark.parametrize("given", ["project-tests-slow", "Which tests?"])
+def test_an_unknown_id_says_where_ids_are_shown(tmp_path, capsys, command, given):
+    store = str(tmp_path / "mem")
+    assert run("init", store, "--profile", "minimal") == 0
+    assert run("--store", store, "capture", "--claim", "Run make test-fast.", "--subject", "project/tests/fast",
+               "--source", "session:a") == 0
+    capsys.readouterr()
+    assert run("--store", store, command, given) == 1
+    out, err = capsys.readouterr()
+    assert not out and "refused: " in err and "tendmem recall WORDS shows each one in brackets" in err
+    assert ("--valid-at DATE" in err and "--believed-at DATE" in err) == (command == "history")
+    assert "project-tests-fast" not in err      # never guesses or names a record
+    # Following the hint works.
+    assert run("--store", store, "recall", "make") == 0
+    assert "project-tests-fast" in capsys.readouterr().out
+    assert run("--store", store, command, "project-tests-fast") == 0
+
+
+def test_doctor_mentions_contradiction_checks_in_a_large_store(tmp_path, capsys, monkeypatch):
+    from tendmemory import store as store_module
+
+    store = str(tmp_path / "mem")
+    assert run("init", store) == 0
+    assert run("--store", store, "capture", "--claim", "Run make test-fast.", "--subject", "project/tests/fast",
+               "--source", "session:a", "--invalidated-if", "event:The target is renamed") == 0
+    capsys.readouterr()
+    assert store_module.MANY_RECORDS == 100
+    assert run("--store", store, "doctor") == 0
+    assert "contradiction" not in capsys.readouterr().out
+    monkeypatch.setattr(store_module, "MANY_RECORDS", 1)
+    assert run("--store", store, "doctor") == 0
+    out = capsys.readouterr().out
+    assert "contradiction checks are off, with 1 records held" in out
+    fix = out.split("run: tendmem ")[1].splitlines()[0]
+    assert run("--store", store, *fix.split()) == 0
+    capsys.readouterr()
+    assert run("--store", store, "doctor") == 0
+    assert "contradiction checks are off" not in capsys.readouterr().out
