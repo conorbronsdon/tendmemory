@@ -89,15 +89,28 @@ it again. For each line:
 ### Capture a private fact by hand
 
 Delete the line from the ledger first, so the script can't load it. Then
-run this in your own terminal, with your note's details.
+use a text editor to save the details as `private.json`, outside the store
+and the project, in a folder only you can read.
+
+```json
+{
+  "subject": "personal/pat/appointments",
+  "claim": "Pat Example sees Dr. Sample on Fridays.",
+  "sources": [
+    {"external_source": "notes/clinic.md", "select": {"kind": "lines", "from": 3, "to": 3}}
+  ],
+  "invalidated_if": ["source_changed:The cited note changes."]
+}
+```
+
+Run this in your own terminal, then delete `private.json`.
 
 ```sh
-tendmem --store memory capture --sensitive \
-  --subject personal/pat/appointments \
-  --claim "Pat Example sees Dr. Sample on Fridays." \
-  --external-source notes/clinic.md --select '{"kind": "lines", "from": 3, "to": 3}' \
-  --stance reported --invalidated-if "source_changed:The cited note changes."
+tendmem --store memory capture --sensitive --fields-file private.json --stance reported
 ```
+
+Use `external_source` for a note, or `source` for your own work. A source
+can also have a `quote`. The file can add a `body` and a list of `entities`.
 
 `--sensitive` keeps the subject, claim, quote and source path out of the
 store's Git history. They go in an encrypted file under `.sidecar/`, which
@@ -109,12 +122,11 @@ the key and `.sidecar/` can read the entry.
 It covers only the store. The old note keeps its text, and so does your
 project's Git history if the note was committed there.
 
-**The claim, subject and path are also part of the command you type.** While
-it runs, other people on the machine may see them in the process list, and
-audit logs may keep them. Your shell may save them in its history. Tend
-can't read them from a file yet
-([issue 101](https://github.com/conorbronsdon/tendmemory/issues/101)), so
-don't do this on a shared or audited machine.
+**Keep the private text in the file, not in the command.** The same details
+given as `--claim`, `--subject` or `--external-source` can show in the
+machine's process list and audit logs, and stay in your shell's history.
+Deleting `private.json` doesn't wipe it from the disk, a backup or a synced
+folder.
 
 This runs as written on the standard profile, for a note under the store's
 `source_root`. A strict store must also be

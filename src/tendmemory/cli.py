@@ -147,6 +147,76 @@ def _resolve_text_files(args) -> None:
         args.body = _read_text_file(_TextFile("--body-file", args.body_file), stdin_taken)
 
 
+_FIELD_FLAGS = {"claim": "--claim", "subject": "--subject", "sources": "--source or --external-source",
+                "body": "--body", "body_file": "--body-file", "entity": "--entity",
+                "invalidated_if": "--invalidated-if"}
+
+
+def _check_capture_flags(args) -> None:
+    """--claim and --subject are required unless --fields-file gives them."""
+    if args.fields_file is None:
+        missing = [flag for flag in ("--claim", "--subject") if getattr(args, flag[2:]) is None]
+        if missing:
+            args.usage_error("the following arguments are required: " + ", ".join(missing))
+        return
+    both = [flag for name, flag in _FIELD_FLAGS.items() if getattr(args, name) is not None]
+    both += ["--pointer"] if args.pointer is not None else []
+    if both:
+        args.usage_error("--fields-file cannot be combined with " + ", ".join(both))
+
+
+def _read_fields(args) -> None:
+    """Fill the arguments from a --fields-file, so that none of its text is
+    in the process list or the shell history. A refusal names a field of
+    ours and never repeats what the file holds."""
+    from .audit_json import loads
+
+    def refuse(what):
+        raise ValueError("--fields-file: " + what) from None
+
+    def strings(value):
+        return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+    try:
+        data = loads(_read_text_file(_TextFile("--fields-file", args.fields_file), []))
+        json.dumps(data, ensure_ascii=False).encode("utf-8")    # no unpaired surrogates
+    except RecursionError:
+        refuse("the JSON is nested too deeply")
+    except ValueError as exc:
+        if str(exc).startswith("--fields-file"):
+            raise
+        refuse("not one valid JSON object with each field given once")
+    if not isinstance(data, dict) or not set(data) <= {"claim", "subject", "sources", "body", "entities",
+                                                      "invalidated_if"}:
+        refuse("give one JSON object with claim, subject and sources, and optionally body, entities and "
+               "invalidated_if")
+    for name in ("claim", "subject"):
+        if not isinstance(data.get(name), str):
+            refuse("%s must be text" % name)
+    if not isinstance(data.get("body", ""), str):
+        refuse("body must be text")
+    for name in ("entities", "invalidated_if"):
+        if not strings(data.get(name, [])):
+            refuse("%s must be a list of text" % name)
+    if not isinstance(data.get("sources"), list) or not data["sources"]:
+        refuse("sources must be a list with at least one source")
+    args.sources = []
+    for n, source in enumerate(data["sources"], 1):
+        if (not isinstance(source, dict) or not set(source) <= {"source", "external_source", "quote", "select"}
+                or ("source" in source) == ("external_source" in source)):
+            refuse("source %d needs either source or external_source, and optionally quote and select" % n)
+        ref = source.get("source", source.get("external_source"))
+        if not isinstance(ref, str) or not isinstance(source.get("quote", ""), str):
+            refuse("source %d: its path and quote must be text" % n)
+        if not isinstance(source.get("select", {}), dict):
+            refuse("source %d: select must be a JSON object" % n)
+        args.sources.append(SourceInput(
+            ref=ref, quote=source.get("quote"), select=source.get("select"),
+            channel=auth.CHANNEL_EXTERNAL if "external_source" in source else auth.CHANNEL_AGENT))
+    args.claim, args.subject, args.body = data["claim"], data["subject"], data.get("body")
+    args.entity, args.invalidated_if = data.get("entities"), data.get("invalidated_if")
+
+
 def _transcript(path, fmt=None):
     """The session transcript an adapter hands over, as kernel turns.
 
@@ -196,9 +266,12 @@ def _transcript(path, fmt=None):
 def cmd_capture(args) -> int:
     from .session import require_capture_on
 
+    _check_capture_flags(args)
     store = _store(args)
     # Check before consuming stdin, body, quote or transcript files.
     require_capture_on(store)
+    if args.fields_file is not None:
+        _read_fields(args)
     _resolve_text_files(args)
     transcript = _transcript(args.transcript, args.transcript_format)
     inp = CaptureInput(
@@ -1208,8 +1281,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("capture", help="capture one record")
-    s.add_argument("--claim", required=True)
-    s.add_argument("--subject", required=True)
+    s.add_argument("--claim", help="the fact, in one sentence (required)")
+    s.add_argument("--subject", help="what it is about, such as project/build/command (required)")
+    s.add_argument("--fields-file", metavar="PATH",
+                   help="read the claim, subject and sources from a UTF-8 JSON file, or stdin for -, "
+                        "to keep private text off the command line (see docs/EXISTING_MEMORY.md)")
     s.add_argument("--source", action=_SourceAction, dest="sources", metavar="REF",
                    help="a source from the agent's own work (repeatable)")
     s.add_argument("--external-source", action=_SourceAction, dest="sources", metavar="REF",
@@ -1258,7 +1334,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the transcript's shape (default: $TENDMEM_TRANSCRIPT_FORMAT, else kernel); "
                         "codex with no --transcript reads the rollout of $CODEX_THREAD_ID, and is refused "
                         "without it")
-    s.set_defaults(func=cmd_capture)
+    s.set_defaults(func=cmd_capture, usage_error=s.error)
 
     s = sub.add_parser("attest", help="a person attests a record's session quotes and confirms its claim")
     s.add_argument("id")

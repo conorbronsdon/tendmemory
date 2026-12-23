@@ -17,8 +17,8 @@ NOTES = {"notes/build.md": "# Build\n\nThe project builds with make.\n",
          "notes/acme.md": "# Acme\n\n## Limits\n\nAcme allows 60 requests a minute.\n"}
 
 
-def block(language):
-    return re.search(r"^```%s\n(.*?)^```" % language, GUIDE, re.S | re.M).group(1)
+def block(language, n=0):
+    return re.findall(r"^```%s\n(.*?)^```" % language, GUIDE, re.S | re.M)[n]
 
 
 AGENT = ("TENDMEM_TRANSCRIPT", "TENDMEM_TRANSCRIPT_FORMAT", "TENDMEM_SESSION", "TENDMEM_RUNTIME", "CODEX_THREAD_ID")
@@ -138,7 +138,8 @@ def test_a_several_writers_store_waits_for_the_inbox_as_the_guide_says(tmp_path,
     assert loaded.returncode == 0 and loaded.stdout.count(printed) == 2, loaded.stderr
     command = re.search(r"^(tendmem --store memory capture --sensitive .*?)^```", GUIDE, re.S | re.M).group(1)
     monkeypatch.chdir(tmp_path)
-    assert main(shlex.split(command.replace("\\\n", " "))[1:]) == 0
+    (tmp_path / "private.json").write_text(block("json", 1), encoding="utf-8")
+    assert main(shlex.split(command)[1:]) == 0
     assert printed in capsys.readouterr().out
     assert "can't accept" in GUIDE
     store = Store(memory, clock=lambda: datetime.now(timezone.utc))
@@ -166,8 +167,10 @@ def test_the_guides_private_capture_keeps_its_text_out_of_git(tmp_path, monkeypa
     git(src, "init", "-q")
     commit_files(src, {"notes/clinic.md": "# Clinic\n\nPat Example sees Dr. Sample on Fridays.\n"})
     command = re.search(r"^(tendmem --store memory capture --sensitive .*?)^```", GUIDE, re.S | re.M).group(1)
-    argv = shlex.split(command.replace("\\\n", " "))[1:]
+    argv = shlex.split(command)[1:]
+    (tmp_path / "private.json").write_text(block("json", 1), encoding="utf-8")
     private = ("personal/pat", "Pat Example", "Dr. Sample", "notes/clinic.md", "The cited note changes")
+    assert not [text for text in private if text in command]
     monkeypatch.chdir(tmp_path)
 
     def committed(store):

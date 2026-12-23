@@ -145,6 +145,7 @@ def session_start(store, *, session_id=None, hook=False) -> int:
     # Isolate the load from a live reader on the calling store. This
     # includes authority verification, which also consults source_root().
     view = copy.copy(store)
+    why = "nothing loaded. Run tendmem doctor for details."
     enabled = os.environ.get("TENDMEM_SESSION_CHECK", "on").strip().lower() in session.ON_VALUES
     records = [] if enabled else None
     try:
@@ -152,6 +153,8 @@ def session_start(store, *, session_id=None, hook=False) -> int:
         epoch = view._read_begin()
         load = hotset.load(view, session_id=session_id, session_records=records)
         if not load.ok:
+            if load.over_budget:
+                why = "over budget, nothing loaded. Run tendmem hot."
             raise StoreError("hot set unavailable")
         summary = ""
         if enabled:
@@ -164,8 +167,7 @@ def session_start(store, *, session_id=None, hook=False) -> int:
                 summary = "comparison unavailable"
         view._read_end(epoch)
     except (StoreError, OSError, ValueError, RuntimeError):
-        print("[hot set | nothing loaded. Run tendmem doctor for details.]",
-              file=sys.stdout if hook else sys.stderr)
+        print("[hot set | %s]" % why, file=sys.stdout if hook else sys.stderr)
         return 0 if hook else 1
     sys.stdout.write(load.text)
     if summary:
