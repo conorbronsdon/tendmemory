@@ -14,8 +14,9 @@ on PyPI before the launcher that points at it:
    `version` to its semver form (`python npm/check_version.py` prints the
    expected value when they differ).
 3. Publish the Python package to PyPI.
-4. Run the npm workflow. It refuses to publish if that exact version is
-   not on PyPI.
+4. Start the npm workflow on the release tag, for example
+   `gh workflow run npm-publish.yml --ref v0.1.0a1`. It refuses any other
+   branch or tag, and a version that is not on PyPI.
 
 ## Trusted publishing with provenance
 
@@ -39,7 +40,7 @@ One-time setup, by the maintainer:
    the trusted workflow can publish.
 3. **Protected environment.** In the repository settings, create the
    environment `npm-publish`, add the maintainer as a required reviewer, and
-   limit it to the `main` branch. Turn off "Allow administrators to bypass
+   allow only tags that match `v*`. Turn off "Allow administrators to bypass
    configured protection rules" for this environment; otherwise a repository
    admin can publish without the review. Also tick "Prevent self-review" if
    anyone other than the maintainer can start the workflow. Every run then

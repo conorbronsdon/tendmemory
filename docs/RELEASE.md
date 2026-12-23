@@ -12,13 +12,15 @@ not claim any of the 1.0 gates below.
    workflow `publish.yml`, environment `pypi`. No token is created or stored.
 2. In the repository settings, create the environment `pypi`. Add the
    maintainer as a required reviewer and allow only tags that match `v*`.
+   Turn off "Allow administrators to bypass configured protection rules". If
+   anyone else can push tags, also turn on "Prevent self-review".
 
 **For each release**
 
 1. In a pull request, set the version in `pyproject.toml`,
    `src/tendmemory/__init__.py` and `npm/package.json`
-   (`python npm/check_version.py` checks them) and put the date in the
-   [changelog](../CHANGELOG.md).
+   (`python npm/check_version.py` checks them) and replace
+   "unreleased" in the [changelog](../CHANGELOG.md) with the date.
 2. After it merges and CI passes on `main`, tag that commit `v` plus the
    version, such as `v0.1.0a1`, and push the tag.
 3. The [publish workflow](../.github/workflows/publish.yml) builds the
