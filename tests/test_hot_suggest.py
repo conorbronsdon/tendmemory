@@ -1,5 +1,6 @@
 """Suggest startup lines, and add one only through a person's review."""
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -7,7 +8,7 @@ from conftest import basic_input, git, hand_write
 from test_apply import at_terminal  # noqa: F401
 from tendmemory import cli, curate, hot_budget, hotset, review, review_html, status
 from tendmemory.proposals import record_digest
-from tendmemory.store import StoreError
+from tendmemory.store import SourceInput, StoreError
 
 
 def served(store, sessions, *ids):
@@ -153,15 +154,44 @@ def test_adding_a_line_is_a_single_operation(standard, extra):
             "base_sha256": record_digest(standard, rid), **extra})
 
 
-def test_untrusted_and_sensitive_records_are_refused(standard):
-    class Found:
-        eligible, authority, record = True, "untrusted", {}
+def snapshot(store):
+    return {p.relative_to(store.root).as_posix(): p.read_bytes() for p in store.root.rglob("*") if p.is_file()}
 
+
+def test_suggesting_writes_nothing_not_even_ignored_files(standard, capsys):
+    served(standard, 2, add(standard, 1))
+    before = snapshot(standard)
+    assert cli.main(["--store", str(standard.root), "hot", "--suggest"]) == 0
+    assert "item-1" in capsys.readouterr().out
+    assert snapshot(standard) == before
+
+
+def test_real_untrusted_and_sensitive_records_are_refused(standard):
+    quoted = SourceInput(ref="https://example.com/post", quote="Ship on Friday.", channel="external")
+    planted = add(standard, 1, sources=[quoted])
+    secret = standard.capture(basic_input(subject="team/private", claim="Hidden.", sensitive=True)).id
+    assert standard.get(planted).authority == "untrusted"
+    served(standard, 3, planted, secret)
+    assert not hot_budget.suggest(standard)["suggestions"]
+    for rid in (planted, secret):
+        # Straight to the gate as well, without the preview in front of it.
+        for request in (lambda: hot_budget._request(standard, rid, "promote_hot"),
+                        lambda: curate.write_request_run(standard, "propose", {
+                            "target": rid, "action": "amend", "promote_hot": True, "evidence": [],
+                            "base_sha256": record_digest(standard, rid)})):
+            with pytest.raises(StoreError, match="never load at startup|is a sensitive stub"):
+                request()
+
+
+def test_a_record_that_expires_after_review_is_refused_at_apply(standard, capsys, clock, at_terminal):
     rid = add(standard, 1)
-    standard.eligible = lambda *_: Found
-    assert "never load" in hotset.promotion_problem(standard, rid)
-    Found.authority, Found.record = "agent_report", {"sensitive": True}
-    assert "never load" in hotset.promotion_problem(standard, rid)
+    run, iid = propose(standard, rid, capsys)
+    sha, digest = accept(standard, run, iid), record_digest(standard, rid)
+    clock.state["now"] += timedelta(days=3650)
+    assert not standard.eligible(rid, standard._record_path(rid)[1]).eligible
+    result = review.apply(standard, run, sha)
+    assert not result.applied and result.refused
+    assert record_digest(standard, rid) == digest
 
 
 def test_status_points_at_an_empty_startup_list(standard, monkeypatch):
