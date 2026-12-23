@@ -108,9 +108,15 @@ constrained" and avoids "enforced" for that reason.
   backups and sync folders: a copy of it and of `.sidecar/` together can
   open every entry they both hold.
 - **Not a push.** `scrub` rewrites the store's own history and never
-  pushes or force-pushes. Every remote keeps the scrubbed content until the
-  user force-pushes, and other clones and forks keep it regardless. The
-  scrub receipt lists every remote the store has had and what each needs.
+  pushes or force-pushes. A remote keeps the scrubbed content until
+  everything on it that holds the old history is replaced or deleted, and
+  other clones and forks keep it regardless. Change any password or key that
+  leaked, whatever you push. The
+  scrub receipt lists the remotes tendmem has seen in the store's git config,
+  by name, and how to see where git would push. It gives no address and no
+  ready-made push command, because git's settings can redirect a push. It does
+  not cover push URLs, files in `.git/remotes` or `.git/branches`, or a push
+  straight to a URL.
 - **Not safe to open a store you did not create.** A store's .git
   directory is trusted as executable configuration. The kernel's git
   commands set the hooks path to a location under .git/HEAD, which is a

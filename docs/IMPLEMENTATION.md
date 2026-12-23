@@ -1067,8 +1067,8 @@ N+12 (lane s4). **How scrub rewrites.** Every commit reachable from any ref
     names it.
 N+13 (lane s4). **Scrub never pushes** (DESIGN decision 49). The receipt
     lists every remote in `remotes.jsonl`, current or former, with
-    `not_updated` and the force-push that would replace its history, or
-    `removed_before_scrub`, plus `pushed: false` and the residue list.
+    `not_updated` or `removed_before_scrub`, plus `pushed: false`, what to
+    do before a push, and the residue list.
 N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     per line (`added` or `removed`, name, URL, time, and `tendmem`, `doctor`
     or `scrub` as the source). URLs lose any user name, password, query and
@@ -1077,9 +1077,25 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     credential. `doctor` appends what git's remotes show and the ledger
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
-    store unchanged. A failure after the rewrite (gc, the check that the
-    old objects are gone) says history is already rewritten and no receipt
-    was written.
+    store unchanged. The ledger reads one
+    `url` per remote from git's config, so it does not record push URLs, files
+    in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
+    the receipt's residue list says so (issue 100). On a store whose scope
+    is `private`, `doctor` and `tendmem remote add` warn while `git remote`
+    lists any remote, and `doctor` warns when git cannot list them (issue
+    86). It is a warning, so an owner's own backup remote does not fail the
+    check. A remote name set by hand that could hold a URL or credential
+    is recorded and printed as `(name not shown)`. It is not a digest,
+    because a digest in a committed file lets a reader test guesses at a
+    password. `remote add` refuses a credential-shaped name, and `remote
+    remove` takes any name git holds. `remote remove` stops
+    before it changes anything when git's config cannot be read. A scrub
+    receipt names each remote and gives no address and no ready-made push
+    command: `url.<base>.insteadOf`, `pushInsteadOf` and push URLs can all
+    send a push elsewhere. It says to run `git push --dry-run` with the
+    remote's name, whose "To" lines show where git would push. A failure
+    after the rewrite (gc, the check that the old objects are gone) says
+    history is already rewritten and no receipt was written.
 N+15 (lane s4). **Commits and receipts.** Erase and scrub receipts are
     written by `Store._write_receipt` and committed by `Store._commit`, the
     same path as config receipts, with subjects `tendmem erase:` and

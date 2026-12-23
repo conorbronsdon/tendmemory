@@ -14,8 +14,9 @@ sensitive at capture.
    history), expires reflogs, prunes unreachable objects and cleans the
    derived data.
 5. It does not push, anywhere. Pushing a rewritten history is the user's
-   act. The receipt lists every remote in remotes.jsonl, current or former,
-   with what it still holds and what it needs.
+   act. The receipt lists the remotes in remotes.jsonl, current or former,
+   with what each still holds and what it needs. That ledger is not every
+   place the store was pushed (see remotes.py), and the receipt says so.
 6. It writes a scrub receipt and commits it with the ledger.
 
 Commits are rewritten one for one, with their messages, authors and dates
@@ -38,8 +39,11 @@ from .recordfile import RecordFileError, split_record_file
 
 RESIDUE = (
     "other clones of this store, and every copy made from them",
-    "every remote in remotes.jsonl until someone force-pushes the rewritten history to it, and what a "
-    "host keeps after a push: forks, pull request refs, caches and backups",
+    "every remote in remotes.jsonl, until everything on it that holds the old history is replaced or "
+    "deleted, and the host's backups",
+    "any other place this store was pushed. remotes.jsonl holds one `url` per remote, from git's config at "
+    "the times tendmem read it. It does not cover push URLs, files in .git/remotes or .git/branches, or a "
+    "push straight to a URL",
     "backups and sync copies of this store made before the scrub",
     "session transcripts and model provider logs that held the text",
     "exports made before the scrub",
@@ -50,12 +54,21 @@ RESIDUE = (
 NO_PUSH = ("scrub never pushes or force-pushes. It rewrote this repository only. Pushing the rewritten "
            "history to a remote is the user's act, and until it happens the remote holds every scrubbed "
            "path; fetching from it brings them back.")
-PUSH_NEEDS = ("not updated: still holds the scrubbed paths. To replace its history, force-push every "
-              "rewritten branch and tag yourself, for example `git push --force --all %s` and "
-              "`git push --force --tags %s`. A push does not reach other clones, forks or the host's "
-              "caches.")
-REMOVED_NEEDS = ("removed before this scrub and not updated: its copy still holds the scrubbed paths. "
-                 "Re-add it and force-push, or ask its host to delete it.")
+# No address and no ready-made command to push or to check one: git's settings
+# can send either somewhere else, and only git knows where.
+BEFORE_PUSH = (
+    "This scrub changed only this copy. Anything you pushed elsewhere still holds the old history, until it "
+    "is replaced or deleted there.",
+    "Change any password or key that leaked, whatever you push.",
+    "Before you push, add --dry-run to the push you plan and use the remote's name, for example "
+    "`git push --dry-run NAME`. It changes nothing there, and its \"To\" lines show where git would really push. "
+    "A place git cannot reach, or one already up to date, has no such line.",
+    "Do not push if git shows an error other than a rejected push, or if any push address that `git remote -v` "
+    "lists for that remote is unaccounted for. Push only if every place already held this store.",
+)
+NOT_UPDATED = "not updated: any copy of this store there still holds the scrubbed paths."
+REMOVED_NEEDS = ("removed before this scrub and not updated: any copy of this store there still holds the "
+                 "scrubbed paths. `tendmem remote list` shows where it was, so you can ask its host to delete it.")
 _SPECIAL_HEADS = ("ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE",
                   "BISECT_HEAD")
 _DROP_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
@@ -464,7 +477,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         pending = remotes.differences(store, "scrub")
         ledger = remotes.ledger_state(store, pending)
         outcomes = [dict(e, outcome="removed_before_scrub", needs=REMOVED_NEEDS) if e["removed_at"]
-                    else dict(e, outcome="not_updated", needs=PUSH_NEEDS % (e["name"], e["name"]))
+                    else dict(e, outcome="not_updated", needs=NOT_UPDATED)
                     for e in ledger]
         detail = ["Scrub %s." % ", ".join(the_plan.ids),
                   "These paths will exist in no commit:"] + ["  " + p for p in the_plan.paths]
@@ -476,6 +489,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
                    "one that touched these paths gets a new id. Remote-tracking refs are deleted.",
                    NO_PUSH, "Remotes:"]
         detail += ["  %s (%s): %s" % (e["name"], e["outcome"], e["needs"]) for e in outcomes] or ["  none"]
+        detail += list(BEFORE_PUSH)
         detail += ["Not reached:"] + ["  - " + r for r in RESIDUE]
         destination = store._receipt_destination("scrub")
         _guard(store, the_plan, tracked, destination[1])
@@ -526,9 +540,9 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
             "by": str(store.config.get("principal") or "owner"),
             "commits_rewritten": result["rewritten"], "old_head": old_head, "new_head": new_head,
             "refs_rewritten": result["refs_rewritten"], "refs_deleted": result["refs_deleted"],
-            "remotes": [{k: e[k] for k in ("name", "url", "added_at", "removed_at", "outcome", "needs")}
+            "remotes": [{k: e[k] for k in ("name", "added_at", "removed_at", "outcome", "needs")}
                         for e in outcomes],
-            "pushed": False, "push_note": NO_PUSH,
+            "pushed": False, "push_note": NO_PUSH, "before_push": list(BEFORE_PUSH),
             "kept_at_other_paths": kept, "residue": list(RESIDUE),
         }
         receipt = store._write_receipt(payload, destination)
