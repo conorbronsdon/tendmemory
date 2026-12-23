@@ -18,6 +18,9 @@ and a historical verification date. Before relying on a memory, look the
 record up with `tendmem recall QUERY --resolve` and read the sources it names before acting.
 If the command says nothing was loaded, say so and continue without memory.
 
+Search matches words, not meaning. Put the question's own words in QUERY,
+then add names, tools and synonyms the memory might use instead.
+
 Before acting on a remembered value, run `tendmem get --fresh -- "ID"`
 with the record ID. If it withholds the value, check the current source
 or ask the user. Never rely on a hot-set line or an old conversation instead.

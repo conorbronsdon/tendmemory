@@ -99,9 +99,32 @@ the live answer won't find the pointer.
 Words are runs of letters and numbers, including attached combining marks.
 Dashes, slashes and underscores split words. Matching ignores case and
 recognizes equivalent Unicode spellings. A search for `STRASSE` finds
-`Straße` and `café` keeps its accent. Search uses whole words without
-stemming or language-specific segmentation. For instance, `東京` finds a
+`Straße` and `café` keeps its accent.
+
+Plurals and the endings `-ed` and `-ing` match in either direction, so
+`approvals` finds "approval" and `approved` finds "approve". `approval` and
+`approve` are different words, and neither finds the other. Words in other
+scripts or with accents must match whole. For instance, `東京` finds a
 standalone `東京` and skips `東京都`.
+
+With the default `--match any`, filler such as "who", "should" and "the" is
+left out of the search, unless the query has nothing else. `--match all`
+requires every word you type, so leave filler out.
+
+## Ask in other words
+
+**Search matches words, not meaning.** "Who looks after web hosting?" cannot
+find "Corvane runs the production servers", because the two share no word.
+Put the question's words and a few likely alternatives in one search.
+
+```sh
+tendmem --store search-demo/store recall supplier hosting vendor contract approval
+```
+
+A memory that matches more of the words ranks higher. Next to words about
+the topic, extra words that match nothing do no harm. With `--match all`, they would rule every memory
+out. An agent can add the alternatives itself, and the
+[adapter instructions](../adapters/README.md) tell it to.
 
 ## Search a batch
 
@@ -144,9 +167,9 @@ produce a receipt for each time the frame was served.
 
 ## Read the results
 
-By default, each distinct matching word scores 3 points in the subject, 2 in the
-entities and 1 in the claim. A slash-containing query that prefixes the
-subject adds 10. Repeating a word never adds points. Ties use down-weight,
+By default, each distinct matching word scores 2 points, plus 1 if it is in
+the subject. A slash-containing query that prefixes the subject adds 10.
+Repeating a word never adds points. Ties use down-weight,
 hot status, importance and finally the record ID. Browsing a subtree gives
 every match the same score. Untrusted records always follow the others
 within each result.

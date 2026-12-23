@@ -28,14 +28,15 @@ the search considers records containing at least one term. With
 scorer checks the subject filter and the lexical match in both cases.
 Browsing a subject without query text keeps the usual order.
 
-The index uses the same Unicode word comparisons as ordinary recall.
+The index uses the same word comparisons as ordinary recall, including
+English endings and filler. Phrases and entity names compare exact words.
 For a matching record, the following bonuses can change its position.
 
-- **Phrase** adds one point if two or more query words occur together
+- **Phrase** counts as one more matching word if two or more query words occur together
   in order, as the complete query, within the subject, claim or a single
   entity. For example, “Acme Hosting” earns this bonus in “Use Acme
   Hosting” and misses it in “Acme provides hosting”.
-- **Entity** adds two points if the complete query matches a complete
+- **Entity** counts as two more matching words if the complete query matches a complete
   entity name. The two bonuses can combine. Repeating an entity adds
   nothing.
 - **Episodic ties** favor an explicit `YYYY-MM-DD` in the query matching

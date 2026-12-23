@@ -26,6 +26,9 @@ and check its current evidence.
 tendmem --runtime RUNTIME_NAME recall "QUERY" --resolve
 ```
 
+Search matches words, not meaning. Put the question's own words in QUERY,
+then add names, tools and synonyms the memory might use instead.
+
 Before acting on a remembered value, replace ID with its record ID.
 
 ```sh

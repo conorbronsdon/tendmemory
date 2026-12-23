@@ -38,7 +38,8 @@ TOOLS = {
               "and authority before relying on a result. Use fresh to withhold unverified matches. "
               "Any withheld or omitted count means the search is partial.",
               {"query": {"type": "string", "maxLength": 1024,
-                         "description": "Unicode words to find. Use an empty string only to browse a subject."},
+                         "description": "Unicode words to find. Include the question's own words and other "
+                         "likely words for the same thing. Use an empty string only to browse a subject."},
                "subject": {"type": "string", "minLength": 1,
                            "maxLength": RECORD_SCHEMA["properties"]["subject"]["maxLength"] + 1,
                            "description": "Limit to an ASCII subject path and its descendants, e.g. vendor/acme."},

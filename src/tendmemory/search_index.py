@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 
-from .recall import _Search, words
+from .recall import _Search, word_forms, words
 from .store import Eligibility
 
 _Row = tuple[str, Eligibility]
@@ -36,7 +36,7 @@ class _Signals:
         self.tokens = words(search.query)
         self.phrase = " " + " ".join(self.tokens) + " " if len(self.tokens) > 1 else None
         self.dates = set(_DATE.findall(search.query))
-        stages = [stage for stage, cues in _STAGE_CUES.items() if search.terms & cues]
+        stages = [stage for stage, cues in _STAGE_CUES.items() if cues.intersection(self.tokens)]
         self.stage = stages[0] if len(stages) == 1 else None
 
     def rank(self, base, record):
@@ -53,8 +53,9 @@ class _Signals:
                 tie += 2
             if self.stage and self.stage == record.get("event_stage"):
                 tie += 1
+        # A phrase is worth one more matching word, an entity name two.
         # Even both time cues together cannot displace a higher relevance.
-        return 4 * (base + 2 * entity + phrase) + tie
+        return 4 * (base + 4 * entity + 2 * phrase) + tie
 
 
 class SearchIndex:
@@ -71,13 +72,14 @@ class SearchIndex:
                 self._private.add(i)
                 continue
             for field in _fields(found.record):
-                for token in words(field):
+                for token in word_forms(field):
                     self._postings[token].add(i)
 
     def _positions(self, search: _Search):
         if not search.terms:
             return range(self._snapshot[1])
-        postings = [self._postings.get(term, set()) for term in search.terms]
+        postings = [set().union(*(self._postings.get(form, ()) for form in accepted))
+                    for accepted in search.terms.values()]
         if search.all_terms:
             postings.sort(key=len)
             hits = postings[0].intersection(*postings[1:])

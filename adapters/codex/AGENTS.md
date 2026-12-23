@@ -21,6 +21,9 @@ and read the sources it names.
 tendmem recall QUERY --resolve
 ```
 
+Search matches words, not meaning. Put the question's own words in QUERY,
+then add names, tools and synonyms the memory might use instead.
+
 Before acting on a remembered value, run `tendmem get --fresh -- "ID"`
 with the record ID. If it withholds the value, check the current source
 or ask the user. Never rely on a hot-set line or an old conversation instead.

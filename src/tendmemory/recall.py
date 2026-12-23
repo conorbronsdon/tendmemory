@@ -2,7 +2,8 @@
 (docs/DESIGN.md sections 5 and 7).
 
 Matching is deterministic and lexical: query words against a record's
-subject, entities and claim. The score of a record depends on that record
+subject, entities and claim, ignoring common English endings and, when any
+word may match, filler such as "who" and "the". The score of a record depends on that record
 alone, never on other records (no corpus statistics), so adding records,
 untrusted ones included, cannot reorder the others (DESIGN section 7, rule 1;
 conformance test 26). Untrusted records are listed after the others, in their
@@ -38,6 +39,19 @@ RESOLVED_CLASS = "untrusted"  # unless the approved registry declares every retu
 
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
 _SUBJECT = RECORD_SCHEMA["properties"]["subject"]
+# Words a question carries that say nothing about its topic. Words that set an
+# order, a condition or a limit ("before", "if", "only", "not") stay.
+_FILLER = frozenset("""
+a about also am an and are as at be been being but by can could d did do does doing for from had has have
+he her here him his how i in into is it its let ll m me my of on or our re s she should so some such t
+than that the their them then there these they this those to ve very was we were what when where which
+who whom whose why will with would you your
+""".split())
+# Not the plural of "new", nor a form of "even".
+_WHOLE = frozenset(("news", "evening"))
+# One short vowel and one consonant. These double before an ending ("hopped"),
+# so a single consonant means a dropped e ("hoped", "used").
+_SHORT_ROOT = re.compile(r"[^aeiouy]*[aeiouy][^aeiouwxy]")
 
 
 def words(text) -> list[str]:
@@ -62,6 +76,36 @@ def words(text) -> list[str]:
     return result
 
 
+def forms(word: str) -> set[str]:
+    """The word, and what it may be a plural, -ed or -ing form of. Two words
+    match when they share a form: "planned" finds "plan", and "plane" does
+    not. English only. Short words, numbers and non-ASCII words stay whole."""
+    result = {word}
+    if len(word) < 4 or not word.isascii() or not word.isalpha() or word in _WHOLE:
+        return result
+    if word.endswith("ies") and len(word) > 4:
+        result.add(word[:-3] + "y")
+    elif word.endswith(("sses", "shes", "ches", "xes", "zes")):
+        result.update((word[:-2], word[:-1]))  # "boxes" and "caches"
+    elif word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        result.add(word[:-1])
+    for ending in ("ing", "ed"):
+        root = word.removesuffix(ending)
+        if root != word and _SHORT_ROOT.fullmatch(root):
+            result.add(root + "e")
+        elif root != word and len(root) >= 3 and re.search("[aeiouy]", root):
+            result.update((root, root + "e"))
+            if ending == "ed" and root.endswith("i"):
+                result.add(root[:-1] + "y")
+            if len(root) > 3 and root[-1] == root[-2] and root[-1] not in "lsz":
+                result.add(root[:-1])
+    return result
+
+
+def word_forms(text) -> set[str]:
+    return {form for word in words(text) for form in forms(word)}
+
+
 def _subject_prefix(subject: str | None) -> str | None:
     if subject is None:
         return None
@@ -81,8 +125,15 @@ class _Search:
         self.query = query
         self.subject = _subject_prefix(subject)
         self.all_terms = match == "all"
-        self.terms = frozenset(words(query))
-        self.path = query.strip().lower() if self.terms and "/" in query else None
+        typed = words(query)
+        path = query.strip().lower()
+        self.path = path if typed and "/" in path and not re.search(r"\s", path) else None
+        # Every word counts in a path, when all must match, or when there is only filler.
+        topic = typed if self.all_terms or self.path else [word for word in typed if word not in _FILLER] or typed
+        self.terms = {word: forms(word) for word in topic}
+
+    def _found(self, present: set[str]) -> set[str]:
+        return {word for word, accepted in self.terms.items() if not accepted.isdisjoint(present)}
 
     def score(self, record: dict) -> int:
         subject = record.get("subject") or ""
@@ -91,13 +142,14 @@ class _Search:
                 return 0
             if not self.terms:
                 return 1  # Browsing a subtree. Use the usual tie breakers.
-        key = self.terms.intersection(words(subject))
-        names = record.get("entities") or []
-        entities = self.terms.intersection(word for name in names for word in words(name))
-        claim = self.terms.intersection(words(record.get("claim")))
-        if self.all_terms and len(key | entities | claim) != len(self.terms):
+        key = self._found(word_forms(subject))
+        found = key | self._found(word_forms(record.get("claim")).union(
+            *map(word_forms, record.get("entities") or [])))
+        if not found or self.all_terms and len(found) != len(self.terms):
             return 0
-        total = 3 * len(key) + 2 * len(entities) + len(claim)
+        # A word counts once, however many fields repeat it. Matching more of
+        # the question beats matching one word everywhere.
+        total = 2 * len(found) + len(key)
         if self.path and isinstance(subject, str) and subject.startswith(self.path):
             total += 10
         return total
@@ -485,7 +537,8 @@ def render_result(result: RecallResult) -> str:
             section = "untrusted"
         out.append(render(entry))
     if not result.entries and not result.omitted and not result.withheld:
-        out.append("[recall | no eligible record matched]\n")
+        hint = " | Try other words for the same thing" if result.query else ""
+        out.append(f"[recall | no eligible record matched{hint}]\n")
     if result.omitted:
         more = "more " if result.entries else ""
         noun = "record" if result.omitted == 1 else "records"

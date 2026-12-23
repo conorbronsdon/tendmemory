@@ -1280,7 +1280,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_get)
 
     s = sub.add_parser("recall", help="look up eligible records, with read states")
-    s.add_argument("query", nargs="*")
+    s.add_argument("query", nargs="*",
+                   help="words to find: the question plus other likely words for the same thing")
     s.add_argument("--batch", action="store_true",
                    help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
     s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
