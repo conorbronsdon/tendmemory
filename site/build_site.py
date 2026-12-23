@@ -55,6 +55,7 @@ GUIDES = {
         "docs/PILOT.md": "Four-week pilot",
         "docs/EXPLORER.md": "Your first memory",
         "docs/IMPORT.md": "Import notes",
+        "docs/EXISTING_MEMORY.md": "Move an existing memory",
         "docs/STATUS.md": "Store status",
     },
     "Work with memory": {

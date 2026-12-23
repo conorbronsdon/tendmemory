@@ -129,6 +129,7 @@ The `tendmem` command can:
 | Find the right command | [Command guide and write behavior](docs/COMMANDS.md) |
 | Check a backup or move a store | [Preview a restore](docs/RESTORE.md) |
 | Bring in existing notes safely | [Preview and stage an import](docs/IMPORT.md) |
+| Move over an old agent memory | [Triage, then capture](docs/EXISTING_MEMORY.md) |
 | Find a memory by words or subject | [Search](docs/SEARCH.md) |
 | Ask several questions in one scan | [Batch recall and ranking](docs/INDEX.md) |
 | Keep a summary within its parents’ readership | [Inherited readers on files](docs/ACCESS.md) |
