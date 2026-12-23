@@ -128,7 +128,7 @@ def test_a_later_refusal_does_not_repeat_the_file_either(memory, tmp_path, capsy
                  "--fields-file", str(fields)]) == 1
     out = capsys.readouterr()
     shown = out.out + out.err
-    assert "refused: " in out.err and "zebra" not in shown.lower() and not [x for x in PRIVATE if x in shown]
+    assert "refused: " in out.err and "zebra" not in shown.lower() and "AKIA" not in shown and not [x for x in PRIVATE if x in shown]
     assert not list(memory.iter_record_files())
 
 
