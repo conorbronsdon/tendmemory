@@ -245,6 +245,24 @@ def check_capture(store, rid, record, authority) -> None:
                               "record first. Run tendmem hot to inspect line sizes" % problem)
 
 
+def promotion_problem(store, rid) -> str | None:
+    """Why an existing record cannot be given a line in the hot set, or None.
+    Asked when a person requests it and again when the change is applied."""
+    path = store._record_path(rid)[1]
+    found = store.eligible(rid, path) if path is not None else None
+    if found is None or not found.eligible:
+        return "a default read does not return this record, so it cannot load at startup. Run tendmem why " + rid
+    if found.record.get("sensitive") or found.authority in ("untrusted", None):
+        return "sensitive and untrusted records never load at startup"
+    if _is_hot(found.record):
+        return "this record already has a startup line"
+    if store._validate_for_profile(found.record):
+        return "repair the record to meet the store profile before adding it. Run tendmem lint"
+    rules, facts = lines(store, extra=(rid, found.record, found.authority))
+    problem = _over_budget(rules, facts, render(store, rules, facts))
+    return problem and problem + " with this record added. Remove another line first with tendmem hot --demote ID"
+
+
 def lint_findings(store, report) -> None:
     """`lint` (DESIGN section 5, Curators): the hot set is under budget.
     It cannot be out of sync, since every load regenerates it."""

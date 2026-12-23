@@ -33,8 +33,8 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids,
-    flag_ref, flag_state, load_run, matches_saved_change, original_change, recheck_attempts, record_digest,
-    record_file, run_dir, write_json,
+    flag_ref, flag_state, hot_change, load_run, matches_saved_change, original_change,
+    recheck_attempts, record_digest, record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
@@ -465,10 +465,10 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         retrieval = dict(record.get("retrieval") or {})
         retrieval["down_weight"] = {"factor": item["factor"], "reason": item["reason"], "at": at}
         out.append((path, render_record_file(_check_record(store, dict(record, retrieval=retrieval), body), body)))
-    elif action == "amend" and item.get("demote_hot") is True:
-        updated = dict(record, retrieval=dict(record["retrieval"], hot=False))
+    elif action == "amend" and hot_change(item):
+        updated = dict(record, retrieval=dict(record.get("retrieval") or {}, hot="promote_hot" in item))
         if _check_record(store, copy.deepcopy(updated), body) != updated:
-            raise Refused("removing the startup line would change authority")
+            raise Refused("changing the startup line would change authority")
         out.append((path, render_record_file(updated, body)))
     elif action == "amend" and "bind_json" in item:
         from . import bind_json
@@ -881,6 +881,9 @@ def delivery_warning(store, item, record=None, *, ancestors=None):
     if item.get("demote_hot") is True:
         return ("Startup impact: remove %s from the next generated hot set. "
                 "The record remains available under normal recall rules." % item["target"])
+    if item.get("promote_hot") is True:
+        return ("Startup impact: add %s to the next generated hot set, so every new session loads its line."
+                % item["target"])
     action = item.get("action")
     if action not in _RETIREMENTS:
         return None

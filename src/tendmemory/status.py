@@ -10,6 +10,10 @@ from .recordfile import parsed_file_errors, split_record_file
 from .store import ACTIVE_DIRS, StoreError, refuses_unfinished_restore, unsafe_id, valid_id
 
 
+# Below this, an agent can find a record without a reminder that it exists.
+MANY_RECORDS = 50
+
+
 def _records(store, result, days):
     cache = checks.completed_cache(store)
     root = store.source_root(remote_sources=False) if cache else None
@@ -45,6 +49,7 @@ def _records(store, result, days):
                     state = "no_result" if not last else "changed" if last["outcome"] == checks.CHANGED else "verified"
                 evidence[state] += 1
                 counts["active"] += 1
+                counts["hot"] += (record.get("retrieval") or {}).get("hot") is True
                 if boundary is None:
                     dates["missing"] += 1
                 elif boundary["days_left"] <= 0:
@@ -77,7 +82,7 @@ def overview(store, days=7, *, include_deadlines=False):
         raise ValueError("days must be a whole number from 0 to 365")
     result = {
         "as_of": store.today().isoformat(), "days": days,
-        "records": {"active": 0, "sensitive_skipped": 0},
+        "records": {"active": 0, "hot": 0, "sensitive_skipped": 0},
         "deadlines": {"reached": 0, "soon": 0, "missing": 0},
         "evidence": {"verified": 0, "changed": 0, "no_result": 0, "no_selector": 0},
         "pending": {"drafts": len(inbox.pending(store)), "reviews": 0,
@@ -127,12 +132,16 @@ def render(data):
     records, evidence, dates = data["records"], data["evidence"], data["deadlines"]
     lines = [
         "Memory status  " + data["as_of"],
-        f'{records["active"]} ordinary active records, {records["sensitive_skipped"]} sensitive stubs skipped',
+        f'{records["active"]} ordinary active records, {records["hot"]} marked for startup, {records["sensitive_skipped"]} sensitive stubs skipped',
         f'Deadlines   {dates["reached"]} reached, {dates["soon"]} in the next {data["days"]} days',
         f'Last checks {evidence["verified"]} matched, {evidence["changed"]} changed, '
         f'{evidence["no_result"]} without a result, {evidence["no_selector"]} without a checkable source',
-        "No sources read. Last checks may be out of date.", "",
+        "No sources read. Last checks may be out of date.",
     ]
+    if records["active"] >= MANY_RECORDS and not records["hot"]:
+        # A choice, not a task: it never counts as attention.
+        lines.append("Nothing loads at session start. List records worth adding with tendmem hot --suggest")
+    lines.append("")
     details = data.get("deadline_details")
     if details is not None:
         lines.append("Review schedule · record IDs only")
@@ -157,7 +166,7 @@ def render(data):
         lines.extend(f'  {row["count"]:>3}  {row["reason"]:<28}  {row["command"]}' for row in data["attention"])
     elif evidence["no_result"]:
         lines.append("Some sources have no completed comparison. Run tendmem check --json for details.")
-    elif not sum(records.values()):
+    elif not records["active"] + records["sensitive_skipped"]:
         lines.append("Add your first memory with tendmem capture --help")
     elif evidence["no_selector"] and not evidence["verified"]:
         lines.append("No checkable sources found. Use tendmem suggest --help to select evidence.")

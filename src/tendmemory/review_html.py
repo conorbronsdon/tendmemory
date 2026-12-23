@@ -136,6 +136,8 @@ def _after(item, records):
         return "Keep this claim and renew its review date."
     if action == "amend" and "demote_hot" in item:
         return "Remove the startup line. Keep the claim, sources and review date."
+    if action == "amend" and "promote_hot" in item:
+        return "Add a startup line. Keep the claim, sources and review date."
     if action == "amend" and "bind_json" in item:
         from .bind_json import summary
 

@@ -33,6 +33,33 @@ When a limit is exceeded, a new session gets no prefix. No partial set
 or stale cached copy is served. A [restore preview](RESTORE.md) estimates
 the cost of marked candidates before any records are written.
 
+## Choose what to add
+
+A store that was migrated or grew by capture can hold hundreds of records
+and load none of them at startup. `tendmem status` points this out from 50
+records. Ask for a short list to choose from.
+
+```sh
+tendmem hot --suggest
+```
+
+It lists up to ten record IDs, each with its reason: how many local
+sessions were served it (from two), an importance of 4 or 5, or that it is
+a standing rule. It leaves out sensitive, untrusted and expired records.
+A reason says a record is used or was marked, never that it is true.
+Read each one with `tendmem get ID` before you choose. Nothing is added
+for you, and an agent cannot add one without a person's review.
+
+```sh
+tendmem hot --promote ID
+tendmem hot --promote ID --propose
+```
+
+The first command previews the new total. The second stages the change.
+[Review and apply it](#review-the-change) with a reason, as for a removal.
+A record that would put the set over its limit is refused, both here and
+when the change is applied.
+
 ## Keep the memory but remove its startup line
 
 Choose a reminder that is useful only on demand. Check what an agent
@@ -51,6 +78,8 @@ request a separate amendment.
 tendmem hot --demote ID --propose
 ```
 
+## Review the change
+
 A record below the current profile needs repair first. Run `tendmem lint`
 to identify missing fields, then review the original evidence and the
 store’s requirements. A rejected request cannot be repeated for the
@@ -62,11 +91,11 @@ secrets and personal information out of it.
 
 ```sh
 tendmem review RUN --format diff
-tendmem review RUN --accept ITEM --statement 'ITEM=Your reason for removing this line' --confirm-as-person
+tendmem review RUN --accept ITEM --statement 'ITEM=Your reason for this change' --confirm-as-person
 ```
 
 Review prints a separate `tendmem apply` command. Only apply changes
-the record. The amendment sets `retrieval.hot` to false and preserves
+the record. The amendment sets `retrieval.hot` and preserves
 its claim, sources, authority, dates and other retrieval hints. If the
 record changed after the proposal, inspect it again before submitting
 another request. To decline the proposal, use
