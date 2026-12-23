@@ -27,12 +27,13 @@ it. There is no long-lived secret to leak.
 
 One-time setup, by the maintainer:
 
-1. **npm package.** Check that the name `tendmemory` is still free on npm
-   (it was unclaimed when this was written). npm configures trusted publishers on a
-   package's settings page, so the package may need to exist first. If so, publish the first
-   version by hand from a clean checkout of a tagged commit, with
-   `npm publish --access public --tag next`, then switch to trusted publishing and
-   revoke the token used.
+1. **npm package.** Check that the name `tendmemory` is still free on npm.
+   npm configures trusted publishers on a package's settings page, so the
+   package may need to exist first. If so, publish the first version by hand
+   once its Python version is on PyPI. From the root of a clean checkout of
+   the release tag, run `npm publish ./npm --access public --tag next`.
+   npm accepts a version only once, so do not run the workflow for that
+   version. It has no provenance; the workflow takes over with the next one.
 2. **Trusted publisher.** On npmjs.com, in the package settings, add a
    trusted publisher: GitHub Actions, repository `conorbronsdon/tendmemory`,
    workflow file `npm-publish.yml`, environment `npm-publish`. Then set the
@@ -47,9 +48,8 @@ One-time setup, by the maintainer:
    waits for a person to approve it.
 
 Check the npm documentation on trusted publishing before step 2; the
-required npm CLI version and settings may have changed since this was
-written. When this was written it needed npm 11.5.1 or later, which is why
-the workflow uses Node 24 and checks the npm version.
+required npm version and settings may have changed since this was written.
+It needed npm 11.5.1 or later then, which Node 24 includes.
 
 ## Notes on the workflow
 
