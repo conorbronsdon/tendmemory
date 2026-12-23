@@ -31,6 +31,7 @@ NOTE = (
 )
 EXTRA_CSS = """
 /* Added for the recorded copy. */
+svg[viewBox="0 0 24 24"] {fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 a {color:inherit;text-decoration:none}
 #filters a,.row,.connection,.copy {font-weight:550}
 :where(button,a):disabled {cursor:default}
@@ -72,6 +73,9 @@ CAPTURE = """([links, reading]) => {
   for (const n of find("input,select")) n.setAttribute("disabled", "");
   for (const n of find("[role=tablist],[role=tabpanel],[tabindex]"))
     for (const a of ["role", "tabindex", "aria-labelledby"]) n.removeAttribute(a);
+  // The icons share these; the stylesheet sets them once for every page.
+  for (const n of find('svg[viewBox="0 0 24 24"]'))
+    for (const a of ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"]) n.removeAttribute(a);
   return page.outerHTML;
 }"""
 
@@ -108,7 +112,8 @@ def record(page) -> dict[str, str]:
             if here < len(rows) - 1:
                 links["#next"] = at(rows[here + 1]) + ".html"
         html = "<!doctype html>\n" + page.evaluate(CAPTURE, [links, reading]) + "\n"
-        html, n = re.subn(r"(<body[^>]*>)", lambda m: m[1] + "\n  " + NOTE, html, count=1)
+        html = re.sub(r"\n\s+", "\n", html)
+        html, n = re.subn(r"(<body[^>]*>)", lambda m: m[1] + "\n" + NOTE, html, count=1)
         if n != 1 or re.search(r"unavailable|Loading|Checking|[A-Z]:\\|/Users/|/home/|/tmp/", html):
             raise SystemExit(f"{name}: unexpected text in the recorded page")
         screens[name] = html

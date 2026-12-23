@@ -1,79 +1,69 @@
 <!doctype html>
 <html lang="en"><head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Memory explorer, recorded copy | tendmemory</title>
-  <link rel="icon" href="../favicon.svg">
-  <link rel="stylesheet" href="explorer.css">
-  
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memory explorer, recorded copy | tendmemory</title>
+<link rel="icon" href="../favicon.svg">
+<link rel="stylesheet" href="explorer.css">
 </head>
 <body class="reading">
-  <p class="recorded"><span><strong>Recorded copy.</strong> Real explorer screens with made-up data. Memories, tabs and filters work; dimmed controls do not.</span> <a href="../index.html#try">Run it yourself</a></p>
-  <header>
-    <div class="wrap bar">
-      <div class="wordmark">
-        <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true" fill="currentColor">
-          <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"></path>
-        </svg>tendmemory
-      </div>
-      <span id="scope">project/infra</span>
-      <span class="local"><span data-icon="lock"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 15v2"></path></svg></span> Local · <span id="mode">Read only</span></span>
-      
-      <div class="actions">
-        <button id="help" aria-label="Keyboard shortcuts" type="button" disabled=""><span data-icon="keyboard"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5h20v14H2z M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"></path></svg></span></button>
-        <button id="settings" type="button" disabled=""><span data-icon="sliders"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3 M6 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M14 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"></path></svg></span> Store settings</button>
-      </div>
-    </div>
-  </header>
-  <main class="wrap">
-    <div class="heading">
-      <h1>Memory explorer</h1>
-      <div class="tools">
-        <span id="checked">Recorded copy</span>
-        <button id="inbox" type="button" disabled=""><span data-icon="inbox"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 14l3-10h12l3 10v6H3z M3 14h5l2 3h4l2-3h5"></path></svg></span> Inbox <strong id="draft-count">0</strong></button>
-        <button id="refresh" type="button" disabled=""><span data-icon="refresh"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 9A8.5 8.5 0 0 0 5 6L3 9m0-6v6h6m-5 6a8.5 8.5 0 0 0 15 3l2-3m0 6v-6h-6"></path></svg></span> Refresh</button>
-      </div>
-    </div>
-    
-    <div id="workspace">
-      
-      <nav id="filters" aria-label="Filter by source check"><a href="index.html"><span class="circle all"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"></path></svg></span>All memories<strong>3</strong></a><a href="verified.html"><span class="circle verified"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg></span>Verified<strong>2</strong></a><a href="changed.html"><span class="circle changed"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg></span>Source changed<strong>1</strong></a><a href="unverified.html"><span class="circle unchecked"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 5 2.2q-2 1-2 3 M12 17v.2"></path></svg></span>Unverified<strong>0</strong></a></nav>
-      <div class="panels">
-        <section class="list" aria-label="Memories">
-          <div class="search">
-            <label><span data-icon="search"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6"></path></svg></span><input id="query" type="search" aria-label="Search memories" aria-keyshortcuts="/" placeholder="Search memories…" autocomplete="off" spellcheck="false" maxlength="500" disabled=""><kbd>/</kbd></label>
-            <nav id="views" aria-label="Quick filters"><a id="queue" href="pending.html">Pending review<strong>1</strong></a><a id="hot" aria-current="true" href="index.html">Hot set<strong>1</strong></a><a id="due" href="due.html">Due soon<strong>1</strong></a></nav>
-            
-            <div class="sort"><span id="count" role="status">1 memory</span>
-              <select id="order" aria-label="Sort memories" disabled="">
-                <option value="attention">Needs attention first</option>
-                <option value="due">Next deadline</option>
-                <option value="recent">Newest first</option>
-                <option value="subject">Subject A–Z</option>
-              </select>
-            </div>
-          </div>
-          <div id="results" role="group" aria-label="Results"><a class="row" aria-description="Result 1 of 1" aria-current="true" href="hot-corvane.html"><span class="rowhead"><span class="badge changed"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg>Source changed</span><small><span aria-label="Hot set" title="Hot set"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L4 14h7l-1 8 10-12h-7z"></path></svg></span>Value</small></span><span class="title">Corvane Hosting</span><span class="excerpt">The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</span></a></div>
-        </section>
-        <article id="detail" aria-label="Selected memory">
-          <div class="reader">
-            <a id="back" href="hot.html"><span data-icon="back"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"></path></svg></span> Results</a>
-            <div id="badges"><span class="badge changed"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg>Source changed</span><span class="hot"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L4 14h7l-1 8 10-12h-7z"></path></svg>Hot set</span></div>
-            <div class="paging">
-              <button id="prev" aria-label="Previous memory" type="button" disabled=""><span data-icon="prev"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></span></button>
-              <span id="position" aria-live="polite">1 of 1</span>
-              <button id="next" aria-label="Next memory" type="button" disabled=""><span data-icon="next"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></span></button>
-            </div>
-          </div>
-          <div id="content"><div class="record-title"><h2>Corvane Hosting</h2><button class="copy" aria-live="polite" type="button" disabled=""><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h12v12H9z M5 15H3V3h12v2"></path></svg>Copy ID</button></div><code>vendor/corvane-hosting/approval-status</code><p class="claim">The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</p><div class="meta"><span><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8.5 12l2.5 2.5 5-5"></path></svg>Agent report</span><span><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v16H3z M7 3v4m10-4v4M3 10h18"></path></svg>Review before Jan 6, 2027</span></div><div class="tabs" aria-label="Memory information"><a id="tab-Evidence" href="hot-corvane.html#detail">Evidence</a><a id="tab-History" href="hot-corvane-history.html#detail">History</a><a id="tab-Related" aria-current="true" href="hot-corvane-related.html#detail">Related</a><a id="tab-Details" href="hot-corvane-details.html#detail">Details</a></div><div id="tab-panel" aria-live="polite"><section class="relations"><h3>In common · 2</h3><a class="connection" href="nimbrel.html"><span><small>Shared source</small><strong>Nimbrel Analytics</strong><code>vendor/nimbrel-analytics/approval-status</code></span><span class="badge verified"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg>Verified</span><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></a><a class="connection" href="quoddy.html"><span><small>Shared source</small><strong>Quoddy Mailworks</strong><code>vendor/quoddy-mailworks/approval-status</code></span><span class="badge verified"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg>Verified</span><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></a></section><p class="muted">Only visible memories appear here. A shared name or source does not confirm a claim.</p></div></div>
-        </article>
-      </div>
-      <footer id="notice">Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.</footer>
-    </div>
-  </main>
-  
-  
-  
-
-
+<p class="recorded"><span><strong>Recorded copy.</strong> Real explorer screens with made-up data. Memories, tabs and filters work; dimmed controls do not.</span> <a href="../index.html#try">Run it yourself</a></p>
+<header>
+<div class="wrap bar">
+<div class="wordmark">
+<svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true" fill="currentColor">
+<path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"></path>
+</svg>tendmemory
+</div>
+<span id="scope">project/infra</span>
+<span class="local"><span data-icon="lock"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 15v2"></path></svg></span> Local · <span id="mode">Read only</span></span>
+<div class="actions">
+<button id="help" aria-label="Keyboard shortcuts" type="button" disabled=""><span data-icon="keyboard"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M2 5h20v14H2z M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"></path></svg></span></button>
+<button id="settings" type="button" disabled=""><span data-icon="sliders"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3 M6 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M14 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"></path></svg></span> Store settings</button>
+</div>
+</div>
+</header>
+<main class="wrap">
+<div class="heading">
+<h1>Memory explorer</h1>
+<div class="tools">
+<span id="checked">Recorded copy</span>
+<button id="inbox" type="button" disabled=""><span data-icon="inbox"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 14l3-10h12l3 10v6H3z M3 14h5l2 3h4l2-3h5"></path></svg></span> Inbox <strong id="draft-count">0</strong></button>
+<button id="refresh" type="button" disabled=""><span data-icon="refresh"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 9A8.5 8.5 0 0 0 5 6L3 9m0-6v6h6m-5 6a8.5 8.5 0 0 0 15 3l2-3m0 6v-6h-6"></path></svg></span> Refresh</button>
+</div>
+</div>
+<div id="workspace">
+<nav id="filters" aria-label="Filter by source check"><a href="index.html"><span class="circle all"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"></path></svg></span>All memories<strong>3</strong></a><a href="verified.html"><span class="circle verified"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg></span>Verified<strong>2</strong></a><a href="changed.html"><span class="circle changed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg></span>Source changed<strong>1</strong></a><a href="unverified.html"><span class="circle unchecked"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 5 2.2q-2 1-2 3 M12 17v.2"></path></svg></span>Unverified<strong>0</strong></a></nav>
+<div class="panels">
+<section class="list" aria-label="Memories">
+<div class="search">
+<label><span data-icon="search"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6"></path></svg></span><input id="query" type="search" aria-label="Search memories" aria-keyshortcuts="/" placeholder="Search memories…" autocomplete="off" spellcheck="false" maxlength="500" disabled=""><kbd>/</kbd></label>
+<nav id="views" aria-label="Quick filters"><a id="queue" href="pending.html">Pending review<strong>1</strong></a><a id="hot" aria-current="true" href="index.html">Hot set<strong>1</strong></a><a id="due" href="due.html">Due soon<strong>1</strong></a></nav>
+<div class="sort"><span id="count" role="status">1 memory</span>
+<select id="order" aria-label="Sort memories" disabled="">
+<option value="attention">Needs attention first</option>
+<option value="due">Next deadline</option>
+<option value="recent">Newest first</option>
+<option value="subject">Subject A–Z</option>
+</select>
+</div>
+</div>
+<div id="results" role="group" aria-label="Results"><a class="row" aria-description="Result 1 of 1" aria-current="true" href="hot-corvane.html"><span class="rowhead"><span class="badge changed"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg>Source changed</span><small><span aria-label="Hot set" title="Hot set"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M14 2L4 14h7l-1 8 10-12h-7z"></path></svg></span>Value</small></span><span class="title">Corvane Hosting</span><span class="excerpt">The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</span></a></div>
+</section>
+<article id="detail" aria-label="Selected memory">
+<div class="reader">
+<a id="back" href="hot.html"><span data-icon="back"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"></path></svg></span> Results</a>
+<div id="badges"><span class="badge changed"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18z M12 9v5m0 3v.2"></path></svg>Source changed</span><span class="hot"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M14 2L4 14h7l-1 8 10-12h-7z"></path></svg>Hot set</span></div>
+<div class="paging">
+<button id="prev" aria-label="Previous memory" type="button" disabled=""><span data-icon="prev"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></span></button>
+<span id="position" aria-live="polite">1 of 1</span>
+<button id="next" aria-label="Next memory" type="button" disabled=""><span data-icon="next"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></span></button>
+</div>
+</div>
+<div id="content"><div class="record-title"><h2>Corvane Hosting</h2><button class="copy" aria-live="polite" type="button" disabled=""><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M9 9h12v12H9z M5 15H3V3h12v2"></path></svg>Copy ID</button></div><code>vendor/corvane-hosting/approval-status</code><p class="claim">The Corvane Hosting vendor migration is pending approval in the approvals register, as of 2026-10-05.</p><div class="meta"><span><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8.5 12l2.5 2.5 5-5"></path></svg>Agent report</span><span><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 5h18v16H3z M7 3v4m10-4v4M3 10h18"></path></svg>Review before Jan 6, 2027</span></div><div class="tabs" aria-label="Memory information"><a id="tab-Evidence" href="hot-corvane.html#detail">Evidence</a><a id="tab-History" href="hot-corvane-history.html#detail">History</a><a id="tab-Related" aria-current="true" href="hot-corvane-related.html#detail">Related</a><a id="tab-Details" href="hot-corvane-details.html#detail">Details</a></div><div id="tab-panel" aria-live="polite"><section class="relations"><h3>In common · 2</h3><a class="connection" href="nimbrel.html"><span><small>Shared source</small><strong>Nimbrel Analytics</strong><code>vendor/nimbrel-analytics/approval-status</code></span><span class="badge verified"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg>Verified</span><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></a><a class="connection" href="quoddy.html"><span><small>Shared source</small><strong>Quoddy Mailworks</strong><code>vendor/quoddy-mailworks/approval-status</code></span><span class="badge verified"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7.5 12l3 3 6-6"></path></svg>Verified</span><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></a></section><p class="muted">Only visible memories appear here. A shared name or source does not confirm a claim.</p></div></div>
+</article>
+</div>
+<footer id="notice">Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.</footer>
+</div>
+</main>
 </body></html>
