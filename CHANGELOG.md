@@ -24,9 +24,10 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   captured from a file, so the text stays out of shell history.
 - Import previews, export and restore.
 - Startup memories, with suggestions from `tendmem hot --suggest`.
-- Closing a terminal in the middle of a command no longer locks the store, and
-  most questions no longer block other writes while they wait for an answer.
-  If a write stopped partway, the next one says what it left.
+- Closing a terminal in the middle of a command no longer locks the store,
+  unless a change was left half written. Then the next write names what was
+  left and waits for you to look. Most questions no longer block other writes
+  while they wait for an answer.
   [What to do](docs/INSTALL.md#the-store-is-locked).
 
 ### Known limits

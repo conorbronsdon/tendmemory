@@ -71,9 +71,13 @@ def lock_file(store):
 
 def left_by(store, **over):
     """The owner file of a write on this system that has ended."""
-    oslock = store.root / ".git" / "tendmem.oslock"
-    oslock.touch()
-    owner = dict(storelock._owner(storelock._file_id(oslock)), command="review", pid=1)
+    try:
+        handle = storelock._acquire(store.root / ".git" / "tendmem.oslock")
+        locked_file = storelock._file_id(handle)
+        storelock._release(handle)
+    except storelock._Unsupported:
+        locked_file = None
+    owner = dict(storelock._owner(locked_file), command="review", pid=1)
     owner.update(over)
     lock_file(store).write_bytes(storelock._bytes(owner))
     return owner
@@ -304,6 +308,63 @@ def test_an_owner_file_copied_from_another_copy_of_the_store_is_refused(standard
         with pytest.raises(StoreError, match="cannot tell"):
             writes(standard)
         assert lock_file(standard).exists()
+
+
+def test_a_copy_of_the_lock_file_has_another_id(standard, tmp_path):
+    path = standard.root / ".git" / "tendmem.oslock"
+    ids = []
+    for _ in range(2):
+        handle = storelock._acquire(path)
+        ids.append(storelock._file_id(handle))
+        storelock._release(handle)
+    shutil.copyfile(path, tmp_path / "copy")
+    handle = storelock._acquire(tmp_path / "copy")
+    ids.append(storelock._file_id(handle))
+    storelock._release(handle)
+    assert ids[0] and ids[0] == ids[1] != ids[2]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses to replace the file while it is open")
+@pytest.mark.parametrize("moment", ["before the lock", "after the lock"])
+def test_a_lock_file_replaced_while_it_is_locked_never_lets_two_writes_in(standard, monkeypatch, moment):
+    path = standard.root / ".git" / "tendmem.oslock"
+
+    def replace():
+        (path.parent / "new").touch()
+        os.replace(path.parent / "new", path)
+
+    if moment == "before the lock":
+        real = storelock.fcntl.flock
+
+        def flock(fd, how):
+            monkeypatch.setattr(storelock.fcntl, "flock", real)
+            replace()
+            return real(fd, how)
+
+        monkeypatch.setattr(storelock.fcntl, "flock", flock)
+        with pytest.raises(StoreError, match="locked by another write"):
+            writes(standard)
+        assert writes(standard)
+        return
+    real_id = storelock._file_id
+
+    def file_id(fd):
+        monkeypatch.setattr(storelock, "_file_id", real_id)
+        replace()
+        return real_id(fd)
+
+    monkeypatch.setattr(storelock, "_file_id", file_id)
+    with standard._lock():
+        with pytest.raises(StoreError, match="cannot tell"):
+            writes(standard)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_windows_refuses_to_replace_the_lock_file_while_it_is_locked(standard, tmp_path):
+    path = standard.root / ".git" / "tendmem.oslock"
+    (tmp_path / "new").touch()
+    with standard._lock(), pytest.raises(PermissionError):
+        os.replace(tmp_path / "new", path)
 
 
 @pytest.mark.parametrize("locked_file", [None, "1:1"])
