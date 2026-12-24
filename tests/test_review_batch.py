@@ -303,6 +303,46 @@ def test_no_more_than_the_limit_at_once(standard, terminal, monkeypatch):
     assert len(review_batch.waiting(standard).rows) == 1
 
 
+def test_choosing_none_moves_on_to_the_next_ones(standard, terminal, monkeypatch):
+    monkeypatch.setattr(review_batch, "LIMIT", 2)
+    [retraction(standard, n) for n in range(5)]
+    order = [row.run for row in review_batch.waiting(standard).rows]
+    terminal.answers = ["", "", "", "", "1", "", WHY, "accept 1"]
+    assert batch(standard) == 0
+    assert terminal.answers == [] and "Applied 1 accepted change." in terminal.text
+    left = review_batch.waiting(standard)
+    assert [row.run for row in left.rows] == order and left.more == 2
+
+
+def test_a_run_changed_after_the_first_check_is_refused_alone(standard, terminal, monkeypatch):
+    [retraction(standard, n) for n in range(2)]
+    rows = review_batch.waiting(standard).rows
+    real = review.apply
+
+    def then_decided_elsewhere(store, run, sha):
+        if run == rows[0].run:
+            review.decide(store, rows[1].run, reject=[rows[1].id], person=lambda *a: None)
+        return real(store, run, sha)
+
+    monkeypatch.setattr(review, "apply", then_decided_elsewhere)
+    out = review_batch.record(standard, rows, [], WHY)
+    assert out.applied == [(rows[0].run, rows[0].id)]
+    assert [(run, iid) for run, iid, _ in out.failed] == [(rows[1].run, rows[1].id)]
+
+
+def test_a_refused_batch_names_what_was_not_reached(standard, terminal, monkeypatch):
+    [retraction(standard, n) for n in range(2)]
+
+    def broken(*args):
+        raise StoreError("the history cannot be read")
+
+    monkeypatch.setattr(review_batch, "check", broken)
+    terminal.answers = ["1-2", "", WHY, "accept 2"]
+    before = head(standard)
+    assert batch(standard) == EXIT_REFUSED
+    assert terminal.text.count("Not reached: ") == 2 and head(standard) == before
+
+
 def test_it_needs_a_person_at_a_terminal(standard, capsys, monkeypatch):
     rid, _ = retraction(standard, 1)
     monkeypatch.setattr(person, "ask", lambda prompt: pytest.fail("asked without a terminal"))

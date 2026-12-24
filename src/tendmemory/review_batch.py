@@ -62,8 +62,9 @@ class Waiting:
     partial: bool = False
 
 
-def waiting(store) -> Waiting:
-    """What a batch can cover, read from runs whose whole history checks out."""
+def waiting(store, passed=()) -> Waiting:
+    """What a batch can cover, read from runs whose whole history checks out.
+    passed holds the (run, item) pairs already shown and left alone."""
     queue = review_queue.overview(store)
     out = Waiting(partial=queue["partial"])
     audit = review_queue.audit_history(store)
@@ -80,7 +81,7 @@ def waiting(store) -> Waiting:
                 continue
             if "report_for" in item:
                 other = True
-            elif item["action"] != "flag":
+            elif item["action"] != "flag" and (run, item["id"]) not in passed:
                 if len(out.rows) == LIMIT:
                     out.more += 1
                     continue
@@ -207,7 +208,7 @@ def ask(found: Waiting):
         first, *rest = describe(row)
         _show(["", "%d. %s" % (n, first)] + ["   " + text for text in rest])
     if found.more:
-        _show(["", "%d more after these. Run this again for the next ones." % found.more])
+        _show(["", "%d more after these. Choose none here to see the next ones." % found.more])
     _show([""])
     accept = []
     if any(row.why_not is None for row in rows):
@@ -297,10 +298,10 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
 
     out = Outcome() if out is None else out
     rows = list(accept) + list(reject)
-    if rows:
-        check(store, rows)
     out.not_reached += [(run, iid) for run, _, ids in accepted for iid in ids]
     out.not_reached += [(row.run, row.id) for row in rows]
+    if rows:
+        check(store, rows)
 
     def reached(run, ids):
         out.not_reached[:] = [e for e in out.not_reached if e[0] != run or e[1] not in ids]
@@ -376,7 +377,15 @@ def run(store) -> Outcome:
     out, answer = Outcome(partial=found.partial), None
     if found.rows:
         try:
-            answer = ask(found)
+            answer, passed = ask(found), set()
+            while answer is None and found.more:
+                passed |= {(row.run, row.id) for row in found.rows}
+                found = waiting(store, passed)
+                out.partial = out.partial or found.partial
+                if not found.rows:
+                    break
+                _show(["", "The next ones:"])
+                answer = ask(found)
         except (EOFError, KeyboardInterrupt):
             raise person.PersonRequired("stopped before you confirmed; nothing was recorded") from None
         if answer is None:

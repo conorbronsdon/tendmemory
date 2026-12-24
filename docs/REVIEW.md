@@ -21,19 +21,21 @@ change, the reason given and any warning. You answer four questions:
 4. A short phrase to confirm, such as `accept 7 reject 1`.
 
 Nothing is recorded until the phrase matches. Changes you do not name stay
-waiting. Accepted ones are applied straight away, so there is no separate
-apply step.
+waiting. If there are more than 20, choose none to see the next ones.
+Accepted ones are applied straight away, so there is no separate apply step.
 
 You can accept retractions here, and reject any proposed change. A change
 with new wording, a flag or a conflict report needs a review of its own, and
 Tend prints the command for it. Erase, scrub and restore are never part of a
 batch.
 
-If a change was decided or altered after it was shown, nothing is recorded.
-If something fails partway, Tend says what was done and what was not. Run the
-same command again to finish. It does not ask again about changes you already
-accepted, including any retraction accepted earlier with `tendmem review` and
-not applied yet.
+After you confirm, Tend checks every change you chose. If one was decided or
+altered since it was shown, nothing is recorded. It then records them run by
+run and checks each run again. A run that changed in that moment is refused,
+and the ones before it stay recorded. If something fails partway, Tend says
+what was done and what was not. Run the same command again to finish. It
+does not ask again about changes you already accepted, including any
+retraction accepted earlier with `tendmem review` and not applied yet.
 
 ## Find work across runs
 
