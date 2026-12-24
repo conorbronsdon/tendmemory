@@ -571,7 +571,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
 
     if not valid_id(rid) or unsafe_id(rid):
         raise StoreError("not a usable record id")
-    with store._lock(finishes="erase"):
+    with store._lock(erases=rid):
         store._require_receipted_config()
         records = _all_records(store)
         if rid not in records:

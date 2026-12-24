@@ -222,22 +222,52 @@ def test_scrub_marks_its_lock_before_it_rewrites_history(standard, at_prompt, mo
     assert seen == [None, True] and not lock_file(standard).exists()
 
 
-def test_only_the_same_command_may_finish_an_interrupted_erase(standard):
-    owner = left_by(standard, command="erase")
+def test_a_scrub_that_fails_after_it_began_keeps_later_writes_out(standard, at_prompt, monkeypatch):
+    rid = standard.capture(basic_input()).id
+
+    def failed(*args):
+        raise StoreError("git gc failed")
+
+    monkeypatch.setattr(scrub, "_verify", failed)
+    with pytest.raises(StoreError, match="history is already rewritten"):
+        standard.scrub([rid], confirm_as_person=True, rewrite_history=True)
+    git(standard.root, "checkout", "-q", "--", ".")
+    for _ in range(2):
+        with pytest.raises(StoreError, match="started to rewrite history"):
+            writes(standard)
+    lock_file(standard).unlink()
+    assert writes(standard)
+
+
+def test_a_git_lock_stops_an_erase_from_finishing_too(standard):
+    left_by(standard, command="erase", erases="one")
+    index = standard.root / ".git" / "index.lock"
+    index.write_text("", encoding="utf-8")
+    with pytest.raises(StoreError, match="git left"), standard._lock(erases="one"):
+        pass
+    assert index.exists()
+
+
+def test_only_an_erase_of_the_same_record_may_finish_an_interrupted_one(standard):
+    with standard._lock(erases="one"):
+        assert storelock.read_owner(lock_file(standard))["erases"] == "one"
+    owner = left_by(standard, command="erase", erases="one")
     half = standard.root / "receipts" / "half.json"
     half.write_text("{}", encoding="utf-8")
     with pytest.raises(StoreError, match="stopped partway"):
         writes(standard)
-    with standard._lock(finishes="erase"):
+    with pytest.raises(StoreError, match="stopped partway"), standard._lock(erases="two"):
+        pass
+    with standard._lock(erases="one"):
         assert storelock.read_owner(lock_file(standard)) != owner
     # It left something undone, so the next write is still told.
     assert storelock.read_owner(lock_file(standard)) == owner
-    with standard._lock(finishes="erase"):
+    with standard._lock(erases="one"):
         half.unlink()
     assert not lock_file(standard).exists()
     left_by(standard, command="review")
     half.write_text("{}", encoding="utf-8")
-    with pytest.raises(StoreError, match="stopped partway"), standard._lock(finishes="erase"):
+    with pytest.raises(StoreError, match="stopped partway"), standard._lock(erases="one"):
         pass
 
 
@@ -252,22 +282,27 @@ def test_a_lock_that_does_not_say_who_made_it_is_refused(standard, content):
 
 
 @pytest.mark.parametrize("change", [
-    {"os": "another-os"}, {"host": "another-host"}, {"machine": "0" * 16},
-    {"mounts": "mnt:[0]"},
-], ids=lambda c: next(iter(c)))
+    {key: value} for key in ("os", "host", *storelock._PROOF) for value in ("another", None)
+], ids=lambda c: "-".join(map(str, *c.items())))
 def test_a_lock_from_a_system_that_may_not_share_ours_is_refused(standard, change):
     system = dict(storelock._system(), **change)
-    left_by(standard, system=system)
+    left_by(standard, system={k: v for k, v in system.items() if v is not None})
     with pytest.raises(StoreError, match="cannot tell whether that one is still running"):
         writes(standard)
     assert lock_file(standard).exists()
 
 
-def test_a_lock_from_before_a_restart_is_taken_over(standard, monkeypatch):
-    now = dict(storelock._system(), boot="after", mounts="mnt:[2]")
-    left_by(standard, system=dict(now, boot="before", mounts="mnt:[1]"))
-    monkeypatch.setattr(storelock, "_system", lambda: now)
-    assert writes(standard)
+def test_two_systems_with_nothing_to_tell_them_apart_do_not_share_locks(standard, monkeypatch):
+    """No proof on either side is not a match."""
+    monkeypatch.setattr(storelock, "_running_system", dict)
+    left_by(standard)
+    with pytest.raises(StoreError, match="cannot tell"):
+        writes(standard)
+
+
+def test_this_system_can_be_told_apart():
+    assert all(storelock._system().get(key) for key in storelock._PROOF)
+    assert storelock._system() == storelock._system()
 
 
 def test_without_an_operating_system_lock_nothing_is_taken_over(standard, monkeypatch):
