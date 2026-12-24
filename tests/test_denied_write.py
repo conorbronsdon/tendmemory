@@ -60,7 +60,9 @@ def test_recall_answers_when_its_cache_cannot_be_saved(standard, denied):
     tried = denied()
     found = recall(standard, "quick test")
     assert [entry["id"] for entry in found.entries] == [rid]
-    assert tried and not (folder / "checks.json").exists()
+    # One try for each cache file, then the answer.
+    assert len(tried) == 2 and all(name.startswith(".tendmem-") for name in tried)
+    assert not (folder / "checks.json").exists()
 
 
 def test_each_staged_write_is_refused_on_the_first_denial(standard, tmp_path, denied):
@@ -127,15 +129,21 @@ def test_recall_ends_in_a_folder_windows_denies_writes_to(standard):
     (folder / "checks.json").unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("TENDMEM_")}
     env["PYTHONPATH"] = str(Path(recordfile.__file__).parents[1])
+
+    def run():
+        return subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(standard.root),
+                               "recall", "quick test"], env=env, capture_output=True, text=True,
+                              encoding="utf-8", timeout=60)
+
     # Everyone: no new files or folders here or below.
     subprocess.run(["icacls", str(folder), "/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"], check=True, capture_output=True)
     try:
         with pytest.raises(PermissionError):
             (folder / "probe").write_bytes(b"")
-        done = subprocess.run([sys.executable, "-m", "tendmemory.cli", "--store", str(standard.root),
-                               "recall", "quick test"], env=env, capture_output=True, text=True,
-                              encoding="utf-8", timeout=60)
+        done = run()
     finally:
         subprocess.run(["icacls", str(folder), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
     assert done.returncode == 0, done.stderr
     assert rid in done.stdout and not (folder / "checks.json").exists()
+    # The same command saves the cache once it may, so the denied run tried to.
+    assert rid in run().stdout and (folder / "checks.json").exists()
