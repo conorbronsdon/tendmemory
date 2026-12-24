@@ -88,9 +88,10 @@ def test_each_staged_write_is_refused_on_the_first_denial(standard, tmp_path, de
 
 
 def test_a_taken_name_is_tried_again_and_not_forever(tmp_path, monkeypatch):
-    names = iter(["taken", "taken", "free"])
+    names = iter(["taken", "folder", "free"])
     monkeypatch.setattr(staging.secrets, "token_hex", lambda n: next(names))
     (tmp_path / "x-taken").write_text("kept", encoding="utf-8")
+    (tmp_path / "x-folder").mkdir()
     fd, path = staging.make_file(tmp_path, "x-")
     os.close(fd)
     assert Path(path) == tmp_path / "x-free"
@@ -100,6 +101,13 @@ def test_a_taken_name_is_tried_again_and_not_forever(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         staging.make_dir(tmp_path, "x-")
     assert (tmp_path / "x-taken").read_text(encoding="utf-8") == "kept"
+
+
+def test_a_long_report_name_still_fits(tmp_path):
+    # 255 is the usual limit for one name. The directory is short enough on
+    # Linux and macOS; Windows also limits the whole path.
+    name = "r" * (240 if os.name != "nt" else min(240, 245 - len(str(tmp_path))))
+    assert ci.replace_file(tmp_path / name, "text", "report").read_text(encoding="utf-8") == "text"
 
 
 def test_a_refused_write_is_one_line_not_a_traceback(standard, denied, capsys):
