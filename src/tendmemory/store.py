@@ -37,6 +37,7 @@ from .credentials import credential_findings
 from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
 from . import selectors
 from . import sidecar_capture
+from . import storelock
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
     RecordFileError, create_file, parsed_file_errors, read_text, render_record_file, replace_file,
@@ -50,6 +51,9 @@ from .textsafe import invisible_characters
 LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
 ACTIVE_DIRS = ("records", "review")
 RECORD_DIRS = ("records", "review", "history")
+# What the kernel writes and commits: checked after a write that ended partway.
+WRITTEN_PATHS = (*RECORD_DIRS, "inbox", "proposals", "receipts", "config.yaml", "rejections.jsonl",
+                 "remotes.jsonl")
 GITIGNORE_ENTRIES = (".sidecar/", ".local/", ".derived/")
 PLACEHOLDER = ".gitkeep"
 RECORD_ID_RE = re.compile(RECORD_SCHEMA["$defs"]["record_id"]["pattern"])
@@ -395,7 +399,7 @@ def _git(root, *args, check=True, store=True, identity=None, extra_env=None):
     pinned = _store_git_args(root) if store else []
     proc = subprocess.run(
         ["git", "-C", str(root), *pinned, *args], cwd=str(root), capture_output=True, text=True,
-        encoding="utf-8", env=env,
+        encoding="utf-8", env=env, **storelock.child_kwargs(),
     )
     if check and proc.returncode != 0:
         raise StoreError("git %s failed: %s" % (args[0], proc.stderr.strip() or proc.stdout.strip()))
@@ -1524,8 +1528,11 @@ class Store:
 
     def config_confirm(self, request_id: str, confirm_as_person: bool) -> dict:
         """A person confirms a pending request. Re-checks dependencies first."""
-        from .person import require_person
+        from .person import ask_outside_lock
 
+        return ask_outside_lock(confirm_as_person, lambda check: self._config_confirm(request_id, check))
+
+    def _config_confirm(self, request_id: str, check) -> dict:
         with self._lock():
             self._require_receipted_config()
             pending = list(self.config.get("pending", []))
@@ -1549,12 +1556,7 @@ class Store:
                 registry = approved(self, new)
                 what += (" (approve subjects.yaml %s, %d rules)" % (registry.sha256, len(registry.rules))
                          if registry is not None else " (remove subject registry enforcement)")
-            before = self._config_digest()
-            require_person(confirm_as_person, request_id, what)
-            if self._config_digest() != before:
-                raise StoreError("config.yaml changed during confirmation")
-            if req["key"] == cfg.SUBJECT_KEY:
-                approved(self, new)
+            check(request_id, what, bind=self._config_digest())
             full = dict(new, pending=[r for r in pending if r["id"] != request_id])
             self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
                               change={"key": req["key"], "value": req["value"]},
@@ -1562,8 +1564,11 @@ class Store:
             return {"status": "applied", "notes": notes}
 
     def accept_hand_edit(self, confirm_as_person: bool) -> None:
-        from .person import require_person
+        from .person import ask_outside_lock
 
+        ask_outside_lock(confirm_as_person, self._accept_hand_edit)
+
+    def _accept_hand_edit(self, check) -> None:
         with self._lock():
             if not self.config_warning:
                 raise StoreError("config.yaml matches the last receipt; nothing to accept")
@@ -1601,10 +1606,9 @@ class Store:
                     raise StoreError("cannot accept this config.yaml: %s" % problem)
             from .subject_policy import approved
             approved(self, on_disk)
-            require_person(confirm_as_person, "accept", "Accepting a hand-edited config.yaml")
+            check("accept", "Accepting a hand-edited config.yaml", bind=reviewed_digest)
             if self._config_digest() != reviewed_digest:
                 raise StoreError("config.yaml changed during confirmation")
-            approved(self, on_disk)
             receipt = self._config_receipt("accept_hand_edit", self.config["principal"])
             self._commit(["config.yaml", receipt],
                          "tendmem config: accept hand edit\n\nconfig-sha256: %s" % self._config_digest())
@@ -1613,14 +1617,15 @@ class Store:
     # ------------------------------------------------------------------- git
 
     @contextlib.contextmanager
-    def _lock(self, unfinished_restore_ok: bool = False):
-        lock = self.root / ".git" / "tendmem.lock"
-        try:
-            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            raise StoreError("store is locked by another write (%s); remove it if no write is running" % lock) from None
-        os.close(fd)
-        try:
+    def _lock(self, unfinished_restore_ok: bool = False, finishes=None):
+        """Hold the store's write lock (storelock.py). finishes names the
+        command whose interrupted write this one completes."""
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(storelock.hold(self.root / ".git", functools.partial(
+                    self._left_behind, unfinished_restore_ok, finishes)))
+            except storelock.Locked as exc:
+                raise StoreError(str(exc)) from None
             if not unfinished_restore_ok:  # only restore-recover passes True
                 self._refuse_unfinished_restore()
             # Every write and config change works on the configuration as it
@@ -1629,9 +1634,40 @@ class Store:
             self.config, self.config_warning = self._load_config()
             _refuse_config_hooks(self.root)
             yield
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(lock)
+
+    def _left_behind(self, unfinished_restore_ok, finishes, owner: dict, entering: bool):
+        """Why a write may not follow one that ended partway, or None. Its git
+        command has ended too, or the lock would still be held. An unfinished
+        restore and an erase have commands that finish them; anything else
+        half-written is a person's to look at."""
+        unfinished = self._unfinished_restore()
+        if unfinished:
+            return None if entering and unfinished_restore_ok else unfinished
+        if entering and finishes is not None and owner["command"] == finishes:
+            return None
+        git_dir = self.root / ".git"
+        who = "the last write (%s) stopped partway" % storelock.describe(owner)
+        head = _git(self.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+        locks = [name + ".lock" for name in ("index", "HEAD", "packed-refs", head) if name]
+        if owner.get("unfinished"):
+            return ("store is locked: %s after it had started to rewrite history. Check the store with `git "
+                    "count-objects -v` and `tendmem doctor` before you push anything, then remove %s"
+                    % (who, git_dir / storelock.LOCK))
+        found = [".git/" + name for name in locks if os.path.lexists(git_dir / name)]
+        if found:
+            return ("store is locked: %s and git left %s. If no git command is running in the store, remove %s and "
+                    "try again" % (who, ", ".join(found), "it" if len(found) == 1 else "them"))
+        proc = _git(self.root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *WRITTEN_PATHS,
+                    check=False, extra_env={"GIT_OPTIONAL_LOCKS": "0"})
+        if proc.returncode:
+            return "store is locked: %s, and git status cannot say what it left" % who
+        names = [entry[3:] for entry in proc.stdout.split("\0") if len(entry) > 3 and entry[2] == " "]
+        if names:
+            more = " and %d more" % (len(names) - 5) if len(names) > 5 else ""
+            return ("store is locked: %s, and these files have changes that are not committed: %s%s. Look at them "
+                    "with `git status`, put them back or commit them, and try again. If they are your own edits, "
+                    "remove %s instead" % (who, ", ".join(names[:5]), more, git_dir / storelock.LOCK))
+        return None
 
     def _commit_dates(self) -> dict:
         """Commits carry the kernel's clock, so `history --believed-at` reads
@@ -2771,8 +2807,11 @@ class Store:
     def renew_by_person(self, rid: str, until: str, confirm_as_person: bool) -> None:
         """A person sets a new review date (decision 44: the other way the
         date moves). Needs the same person check as confirming a config change."""
-        from .person import require_person
+        from .person import ask_outside_lock
 
+        ask_outside_lock(confirm_as_person, lambda check: self._renew_by_person(rid, until, check))
+
+    def _renew_by_person(self, rid: str, until: str, check) -> None:
         with self._lock():
             self._require_receipted_config()
             if not valid_id(rid) or unsafe_id(rid):
@@ -2789,9 +2828,9 @@ class Store:
             record, body, reason = self._renewable(rid, path)
             if reason:
                 raise StoreError("cannot renew %s: %s" % (rid, reason))
-            require_person(confirm_as_person, rid, "A new review date for %s" % rid)
-            review = dict(record.get("review") or {}, next_review=new.isoformat())
             before = {path: path.read_bytes()}
+            check(rid, "A new review date for %s" % rid, bind=sha256_bytes(before[path]))
+            review = dict(record.get("review") or {}, next_review=new.isoformat())
             # Never written in place: a temporary file, fsync, os.replace.
             replace_file(path, render_record_file(dict(record, review=review), body).encode("utf-8"))
             receipt = None
@@ -2943,8 +2982,12 @@ class Store:
         digest of the claim it was bound to. This writes it into the record,
         after checking the claim still has that digest, in one commit with a
         restore-confirm receipt. A missing receipt means nothing to confirm."""
+        from .person import ask_outside_lock
+
+        ask_outside_lock(confirm_as_person, lambda check: self._confirm_restored(rid, check))
+
+    def _confirm_restored(self, rid: str, check) -> None:
         from .export import claim_digest
-        from .person import require_person
 
         with self._lock():
             self._require_receipted_config()
@@ -2979,9 +3022,9 @@ class Store:
                 raise StoreError("%s: the record with its confirmation fails the core schema (%s); "
                                  "nothing changed" % (name, "; ".join(errors)))
             detail = None if record.get("sensitive") else claim_block(record.get("claim"))
-            require_person(confirm_as_person, name, "Confirming the restored confirmation on %s" % name,
-                           detail=detail)
             before = path.read_bytes()
+            check(name, "Confirming the restored confirmation on %s" % name, detail=detail,
+                  bind=(sha256_bytes(before), json.dumps(held, sort_keys=True)))
             # Never written in place: a temporary file, fsync, os.replace.
             replace_file(path, render_record_file(confirmed, body).encode("utf-8"))
             receipt = None
@@ -3194,14 +3237,19 @@ class Store:
         (verify.py). Authority is recomputed before anything is written, and
         the write is refused if the record would still be stored above it.
         """
-        from .person import require_person
+        from .person import ask_outside_lock
+
+        return ask_outside_lock(confirm_as_person, lambda check: self._attest(rid, check))
+
+    def _attest(self, rid: str, check):
         from .verify import ATTEST_KIND, claim_digest
 
         with self._lock():
             self._require_receipted_config()
             path, text, record, body, statements, needs = self._attest_plan(rid)
             claim = record.get("claim", "")
-            require_person(confirm_as_person, rid, "Attesting %s as the principal's own words" % rid)
+            check(rid, "Attesting %s as the principal's own words" % rid,
+                  bind=(text, json.dumps(statements, sort_keys=True), needs))
             now = _ts(self.clock())
             updated = copy.deepcopy(record)
             payload = {"kind": ATTEST_KIND, "by": self.config["principal"], "id": rid, "statements": statements}

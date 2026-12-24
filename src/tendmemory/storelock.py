@@ -1,0 +1,281 @@
+"""The store's write lock (DESIGN decision 54).
+
+Two files in `.git`:
+
+- `tendmem.oslock` is locked through the operating system, which lets go of
+  it when the last process holding it ends, however it ends. It stays on
+  disk. The git commands a write runs hold it too (child_kwargs), so when a
+  write is killed the lock lasts until the git command it had started is done.
+- `tendmem.lock` exists while a write runs. Older versions of this tool know
+  only this file. It names its owner.
+
+A `tendmem.lock` found while holding the operating system's lock was left by a
+write that has ended, if that write held the same lock. Its text says whether
+it did. Two systems that share a folder, such as Windows and WSL or two
+containers, may not see each other's locks, so a file from another system is
+never taken over, and neither is one that does not say.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .recordfile import replace_file
+
+LOCK = "tendmem.lock"
+OS_LOCK = "tendmem.oslock"
+FORMAT = "tendmem-lock/1"
+
+# The command this process runs, for the message another write prints. Only
+# the command's name: its arguments can hold a claim.
+command = None
+
+_held = threading.local()
+
+
+class Locked(Exception):
+    pass
+
+
+class _Unsupported(Exception):
+    """This file system has no lock that ends with its process."""
+
+
+# ------------------------------------------------ the operating system's lock
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _GENERIC_READ, _OPEN_ALWAYS, _NORMAL = 0x80000000, 4, 0x80
+    _SHARING_VIOLATION = 32
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    _k32.CreateFileW.restype = wintypes.HANDLE
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def _acquire(path):
+        """Open path sharing it with nobody. Unlike a byte-range lock, this
+        is held by every process that has the handle. A virus scanner can
+        have the file open for a moment, so a refusal is tried again."""
+        for left in reversed(range(10)):
+            handle = _k32.CreateFileW(str(path), _GENERIC_READ, 0, None, _OPEN_ALWAYS, _NORMAL, None)
+            if handle != wintypes.HANDLE(-1).value:
+                os.set_handle_inheritable(handle, True)
+                return handle
+            code = ctypes.get_last_error()
+            if code != _SHARING_VIOLATION:
+                raise OSError(None, ctypes.FormatError(code), str(path), code)
+            if left:
+                time.sleep(0.03)
+        return None
+
+    def _release(handle):
+        _k32.CloseHandle(handle)
+
+    def child_kwargs() -> dict:
+        handles = getattr(_held, "locks", None)
+        if not handles:
+            return {}
+        info = subprocess.STARTUPINFO()
+        info.lpAttributeList = {"handle_list": list(handles)}
+        return {"startupinfo": info}
+else:
+    import fcntl
+
+    _NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+    def _acquire(path):
+        fd = os.open(str(path), os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            if exc.errno in (errno.EWOULDBLOCK, errno.EACCES):
+                return None
+            if exc.errno in _NO_LOCKS:
+                raise _Unsupported from None
+            raise
+        return fd
+
+    def _release(fd):
+        # Unlocked, not only closed: a finished write frees the store even if
+        # something it started still has the descriptor.
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    def child_kwargs() -> dict:
+        fds = getattr(_held, "locks", None)
+        return {"pass_fds": tuple(fds)} if fds else {}
+
+child_kwargs.__doc__ = """subprocess arguments that make a child hold the locks this thread holds.
+Every git command that can run during a write takes them."""
+
+
+# --------------------------------------------------------------- the owner file
+
+
+def _read_line(path):
+    try:
+        return Path(path).read_text(encoding="ascii").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _system() -> dict:
+    """Which system this is, as far as it decides who shares our locks."""
+    out = {"os": sys.platform, "host": socket.gethostname()}
+    machine = _read_line("/etc/machine-id")
+    if machine:
+        # The file asks not to be exposed, so a digest stands for it.
+        out["machine"] = hashlib.sha256(("tendmem " + machine).encode("ascii")).hexdigest()[:16]
+    boot = _read_line("/proc/sys/kernel/random/boot_id")
+    if boot:
+        out["boot"] = boot
+    with contextlib.suppress(OSError, AttributeError):
+        out["mounts"] = os.readlink("/proc/self/ns/mnt")
+    return out
+
+
+def _owner(os_locked: bool) -> dict:
+    return {"format": FORMAT, "os_locked": os_locked, "command": command, "pid": os.getpid(),
+            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "system": _system()}
+
+
+def _bytes(owner: dict) -> bytes:
+    return (json.dumps(owner, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def read_owner(path):
+    """The owner path names, or None when it does not name one."""
+    try:
+        with open(path, "rb") as fh:
+            data = json.loads(fh.read(4096))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("system"), dict)
+            or not isinstance(data.get("pid"), int) or not isinstance(data.get("os_locked"), bool)
+            or not isinstance(data.get("at"), str)):
+        return None
+    if not (isinstance(data.get("command"), str) and re.fullmatch(r"[a-z][a-z-]{0,30}", data["command"])):
+        data["command"] = None
+    return data
+
+
+def mark_unfinished(git_dir) -> None:
+    """Say in the owner file that this write has started something git status
+    does not show. If the write ends before it is done, no other write goes
+    ahead until a person has looked."""
+    path = Path(git_dir) / LOCK
+    replace_file(path, _bytes(dict(read_owner(path) or _owner(False), unfinished=True)))
+
+
+def _same_system(theirs: dict) -> bool:
+    ours = _system()
+    if any(theirs.get(k) != ours.get(k) for k in ("os", "host", "machine")):
+        return False
+    # Since a restart nothing from before it runs. In one run of the system,
+    # another container or WSL distribution may not share our locks.
+    return theirs.get("boot") != ours.get("boot") or theirs.get("mounts") == ours.get("mounts")
+
+
+def describe(owner: dict) -> str:
+    where = "" if owner["system"].get("host") == socket.gethostname() else " on %s" % owner["system"].get("host")
+    if owner["system"].get("os") != sys.platform:
+        where += " (%s)" % owner["system"].get("os")
+    return "%s, process %d%s, started %s" % (
+        "`tendmem %s`" % owner["command"] if owner["command"] else "a tendmem write", owner["pid"], where,
+        owner["at"])
+
+
+def _busy(path, owner) -> Locked:
+    return Locked("store is locked by another write (%s). Wait for it to finish, or answer it if it is asking "
+                  "you something" % (describe(owner) if owner else path))
+
+
+def _not_ours(path, owner) -> Locked:
+    if owner is None:
+        return Locked("store is locked by another write (%s), which does not say what made it; remove that file "
+                      "if no write is running" % path)
+    return Locked("store is locked by another write (%s). This process cannot tell whether that one is still "
+                  "running; if it is not, remove %s" % (describe(owner), path))
+
+
+def _remove(path) -> None:
+    """Remove the owner file. Windows refuses while another process reads it.
+    One that stays is harmless: the next write finds its owner gone."""
+    for left in reversed(range(20)):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if left:
+                time.sleep(0.01)
+
+
+# --------------------------------------------------------------------- the lock
+
+
+@contextlib.contextmanager
+def hold(git_dir, left_behind):
+    """Hold the store's lock, or raise Locked at once.
+
+    left_behind(owner, entering) runs when the write that made the owner file
+    has ended without removing it. It returns why this write may not go
+    ahead, or None. A refusal leaves the owner file, so later writes are
+    refused too. It runs again when this write is done (entering False):
+    while there is still a reason, the old owner file goes back."""
+    path = Path(git_dir) / LOCK
+    try:
+        handle = _acquire(Path(git_dir) / OS_LOCK)
+    except _Unsupported:
+        handle = None
+    else:
+        if handle is None:
+            raise _busy(path, read_owner(path))
+        locks = _held.__dict__.setdefault("locks", [])
+        locks.append(handle)
+    try:
+        gone = None
+        ours = _bytes(_owner(handle is not None))
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        except FileExistsError:
+            gone = read_owner(path)
+            if handle is None or gone is None or not gone["os_locked"] or not _same_system(gone["system"]):
+                raise _not_ours(path, gone) from None
+            problem = left_behind(gone, True)
+            if problem:
+                raise Locked(problem) from None
+            replace_file(path, ours)
+        else:
+            try:
+                os.write(fd, ours)
+            finally:
+                os.close(fd)
+        try:
+            yield
+        finally:
+            if gone is not None and left_behind(gone, False):
+                replace_file(path, _bytes(gone))
+            else:
+                _remove(path)
+    finally:
+        if handle is not None:
+            locks.remove(handle)
+            _release(handle)

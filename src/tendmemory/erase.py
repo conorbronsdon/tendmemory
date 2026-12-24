@@ -236,10 +236,12 @@ def _git_bytes(store, *args, stdin=None) -> bytes:
     import subprocess
 
     from .store import StoreError, _store_git_args, git_env
+    from .storelock import child_kwargs
 
     env = git_env()
     proc = subprocess.run(["git", "-C", str(store.root), *_store_git_args(store.root), *args],
-                          cwd=str(store.root), capture_output=True, env=env, input=stdin)
+                          cwd=str(store.root), capture_output=True, env=env, input=stdin,
+                          **child_kwargs())
     if proc.returncode != 0:
         raise StoreError("git %s failed" % args[0])
     return proc.stdout
@@ -569,7 +571,7 @@ def _erase(store, rid: str, confirm_as_person: bool, block_recapture: bool,
 
     if not valid_id(rid) or unsafe_id(rid):
         raise StoreError("not a usable record id")
-    with store._lock():
+    with store._lock(finishes="erase"):
         store._require_receipted_config()
         records = _all_records(store)
         if rid not in records:

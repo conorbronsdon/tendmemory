@@ -333,13 +333,16 @@ def flag_only(store, curator):
 
 
 def reset_flag_only(store, confirm_as_person):
-    from .person import require_person
+    from .person import ask_outside_lock
 
-    with store._lock():
-        store._require_receipted_config()
-        require_person(confirm_as_person, "reset", "Resetting flag-only mode and its acceptance window")
-        receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"]})
-        _commit(store, [receipt], "tendmem budget: reset flag-only mode")
+    def attempt(check):
+        with store._lock():
+            store._require_receipted_config()
+            check("reset", "Resetting flag-only mode and its acceptance window")
+            receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"]})
+            _commit(store, [receipt], "tendmem budget: reset flag-only mode")
+
+    ask_outside_lock(confirm_as_person, attempt)
 
 
 def _plan_id(curator, chosen):

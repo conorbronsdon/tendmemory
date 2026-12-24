@@ -327,13 +327,14 @@ def _review_decline(store, name, confirm):
 
 def decline(store, draft, confirm, confirm_as_person=False):
     """Close one draft with a receipt. Never edit or publish its contents."""
-    name = _name(draft)
+    return person.ask_outside_lock(confirm_as_person, lambda check: _decline(store, _name(draft), confirm, check))
+
+
+def _decline(store, name, confirm, check):
     with store._lock():
         row = _review_decline(store, name, confirm)
-        person.require_person(confirm_as_person, "decline " + name, "Declining this capture",
-                              detail=_render_status(row), consequence="permanently closes this draft")
-        store.config, store.config_warning = store._load_config()
-        _review_decline(store, name, confirm)
+        check("decline " + name, "Declining this capture", detail=_render_status(row),
+              consequence="permanently closes this draft", bind=confirm)
         try:
             with _publication(store) as created:
                 receipt = store._write_receipt({
@@ -350,18 +351,18 @@ def decline(store, draft, confirm, confirm_as_person=False):
 
 
 def apply(store, draft, confirm, confirm_as_person=False):
-    name = _name(draft)
+    return person.ask_outside_lock(confirm_as_person, lambda check: _apply(store, _name(draft), confirm, check))
+
+
+def _apply(store, name, confirm, check):
     with store._lock():
-        plan, _ = _checked(store, name)
-        if plan["review_sha256"] != confirm:
-            raise StoreError("review digest differs. Run tendmem inbox show again")
-        person.require_person(confirm_as_person, "apply " + name, "Applying this capture",
-                              detail=_render(plan), consequence="adds an active memory")
-        # Sources and files can change while the person is reading the prompt.
-        store.config, store.config_warning = store._load_config()
+        # Sources and files can change while the person is reading the
+        # prompt: this runs again after the answer, under the lock.
         plan, text = _checked(store, name)
         if plan["review_sha256"] != confirm:
-            raise StoreError("the reviewed capture changed during confirmation")
+            raise StoreError("review digest differs. Run tendmem inbox show again")
+        check("apply " + name, "Applying this capture", detail=_render(plan),
+              consequence="adds an active memory", bind=confirm)
         try:
             return _publish(store, plan, text)
         except OSError as exc:

@@ -51,3 +51,46 @@ def require_person(confirm_as_person: bool, phrase: str, what: str, detail: str 
     typed = ask(line("%s %s. Type %s to confirm: " % (what, consequence, phrase)))
     if typed.strip() != phrase:
         raise PersonRequired("confirmation text did not match; nothing changed")
+
+
+class _Unasked(Exception):
+    """A question the person has not answered yet."""
+
+    def __init__(self, question):
+        super().__init__("not asked yet")
+        self.question = question
+
+
+def ask_outside_lock(confirm_as_person: bool, attempt):
+    """Return attempt(check), asking the person while no lock is held.
+
+    attempt does one write: it takes the store lock, reads and checks what it
+    is about to write, calls check where the person must confirm, and only
+    then writes. check takes what require_person takes after
+    confirm_as_person, and bind: a value that changes when anything the
+    answer covers changes.
+
+    The first check ends the attempt, which lets go of the lock. The person
+    is asked, and the attempt runs again from the start. An answer counts
+    only for the same question with the same bind, so a store that changed
+    while the person was reading is refused."""
+    answered = []
+
+    while True:
+        waiting = iter(list(answered))
+
+        def check(phrase, what, detail=None, consequence="lowers protection", bind=None):
+            question = (phrase, what, detail, consequence, bind)
+            given = next(waiting, None)
+            if given is None:
+                raise _Unasked(question)
+            if given != question:
+                raise PersonRequired("what you were asked to confirm changed while you were asked; nothing "
+                                     "changed. Read it again")
+
+        try:
+            return attempt(check)
+        except _Unasked as unasked:
+            question = unasked.question
+        require_person(confirm_as_person, *question[:4])
+        answered.append(question)

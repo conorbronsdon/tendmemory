@@ -451,6 +451,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
     from .erase import purge_derived
     from .person import require_person
     from .store import StoreError, _git, sha256_bytes
+    from .storelock import mark_unfinished
 
     if not rewrite_history:
         raise StoreError("scrub rewrites this store's git history: every commit from the first one that "
@@ -503,6 +504,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         _guard(store, the_plan, tracked, destination[1])
         remotes.append(store, pending)
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+        mark_unfinished(store.root / ".git")
         result = _rewrite(store, the_plan.paths)
         try:
             for rel in tracked:
