@@ -134,13 +134,20 @@ the message says which command has it and what to do.
 - **Another command is running.** Wait for it, or answer the question it is
   asking in its terminal. Closing that terminal also ends it.
 - **The last write stopped partway.** Tend lists the files with changes that
-  are not committed. Look at them with `git status` and `git diff` in the
-  store folder. Put a file back with `git checkout -- PATH`, or commit it if
-  the change is right. Then run your command again.
+  are not committed. In the store folder, run `git reset -q` so that nothing
+  is staged, then look with `git status` and `git diff`. To undo, put each
+  changed file back with `git checkout -- PATH` and delete each new file
+  listed under "Untracked files". If the change is right, commit it instead.
+  Then run your command again. An interrupted `tendmem erase` is the
+  exception: run the same erase again to finish it.
+- **A scrub stopped after it began to rewrite history.** Check the store with
+  `git count-objects -v` and `tendmem doctor` before you push anything, then
+  remove `.git/tendmem.lock`.
 - **Git left a lock.** If no Git command is running in the store, remove the
   file the message names, then run your command again.
 - **Tend cannot tell.** The lock came from an older version, from another
-  computer, or from the other side of Windows and WSL. Check that nothing is
+  computer or container, from the other side of Windows and WSL, or from
+  before this computer restarted. Check that nothing is
   writing to the store there, then remove `.git/tendmem.lock`.
 
 Leave `.git/tendmem.oslock` alone. It stays there between commands, and does

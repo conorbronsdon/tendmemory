@@ -2931,17 +2931,23 @@ it cannot keep the lock after a write. On Linux and macOS a finished write
 also unlocks explicitly.
 
 A `tendmem.lock` found while holding the first lock was left by a write that
-has ended, provided its text says it held that lock and it names this system:
-the same operating system, host name and machine id, and either an earlier
-boot or the same mount namespace. `Store._left_behind` then decides. It
-refuses, and leaves the file so later writes are refused too, when there is
-an unfinished restore, a git lock file, a history rewrite scrub had started,
-or an uncommitted change under a path the kernel writes. `erase` may follow
-an interrupted `erase`, and `restore-recover` an unfinished restore, because
-they finish them. If something is still left when they are done, the old
-owner file goes back. A file that is empty, unreadable or from another system
-is never taken over. Where the file system has no such lock, only
-`tendmem.lock` is used and none is ever taken over.
+has ended, provided its text says it held that lock and it names this running
+system. That takes the same operating system and host name, and proof that the
+two share locks: the same kernel boot id and mount namespace on Linux, the
+same boot session on macOS, and the same machine id on Windows, where the file
+server itself enforces an open with no sharing. A missing value is never a
+match. A lock from before a restart is left for a person, because two cloned
+machines look the same as one that restarted. `Store._left_behind` then
+decides. It refuses, and leaves the file so later writes are refused too, when
+there is an unfinished restore, a git lock file, a history rewrite scrub had
+started, or an uncommitted change under a path the kernel writes. `scrub`
+marks the owner file before it moves a ref, and the mark stays if the scrub is
+killed or fails. An erase may follow an interrupted erase of the same record,
+and `restore-recover` an unfinished restore, because they finish them. If
+something is still left when they are done, the old owner file goes back. A
+file that is empty, unreadable or from another system is never taken over.
+Where the file system has no such lock, only `tendmem.lock` is used and none
+is ever taken over.
 
 `person.ask_outside_lock` runs a write up to its question, lets the lock go,
 asks, and runs the write again from the start. The answer counts only if the

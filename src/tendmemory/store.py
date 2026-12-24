@@ -1617,13 +1617,13 @@ class Store:
     # ------------------------------------------------------------------- git
 
     @contextlib.contextmanager
-    def _lock(self, unfinished_restore_ok: bool = False, finishes=None):
-        """Hold the store's write lock (storelock.py). finishes names the
-        command whose interrupted write this one completes."""
+    def _lock(self, unfinished_restore_ok: bool = False, erases=None):
+        """Hold the store's write lock (storelock.py). erases is the id of the
+        record an erase is for: it may finish an interrupted erase of it."""
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(storelock.hold(self.root / ".git", functools.partial(
-                    self._left_behind, unfinished_restore_ok, finishes)))
+                    self._left_behind, unfinished_restore_ok, erases), erases))
             except storelock.Locked as exc:
                 raise StoreError(str(exc)) from None
             if not unfinished_restore_ok:  # only restore-recover passes True
@@ -1635,7 +1635,7 @@ class Store:
             _refuse_config_hooks(self.root)
             yield
 
-    def _left_behind(self, unfinished_restore_ok, finishes, owner: dict, entering: bool):
+    def _left_behind(self, unfinished_restore_ok, erases, owner: dict, entering: bool):
         """Why a write may not follow one that ended partway, or None. Its git
         command has ended too, or the lock would still be held. An unfinished
         restore and an erase have commands that finish them; anything else
@@ -1643,30 +1643,32 @@ class Store:
         unfinished = self._unfinished_restore()
         if unfinished:
             return None if entering and unfinished_restore_ok else unfinished
-        if entering and finishes is not None and owner["command"] == finishes:
-            return None
         git_dir = self.root / ".git"
         who = "the last write (%s) stopped partway" % storelock.describe(owner)
         head = _git(self.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
         locks = [name + ".lock" for name in ("index", "HEAD", "packed-refs", head) if name]
         if owner.get("unfinished"):
-            return ("store is locked: %s after it had started to rewrite history. Check the store with `git "
-                    "count-objects -v` and `tendmem doctor` before you push anything, then remove %s"
+            return ("store is locked: %s after it had started to rewrite history. Nothing was pushed. Check the "
+                    "store with `git count-objects -v` and `tendmem doctor` before you push anything, then remove %s"
                     % (who, git_dir / storelock.LOCK))
         found = [".git/" + name for name in locks if os.path.lexists(git_dir / name)]
         if found:
             return ("store is locked: %s and git left %s. If no git command is running in the store, remove %s and "
                     "try again" % (who, ", ".join(found), "it" if len(found) == 1 else "them"))
+        if entering and erases is not None and owner.get("erases") == erases:
+            return None
         proc = _git(self.root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *WRITTEN_PATHS,
                     check=False, extra_env={"GIT_OPTIONAL_LOCKS": "0"})
         if proc.returncode:
-            return "store is locked: %s, and git status cannot say what it left" % who
+            return ("store is locked: %s, and `git status` fails in the store, so what it left is not known. "
+                    "Repair the repository, then remove %s" % (who, git_dir / storelock.LOCK))
         names = [entry[3:] for entry in proc.stdout.split("\0") if len(entry) > 3 and entry[2] == " "]
         if names:
             more = " and %d more" % (len(names) - 5) if len(names) > 5 else ""
             return ("store is locked: %s, and these files have changes that are not committed: %s%s. Look at them "
-                    "with `git status`, put them back or commit them, and try again. If they are your own edits, "
-                    "remove %s instead" % (who, ", ".join(names[:5]), more, git_dir / storelock.LOCK))
+                    "with `git status`, put them back or commit them, and try again (docs/INSTALL.md, The store is "
+                    "locked). If they are your own edits, remove %s instead"
+                    % (who, ", ".join(names[:5]), more, git_dir / storelock.LOCK))
         return None
 
     def _commit_dates(self) -> dict:

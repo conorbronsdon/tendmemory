@@ -128,30 +128,55 @@ Every git command that can run during a write takes them."""
 # --------------------------------------------------------------- the owner file
 
 
-def _read_line(path):
-    try:
-        return Path(path).read_text(encoding="ascii").strip() or None
-    except (OSError, UnicodeDecodeError):
-        return None
+def _digest(text: str) -> str:
+    # Machine ids are not for sharing, so a digest stands for one.
+    return hashlib.sha256(("tendmem " + text).encode("utf-8")).hexdigest()[:16]
+
+
+if sys.platform == "win32":
+    _PROOF = ("machine",)
+
+    def _running_system() -> dict:
+        """Windows, or the server a shared folder is on, keeps a file opened
+        with no sharing from every other computer. The machine id tells apart
+        copies of a folder that a sync tool keeps on several computers."""
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return {"machine": _digest(str(winreg.QueryValueEx(key, "MachineGuid")[0]))}
+elif sys.platform == "darwin":
+    _PROOF = ("boot",)
+
+    def _running_system() -> dict:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        value, size = ctypes.create_string_buffer(64), ctypes.c_size_t(64)
+        if libc.sysctlbyname(b"kern.bootsessionuuid", value, ctypes.byref(size), None, ctypes.c_size_t(0)):
+            raise OSError(ctypes.get_errno(), "no boot session id")
+        return {"boot": value.value.decode("ascii")}
+else:
+    _PROOF = ("boot", "mounts")
+
+    def _running_system() -> dict:
+        """The boot id is random at each start of the kernel, so equal ones
+        are one running kernel. A container or a WSL distribution on that
+        kernel has mounts of its own, and may not share our locks."""
+        return {"boot": Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip(),
+                "mounts": os.readlink("/proc/self/ns/mnt")}
 
 
 def _system() -> dict:
-    """Which system this is, as far as it decides who shares our locks."""
+    """Which running system this is, as far as it decides who shares our locks."""
     out = {"os": sys.platform, "host": socket.gethostname()}
-    machine = _read_line("/etc/machine-id")
-    if machine:
-        # The file asks not to be exposed, so a digest stands for it.
-        out["machine"] = hashlib.sha256(("tendmem " + machine).encode("ascii")).hexdigest()[:16]
-    boot = _read_line("/proc/sys/kernel/random/boot_id")
-    if boot:
-        out["boot"] = boot
-    with contextlib.suppress(OSError, AttributeError):
-        out["mounts"] = os.readlink("/proc/self/ns/mnt")
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        out.update(_running_system())
     return out
 
 
-def _owner(os_locked: bool) -> dict:
-    return {"format": FORMAT, "os_locked": os_locked, "command": command, "pid": os.getpid(),
+def _owner(os_locked: bool, erases=None) -> dict:
+    return {"format": FORMAT, "os_locked": os_locked, "command": command, "erases": erases, "pid": os.getpid(),
             "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "system": _system()}
 
 
@@ -177,19 +202,17 @@ def read_owner(path):
 
 def mark_unfinished(git_dir) -> None:
     """Say in the owner file that this write has started something git status
-    does not show. If the write ends before it is done, no other write goes
-    ahead until a person has looked."""
+    does not show. Unless the write then succeeds, no other write goes ahead
+    until a person has looked."""
     path = Path(git_dir) / LOCK
     replace_file(path, _bytes(dict(read_owner(path) or _owner(False), unfinished=True)))
 
 
 def _same_system(theirs: dict) -> bool:
+    """True only with proof. A restart is not told apart from another computer
+    that looks like this one, so a lock from before it is left for a person."""
     ours = _system()
-    if any(theirs.get(k) != ours.get(k) for k in ("os", "host", "machine")):
-        return False
-    # Since a restart nothing from before it runs. In one run of the system,
-    # another container or WSL distribution may not share our locks.
-    return theirs.get("boot") != ours.get("boot") or theirs.get("mounts") == ours.get("mounts")
+    return all(ours.get(k) and theirs.get(k) == ours[k] for k in ("os", "host", *_PROOF))
 
 
 def describe(owner: dict) -> str:
@@ -232,14 +255,17 @@ def _remove(path) -> None:
 
 
 @contextlib.contextmanager
-def hold(git_dir, left_behind):
+def hold(git_dir, left_behind, erases=None):
     """Hold the store's lock, or raise Locked at once.
 
     left_behind(owner, entering) runs when the write that made the owner file
     has ended without removing it. It returns why this write may not go
     ahead, or None. A refusal leaves the owner file, so later writes are
     refused too. It runs again when this write is done (entering False):
-    while there is still a reason, the old owner file goes back."""
+    while there is still a reason, the old owner file goes back.
+
+    erases is the id of the record this write erases. The owner file names
+    it, so that only an erase of the same record finishes this one."""
     path = Path(git_dir) / LOCK
     try:
         handle = _acquire(Path(git_dir) / OS_LOCK)
@@ -252,7 +278,7 @@ def hold(git_dir, left_behind):
         locks.append(handle)
     try:
         gone = None
-        ours = _bytes(_owner(handle is not None))
+        ours = _bytes(_owner(handle is not None, erases))
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
         except FileExistsError:
@@ -268,10 +294,14 @@ def hold(git_dir, left_behind):
                 os.write(fd, ours)
             finally:
                 os.close(fd)
+        done = False
         try:
             yield
+            done = True
         finally:
-            if gone is not None and left_behind(gone, False):
+            if not done and (read_owner(path) or {}).get("unfinished"):
+                pass  # mark_unfinished: the file stays, and says so
+            elif gone is not None and left_behind(gone, False):
                 replace_file(path, _bytes(gone))
             else:
                 _remove(path)
