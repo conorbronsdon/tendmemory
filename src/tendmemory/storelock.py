@@ -134,17 +134,25 @@ def _digest(text: str) -> str:
 
 
 if sys.platform == "win32":
-    _PROOF = ("machine",)
+    _PROOF = ("machine", "boot")
 
     def _running_system() -> dict:
-        """Windows, or the server a shared folder is on, keeps a file opened
-        with no sharing from every other computer. The machine id tells apart
-        copies of a folder that a sync tool keeps on several computers."""
+        """The machine id, and when Windows started, to 100 nanoseconds. The
+        start time moves when the clock is set, and the bias undoes that."""
         import winreg
 
+        class TimeOfDay(ctypes.Structure):  # SYSTEM_TIMEOFDAY_INFORMATION
+            _fields_ = [("boot", ctypes.c_int64), ("now", ctypes.c_int64), ("zone_bias", ctypes.c_int64),
+                        ("zone", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                        ("boot_bias", ctypes.c_uint64), ("sleep_bias", ctypes.c_uint64)]
+
+        out, info = {}, TimeOfDay()
+        if ctypes.WinDLL("ntdll").NtQuerySystemInformation(3, ctypes.byref(info), ctypes.sizeof(info), None) == 0:
+            out["boot"] = str(info.boot - info.boot_bias)
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
                             winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-            return {"machine": _digest(str(winreg.QueryValueEx(key, "MachineGuid")[0]))}
+            out["machine"] = _digest(str(winreg.QueryValueEx(key, "MachineGuid")[0]))
+        return out
 elif sys.platform == "darwin":
     _PROOF = ("boot",)
 
@@ -175,8 +183,21 @@ def _system() -> dict:
     return out
 
 
-def _owner(os_locked: bool, erases=None) -> dict:
-    return {"format": FORMAT, "os_locked": os_locked, "command": command, "erases": erases, "pid": os.getpid(),
+def _file_id(path) -> str | None:
+    """Which file this is, as opposed to a copy of it. An id is not used
+    again while a process has the file open, so if the writer that recorded
+    this id still ran, we could not have locked the file that has it now."""
+    try:
+        found = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return "%d:%d" % (found.st_dev, found.st_ino) if found.st_ino else None
+
+
+def _owner(locked_file, erases=None) -> dict:
+    """locked_file is the _file_id of the file we locked, or None."""
+    return {"format": FORMAT, "os_locked": locked_file is not None, "locked_file": locked_file,
+            "command": command, "erases": erases, "pid": os.getpid(),
             "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "system": _system()}
 
 
@@ -206,6 +227,14 @@ def mark_unfinished(git_dir) -> None:
     until a person has looked."""
     path = Path(git_dir) / LOCK
     replace_file(path, _bytes(dict(read_owner(path) or _owner(False), unfinished=True)))
+
+
+def _shared_our_lock(owner: dict, locked_file) -> bool:
+    """Whether the write that made this owner file had to lock the very file
+    we now hold, so that it has ended. A sync tool can copy the owner file
+    into another copy of the store, where it says nothing about our lock."""
+    return bool(owner["os_locked"] and locked_file and owner.get("locked_file") == locked_file
+                and _same_system(owner["system"]))
 
 
 def _same_system(theirs: dict) -> bool:
@@ -278,12 +307,13 @@ def hold(git_dir, left_behind, erases=None):
         locks.append(handle)
     try:
         gone = None
-        ours = _bytes(_owner(handle is not None, erases))
+        locked_file = None if handle is None else _file_id(Path(git_dir) / OS_LOCK)
+        ours = _bytes(_owner(locked_file, erases))
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
         except FileExistsError:
             gone = read_owner(path)
-            if handle is None or gone is None or not gone["os_locked"] or not _same_system(gone["system"]):
+            if gone is None or not _shared_our_lock(gone, locked_file):
                 raise _not_ours(path, gone) from None
             problem = left_behind(gone, True)
             if problem:

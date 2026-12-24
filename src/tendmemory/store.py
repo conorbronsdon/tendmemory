@@ -23,6 +23,7 @@ import string
 import stat
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1635,14 +1636,37 @@ class Store:
             _refuse_config_hooks(self.root)
             yield
 
+    def _differs_from_head(self):
+        """Paths the kernel writes that differ from HEAD, in the index or on
+        disk, or None when git cannot tell. Plain `git status` leaves out what
+        an ignore rule or an index flag (assume-unchanged, skip-worktree)
+        hides. A new index has no flags and no remembered file times, so git
+        reads every file again."""
+        plain = ("-c", "core.sparseCheckout=false", "-c", "core.ignoreStat=false")
+        born = _git(self.root, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).returncode == 0
+        with tempfile.TemporaryDirectory(prefix="tendmem-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_OPTIONAL_LOCKS": "0"}
+            steps = [
+                _git(self.root, *plain, "read-tree", "HEAD" if born else "--empty", check=False, extra_env=env),
+                _git(self.root, *plain, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+                     "--ignored", "--", *WRITTEN_PATHS, check=False, extra_env=env),
+                _git(self.root, "diff-index", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--",
+                     *WRITTEN_PATHS, check=False) if born else
+                _git(self.root, "ls-files", "-z", "--", *WRITTEN_PATHS, check=False),
+            ]
+        if any(step.returncode for step in steps):
+            return None
+        return sorted({entry[3:] for entry in steps[1].stdout.split("\0") if entry}
+                      | {name for name in steps[2].stdout.split("\0") if name})
+
     def _left_behind(self, unfinished_restore_ok, erases, owner: dict, entering: bool):
         """Why a write may not follow one that ended partway, or None. Its git
         command has ended too, or the lock would still be held. An unfinished
         restore and an erase have commands that finish them; anything else
         half-written is a person's to look at."""
         unfinished = self._unfinished_restore()
-        if unfinished:
-            return None if entering and unfinished_restore_ok else unfinished
+        if unfinished and not (entering and unfinished_restore_ok):
+            return unfinished
         git_dir = self.root / ".git"
         who = "the last write (%s) stopped partway" % storelock.describe(owner)
         head = _git(self.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
@@ -1655,14 +1679,12 @@ class Store:
         if found:
             return ("store is locked: %s and git left %s. If no git command is running in the store, remove %s and "
                     "try again" % (who, ", ".join(found), "it" if len(found) == 1 else "them"))
-        if entering and erases is not None and owner.get("erases") == erases:
+        if unfinished or (entering and erases is not None and owner.get("erases") == erases):
             return None
-        proc = _git(self.root, "status", "--porcelain", "-z", "--untracked-files=all", "--", *WRITTEN_PATHS,
-                    check=False, extra_env={"GIT_OPTIONAL_LOCKS": "0"})
-        if proc.returncode:
-            return ("store is locked: %s, and `git status` fails in the store, so what it left is not known. "
-                    "Repair the repository, then remove %s" % (who, git_dir / storelock.LOCK))
-        names = [entry[3:] for entry in proc.stdout.split("\0") if len(entry) > 3 and entry[2] == " "]
+        names = self._differs_from_head()
+        if names is None:
+            return ("store is locked: %s, and git cannot compare the store with its last commit, so what it left is "
+                    "not known. Repair the repository, then remove %s" % (who, git_dir / storelock.LOCK))
         if names:
             more = " and %d more" % (len(names) - 5) if len(names) > 5 else ""
             return ("store is locked: %s, and these files have changes that are not committed: %s%s. Look at them "
