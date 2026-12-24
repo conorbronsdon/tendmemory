@@ -964,10 +964,10 @@ def cmd_review(args) -> int:
         from . import review_batch
         if (args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
                 or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
-                or args.format != "text"):
+                or args.confirm_as_person or args.format != "text"):
             raise StoreError("use review --batch on its own. It asks for your decisions")
         out = review_batch.run(_store(args))
-        return _status(len(out.applied) + len(out.rejected), len(out.failed) + len(out.unapplied))
+        return _status(out.through, out.problems) or (EXIT_PARTIAL if out.partial else 0)
     if args.run is None:
         raise StoreError("supply a review run ID, or use tendmem review --queue or tendmem review --batch")
     store = _store(args)

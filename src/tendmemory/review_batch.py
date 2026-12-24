@@ -34,6 +34,7 @@ class Row:
     digest: str
     record: dict | None  # the record as it reads now, when it can be shown
     warning: str | None
+    details: list = field(default_factory=list)  # what a single review shows beyond the lines above
 
     @property
     def id(self):
@@ -45,6 +46,8 @@ class Row:
         covers withdrawing records. It cannot confirm several new claims."""
         if self.item["action"] != "retract":
             return "only a retraction can be accepted here"
+        if self.item.get("review_tier") == 3:
+            return "it is marked for a review of its own"
         if self.record is None:
             return "its record cannot be shown here"
         return None
@@ -70,6 +73,7 @@ def waiting(store) -> Waiting:
         if data is None:
             out.partial = True
             continue
+        applied = {receipt["review_seq"] for receipt in audit.applies[run]}
         other = any(counts.get(k) for k in ("open_flags", "needs_recheck", "recheck_escalated"))
         for item in data["items"]:
             if item["id"] in data.decisions:
@@ -80,12 +84,14 @@ def waiting(store) -> Waiting:
                 if len(out.rows) == LIMIT:
                     out.more += 1
                     continue
-                warning = review.delivery_warning(store, item)
+                ancestors = review.startup_ancestors(store, [item])
                 out.rows.append(Row(run, item, proposals.digest(item),
-                                    review.preview_record(store, item["target"], item.get("base_sha256")), warning))
-        for _, path, decision in data["decisions"]:
+                                    review.preview_record(store, item["target"], item.get("base_sha256")),
+                                    review.delivery_warning(store, item, ancestors=ancestors),
+                                    _details(store, item, run, ancestors)))
+        for seq, path, decision in data["decisions"]:
             ids = [e["id"] for e in decision["accepted"]]
-            if not ids or not set(ids) <= data.awaiting:
+            if seq in applied or not ids or not set(ids) <= data.awaiting:
                 continue
             if all(e["item"]["action"] == "retract" and "resolution" not in e for e in decision["accepted"]):
                 out.accepted.append((run, review.file_digest(path), ids))
@@ -97,6 +103,15 @@ def waiting(store) -> Waiting:
 
 
 # ------------------------------------------------------------ what is shown
+
+
+def _details(store, item, run, ancestors) -> list:
+    """The rest of what `tendmem review RUN` prints for an item: evidence,
+    gate notes and every field the change would set. The warning, and a
+    retraction's kind and reason, have lines of their own in describe."""
+    lines = review._render_item(store, item, None, False, run, ancestors)[2:]
+    skip = ("  Startup impact:", "  retraction:", "  reason given:")
+    return [text[2:] for text in lines if not text.startswith(skip)]
 
 
 def _one_line(text) -> str:
@@ -115,14 +130,10 @@ def describe(row: Row) -> list:
         lines.append("Memory: %s (its text cannot be shown here)" % item["target"])
     if item["action"] == "retract":
         lines.append("Kind: " + {"never_true": "it was never true", "withdrawn": "withdrawn on request"}[item["kind"]])
-    successor = item.get("successor")
-    if isinstance(successor, dict):
-        lines.append("New wording: " + _one_line(successor.get("claim")))
-    if item["action"] == "add" and isinstance(item.get("record"), dict):
-        lines.append("New memory: " + _one_line(item["record"].get("claim")))
-    why = _one_line(item.get("reason") or item.get("reasoning"))
+    why = _one_line(item.get("reason"))
     if why:
         lines.append("Reason given: " + why)
+    lines += row.details
     if row.warning:
         lines.append(row.warning)
     if row.why_not:
@@ -243,18 +254,36 @@ class Outcome:
     applied: list = field(default_factory=list)   # (run, item)
     rejected: list = field(default_factory=list)
     failed: list = field(default_factory=list)    # (run, item, why)
+    unsure: list = field(default_factory=list)    # the decision may or may not be recorded: (run, item, why)
     unapplied: list = field(default_factory=list)  # accepted and recorded, not applied: (run, item, why)
     not_reached: list = field(default_factory=list)
+    partial: bool = False  # some runs could not be checked, so there may be more
+
+    @property
+    def through(self) -> int:
+        return len(self.applied) + len(self.rejected)
+
+    @property
+    def problems(self) -> int:
+        return len(self.failed) + len(self.unsure) + len(self.unapplied) + len(self.not_reached)
+
+
+def _why(exc) -> str:
+    return str(exc) or type(exc).__name__
 
 
 def _apply(store, run, sha, ids, out: Outcome) -> None:
+    """Apply a decision that is already recorded. A store or file error
+    leaves the other runs to go ahead; anything else also stops the batch."""
     from .store import StoreError
 
     try:
         result = review.apply(store, run, sha)
-    except StoreError as exc:
-        out.unapplied += [(run, iid, str(exc)) for iid in ids]
-        return
+    except BaseException as exc:
+        out.unapplied += [(run, iid, _why(exc)) for iid in ids]
+        if isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
+            return
+        raise
     out.applied += [(run, iid) for iid in result.applied]
     out.failed += [(run, r["id"], "; ".join(r["reasons"])) for r in result.stale + result.refused]
 
@@ -268,42 +297,50 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
 
     out = Outcome() if out is None else out
     rows = list(accept) + list(reject)
-    out.not_reached += [(row.run, row.id) for row in rows]
-    out.not_reached += [(run, iid) for run, _, ids in accepted for iid in ids]
     if rows:
         check(store, rows)
+    out.not_reached += [(run, iid) for run, _, ids in accepted for iid in ids]
+    out.not_reached += [(row.run, row.id) for row in rows]
 
     def reached(run, ids):
         out.not_reached[:] = [e for e in out.not_reached if e[0] != run or e[1] not in ids]
 
     for run, sha, ids in accepted:
-        _apply(store, run, sha, ids, out)
         reached(run, ids)
+        _apply(store, run, sha, ids, out)
     for run in dict.fromkeys(row.run for row in rows):
         yes = [row for row in accept if row.run == run]
         no = [row for row in reject if row.run == run]
         ids = [row.id for row in yes + no]
-        seen = "\n".join(row.warning for row in yes if row.warning).split("\n")
 
-        def confirmed(phrase, what, detail):
-            # The person has answered. A warning they were not shown stops it.
-            new = [text for text in (detail or "").split("\n") if text and text not in seen]
+        def confirmed(phrase, what, detail, rows=tuple(yes)):
+            # The person has answered. This runs under the store lock, and a
+            # warning they were not shown for that very item stops the run.
+            shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
+            new = [text for text in (detail or "").split("\n") if text and text not in shown]
+            for row in rows:
+                now = review.delivery_warning(store, row.item)
+                if now and now != row.warning:
+                    new.append(now)
             if new:
                 raise person.PersonRequired("there is a warning you were not shown: %s" % new[0])
 
+        reached(run, ids)
         try:
             decision = review.decide(store, run, accept=[r.id for r in yes], reject=[r.id for r in no],
                                      statements={r.id: statement for r in yes}, person=confirmed, via="batch",
                                      shown={r.id: r.digest for r in yes + no})
-        except (StoreError, person.PersonRequired) as exc:
-            out.failed += [(run, iid, str(exc)) for iid in ids]
-            reached(run, ids)
+        except (StoreError, proposals.ProposalError, person.PersonRequired) as exc:
+            out.failed += [(run, iid, _why(exc)) for iid in ids]
             continue
+        except BaseException as exc:
+            out.unsure += [(run, iid, _why(exc)) for iid in ids]
+            if isinstance(exc, OSError):
+                continue
+            raise
         out.rejected += [(run, row.id) for row in no]
-        reached(run, [row.id for row in no])
         if yes:
             _apply(store, run, decision["review_sha256"], [r.id for r in yes], out)
-        reached(run, ids)
     return out
 
 
@@ -315,11 +352,13 @@ def report(out: Outcome) -> list:
         lines.append("Rejected %s." % _count(len(out.rejected), "change"))
     for run, iid, why in out.failed:
         lines.append("Not done: %s in %s. %s" % (iid, run, why))
+    for run, iid, why in out.unsure:
+        lines.append("May or may not be recorded: %s in %s. %s" % (iid, run, why))
     for run, iid, why in out.unapplied:
         lines.append("Accepted, not applied yet: %s in %s. %s" % (iid, run, why))
     for run, iid in out.not_reached:
         lines.append("Not reached: %s in %s." % (iid, run))
-    if out.unapplied or out.not_reached:
+    if out.unsure or out.unapplied or out.not_reached:
         lines.append("Run tendmem review --batch again to finish. It will not ask again about what is already done.")
     return lines
 
@@ -334,7 +373,7 @@ def run(store) -> Outcome:
     if found.accepted:
         _show(["%s you already accepted will be applied." % _count(sum(len(ids) for _, _, ids in found.accepted),
                                                                     "change")])
-    answer = None
+    out, answer = Outcome(partial=found.partial), None
     if found.rows:
         try:
             answer = ask(found)
@@ -345,11 +384,10 @@ def run(store) -> Outcome:
     elif not found.accepted:
         _show(["Nothing is waiting that a batch can cover."])
     accept, reject, statement = answer or ([], [], None)
-    out = Outcome()
     try:
         record(store, accept, reject, statement, found.accepted, out)
     finally:
-        if out.applied or out.rejected or out.failed or out.unapplied:
+        if out.through or out.problems:
             _show(report(out))
     if found.others:
         _show(["", "These need a review of their own:"] + ["  tendmem review " + name for name in found.others])

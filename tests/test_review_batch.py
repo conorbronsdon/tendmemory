@@ -143,13 +143,12 @@ def test_a_failure_partway_is_reported_and_a_second_run_finishes(standard, termi
 
     monkeypatch.setattr(review, "apply", broken)
     terminal.answers = ["1-3", "", WHY, "accept 3"]
-    with pytest.raises(OSError):
-        batch(standard)
+    assert batch(standard) == EXIT_PARTIAL
     text = terminal.text
     assert "Applied 1 accepted change." in text
-    assert "Accepted, not applied yet: %s in %s. the disk is full" % (
-        proposals.load_run(standard, order[1])["items"][0]["id"], order[1]) in text
-    assert "Not reached: " in text and order[2] in text.split("Not reached: ")[1]
+    for run, why in ((order[1], "the disk is full"), (order[2], "the disk is gone")):
+        assert "Accepted, not applied yet: retract-001 in %s. %s" % (run, why) in text
+    assert "Not reached" not in text
     assert sum(active(standard, rid) for rid, _ in made) == 2
 
     monkeypatch.setattr(review, "apply", real)
@@ -160,6 +159,68 @@ def test_a_failure_partway_is_reported_and_a_second_run_finishes(standard, termi
     assert not any(active(standard, rid) for rid, _ in made)
     commits = head(standard)
     assert batch(standard) == 0 and head(standard) == commits
+
+
+def test_an_error_nobody_expected_stops_the_batch_and_says_where(standard, terminal, monkeypatch):
+    made = [retraction(standard, n) for n in range(3)]
+    order = [row.run for row in review_batch.waiting(standard).rows]
+
+    def broken(*args):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(review, "apply", broken)
+    terminal.answers = ["1-3", "", WHY, "accept 3"]
+    with pytest.raises(RuntimeError):
+        batch(standard)
+    assert "Accepted, not applied yet: retract-001 in %s. a bug" % order[0] in terminal.text
+    assert [("Not reached: retract-001 in %s." % run) in terminal.text for run in order] == [False, True, True]
+    assert all(active(standard, rid) for rid, _ in made)
+
+
+def test_a_file_error_while_recording_is_reported_as_not_known(standard, terminal, monkeypatch):
+    [retraction(standard, n) for n in range(2)]
+    order = [row.run for row in review_batch.waiting(standard).rows]
+    real = review.decide
+
+    def broken(store, run, **kw):
+        if run == order[0]:
+            raise OSError("the disk is gone")
+        return real(store, run, **kw)
+
+    monkeypatch.setattr(review, "decide", broken)
+    terminal.answers = ["1-2", "", WHY, "accept 2"]
+    assert batch(standard) == EXIT_PARTIAL
+    assert "May or may not be recorded: retract-001 in %s. the disk is gone" % order[0] in terminal.text
+    assert "Applied 1 accepted change." in terminal.text
+
+
+def test_a_decision_that_already_failed_is_not_applied_again(standard, terminal):
+    """A stale retraction is decided again: only the new decision is left."""
+    rid, run = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    _, path = standard._record_path(rid)
+    before = path.read_text(encoding="utf-8")
+    decide = dict(accept=[row.id], statements={row.id: WHY}, person=lambda *a: None)
+    first = review.decide(standard, run, **decide)
+
+    def text_is(text):
+        path.write_text(text, encoding="utf-8", newline="\n")
+        git(standard.root, "commit", "-q", "-am", "test: edit")
+
+    text_is(before + "\nAn edit.\n")
+    assert not review.apply(standard, run, first["review_sha256"]).applied
+    text_is(before)
+    second = review.decide(standard, run, **decide)
+    assert review_batch.waiting(standard).accepted == [(run, second["review_sha256"], [row.id])]
+    assert batch(standard) == 0
+    assert terminal.prompts == [] and not active(standard, rid)
+
+
+def test_a_run_that_cannot_be_checked_is_not_a_clean_exit(standard, terminal, monkeypatch):
+    retraction(standard, 1)
+    monkeypatch.setattr(review_queue, "verified", lambda *a: None)
+    assert batch(standard) == EXIT_PARTIAL
+    assert "could not be checked" in terminal.text and terminal.prompts == []
 
 
 def test_a_changed_record_comes_back_stale_and_the_rest_goes_ahead(standard, terminal):
@@ -185,13 +246,31 @@ def test_only_a_retraction_can_be_accepted_and_anything_can_be_rejected(standard
     [row] = review_batch.waiting(standard).rows
     row.item = dict(row.item, action="supersede", successor={"claim": "New words."})
     assert row.why_not == "only a retraction can be accepted here"
-    text = "\n".join(review_batch.describe(row))
-    assert "New wording: New words." in text and "not accept it" in text
+    assert "not accept it" in "\n".join(review_batch.describe(row))
+    row.item["review_tier"], row.item["action"] = 3, "retract"
+    assert row.why_not == "it is marked for a review of its own"
     found = review_batch.Waiting(rows=[row])
     terminal.answers = ["1", "reject 1"]
     accept, reject, statement = review_batch.ask(found)
     assert (accept, reject, statement) == ([], [row], None)
     assert not any("Accept which" in p for p in terminal.prompts)
+
+
+def test_a_change_shows_every_field_it_would_set(standard):
+    """The same lines as a single review, so nothing is rejected unseen."""
+    rid = standard.capture(basic_input(claim="Old words.", subject="test/words")).id
+    base = {"id": "a-001", "target": rid, "base_sha256": "0" * 64, "review_tier": 1, "evidence": [
+        {"ref": "session:x", "authority": "agent", "observed_at": "2026-12-01", "quote": "Seen here."}],
+        "reasoning": "It moved."}
+    for item, texts in (
+            (dict(base, action="supersede", successor={"claim": "New words."}), ["successor claim: New words."]),
+            (dict(base, action="amend", depends_on=[{"id": "other-record", "sha256": "1" * 64}]),
+             ["Replace dependencies from", "other-record"]),
+            (dict(base, action="add", record={"claim": "Added.", "subject": "test/new"}),
+             ["proposed claim: Added.", "subject test/new"])):
+        shown = "\n".join(review_batch._details(standard, item, "RUN", set()))
+        for text in texts + ["It moved.", "Seen here."]:
+            assert text in shown, (item["action"], text)
 
 
 def test_a_record_that_cannot_be_shown_cannot_be_accepted(standard, terminal):
@@ -234,7 +313,7 @@ def test_it_needs_a_person_at_a_terminal(standard, capsys, monkeypatch):
 
 
 @pytest.mark.parametrize("extra", [["RUN"], ["--accept", "a"], ["--queue"], ["--format", "json"],
-                                   ["--statement", "a=b"], ["--outcomes"]], ids=lambda e: e[0])
+                                   ["--statement", "a=b"], ["--outcomes"], ["--confirm-as-person"]], ids=lambda e: e[0])
 def test_it_takes_no_other_decision_options(standard, terminal, capsys, extra):
     assert main(["--store", str(standard.root), "review", "--batch", *extra]) == EXIT_REFUSED
     assert "refused" in capsys.readouterr().err and terminal.prompts == []
@@ -261,6 +340,16 @@ def test_a_warning_the_person_did_not_see_stops_that_run(standard, terminal, mon
     out = review_batch.record(standard, [row], [], WHY)
     assert "a warning you were not shown" in out.failed[0][2]
     assert head(standard) == before and active(standard, rid)
+
+
+def test_a_warning_shown_for_another_item_does_not_count(standard, terminal, monkeypatch):
+    [retraction(standard, n) for n in range(2)]
+    rows = review_batch.waiting(standard).rows
+    rows[0].warning = "Startup impact: the same words."
+    monkeypatch.setattr(review, "delivery_warning", lambda *a, **kw: "Startup impact: the same words.")
+    out = review_batch.record(standard, rows, [], WHY)
+    assert [run for run, _ in out.applied] == [rows[0].run]
+    assert [run for run, *_ in out.failed] == [rows[1].run]
 
 
 @pytest.mark.parametrize("text,numbers", [("", []), ("1 3-5, 7", [1, 3, 4, 5, 7]), (" 2,1 ", [1, 2])])
