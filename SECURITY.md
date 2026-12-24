@@ -126,6 +126,11 @@ constrained" and avoids "enforced" for that reason.
   includes, declares hooks (`hook.<name>.*`), and `doctor` reports them. Filters configured in the store's own git
   config or .gitattributes still run when records are added, so never open
   a store directory you did not create.
+- **Not proof that each item in a batch was read.** `tendmem review --batch`
+  prints every proposal and takes one typed phrase for up to 20 of them. A
+  person can confirm without reading them all, and one reason is saved with
+  each. It accepts retractions only, which hide a memory and add nothing,
+  and refuses a proposal that is no longer the one shown.
 - **Not protected against concurrent local tampering.** Another local
   process changing the store's parent directories while the kernel works
   (for example swapping one for a link during `init`) is out of scope. So
