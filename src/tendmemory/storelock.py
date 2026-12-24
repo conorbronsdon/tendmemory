@@ -152,7 +152,8 @@ An id is not used again while a process has the file open, so if the writer
 that recorded this id still ran, we could not have locked the file."""
 
 child_kwargs.__doc__ = """subprocess arguments that make a child hold the locks this thread holds.
-Every git command that can run during a write takes them."""
+Every git command that can change the store takes them. One that only reads
+objects may not: it leaves nothing for the next write to trip on."""
 
 
 # --------------------------------------------------------------- the owner file

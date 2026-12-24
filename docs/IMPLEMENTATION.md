@@ -2922,8 +2922,8 @@ the owner: format, command name, process id, start time and which system it
 ran on. The command's arguments are never written, since they can hold a
 claim.
 
-`storelock.child_kwargs` gives the lock to each git command a write runs
-(`pass_fds`, or an inheritable handle on Windows). A byte-range lock would
+`storelock.child_kwargs` gives the lock to each git command that can change
+the store (`pass_fds`, or an inheritable handle on Windows). A byte-range lock would
 not do on Windows, because a child does not share it. The locks are kept per
 thread, so a read on another thread of `tendmem ui` never picks one up. Git's
 automatic maintenance already runs in the foreground (`_store_git_args`), so

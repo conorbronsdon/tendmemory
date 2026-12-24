@@ -156,8 +156,13 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
     if via is not None and (via not in DECISION_CHANNELS or person is None):
         raise _err("a decision channel goes with a person check other than the terminal")
 
+    # Read once: the attempt runs again after the question, and an iterator
+    # would be empty by then. Each attempt gets its own lists to change.
+    accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
+    confirm_successors = list(confirm_successors or [])
+
     def attempt(check):
-        return _decide(store, run, accept, reject, acknowledge, resolve, statements, successors,
+        return _decide(store, run, list(accept), list(reject), list(acknowledge), resolve, statements, successors,
                        confirm_successors, check, via, shown, terminal=person is None)
 
     if person is not None:
@@ -167,7 +172,6 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
 
 def _decide(store, run, accept, reject, acknowledge, resolve, statements, successors, confirm_successors,
             check, via, shown, terminal) -> dict:
-    accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
     resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
     with store._lock():
         store._require_receipted_config()
