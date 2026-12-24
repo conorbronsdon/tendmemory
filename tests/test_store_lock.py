@@ -490,6 +490,27 @@ def at_prompt(monkeypatch):
     return state
 
 
+def test_a_reset_is_refused_when_the_window_changed_during_the_question(standard, at_prompt):
+    """An unrelated memory does not count, a new pass or decision does."""
+    at_prompt["during"] = lambda: writes(standard)
+    cur.reset_flag_only(standard, confirm_as_person=True)
+    rid = standard.capture(basic_input()).id
+    run = cur.retract(standard, rid, "withdrawn")
+    at_prompt["during"] = lambda: review.decide(standard, run.run, reject=[run.items[0]["id"]],
+                                                person=lambda *a: None)
+    before = commits(standard)
+    with pytest.raises(person.PersonRequired, match="changed while you were asked"):
+        cur.reset_flag_only(standard, confirm_as_person=True)
+    assert commits(standard) == before + 1  # the decision, and no reset
+
+
+def test_a_review_given_iterators_still_records_after_the_question(standard, at_prompt):
+    rid = standard.capture(basic_input()).id
+    run = cur.retract(standard, rid, "withdrawn")
+    review.decide(standard, run.run, reject=(i["id"] for i in run.items), confirm_as_person=True)
+    assert at_prompt["asked"] == 1
+
+
 def test_another_write_goes_ahead_while_a_review_waits_for_its_answer(standard, at_prompt):
     rid = standard.capture(basic_input()).id
     run = cur.retract(standard, rid, "withdrawn")

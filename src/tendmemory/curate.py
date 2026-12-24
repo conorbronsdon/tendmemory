@@ -334,11 +334,18 @@ def flag_only(store, curator):
 
 def reset_flag_only(store, confirm_as_person):
     from .person import ask_outside_lock
+    from .review_queue import audit_history
 
     def attempt(check):
         with store._lock():
             store._require_receipted_config()
-            check("reset", "Resetting flag-only mode and its acceptance window")
+            # What the window is counted from: a pass, a decision or another
+            # reset made during the question is not what the person answered.
+            audit = audit_history(store)
+            window = [[r["kind"], r.get("seq")] for _, r in audit.counted
+                      if isinstance(r, dict) and r.get("kind") in ("pass", "review", "apply", "flag-only-reset")]
+            check("reset", "Resetting flag-only mode and its acceptance window",
+                  bind=digest([cfg.accept_floor(store.config), window, audit.tracked]))
             receipt = store._write_receipt({"kind": "flag-only-reset", "by": store.config["principal"]})
             _commit(store, [receipt], "tendmem budget: reset flag-only mode")
 
