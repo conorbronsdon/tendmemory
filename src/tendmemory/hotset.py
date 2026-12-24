@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 from collections import Counter
 from dataclasses import dataclass
 
@@ -31,6 +30,7 @@ from . import authority as auth
 from . import config as cfg
 from .read_receipts import record_load
 from .recall import inline
+from .staging import make_file
 from .store import SOURCE_UNREADABLE_LABEL, StoreError, _git, derived_write_problem
 from .textsafe import visible
 
@@ -232,7 +232,7 @@ def _write(store, text) -> bool:
     except (OSError, UnicodeDecodeError):
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".INDEX-")
+    fd, tmp = make_file(path.parent, ".INDEX-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)

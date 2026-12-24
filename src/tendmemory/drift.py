@@ -37,7 +37,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +46,7 @@ import yaml
 from . import selectors
 from .reader import is_local_ref
 from .recordfile import read_text
+from .staging import make_file
 
 CHECKER_ENV = "TENDMEM_CONTEXT_DRIFT"
 SUBJECT_PREFIX = "ssot/"
@@ -262,7 +262,7 @@ def _queue(store_root, marked: dict, at: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         # A fresh temporary file, never a fixed name: a link planted at a
         # fixed name would be followed to whatever it points at.
-        fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        fd, tmp = make_file(path.parent, path.name + ".", ".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline=chr(10)) as fh:
                 fh.write(json.dumps(current, indent=2, sort_keys=True) + chr(10))

@@ -1669,6 +1669,10 @@ def _run(args) -> int:
     except (StoreError, cfg.ConfigError, ValueError) as exc:
         print("refused: %s" % exc, file=sys.stderr)
         return EXIT_REFUSED
+    except PermissionError as exc:
+        # A store under a read-only sandbox, or one another account owns.
+        print("refused: access denied%s" % (": %s" % exc.filename if exc.filename else ""), file=sys.stderr)
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":

@@ -33,9 +33,9 @@ import json
 import os
 import re
 import stat
-import tempfile
 from datetime import timezone
 
+from .staging import make_file
 from .store import StoreError
 
 ENV_CAPTURE = "TENDMEM_CAPTURE"
@@ -132,7 +132,7 @@ def turn_off(store) -> dict:
             "since": store.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     path = marker_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".capture-off-")
+    fd, tmp = make_file(path.parent, ".capture-off-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(data, fh)

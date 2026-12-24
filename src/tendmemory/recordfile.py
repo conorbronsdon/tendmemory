@@ -15,13 +15,13 @@ import contextlib
 import copy
 import os
 import re
-import tempfile
 from contextvars import ContextVar
 from pathlib import Path
 
 import yaml
 
 from .spans import span_digest
+from .staging import make_file
 
 DELIM = "---"
 
@@ -206,7 +206,7 @@ def _write_fd(fd, data) -> None:
 
 def _staged(path: Path, data: bytes) -> Path:
     """data in a fresh temporary file beside path, fsynced and closed."""
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tendmem-", suffix=".tmp")
+    fd, tmp = make_file(path.parent, ".tendmem-", ".tmp")
     try:
         try:
             _write_fd(fd, data)

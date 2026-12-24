@@ -23,7 +23,6 @@ import string
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,6 +44,7 @@ from .recordfile import (
 )
 from .schema import RECORD_SCHEMA, key_label
 from .spans import file_digest, span_digest
+from .staging import make_dir
 from .textsafe import invisible_characters
 
 LAYOUT = ("records", "history", "review", "inbox", "proposals", "receipts", "eval/fixtures")
@@ -1006,7 +1006,7 @@ class Store:
         # Everything is built in a fresh directory beside the target, then
         # moved into place. A failure removes only that directory, so init
         # never deletes anything it did not create itself.
-        staging = Path(tempfile.mkdtemp(dir=str(root.parent), prefix=".tendmem-init-"))
+        staging = Path(make_dir(root.parent, ".tendmem-init-"))
         made = (os.lstat(staging), os.path.normcase(os.path.realpath(staging)))
         try:
             _, pending = cls._init_files(staging, config, profile, import_mode, clock, runtime,
