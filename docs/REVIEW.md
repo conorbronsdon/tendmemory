@@ -35,7 +35,9 @@ run and checks each run again. A run that changed in that moment is refused,
 and the ones before it stay recorded. If something fails partway, Tend says
 what was done and what was not. Run the same command again to finish. It
 does not ask again about changes you already accepted, including any
-retraction accepted earlier with `tendmem review` and not applied yet.
+retraction accepted earlier with `tendmem review` and not applied yet. A
+decision that also accepted other kinds of change is left for its own
+`tendmem apply`.
 
 ## Find work across runs
 

@@ -19,6 +19,7 @@ from .credentials import credential_findings
 
 LIMIT = 20  # the default cap on proposals per pass; more than this is not read
 STATEMENT_CHARS = 500
+PARTIAL = "Some runs could not be checked and are left out. Run tendmem doctor."
 
 
 def _err(msg):
@@ -370,9 +371,12 @@ def run(store) -> Outcome:
         raise person.PersonRequired("review --batch needs a person at an interactive terminal")
     found = waiting(store)
     if found.partial:
-        _show(["Some runs could not be checked and are left out. Run tendmem doctor."])
-    if found.accepted:
-        _show(["%s you already accepted will be applied." % _count(sum(len(ids) for _, _, ids in found.accepted),
+        _show([PARTIAL])
+    # Only what is announced here is applied: a decision made elsewhere while
+    # the person reads the list waits for the next batch.
+    accepted = found.accepted
+    if accepted:
+        _show(["%s you already accepted will be applied." % _count(sum(len(ids) for _, _, ids in accepted),
                                                                     "change")])
     out, answer = Outcome(partial=found.partial), None
     if found.rows:
@@ -381,7 +385,9 @@ def run(store) -> Outcome:
             while answer is None and found.more:
                 passed |= {(row.run, row.id) for row in found.rows}
                 found = waiting(store, passed)
-                out.partial = out.partial or found.partial
+                if found.partial and not out.partial:
+                    out.partial = True
+                    _show([PARTIAL])
                 if not found.rows:
                     break
                 _show(["", "The next ones:"])
@@ -390,11 +396,11 @@ def run(store) -> Outcome:
             raise person.PersonRequired("stopped before you confirmed; nothing was recorded") from None
         if answer is None:
             _show(["Nothing chosen, so no decision was recorded."])
-    elif not found.accepted:
+    elif not accepted:
         _show(["Nothing is waiting that a batch can cover."])
     accept, reject, statement = answer or ([], [], None)
     try:
-        record(store, accept, reject, statement, found.accepted, out)
+        record(store, accept, reject, statement, accepted, out)
     finally:
         if out.through or out.problems:
             _show(report(out))

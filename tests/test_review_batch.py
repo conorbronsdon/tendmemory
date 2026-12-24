@@ -314,6 +314,43 @@ def test_choosing_none_moves_on_to_the_next_ones(standard, terminal, monkeypatch
     assert [row.run for row in left.rows] == order and left.more == 2
 
 
+def test_a_retraction_accepted_elsewhere_while_paging_is_left_for_next_time(standard, terminal, monkeypatch):
+    monkeypatch.setattr(review_batch, "LIMIT", 2)
+    [retraction(standard, n) for n in range(3)]
+    last = [row for row in review_batch.waiting(standard, {
+        (row.run, row.id) for row in review_batch.waiting(standard).rows}).rows]
+    [other] = last
+
+    def accepted_elsewhere():
+        review.decide(standard, other.run, accept=[other.id], statements={other.id: WHY}, person=lambda *a: None)
+        return ""
+
+    terminal.answers = ["", accepted_elsewhere]
+    assert batch(standard) == 0
+    assert terminal.answers == [] and "Applied" not in terminal.text
+    assert active(standard, other.item["target"])
+    terminal.answers = ["", ""]
+    assert batch(standard) == 0
+    assert "1 change you already accepted will be applied." in terminal.text
+    assert not active(standard, other.item["target"])
+
+
+def test_a_run_that_cannot_be_checked_while_paging_is_said_once(standard, terminal, monkeypatch):
+    monkeypatch.setattr(review_batch, "LIMIT", 1)
+    [retraction(standard, n) for n in range(3)]
+    real = review_batch.waiting
+
+    def later_partial(store, passed=()):
+        found = real(store, passed)
+        found.partial = bool(passed)
+        return found
+
+    monkeypatch.setattr(review_batch, "waiting", later_partial)
+    terminal.answers = [""] * 6
+    assert batch(standard) == EXIT_PARTIAL
+    assert terminal.answers == [] and terminal.text.count(review_batch.PARTIAL) == 1
+
+
 def test_a_run_changed_after_the_first_check_is_refused_alone(standard, terminal, monkeypatch):
     [retraction(standard, n) for n in range(2)]
     rows = review_batch.waiting(standard).rows
