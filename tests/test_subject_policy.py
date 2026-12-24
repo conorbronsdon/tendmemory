@@ -115,6 +115,6 @@ def test_changed_config_is_not_overwritten_while_confirming(mstore, monkeypatch)
 
     monkeypatch.setattr(person, "is_interactive", lambda: True)
     monkeypatch.setattr(person, "ask", alter)
-    with pytest.raises(StoreError, match="config.yaml changed"):
+    with pytest.raises(StoreError, match="edited by hand"):
         mstore.config_confirm(req, True)
     assert b"preserve this edit" in (mstore.root / "config.yaml").read_bytes()
