@@ -134,11 +134,12 @@ the message says which command has it and what to do.
 - **Another command is running.** Wait for it, or answer the question it is
   asking in its terminal. Closing that terminal also ends it.
 - **The last write stopped partway.** Tend lists the files with changes that
-  are not committed. In the store folder, run `git reset -q` so that nothing
-  is staged, then look with `git status` and `git diff`. To undo, put each
-  changed file back with `git checkout -- PATH` and delete each new file
-  listed under "Untracked files". If the change is right, commit it instead.
-  If `git status` does not list a file Tend names, an ignore rule or an index
+  are not committed. In the store folder, look at them with `git status`,
+  `git diff --cached` (staged) and `git diff` (not staged). If the change is
+  right, commit it. To undo it, first copy anything you want to keep, since
+  this discards staged text too. Run `git reset -q`, put each changed file
+  back with `git checkout -- PATH`, and delete each new file listed under
+  "Untracked files". If `git status` does not list a file Tend names, an ignore rule or an index
   flag hides it: look with `git status --ignored` and `git ls-files -v`.
   Then run your command again. An interrupted `tendmem erase` is the
   exception: run the same erase again to finish it.

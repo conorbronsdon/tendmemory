@@ -65,6 +65,8 @@ if sys.platform == "win32":
                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
     _k32.CreateFileW.restype = wintypes.HANDLE
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _FILE_ID_INFO = 18
 
     def _acquire(path):
         """Open path sharing it with nobody. Unlike a byte-range lock, this
@@ -85,6 +87,15 @@ if sys.platform == "win32":
     def _release(handle):
         _k32.CloseHandle(handle)
 
+    def _file_id(handle) -> str | None:
+        class FileIdInfo(ctypes.Structure):
+            _fields_ = [("volume", ctypes.c_uint64), ("id", ctypes.c_ubyte * 16)]
+
+        found = FileIdInfo()
+        if not _k32.GetFileInformationByHandleEx(handle, _FILE_ID_INFO, ctypes.byref(found), ctypes.sizeof(found)):
+            return None
+        return "%x:%s" % (found.volume, bytes(found.id).hex()) if any(found.id) else None
+
     def child_kwargs() -> dict:
         handles = getattr(_held, "locks", None)
         if not handles:
@@ -98,6 +109,9 @@ else:
     _NO_LOCKS = {errno.ENOLCK, errno.ENOSYS, errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP}
 
     def _acquire(path):
+        """Lock path. Another file can be put in its place while this one is
+        opened and locked. Then the lock is on a file no other write will
+        try, so it does not count."""
         fd = os.open(str(path), os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -108,6 +122,13 @@ else:
             if exc.errno in _NO_LOCKS:
                 raise _Unsupported from None
             raise
+        try:
+            current = os.stat(str(path), follow_symlinks=False)
+        except FileNotFoundError:
+            current = None
+        if current is None or not os.path.samestat(current, os.fstat(fd)):
+            _release(fd)
+            return None
         return fd
 
     def _release(fd):
@@ -117,9 +138,18 @@ else:
             fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
+    def _file_id(fd) -> str | None:
+        found = os.fstat(fd)
+        return "%x:%x" % (found.st_dev, found.st_ino) if found.st_ino else None
+
     def child_kwargs() -> dict:
         fds = getattr(_held, "locks", None)
         return {"pass_fds": tuple(fds)} if fds else {}
+
+_file_id.__doc__ = """Which file this handle has open, as opposed to a copy of it, or None.
+Asked of the handle and not the path, which can come to name another file.
+An id is not used again while a process has the file open, so if the writer
+that recorded this id still ran, we could not have locked the file."""
 
 child_kwargs.__doc__ = """subprocess arguments that make a child hold the locks this thread holds.
 Every git command that can run during a write takes them."""
@@ -183,20 +213,9 @@ def _system() -> dict:
     return out
 
 
-def _file_id(path) -> str | None:
-    """Which file this is, as opposed to a copy of it. An id is not used
-    again while a process has the file open, so if the writer that recorded
-    this id still ran, we could not have locked the file that has it now."""
-    try:
-        found = os.stat(path, follow_symlinks=False)
-    except OSError:
-        return None
-    return "%d:%d" % (found.st_dev, found.st_ino) if found.st_ino else None
-
-
 def _owner(locked_file, erases=None) -> dict:
     """locked_file is the _file_id of the file we locked, or None."""
-    return {"format": FORMAT, "os_locked": locked_file is not None, "locked_file": locked_file,
+    return {"format": FORMAT, "os_locked": bool(locked_file), "locked_file": locked_file,
             "command": command, "erases": erases, "pid": os.getpid(),
             "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "system": _system()}
 
@@ -307,7 +326,7 @@ def hold(git_dir, left_behind, erases=None):
         locks.append(handle)
     try:
         gone = None
-        locked_file = None if handle is None else _file_id(Path(git_dir) / OS_LOCK)
+        locked_file = None if handle is None else _file_id(handle)
         ours = _bytes(_owner(locked_file, erases))
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
