@@ -32,11 +32,11 @@ import os
 import re
 import shlex
 import stat
-import tempfile
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .staging import make_file
 from .store import Store, StoreError
 
 EXIT_NONE, EXIT_AFFECTED, EXIT_CONFIG = 0, 1, 2
@@ -70,7 +70,7 @@ def replace_file(path, text: str, what: str) -> Path:
     then rename it into place, so the write never follows a link there."""
     path = Path(path)
     _regular_or_absent(path, what)
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
+    fd, tmp = make_file(path.parent, "." + path.name + ".")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline=chr(10)) as fh:
             fh.write(text)

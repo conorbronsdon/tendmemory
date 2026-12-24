@@ -38,11 +38,11 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import yaml
 
+from .staging import make_dir
 from .store import Store, StoreError, git_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -283,7 +283,7 @@ def _restore_fixture(path, fixture_name, *, workspace_commit=None):
             if fixture_name.count("/") != 1 or base != "eval/fixtures/" + fixture_name.split("/")[0]:
                 raise StoreError("isolated correction runs require a public fixture")
             if sources:
-                scratch = Path(tempfile.mkdtemp(prefix="fixture-sources-", dir=path.parent)).resolve()
+                scratch = Path(make_dir(path.parent, "fixture-sources-")).resolve()
                 for rel in sources:
                     dest = scratch / rel.removeprefix(base + "/sources/")
                     data = _committed(rel, commit)
