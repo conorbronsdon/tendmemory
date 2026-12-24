@@ -1054,6 +1054,7 @@ def cmd_retract(args) -> int:
     item = result.items[0]
     print("run %s: %s %s for %s" % (result.run, item["id"], item["action"], args.id))
     print("nothing is retracted until a person reviews it (`tendmem review %s`) and it is applied" % result.run)
+    print("to decide several at once, a person can run `tendmem review --batch` in a terminal")
     return 0
 
 
