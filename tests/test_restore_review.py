@@ -99,8 +99,10 @@ def tree(root):
 
 
 def snapshot(store):
-    # The restore epoch is a counter that is never deleted (choice 50).
-    gitdir = sorted(p.name for p in (store.root / ".git").iterdir() if p.name != "tendmem-restore.epoch")
+    # The restore epoch is a counter that is never deleted (choice 50), and
+    # the file the store lock is taken on stays between writes (decision 54).
+    gitdir = sorted(p.name for p in (store.root / ".git").iterdir()
+                    if p.name not in ("tendmem-restore.epoch", "tendmem.oslock"))
     return (tree(store.root), git(store.root, "status", "--porcelain", "--untracked-files=all"),
             git(store.root, "rev-parse", "HEAD"), gitdir)
 
