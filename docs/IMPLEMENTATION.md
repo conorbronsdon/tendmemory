@@ -2930,24 +2930,29 @@ automatic maintenance already runs in the foreground (`_store_git_args`), so
 it cannot keep the lock after a write. On Linux and macOS a finished write
 also unlocks explicitly.
 
-A `tendmem.lock` found while holding the first lock was left by a write that
-has ended, provided its text says it held that lock and it names this running
-system. That takes the same operating system and host name, and proof that the
-two share locks: the same kernel boot id and mount namespace on Linux, the
-same boot session on macOS, and the same machine id on Windows, where the file
-server itself enforces an open with no sharing. A missing value is never a
-match. A lock from before a restart is left for a person, because two cloned
-machines look the same as one that restarted. `Store._left_behind` then
-decides. It refuses, and leaves the file so later writes are refused too, when
-there is an unfinished restore, a git lock file, a history rewrite scrub had
-started, or an uncommitted change under a path the kernel writes. `scrub`
-marks the owner file before it moves a ref, and the mark stays if the scrub is
-killed or fails. An erase may follow an interrupted erase of the same record,
-and `restore-recover` an unfinished restore, because they finish them. If
-something is still left when they are done, the old owner file goes back. A
-file that is empty, unreadable or from another system is never taken over.
-Where the file system has no such lock, only `tendmem.lock` is used and none
-is ever taken over.
+A `tendmem.lock` found while holding the first lock is followed only when its
+writer must have locked the same file and has therefore ended. Its text has to
+say that it held an operating system lock, and name both the file it locked
+(device and file id) and this running system: the operating system and host
+name, the kernel boot id and mount namespace on Linux, the boot session on
+macOS, and the machine id and exact start time on Windows. A file id is not
+used again while a process has the file open, so a copy of the store, or a
+lock file a sync tool copied into one, does not match. A missing value is
+never a match, and a lock from before a restart is left for a person. So is a
+file that is empty or unreadable. Where the file system has no such lock, only
+`tendmem.lock` is used and none is ever followed.
+
+`Store._left_behind` then decides. It refuses, and leaves the file so later
+writes are refused too, when there is an unfinished restore, a git lock file,
+a history rewrite scrub had started, or an uncommitted change under a path the
+kernel writes. `Store._differs_from_head` looks for those with a temporary index
+read from HEAD, because plain `git status` leaves out ignored files and files
+flagged assume-unchanged or skip-worktree. It also compares the real index
+with HEAD. `scrub` marks the owner file before it moves a ref, and the mark
+stays if the scrub is killed or fails. An erase may follow an interrupted
+erase of the same record, and `restore-recover` an unfinished restore, because
+they finish them, but not past a git lock file. If something is still left
+when they are done, the old owner file goes back.
 
 `person.ask_outside_lock` runs a write up to its question, lets the lock go,
 asks, and runs the write again from the start. The answer counts only if the

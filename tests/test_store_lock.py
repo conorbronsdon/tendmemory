@@ -10,6 +10,7 @@ import contextlib
 import itertools
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import pytest
 
 from tendmemory import person, review, scrub, storelock
 from tendmemory import curate as cur
-from tendmemory.store import StoreError
+from tendmemory.store import Store, StoreError
 
 from conftest import basic_input, git
 
@@ -70,7 +71,9 @@ def lock_file(store):
 
 def left_by(store, **over):
     """The owner file of a write on this system that has ended."""
-    owner = dict(storelock._owner(True), command="review", pid=1)
+    oslock = store.root / ".git" / "tendmem.oslock"
+    oslock.touch()
+    owner = dict(storelock._owner(storelock._file_id(oslock)), command="review", pid=1)
     owner.update(over)
     lock_file(store).write_bytes(storelock._bytes(owner))
     return owner
@@ -290,6 +293,73 @@ def test_a_lock_from_a_system_that_may_not_share_ours_is_refused(standard, chang
     with pytest.raises(StoreError, match="cannot tell whether that one is still running"):
         writes(standard)
     assert lock_file(standard).exists()
+
+
+def test_an_owner_file_copied_from_another_copy_of_the_store_is_refused(standard, tmp_path):
+    """The other copy's writer holds the other copy's lock, not ours."""
+    other = tmp_path / "copy"
+    shutil.copytree(standard.root, other)
+    with Store(other)._lock():
+        shutil.copyfile(other / ".git" / "tendmem.lock", lock_file(standard))
+        with pytest.raises(StoreError, match="cannot tell"):
+            writes(standard)
+        assert lock_file(standard).exists()
+
+
+@pytest.mark.parametrize("locked_file", [None, "1:1"])
+def test_an_owner_that_locked_another_file_is_refused(standard, locked_file):
+    left_by(standard, locked_file=locked_file)
+    with pytest.raises(StoreError, match="cannot tell"):
+        writes(standard)
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_change_an_index_flag_hides_still_stops_the_next_write(standard, flag):
+    rid = writes(standard)
+    path = standard._record_path(rid)[1]
+    name = path.relative_to(standard.root).as_posix()
+    git(standard.root, "update-index", flag, name)
+    left_by(standard)
+    assert writes(standard)  # the flag alone is no reason to refuse
+    left_by(standard)
+    path.write_text(path.read_text(encoding="utf-8") + "half\n", encoding="utf-8", newline="\n")
+    assert not git(standard.root, "status", "--porcelain").strip()
+    with pytest.raises(StoreError, match="not committed: " + name):
+        writes(standard)
+
+
+def test_a_new_file_an_ignore_rule_hides_still_stops_the_next_write(standard):
+    exclude = standard.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("*.half\n", encoding="utf-8")
+    left_by(standard)
+    (standard.root / "records" / "new.half").write_text("x", encoding="utf-8")
+    assert not git(standard.root, "status", "--porcelain").strip()
+    with pytest.raises(StoreError, match="not committed: records/new.half"):
+        writes(standard)
+
+
+def test_a_change_only_in_the_index_stops_the_next_write(standard):
+    rid = writes(standard)
+    path = standard._record_path(rid)[1]
+    before = path.read_bytes()
+    path.write_bytes(before + b"half\n")
+    git(standard.root, "add", "-A")
+    path.write_bytes(before)
+    left_by(standard)
+    with pytest.raises(StoreError, match="not committed: records/"):
+        writes(standard)
+
+
+def test_a_git_lock_stops_restore_recovery_too(standard, monkeypatch):
+    left_by(standard)
+    monkeypatch.setattr(standard, "_unfinished_restore", lambda: "a restore is unfinished")
+    with standard._lock(unfinished_restore_ok=True):
+        pass
+    left_by(standard)
+    (standard.root / ".git" / "index.lock").write_text("", encoding="utf-8")
+    with pytest.raises(StoreError, match="git left"), standard._lock(unfinished_restore_ok=True):
+        pass
 
 
 def test_two_systems_with_nothing_to_tell_them_apart_do_not_share_locks(standard, monkeypatch):
