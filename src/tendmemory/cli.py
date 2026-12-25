@@ -773,6 +773,8 @@ def cmd_adapter(args) -> int:
         return adapters.session_start(_store(args))
     if args.adapter_cmd == "claude-code-start":
         return adapters.claude_code_start(_store, args)
+    if args.adapter_cmd == "claude-code-question":
+        return adapters.claude_code_question(_store, args)
     raise AssertionError(args.adapter_cmd)
 
 
@@ -854,7 +856,13 @@ def cmd_config(args) -> int:
                 print("# pending %s: %s=%s" % (req["id"], req["key"], req["value"]))
         return 0
     if args.config_cmd == "set":
-        return _print_change(store.config_change(args.key, args.value))
+        change = store.config_change(args.key, args.value)
+        code = _print_change(change)
+        if args.key == cfg.CHAT_KEY and change["status"] == "pending":
+            from .review_chat import ASK, TURN_ON
+
+            print("Or, in Claude Code with Tend's hooks, the person can confirm with a click. " + ASK % TURN_ON)
+        return code
     if args.config_cmd == "profile":
         return _print_change(store.config_change("profile", args.name))
     if args.config_cmd == "confirm":
@@ -950,7 +958,7 @@ def cmd_review(args) -> int:
 
     if args.queue:
         from . import review_queue
-        if (args.batch or args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
+        if (args.batch or args.chat or args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
                 or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
                 or args.confirm_as_person or args.format not in ("text", "json")):
             raise StoreError("use review --queue without a run or decision options. Use text or json")
@@ -960,13 +968,20 @@ def cmd_review(args) -> int:
         else:
             print(review_queue.render(data))
         return EXIT_PARTIAL if data["partial"] else 0
-    if args.batch:
-        from . import review_batch
-        if (args.run is not None or args.outcomes or args.follow_up is not None or args.accept or args.reject
-                or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
+    if args.batch or args.chat:
+        from . import review_batch, review_chat
+        if (args.batch and args.chat or args.run is not None or args.outcomes or args.follow_up is not None
+                or args.batch and (args.accept or args.reject) or args.acknowledge or args.resolve or args.statement or args.successor or args.confirm_successor
                 or args.confirm_as_person or args.format != "text"):
-            raise StoreError("use review --batch on its own. It asks for your decisions")
-        out = review_batch.run(_store(args))
+            raise StoreError("use review --batch on its own, and review --chat with only --accept and --reject")
+        if args.chat:
+            sid = os.environ.get("TENDMEM_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+            try:
+                out = review_chat.show(_store(args), sid, args.accept, args.reject)
+            except review_chat.NotRecorded as exc:
+                raise StoreError(str(exc)) from None
+        else:
+            out = review_batch.run(_store(args))
         return _status(out.through, out.problems) or (EXIT_PARTIAL if out.partial else 0)
     if args.run is None:
         raise StoreError("supply a review run ID, or use tendmem review --queue or tendmem review --batch")
@@ -1528,6 +1543,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--queue", action="store_true", help="show pending work and apply failures across runs")
     s.add_argument("--batch", action="store_true",
                    help="go through waiting changes at a terminal and confirm your decisions once")
+    s.add_argument("--chat", action="store_true",
+                   help="list waiting changes for an agent to show, or pass on the numbers the person named with "
+                   "--accept and --reject. The person confirms with a click in Claude Code")
     s.add_argument("--format", choices=("text", "diff", "json", "html"), default="text")
     s.add_argument("--outcomes", action="store_true", help="show checked apply outcomes without changing any decision")
     s.add_argument("--follow-up", metavar="ITEM", help="request a fresh flag for a stale or refused item")
@@ -1642,7 +1660,7 @@ def _add_cli_surface(sub) -> None:
     s.set_defaults(func=cmd_sample)
 
     s = sub.add_parser("adapter", help="entry points the runtime adapters in adapters/ call")
-    s.add_argument("adapter_cmd", choices=("claude-code-start", "session-start"))
+    s.add_argument("adapter_cmd", choices=("claude-code-start", "claude-code-question", "session-start"))
     s.set_defaults(func=cmd_adapter)
 
     s = sub.add_parser("session", help="this session's capture switch: status, or capture-off")

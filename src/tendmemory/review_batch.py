@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import config as cfg
 from . import person, proposals, review, review_queue
 from .credentials import credential_findings
 
@@ -113,7 +114,10 @@ def _details(store, item, run, ancestors) -> list:
     retraction's kind and reason, have lines of their own in describe."""
     lines = review._render_item(store, item, None, False, run, ancestors)[2:]
     skip = ("  Startup impact:", "  retraction:", "  reason given:")
-    return [text[2:] for text in lines if not text.startswith(skip)]
+    change = {"merge": ("Keep this memory instead", "survivor"),
+              "down_weight": ("New rank factor (1 is unchanged)", "factor")}.get(item["action"])
+    return (["%s: %s" % (change[0], item[change[1]])] if change else []) + [
+        text[2:] for text in lines if not text.startswith(skip)]
 
 
 def _one_line(text) -> str:
@@ -247,12 +251,13 @@ def check(store, rows) -> None:
             done = proposals.decided(store, run, data, audit=audit)
             for row in (r for r in rows if r.run == run):
                 if row.id in done or row.id not in items or proposals.digest(items[row.id]) != row.digest:
-                    raise _err("%s in %s changed or was decided after it was shown. Nothing was recorded. Run "
-                               "tendmem review --batch again" % (row.id, run))
+                    raise _err("%s in %s changed or was decided after it was shown. Nothing was recorded. List "
+                               "them again" % (row.id, run))
 
 
 @dataclass
 class Outcome:
+    withdrawn: set = field(default_factory=set)  # memories this answer withdrew
     applied: list = field(default_factory=list)   # (run, item)
     rejected: list = field(default_factory=list)
     failed: list = field(default_factory=list)    # (run, item, why)
@@ -290,7 +295,7 @@ def _apply(store, run, sha, ids, out: Outcome) -> None:
     out.failed += [(run, r["id"], "; ".join(r["reasons"])) for r in result.stale + result.refused]
 
 
-def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
+def record(store, accept, reject, statement, accepted=(), out=None, via="batch") -> Outcome:
     """Record and apply a confirmed batch, one run after another. Each run is
     its own decision and its own commit, so a failure in one leaves the
     others as they are. out is filled as it goes: when this raises, it says
@@ -315,12 +320,23 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
         no = [row for row in reject if row.run == run]
         ids = [row.id for row in yes + no]
 
-        def confirmed(phrase, what, detail, rows=tuple(yes)):
-            # The person has answered. This runs under the store lock, and a
-            # warning they were not shown for that very item stops the run.
+        def confirmed(phrase, what, detail, rows=tuple(yes), every=tuple(yes + no)):
+            # The person has answered. This runs under the store lock. A
+            # memory that no longer reads as they saw it, or a warning they
+            # were not shown for that very item, stops the run.
+            if via == "chat" and not cfg.chat_approval(store.config):
+                raise person.PersonRequired("deciding in the chat was turned off")
+            for row in every:
+                target = row.item["target"]
+                if target not in out.withdrawn and row.record != review.preview_record(
+                        store, target, row.item.get("base_sha256")):
+                    raise person.PersonRequired("the memory %s changed after it was shown" % target)
             shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
             new = [text for text in (detail or "").split("\n") if text and text not in shown]
-            for row in rows:
+            for row in every:
+                if row.item["target"] in out.withdrawn:
+                    continue
+                # One that is gone is fine: they were told more, not less.
                 now = review.delivery_warning(store, row.item)
                 if now and now != row.warning:
                     new.append(now)
@@ -330,7 +346,7 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
         reached(run, ids)
         try:
             decision = review.decide(store, run, accept=[r.id for r in yes], reject=[r.id for r in no],
-                                     statements={r.id: statement for r in yes}, person=confirmed, via="batch",
+                                     statements={r.id: statement for r in yes}, person=confirmed, via=via,
                                      shown={r.id: r.digest for r in yes + no})
         except (StoreError, proposals.ProposalError, person.PersonRequired) as exc:
             out.failed += [(run, iid, _why(exc)) for iid in ids]
@@ -343,10 +359,11 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
         out.rejected += [(run, row.id) for row in no]
         if yes:
             _apply(store, run, decision["review_sha256"], [r.id for r in yes], out)
+            out.withdrawn |= {r.item["target"] for r in yes if (run, r.id) in out.applied}
     return out
 
 
-def report(out: Outcome) -> list:
+def report(out: Outcome, again="tendmem review --batch") -> list:
     lines = []
     if out.applied:
         lines.append("Applied %s." % _count(len(out.applied), "accepted change"))
@@ -361,7 +378,7 @@ def report(out: Outcome) -> list:
     for run, iid in out.not_reached:
         lines.append("Not reached: %s in %s." % (iid, run))
     if out.unsure or out.unapplied or out.not_reached:
-        lines.append("Run tendmem review --batch again to finish. It will not ask again about what is already done.")
+        lines.append("Run %s again to finish. It will not ask again about what is already done." % again)
     return lines
 
 

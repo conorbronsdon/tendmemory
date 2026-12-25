@@ -39,6 +39,36 @@ retraction accepted earlier with `tendmem review` and not applied yet. A
 decision that also accepted other kinds of change is left for its own
 `tendmem apply`.
 
+## Decide with a click in the chat
+
+In Claude Code you can decide with a click, with nothing to type and no
+terminal. It is off until you turn it on:
+
+1. Add the two `AskUserQuestion` hooks from the
+   [Claude Code adapter](../adapters/claude-code/README.md) and start a new
+   session. Your agent can do this for you.
+2. Ask your agent to turn on deciding in the chat, and click **Turn it on**.
+
+Then ask what is waiting. Your agent shows you the list, and you say what you
+want in your own words, such as "withdraw all but the fourth". Tend shows a
+card with each memory, the reason given and any warning, and a button such as
+**Withdraw 7 memories**. Nothing is recorded until you click it. **Not now**,
+closing the card or writing something else changes nothing. A long list is
+split into up to four questions on one card, each with its own button.
+
+Tend writes the card itself, so check the card and not the agent's summary.
+Tend then says what it did, with each memory's text.
+
+You can withdraw memories this way and reject any proposed change, as in a
+batch. Everything else still needs a terminal or `tendmem ui --approve`. The
+text of the button is saved as your statement with each memory you withdraw,
+since you wrote none.
+
+**What you give up:** this is a weaker check than the terminal. A program or
+agent that can run commands as you could imitate your click, including the
+one that turns this on. Turn it off at any time by asking, or with
+`tendmem config set chat_approval off`. That needs no confirmation.
+
 ## Find work across runs
 
 From the store directory, use either form without a run ID.

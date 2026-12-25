@@ -796,6 +796,19 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 # ------------------------------------------------------------ show
 
 
+_VIA = {"browser": "in the browser", "batch": "in a batch at a terminal", "chat": "by a click in the chat"}
+
+
+def decided_via(store, path) -> str:
+    """How the person confirmed a decision, from the commit that recorded it."""
+    from .store import _git
+
+    message = _git(store.root, "log", "-1", "--format=%B", "--", path.relative_to(store.root).as_posix(),
+                   check=False).stdout or ""
+    named = re.findall(r"^via: (\w+)$", message, re.M)
+    return _VIA.get(named[-1], "in a way this version does not know") if named else "at a terminal"
+
+
 @refuses_unfinished_restore
 def show(store, run: str, fmt: str = "text", only=None, data=None):
     """only: render that one item and nothing else of the run (no other
@@ -827,6 +840,8 @@ def show(store, run: str, fmt: str = "text", only=None, data=None):
         out.append("[gate rejected | %s %s | %s | target %s]" % (r.get("origin"), r.get("index"), r.get("action"),
                                                                r.get("target")))
         out += ["  " + reason for reason in r.get("reasons") or []]
+    if only is None:
+        out += ["[decision %d | confirmed %s]" % (seq, decided_via(store, path)) for seq, path, _ in data["decisions"]]
     return visible("\n".join(out) + "\n")
 
 

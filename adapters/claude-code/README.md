@@ -21,6 +21,11 @@ restatement of what the session read from outside.
    with your store's path in place of `/path/to/store`. It sets:
    - `TENDMEM_STORE` and `TENDMEM_RUNTIME` for every hook and shell call;
    - a `SessionStart` hook that runs `tendmem adapter claude-code-start`;
+   - `PreToolUse` and `PostToolUse` hooks for Claude Code's question tool
+     that run `tendmem adapter claude-code-question`. They let you
+     [decide with a click in the chat](../../docs/REVIEW.md#decide-with-a-click-in-the-chat).
+     They act only on questions headed "Tend", and record nothing until you
+     turn that on;
    - a `permissions.deny` rule so the agent's Read tool cannot open the
      store's `history/` directory. Retired records are history; default
      reads never return them. The pattern takes an absolute path after
