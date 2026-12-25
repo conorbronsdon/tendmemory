@@ -246,9 +246,9 @@ def _decoded_strings(text: str):
     JSON is read as pairs, so a value under a repeated key is seen. Anything
     else is read as YAML events, not values: a scalar inside a set or a key,
     under a repeated key, behind a tag, in a later document or ahead of a
-    syntax error is still an event. The scan stops at a depth no loader
-    reaches (each level takes two Python frames or more), because its cost
-    grows with the square of the depth."""
+    syntax error is still an event. Past a depth no loader reaches (each
+    level takes two Python frames or more) it raises RecursionError, because
+    the scan's cost grows with the square of the depth."""
     try:
         stack = [json.loads(text, object_pairs_hook=list)]
     except (ValueError, RecursionError):
@@ -262,9 +262,11 @@ def _decoded_strings(text: str):
                 elif isinstance(event, yaml.CollectionStartEvent):
                     depth += 1
                     if depth > deepest:
-                        return
+                        raise RecursionError
                 elif isinstance(event, yaml.CollectionEndEvent):
                     depth -= 1
+        except RecursionError:
+            raise
         except Exception:  # noqa: BLE001 - not YAML from here on: nothing more decodes from it
             pass
         return
@@ -281,10 +283,13 @@ def echoes(text: str, token) -> bool:
     string a selector would decode from it. Rendering as JSON escapes a `"`
     or a `\\` in the token (and a YAML file can spell it with escapes), and
     a json_path selector decodes it back, so the decoded strings are checked
-    too."""
+    too. Text nested too deeply to check counts as holding it."""
     if not isinstance(token, str) or not token or not isinstance(text, str):
         return False
-    return token in text or any(token in value for value in _decoded_strings(text))
+    try:
+        return token in text or any(token in value for value in _decoded_strings(text))
+    except RecursionError:
+        return True
 
 
 def _lone_surrogate(value) -> bool:

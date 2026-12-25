@@ -1278,14 +1278,25 @@ def test_an_escaped_token_is_found_wherever_a_yaml_file_holds_it(text):
     assert not gh.echoes(text.format("glpat\\x2dANOTHERvalue"), token)
 
 
-def test_the_token_check_stays_fast_on_deep_nesting():
+def test_text_nested_too_deeply_to_check_counts_as_holding_the_token():
     """No loader reads this deep, and a full scan would take minutes."""
     import time
 
     start = time.monotonic()
     for text in ("[" * 200_000, "- " * 200_000, "{a: " * 200_000):
-        assert not gh.echoes(text, "glpat-SENTINELdeepTOKEN000000000")
+        assert gh.echoes(text, "glpat-SENTINELdeepTOKEN000000000")
     assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize("depth", [100, 5000])
+def test_an_escaped_token_after_a_deep_value_is_found(depth):
+    token = "glpat-SENTINELdeepTOKEN000000000"
+    text = "deep: %s0%s\nnote: \"%s\"\n" % ("[" * depth, "]" * depth, "glpat\\x2dSENTINELdeepTOKEN000000000")
+    assert token not in text and gh.echoes(text, token)
+
+
+def test_ordinary_nesting_does_not_count_as_a_token():
+    assert not gh.echoes("deep: %s0%s\nnote: x\n" % ("[" * 100, "]" * 100), "glpat-SENTINELdeepTOKEN000000000")
 
 
 def test_an_escaped_token_under_a_duplicate_json_key_is_found():
