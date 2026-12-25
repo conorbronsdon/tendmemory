@@ -85,6 +85,8 @@ def show(store, sid, accept=(), reject=()) -> Outcome:
             yes, no = (parse_numbers(" ".join(given), len(listed)) for given in (accept, reject))
         except ValueError as exc:
             raise _err("%s. Run tendmem review --chat for the list" % exc) from None
+        if not yes and not no:
+            raise _err("name the numbers the person chose, from the list tendmem review --chat prints")
         if set(yes) & set(no):
             raise _err("%d is in both. Nothing was saved" % min(set(yes) & set(no)))
         draft = {"accept": [listed[n - 1] for n in yes], "reject": [listed[n - 1] for n in no]}
@@ -151,9 +153,6 @@ def _rows(store, draft) -> tuple:
             ancestors = review.startup_ancestors(store, [item])
             row = Row(run, item, digest, review.preview_record(store, item["target"], item.get("base_sha256")),
                       review.delivery_warning(store, item, ancestors=ancestors), _details(store, item, run, ancestors))
-            if row.record is None and item["action"] != "add":
-                raise NotRecorded("the memory behind %s in %s changed or cannot be shown here. Use tendmem review %s "
-                                  "at a terminal" % (iid, run, run))
             if side == "accept" and row.why_not:
                 raise NotRecorded("%s in %s cannot be accepted in the chat: %s. Use tendmem review %s at a terminal"
                                   % (iid, run, row.why_not, run))
@@ -174,15 +173,21 @@ def _review_questions(store, draft) -> tuple:
             # Left out: where to accept it, and the run and item ids.
             about = [text for text in rest if not text.startswith(("You can reject this here, not accept it", "From: "))]
             block = "\n".join(line(text) for text in [
-                "Withdraw this memory" if side == 0 else "Reject this change, so the memory stays as it is: " + first]
+                "%d. %s" % (sum(map(len, blocks)) + 1, "Withdraw this memory" if side == 0 else "%s: %s" % (
+                    "Reject this, so it is not added" if row.item["action"] == "add" else
+                    "Reject this change, so the memory stays as it is", first))]
                 + ["   " + text for text in about])
             if groups[-1][0] + groups[-1][1] and len(_text(groups[-1], blocks[-1] + [block])) + 40 > MAX_TEXT:
                 groups.append(([], []))
                 blocks.append([])
             groups[-1][side].append(row)
             blocks[-1].append(block)
+    # The client reports an answer by the question's text, so no two may be
+    # the same. The numbers above run on across the card and see to that.
     questions = [_question(_text(group, told), _label(group), "Record this as my decision.")
                  for group, told in zip(groups, blocks)]
+    if len({q["question"] for q in questions}) != len(questions):
+        raise NotRecorded("two questions on the card would read the same")
     if len(questions) > MAX_QUESTIONS or any(len(q["question"]) > MAX_TEXT for q in questions):
         raise NotRecorded("that is too much to read on one card. Pass on fewer numbers at a time, or use tendmem "
                           "review --batch in a terminal")
@@ -292,8 +297,8 @@ def after(store, data) -> str:
             raise
         out.failed.append(("this answer", "stopped", str(exc) or type(exc).__name__))
     said = report(out, again="tendmem review --chat")
-    done = {**dict.fromkeys(out.applied, "Withdrawn"), **dict.fromkeys(out.rejected, "Rejected, memory unchanged")}
-    said += ["%s: %s" % (done[row.run, row.id], _one_line((row.record or {}).get("claim")) or row.item["target"])
+    done = {**dict.fromkeys(out.applied, "Withdrawn"), **dict.fromkeys(out.rejected, "Rejected")}
+    said += ["%s: %s" % (done[row.run, row.id], _one_line((row.record or row.item.get("record") or {}).get("claim")) or row.item["target"])
              for row in chosen if (row.run, row.id) in done]
     if out.applied:
         said.append("To bring a withdrawn memory back, capture it again.")

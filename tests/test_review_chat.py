@@ -10,11 +10,12 @@ from datetime import timedelta
 import pytest
 
 from tendmemory import config as cfg
+from tendmemory import curate as cur
 from tendmemory import person, proposals, review, review_batch, review_chat
 from tendmemory.cli import EXIT_PERSON, EXIT_REFUSED, main
 from tendmemory.store import Store, StoreError
 
-from conftest import git
+from conftest import basic_input, git
 from test_review_batch import active, head, retraction
 
 SID = "session-one"
@@ -115,7 +116,7 @@ def test_one_click_withdraws_seven_and_rejects_one(chat):
             assert "Memory: Fact %d." % n in text and "Reason given: Old fact %d." % n in text
     said = chat.click(question)
     assert "Applied 7 accepted changes." in said and "Rejected 1 change." in said
-    assert said.count("Withdrawn: Fact") == 7 and said.count("Rejected, memory unchanged: Fact") == 1
+    assert said.count("Withdrawn: Fact") == 7 and said.count("Rejected: Fact") == 1
     assert [active(store, rid) for rid in order] == [n == 3 for n in range(8)]
     assert git(store.root, "log", "--format=%B").count("via: chat") == 9  # turning it on, and eight runs
     assert not git(store.root, "status", "--porcelain").strip() and not store.lint().errors
@@ -242,7 +243,7 @@ def test_nothing_is_asked_before_the_agent_passes_on_a_choice(chat):
 
 @pytest.mark.parametrize("args, why", [
     (["--accept", "3"], "not a number from the list"), (["--accept", "x"], "not a number"),
-    (["--accept", "1", "--reject", "1"], "in both"), (["--accept", "1", "--accept", "1"], "there twice")])
+    (["--accept", ""], "name the numbers"), (["--accept", "1", "--reject", "1"], "in both"), (["--accept", "1", "--accept", "1"], "there twice")])
 def test_a_choice_that_is_not_on_the_list_is_refused(chat, args, why):
     for n in range(2):
         retraction(chat.store, n)
@@ -269,6 +270,68 @@ def test_a_long_list_is_split_and_each_button_covers_its_own_part(chat, monkeypa
     for row in rows:
         assert active(chat.store, row.item["target"]) == (row not in first)
     assert len(review_batch.waiting(chat.store).rows) == 6 - len(first)
+
+
+def test_proposals_that_read_the_same_take_a_click_each(chat, monkeypatch):
+    made = [chat.store.capture(basic_input(claim="Same.", subject="test/same-%d" % n)).id for n in range(2)]
+    for rid in made:
+        cur.retract(chat.store, rid, "withdrawn", reason="Old.")
+    one = review_chat.describe
+    monkeypatch.setattr(review_chat, "describe", lambda row: [t for t in one(row) if not t.startswith("About: ")])
+    chat.choose("--accept", "1-2")
+    longest = len(chat.ask()["question"])
+    monkeypatch.setattr(review_chat, "MAX_TEXT", longest - 5)
+    questions = chat.ask()
+    assert len(questions) == 2 and questions[0]["question"] != questions[1]["question"]
+    assert "Applied 1 accepted change." in chat.click(questions, questions[0]["options"][0]["label"], "Not now")
+    assert sorted(active(chat.store, rid) for rid in made) == [False, True]
+
+
+def test_questions_that_read_the_same_are_not_shown(chat, monkeypatch):
+    for n in range(2):
+        retraction(chat.store, n)
+    chat.choose("--accept", "1-2")
+    monkeypatch.setattr(review_chat, "MAX_TEXT", 150)
+    monkeypatch.setattr(review_chat, "_text", lambda group, blocks: "Same?" + " " * (0 if len(blocks) < 2 else 150))
+    assert "would read the same" in chat.ask()
+
+
+def test_rejecting_an_addition_says_it_is_not_added(monkeypatch):
+    item = {"id": "a", "action": "add", "target": "new", "record": {"claim": "Added.", "subject": "test/new"}}
+    row = review_batch.Row("run", item, "d", None, None, ["claim: Added."])
+    monkeypatch.setattr(review_chat, "_rows", lambda store, draft: ([], [row]))
+    [question], _ = review_chat._review_questions(None, {})
+    assert "1. Reject this, so it is not added: Add a memory\n   claim: Added." in question["question"]
+    assert "stays as it is" not in question["question"]
+
+
+@pytest.mark.parametrize("side", ["--accept", "--reject"])
+def test_a_memory_that_changes_right_before_the_write_stops_it(chat, monkeypatch, side):
+    rid, _ = retraction(chat.store, 1)
+    question, real, before = chat.choose(side, "1"), review_batch.check, head(chat.store)
+
+    def check(store, rows):
+        real(store, rows)
+        monkeypatch.setattr(review, "preview_record", lambda *a: {"claim": "Another."})
+
+    monkeypatch.setattr(review_batch, "check", check)
+    assert "changed after it was shown" in chat.click(question)
+    assert head(chat.store) == before and active(chat.store, rid)
+
+
+def test_turning_it_off_right_before_the_write_stops_it(chat, monkeypatch):
+    rid, _ = retraction(chat.store, 1)
+    question, real = chat.choose("--accept", "1"), review_batch.check
+    monkeypatch.setattr(review_batch, "check",
+                        lambda store, rows: (real(store, rows), store.config_change("chat_approval", "off")))
+    assert "was turned off" in chat.click(question) and active(chat.store, rid)
+
+
+def test_two_changes_to_one_memory_can_be_decided_together(chat):
+    rid, _ = retraction(chat.store, 1)
+    cur.retract(chat.store, rid, "never_true", reason="Again.")
+    said = chat.click(chat.choose("--accept", "1", "--reject", "2"))
+    assert "Applied 1 accepted change." in said and "Rejected 1 change." in said and not active(chat.store, rid)
 
 
 def test_too_much_for_one_card_is_refused(chat, monkeypatch):
@@ -370,7 +433,8 @@ def test_a_change_since_the_question_stops_every_item(chat, monkeypatch, side):
     refused(lambda p: p.setattr(review, "delivery_warning", lambda s, item, *a, **k: "Startup impact: new"
                                 if item["target"] == last.item["target"] else real(s, item, *a, **k)), "a warning changed")
     refused(lambda p: p.setattr(review, "preview_record", lambda s, rid, sha: None
-                                if rid == last.item["target"] else preview(s, rid, sha)), "changed or cannot be shown")
+                                if rid == last.item["target"] else preview(s, rid, sha)),
+            "cannot be shown here" if side == "--accept" else "changed since the question")
     refused(lambda p: review.decide(store, last.run, reject=[last.id], person=lambda *a: None),
             "changed or was decided")
 

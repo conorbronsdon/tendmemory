@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import config as cfg
 from . import person, proposals, review, review_queue
 from .credentials import credential_findings
 
@@ -318,9 +319,18 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
         no = [row for row in reject if row.run == run]
         ids = [row.id for row in yes + no]
 
-        def confirmed(phrase, what, detail, rows=tuple(yes)):
-            # The person has answered. This runs under the store lock, and a
-            # warning they were not shown for that very item stops the run.
+        def confirmed(phrase, what, detail, rows=tuple(yes), every=tuple(yes + no)):
+            # The person has answered. This runs under the store lock. A
+            # memory that no longer reads as they saw it, or a warning they
+            # were not shown for that very item, stops the run.
+            if via == "chat" and not cfg.chat_approval(store.config):
+                raise person.PersonRequired("deciding in the chat was turned off")
+            withdrawn = {row.item["target"] for row in accept if (row.run, row.id) in out.applied}  # by this answer
+            for row in every:
+                target = row.item["target"]
+                if target not in withdrawn and row.record != review.preview_record(
+                        store, target, row.item.get("base_sha256")):
+                    raise person.PersonRequired("the memory %s changed after it was shown" % target)
             shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
             new = [text for text in (detail or "").split("\n") if text and text not in shown]
             for row in rows:

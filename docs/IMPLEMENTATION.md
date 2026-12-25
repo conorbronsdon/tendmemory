@@ -2966,8 +2966,8 @@ accepts, so a run whose receipts do not check out is left out and said to be.
 chosen proposal under one lock (still undecided, same digest) and refuses the
 whole batch if any fails. It then calls `review.decide` with `shown` and
 `via="batch"`, and `review.apply`, one run at a time. Another writer can
-still get in between runs; `decide` compares the digest again, so that run
-is refused alone. A startup warning the person was not shown for that very
+still get in between runs; `decide` compares the digest again, and `record`
+the memory shown, so that run is refused alone. A startup warning the person was not shown for that very
 item also stops its run. Each item is printed with the lines a single review
 prints for it. A store or file error in one run is reported and the others go
 ahead. Any other error stops the batch after the same report.
@@ -2995,11 +2995,14 @@ It requires the same `tool_use_id`, the same questions and an exact button
 label, and refuses a card closed by a timeout (`afkTimeoutMs`). It then writes
 the questions again from the store and refuses everything if they differ,
 which covers a changed proposal, memory or warning. The rows go to
-`review_batch.record` with `via="chat"`, which checks them under the lock.
+`review_batch.record` with `via="chat"`. Under the lock, right before each run
+is written, that checks the proposals, the memories and the setting again.
 
 A question stays under 1,900 characters, since Claude Code's terminal is
 reported to cut one at 2,000. Rows that do not fit go to a further question
-on the same card, up to four. More than that is refused.
+on the same card, up to four. More than that is refused. Claude Code reports
+an answer by the question's text, so the items are numbered across the whole
+card and no two questions read the same.
 
 Turning the setting on uses `Store.confirm_chat_approval`, which confirms no
 other key and refuses if the configuration changed since the question.
