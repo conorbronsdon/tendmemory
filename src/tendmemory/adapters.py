@@ -204,17 +204,16 @@ def _export(values: dict) -> None:
               "session id or transcript" % type(exc).__name__, file=sys.stderr)
 
 
-def claude_code_prompt(store_factory, args) -> int:
-    """Claude Code's UserPromptSubmit hook: one line typed in the chat can
-    record a review decision (review_chat). Any other prompt is left alone,
-    before a store is opened."""
+def claude_code_question(store_factory, args) -> int:
+    """Claude Code's PreToolUse and PostToolUse hook for its question tool:
+    a click on a question Tend wrote can record a review decision
+    (review_chat). Any other question is left alone."""
     from . import review_chat
 
-    # The hook's input is UTF-8 whatever the console's code page is, and the
-    # person's reason is kept word for word.
+    # The hook's input is UTF-8 whatever the console's code page is.
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="strict")
-    out = review_chat.prompt_hook(lambda: store_factory(args), _hook_input())
+    out = review_chat.hook(lambda: store_factory(args), _hook_input())
     if out is not None:
         print(json.dumps(out))
     return 0

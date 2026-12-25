@@ -796,7 +796,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
 # ------------------------------------------------------------ show
 
 
-_VIA = {"browser": "in the browser", "batch": "in a batch at a terminal", "chat": "by a line typed in the chat"}
+_VIA = {"browser": "in the browser", "batch": "in a batch at a terminal", "chat": "by a click in the chat"}
 
 
 def decided_via(store, path) -> str:

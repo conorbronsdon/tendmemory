@@ -200,7 +200,7 @@ def _curation_problems(config: dict) -> list:
 
 
 def chat_approval(config) -> bool:
-    """Whether a line typed in the chat may record a review decision
+    """Whether a click in the chat may record a review decision
     (DESIGN decision 56). Absent is off, and only true itself is on."""
     return config.get(CHAT_KEY) is True
 
@@ -463,7 +463,7 @@ def loosening_reasons(old: dict, new: dict) -> list:
     # person. The curators are feature toggles either way. Absent keys are
     # compared as their defaults.
     if chat_approval(new) and not chat_approval(old):
-        reasons.append("lets a line typed in the chat record a review decision")
+        reasons.append("lets a click in the chat record a review decision")
     if accept_floor(new) < accept_floor(old):
         reasons.append("lowers curation.accept_floor")
     was, now = curation(old), curation(new)

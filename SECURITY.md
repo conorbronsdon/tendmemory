@@ -131,18 +131,17 @@ constrained" and avoids "enforced" for that reason.
   person can confirm without reading them all, and one reason is saved with
   each. It accepts retractions only, which hide a memory and add nothing,
   and refuses a proposal that is no longer the one shown.
-- **Not proof that a chat answer is yours.** With `chat_approval` on (it is
-  off by default, and turning it on takes the terminal check), a line typed
-  in the chat records review decisions. This is weaker than the terminal.
-  The agent shows you the list, so it can leave out or misdescribe a change;
-  the result names each memory it touched. Tend takes the line from Claude
-  Code's prompt hook and cannot verify where it came from. A process that
-  can run commands can pipe the same input to the hook command, and a
-  script, a scheduled prompt or another session may submit a line in the
-  right form. Tend refuses prompts Claude Code marks as not typed by a
-  person, but some versions do not mark them. It covers retractions and
-  rejections only. An agent that follows its rules cannot approve its own
-  proposal this way, and one that does not can also edit the files.
+- **Not proof that a click in the chat is yours.** With `chat_approval` on
+  (it is off by default), a click on a question in Claude Code records review
+  decisions. This is weaker than the terminal. Tend writes the question and
+  takes the answer from Claude Code's hooks, and it cannot verify who
+  answered. A process that can run commands can pipe the same input to the
+  hook command, and another hook or a program that hosts Claude Code can fill
+  in an answer. The click that turns the setting on has the same limits, so
+  the setting does not hold back an agent that sets out to forge one. An
+  agent that only asks the question cannot answer it for you: Claude Code
+  puts it to the person, and Tend refuses one that arrives with an answer.
+  It covers retractions and rejections only.
 - **Not protected against concurrent local tampering.** Another local
   process changing the store's parent directories while the kernel works
   (for example swapping one for a link during `init`) is out of scope. So

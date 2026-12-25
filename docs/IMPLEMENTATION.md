@@ -2977,22 +2977,32 @@ found again from the run itself, and the next batch applies it without
 asking, since `apply` needs no person. That covers only decisions that accept
 nothing but retractions.
 
-## Answers in the chat (DESIGN decision 56)
+## Clicks in the chat (DESIGN decision 56)
 
 `tendmem review --chat` (`review_chat.show`) prints what
-`review_batch.waiting` returns and saves the numbers in
-`.local/chat-review/SESSION.json`, untracked. Each number holds the run, item,
-proposal digest and warning. Printing again keeps the numbers of unchanged
-rows and gives new ones only to new rows, so a number is never reused. A
-file that cannot be read is an error and is not started over.
+`review_batch.waiting` returns and saves the list in
+`.local/chat-review/SESSION.json`, untracked. With `--accept` and `--reject`
+it saves the numbers as a draft. Numbers only carry the choice from the agent
+to Tend. What the person confirms is the question.
 
-`tendmem adapter claude-code-prompt` is the `UserPromptSubmit` hook. A prompt
-that does not start with `tend accept` or `tend reject` ends it before a store
-is opened. `parse` must account for the whole message, on one line. The rows
-are read again from runs `verified` accepts, compared by digest and passed to
-`review_batch.record` with `via="chat"`, which makes the same checks as a
-batch. The hook never blocks the prompt. It prints the result for the person
-(`systemMessage`) and for the agent (`additionalContext`).
+`tendmem adapter claude-code-question` is both hooks for `AskUserQuestion`.
+Before the question is shown, `before` refuses one that has answers filled in,
+comes from a subagent or is not one of the two texts it knows. It returns
+`permissionDecision: ask` with Tend's questions in `updatedInput`, and saves
+them with the `tool_use_id`. It never returns `allow`, which skips the person.
+After the answer, `after` takes the saved entry out first, so it counts once.
+It requires the same `tool_use_id`, the same questions and an exact button
+label, and refuses a card closed by a timeout (`afkTimeoutMs`). It then writes
+the questions again from the store and refuses everything if they differ,
+which covers a changed proposal, memory or warning. The rows go to
+`review_batch.record` with `via="chat"`, which checks them under the lock.
+
+A question stays under 1,900 characters, since Claude Code's terminal is
+reported to cut one at 2,000. Rows that do not fit go to a further question
+on the same card, up to four. More than that is refused.
+
+Turning the setting on uses `Store.confirm_chat_approval`, which confirms no
+other key and refuses if the configuration changed since the question.
 
 The setting is a top-level `chat_approval: true` in `config.yaml`, absent
 when off. Earlier versions ignore the key. `tendmem review RUN` reads how

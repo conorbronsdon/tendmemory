@@ -11,10 +11,19 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "PreToolUse": [
       {
+        "matcher": "AskUserQuestion",
         "hooks": [
-          { "type": "command", "command": "tendmem adapter claude-code-prompt", "timeout": 120 }
+          { "type": "command", "command": "tendmem adapter claude-code-question", "timeout": 120 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          { "type": "command", "command": "tendmem adapter claude-code-question", "timeout": 120 }
         ]
       }
     ]

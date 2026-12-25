@@ -1533,7 +1533,17 @@ class Store:
 
         return ask_outside_lock(confirm_as_person, lambda check: self._config_confirm(request_id, check))
 
-    def _config_confirm(self, request_id: str, check) -> dict:
+    def confirm_chat_approval(self, request_id: str, shown: str) -> None:
+        """Turn chat_approval on after the person clicked the question
+        review_chat wrote about it. No other setting can be confirmed this
+        way. shown is the digest of the configuration they were asked about."""
+        def clicked(phrase, what, detail=None, bind=None):
+            if bind != shown:
+                raise StoreError("the settings changed since the question was shown; nothing changed")
+
+        self._config_confirm(request_id, clicked, only=cfg.CHAT_KEY)
+
+    def _config_confirm(self, request_id: str, check, only=None) -> dict:
         with self._lock():
             self._require_receipted_config()
             pending = list(self.config.get("pending", []))
@@ -1541,6 +1551,8 @@ class Store:
             if not match:
                 raise StoreError("no pending request %s" % request_id)
             req = match[0]
+            if only is not None and req["key"] != only:
+                raise StoreError("request %s is confirmed at a terminal" % request_id)
             try:
                 new, notes = cfg.apply_change(self.config, req["key"], req["value"])
             except cfg.ConfigError as exc:
@@ -1561,7 +1573,7 @@ class Store:
             full = dict(new, pending=[r for r in pending if r["id"] != request_id])
             self._save_config(full, "confirm", self.config["principal"], request_id=request_id,
                               change={"key": req["key"], "value": req["value"]},
-                              message="tendmem config: confirm %s\n" % request_id)
+                              message="tendmem config: confirm %s\n%s" % (request_id, "\nvia: chat\n" if only else ""))
             return {"status": "applied", "notes": notes}
 
     def accept_hand_edit(self, confirm_as_person: bool) -> None:
