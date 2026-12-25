@@ -175,7 +175,7 @@ def _review_questions(store, draft) -> tuple:
             block = "\n".join(line(text) for text in [
                 "%d. %s" % (sum(map(len, blocks)) + 1, "Withdraw this memory" if side == 0 else "%s: %s" % (
                     "Reject this, so it is not added" if row.item["action"] == "add" else
-                    "Reject this change, so the memory stays as it is", first))]
+                    "Reject this change, so it is not made", first))]
                 + ["   " + text for text in about])
             if groups[-1][0] + groups[-1][1] and len(_text(groups[-1], blocks[-1] + [block])) + 40 > MAX_TEXT:
                 groups.append(([], []))

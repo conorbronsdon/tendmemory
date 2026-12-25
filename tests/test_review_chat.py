@@ -302,7 +302,6 @@ def test_rejecting_an_addition_says_it_is_not_added(monkeypatch):
     monkeypatch.setattr(review_chat, "_rows", lambda store, draft: ([], [row]))
     [question], _ = review_chat._review_questions(None, {})
     assert "1. Reject this, so it is not added: Add a memory\n   claim: Added." in question["question"]
-    assert "stays as it is" not in question["question"]
 
 
 @pytest.mark.parametrize("side", ["--accept", "--reject"])
@@ -319,6 +318,20 @@ def test_a_memory_that_changes_right_before_the_write_stops_it(chat, monkeypatch
     assert head(chat.store) == before and active(chat.store, rid)
 
 
+@pytest.mark.parametrize("side", ["--accept", "--reject"])
+def test_a_warning_that_appears_right_before_the_write_stops_it(chat, monkeypatch, side):
+    rid, _ = retraction(chat.store, 1)
+    question, real, before = chat.choose(side, "1"), review_batch.check, head(chat.store)
+
+    def check(store, rows):
+        real(store, rows)
+        monkeypatch.setattr(review, "delivery_warning", lambda *a, **k: "Startup impact: new")
+
+    monkeypatch.setattr(review_batch, "check", check)
+    assert "a warning you were not shown: Startup impact: new" in chat.click(question)
+    assert head(chat.store) == before and active(chat.store, rid)
+
+
 def test_turning_it_off_right_before_the_write_stops_it(chat, monkeypatch):
     rid, _ = retraction(chat.store, 1)
     question, real = chat.choose("--accept", "1"), review_batch.check
@@ -330,7 +343,9 @@ def test_turning_it_off_right_before_the_write_stops_it(chat, monkeypatch):
 def test_two_changes_to_one_memory_can_be_decided_together(chat):
     rid, _ = retraction(chat.store, 1)
     cur.retract(chat.store, rid, "never_true", reason="Again.")
-    said = chat.click(chat.choose("--accept", "1", "--reject", "2"))
+    question = chat.choose("--accept", "1", "--reject", "2")
+    assert "2. Reject this change, so it is not made: Withdraw this memory" in question["question"]
+    said = chat.click(question)
     assert "Applied 1 accepted change." in said and "Rejected 1 change." in said and not active(chat.store, rid)
 
 

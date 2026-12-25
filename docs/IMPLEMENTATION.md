@@ -2996,7 +2996,7 @@ label, and refuses a card closed by a timeout (`afkTimeoutMs`). It then writes
 the questions again from the store and refuses everything if they differ,
 which covers a changed proposal, memory or warning. The rows go to
 `review_batch.record` with `via="chat"`. Under the lock, right before each run
-is written, that checks the proposals, the memories and the setting again.
+is written, that checks the proposals, the memories, their warnings and the setting again.
 
 A question stays under 1,900 characters, since Claude Code's terminal is
 reported to cut one at 2,000. Rows that do not fit go to a further question

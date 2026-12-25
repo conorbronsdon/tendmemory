@@ -333,7 +333,9 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
                     raise person.PersonRequired("the memory %s changed after it was shown" % target)
             shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
             new = [text for text in (detail or "").split("\n") if text and text not in shown]
-            for row in rows:
+            for row in every:
+                if row.item["target"] in withdrawn:
+                    continue
                 now = review.delivery_warning(store, row.item)
                 if now and now != row.warning:
                     new.append(now)
