@@ -33,7 +33,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
 
 ### Known limits
 
-- Recall takes about two seconds on a 500-memory store on a Windows laptop
+- Recall takes about 0.7 seconds on a 500-memory store on a hosted Windows
+  machine and grows with the store. A busy laptop takes longer
   ([#117](https://github.com/conorbronsdon/tendmemory/issues/117)).
 - No results with a real model are published yet
   ([#118](https://github.com/conorbronsdon/tendmemory/issues/118)).
