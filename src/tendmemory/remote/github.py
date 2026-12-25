@@ -48,7 +48,6 @@ import json
 import os
 import re
 import ssl
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -240,28 +239,33 @@ def _failure(resp: Response) -> str | None:
     return FAIL + "unexpected status %d" % resp.status
 
 
+# The YAML selectors read about 330 levels at Python's usual recursion limit.
+_DEEPEST = 500
+
+
 def _decoded_strings(text: str):
     """Every string JSON or YAML decodes from text, keys included.
 
     JSON is read as pairs, so a value under a repeated key is seen. Anything
     else is read as YAML events, not values: a scalar inside a set or a key,
     under a repeated key, behind a tag, in a later document or ahead of a
-    syntax error is still an event. Past a depth no loader reaches (each
-    level takes two Python frames or more) it raises RecursionError, because
-    the scan's cost grows with the square of the depth."""
+    syntax error is still an event. A selector returns a !!binary value as
+    its text, which is what the event holds. Past _DEEPEST levels this raises
+    RecursionError, because the scan's cost grows with the square of the
+    depth."""
     try:
         stack = [json.loads(text, object_pairs_hook=list)]
     except (ValueError, RecursionError):
         import yaml
 
-        depth, deepest = 0, sys.getrecursionlimit() // 2
+        depth = 0
         try:
             for event in yaml.parse(text, Loader=yaml.SafeLoader):
                 if isinstance(event, yaml.ScalarEvent):
                     yield event.value
                 elif isinstance(event, yaml.CollectionStartEvent):
                     depth += 1
-                    if depth > deepest:
+                    if depth > _DEEPEST:
                         raise RecursionError
                 elif isinstance(event, yaml.CollectionEndEvent):
                     depth -= 1
