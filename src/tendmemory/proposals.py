@@ -486,7 +486,7 @@ def matches_saved_change(flag, item):
 # Recorded in the decision's commit message only: the decision record is a
 # closed shape older versions read, and an extra key would make them refuse
 # the whole run.
-DECISION_CHANNELS = ("browser",)
+DECISION_CHANNELS = ("browser", "batch")
 
 
 def _decision_shape(run: str, seq: int, data) -> None:

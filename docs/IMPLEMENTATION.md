@@ -2957,3 +2957,22 @@ when they are done, the old owner file goes back.
 `person.ask_outside_lock` runs a write up to its question, lets the lock go,
 asks, and runs the write again from the start. The answer counts only if the
 question and the digest of what it covers are the same the second time.
+
+## Batch review (DESIGN decision 55)
+
+`review_batch.waiting` reads proposals only from runs `review_queue.verified`
+accepts, so a run whose receipts do not check out is left out and said to be.
+`ask` prints and prompts without the store lock. `record` first checks every
+chosen proposal under one lock (still undecided, same digest) and refuses the
+whole batch if any fails. It then calls `review.decide` with `shown` and
+`via="batch"`, and `review.apply`, one run at a time. Another writer can
+still get in between runs; `decide` compares the digest again, so that run
+is refused alone. A startup warning the person was not shown for that very
+item also stops its run. Each item is printed with the lines a single review
+prints for it. A store or file error in one run is reported and the others go
+ahead. Any other error stops the batch after the same report.
+
+There is no batch receipt. A decision that was recorded and not applied is
+found again from the run itself, and the next batch applies it without
+asking, since `apply` needs no person. That covers only decisions that accept
+nothing but retractions.

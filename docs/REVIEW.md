@@ -4,6 +4,41 @@ A curator proposes changes. The person reviewing them decides what to keep.
 The HTML viewer gives you a printable snapshot of one run, including the
 current claims, proposed changes, evidence and decision status.
 
+## Go through several at once
+
+In a terminal, from the store directory:
+
+```sh
+tendmem review --batch
+```
+
+Tend lists up to 20 waiting changes, each with the memory, the kind of
+change, the reason given and any warning. You answer four questions:
+
+1. Which numbers to accept, such as `1 3-5`.
+2. Which numbers to reject.
+3. Why you accept them, in one sentence of your own. It is saved with each.
+4. A short phrase to confirm, such as `accept 7 reject 1`.
+
+Nothing is recorded until the phrase matches. Changes you do not name stay
+waiting. If there are more than 20, choose none to see the next ones.
+Accepted ones are applied straight away, so there is no separate apply step.
+
+You can accept retractions here, and reject any proposed change. A change
+with new wording, a flag or a conflict report needs a review of its own, and
+Tend prints the command for it. Erase, scrub and restore are never part of a
+batch.
+
+After you confirm, Tend checks every change you chose. If one was decided or
+altered since it was shown, nothing is recorded. It then records them run by
+run and checks each run again. A run that changed in that moment is refused,
+and the ones before it stay recorded. If something fails partway, Tend says
+what was done and what was not. Run the same command again to finish. It
+does not ask again about changes you already accepted, including any
+retraction accepted earlier with `tendmem review` and not applied yet. A
+decision that also accepted other kinds of change is left for its own
+`tendmem apply`.
+
 ## Find work across runs
 
 From the store directory, use either form without a run ID.
