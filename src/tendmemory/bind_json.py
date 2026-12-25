@@ -135,16 +135,14 @@ def summary(item):
     return f'Bind {item["target"]} source {binding["source"]} as {binding["type"]}. Keep the review date.'
 
 
-def confirm(store, item, confirm_as_person):
-    from .person import require_person
-
+def confirm(store, item, check):
     checked(store, item)
     binding = item["bind_json"]
     phrase = f'{item["target"]} source {binding["source"]} {binding["type"]}'
     source = item["evidence"][0]
     detail = json.dumps({"ref": source["ref"], "select": source["select"]}, sort_keys=True)
-    require_person(confirm_as_person, phrase, "Accepting this source amendment",
-                   detail=f"{NOTICE}\n{summary(item)}\n{detail}", consequence="binds the current value type")
+    check(phrase, "Accepting this source amendment", detail=f"{NOTICE}\n{summary(item)}\n{detail}",
+          consequence="binds the current value type", bind=digest(item))
 
 
 def _command(args):

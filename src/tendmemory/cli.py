@@ -18,6 +18,7 @@ from .reader import MAX_BYTES, decode
 from .recordfile import render_record_file
 from .textsafe import SafeStream
 from . import remote
+from . import storelock
 from .store import SOURCE_CHANGED_LABEL, SOURCE_UNREADABLE_LABEL, CaptureInput, CaptureRejected, NoRecord, NoStore, SourceInput, Store, StoreError, SubjectHeld, valid_id
 
 EXIT_REFUSED = 1
@@ -1656,6 +1657,7 @@ def main(argv=None) -> int:
 
 
 def _run(args) -> int:
+    storelock.command = getattr(args, "cmd", None)
     try:
         return args.func(args)
     except PersonRequired as exc:

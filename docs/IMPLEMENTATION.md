@@ -39,7 +39,8 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/authority.py` | Source stamping and the record's weakest-source authority |
 | `src/tendmemory/credentials.py` | Credential shapes rejected at capture |
 | `src/tendmemory/config.py` | Profiles, the module catalogue with dependencies, and loosening classification |
-| `src/tendmemory/person.py` | The person check for confirming a change that lowers protection |
+| `src/tendmemory/person.py` | The person check for confirming a change that lowers protection, and asking with the store lock released |
+| `src/tendmemory/storelock.py` | The store's write lock, and when a write may follow one that was killed |
 | `src/tendmemory/eligibility.py` | The one eligibility check for default reads; `Store.eligible()` wraps it with the file rules for every read path |
 | `src/tendmemory/quickcheck.py` | A compiled check that a record passes the schema; anything it does not accept goes to the full validator |
 | `src/tendmemory/selectors.py` | The six selector kinds, the exactly-once rule, and the linear-time regex matcher |
@@ -2910,3 +2911,49 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     records first, then sweeps output, receipts and store files for a
     sentinel token across hostile answers, asserting each command reached
     the reader.
+
+## The store lock (DESIGN decision 54)
+
+`storelock.hold` takes two things in order. `.git/tendmem.oslock` is locked
+through the operating system: `flock` on Linux and macOS, and on Windows a
+handle opened with no sharing. It stays on disk. `.git/tendmem.lock` is then
+created with `O_EXCL`, which is the only lock older versions know, and holds
+the owner: format, command name, process id, start time and which system it
+ran on. The command's arguments are never written, since they can hold a
+claim.
+
+`storelock.child_kwargs` gives the lock to each git command that can change
+the store (`pass_fds`, or an inheritable handle on Windows). A byte-range lock would
+not do on Windows, because a child does not share it. The locks are kept per
+thread, so a read on another thread of `tendmem ui` never picks one up. Git's
+automatic maintenance already runs in the foreground (`_store_git_args`), so
+it cannot keep the lock after a write. On Linux and macOS a finished write
+also unlocks explicitly.
+
+A `tendmem.lock` found while holding the first lock is followed only when its
+writer must have locked the same file and has therefore ended. Its text has to
+say that it held an operating system lock, and name both the file it locked
+(device and file id) and this running system: the operating system and host
+name, the kernel boot id and mount namespace on Linux, the boot session on
+macOS, and the machine id and exact start time on Windows. A file id is not
+used again while a process has the file open, so a copy of the store, or a
+lock file a sync tool copied into one, does not match. A missing value is
+never a match, and a lock from before a restart is left for a person. So is a
+file that is empty or unreadable. Where the file system has no such lock, only
+`tendmem.lock` is used and none is ever followed.
+
+`Store._left_behind` then decides. It refuses, and leaves the file so later
+writes are refused too, when there is an unfinished restore, a git lock file,
+a history rewrite scrub had started, or an uncommitted change under a path the
+kernel writes. `Store._differs_from_head` looks for those with a temporary index
+read from HEAD, because plain `git status` leaves out ignored files and files
+flagged assume-unchanged or skip-worktree. It also compares the real index
+with HEAD. `scrub` marks the owner file before it moves a ref, and the mark
+stays if the scrub is killed or fails. An erase may follow an interrupted
+erase of the same record, and `restore-recover` an unfinished restore, because
+they finish them, but not past a git lock file. If something is still left
+when they are done, the old owner file goes back.
+
+`person.ask_outside_lock` runs a write up to its question, lets the lock go,
+asks, and runs the write again from the start. The answer counts only if the
+question and the digest of what it covers are the same the second time.

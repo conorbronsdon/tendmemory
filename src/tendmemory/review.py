@@ -150,13 +150,28 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
     shown, when given, maps each decided item to the digest of the proposal
     the person read. It is compared under the store lock with the proposal
     this call records, so a proposal that changed since is refused."""
-    from .person import require_person
+    from .person import ask_outside_lock
     from .proposals import DECISION_CHANNELS
 
     if via is not None and (via not in DECISION_CHANNELS or person is None):
         raise _err("a decision channel goes with a person check other than the terminal")
 
+    # Read once: the attempt runs again after the question, and an iterator
+    # would be empty by then. Each attempt gets its own lists to change.
     accept, reject, acknowledge = list(accept or []), list(reject or []), list(acknowledge or [])
+    confirm_successors = list(confirm_successors or [])
+
+    def attempt(check):
+        return _decide(store, run, list(accept), list(reject), list(acknowledge), resolve, statements, successors,
+                       confirm_successors, check, via, shown, terminal=person is None)
+
+    if person is not None:
+        return attempt(lambda phrase, what, detail=None, bind=None: person(phrase, what, detail))
+    return ask_outside_lock(confirm_as_person, attempt)
+
+
+def _decide(store, run, accept, reject, acknowledge, resolve, statements, successors, confirm_successors,
+            check, via, shown, terminal) -> dict:
     resolve, statements, successors = dict(resolve or {}), dict(statements or {}), dict(successors or {})
     with store._lock():
         store._require_receipted_config()
@@ -240,13 +255,10 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
         detail = "\n".join(filter(None, notices))
-        if person is not None and any("bind_json" in items[iid] for iid in accept):
+        if not terminal and any("bind_json" in items[iid] for iid in accept):
             raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
-        if person is None:
-            require_person(confirm_as_person, run, "Recording review decisions on run %s" % run,
-                           detail or None)
-        else:
-            person(run, "Recording review decisions on run %s" % run, detail or None)
+        check(run, "Recording review decisions on run %s" % run, detail or None,
+              bind=digest([items[iid] for iid in named]))
         if reports or "original" in resolve.values():
             _require_verified(store, run, data)
         for iid in reports:
@@ -255,7 +267,7 @@ def decide(store, run, accept=(), reject=(), acknowledge=(), resolve=None, state
             if "bind_json" in items[iid]:
                 from .bind_json import confirm
 
-                confirm(store, items[iid], confirm_as_person)
+                confirm(store, items[iid], check)
 
         by, now = store.config["principal"], _ts(store)
         seq = len(decision_files(store, run)) + 1
