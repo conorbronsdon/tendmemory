@@ -35,7 +35,7 @@ from . import audit_json
 from . import authority as auth
 from . import config as cfg
 from .credentials import credential_findings
-from .eligibility import core_reasons, eligibility_reasons, with_recomputed_authority
+from .eligibility import core_reasons, eligibility_reasons
 from . import selectors
 from . import sidecar_capture
 from . import storelock
@@ -286,8 +286,14 @@ def commit_identity(root) -> dict:
 def _is_junction(path) -> bool:
     if hasattr(os.path, "isjunction"):
         return os.path.isjunction(path)
-    attrs = getattr(os.lstat(path), "st_file_attributes", 0)
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    return _junction_stat(os.lstat(path))
+
+
+def _junction_stat(st) -> bool:
+    """_is_junction, from an lstat result already in hand."""
+    if hasattr(os.path, "isjunction"):
+        return getattr(st, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
 def config_hooks(root) -> list:
@@ -339,14 +345,14 @@ def _crosses_a_link(root, path) -> bool:
         rel = Path(os.path.abspath(str(path))).relative_to(root)
     except ValueError:
         return True
-    current = root
+    current = str(root)
     for part in rel.parts[:-1]:
-        current = current / part
+        current = os.path.join(current, part)
         try:
             st = os.lstat(current)
         except OSError:
             return True
-        if stat.S_ISLNK(st.st_mode) or _is_junction(current) or not stat.S_ISDIR(st.st_mode):
+        if stat.S_ISLNK(st.st_mode) or _junction_stat(st) or not stat.S_ISDIR(st.st_mode):
             return True
     return False
 
@@ -361,7 +367,7 @@ def plain_file_under(root, path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_junction(path)
+    return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _junction_stat(st)
 
 
 def derived_write_problem(root, path) -> str | None:
@@ -370,6 +376,21 @@ def derived_write_problem(root, path) -> str | None:
     in a checkout, say) could carry a write onto a tracked file, so the
     file's directory must resolve to the same place under the store's own
     .derived/, and git must not track the file. Check before any mkdir."""
+    return derived_write_problems(root, [path])[path]
+
+
+def derived_write_problems(root, paths) -> dict:
+    """{path: derived_write_problem} for several files, asking git once when
+    it tracks none of them."""
+    root = Path(root)
+    found = {path: _derived_path_problem(root, path) for path in paths}
+    clear = [path for path, problem in found.items() if problem is None]
+    if clear and (len(clear) == 1 or _tracking_problem(root, clear)):
+        found.update((path, _tracking_problem(root, [path])) for path in clear)
+    return found
+
+
+def _derived_path_problem(root, path) -> str | None:
     root = Path(root)
     rel = Path(path).relative_to(root)
     try:
@@ -379,15 +400,20 @@ def derived_write_problem(root, path) -> str | None:
             return "the derived destination is not an ordinary file"
     except (OSError, RuntimeError):
         return "cannot resolve the derived destination"
+    return None
+
+
+def _tracking_problem(root, paths) -> str | None:
+    names = [Path(path).relative_to(root).as_posix() for path in paths]
     try:
-        listing = _git(root, "ls-files", "--", rel.as_posix(), check=False)
+        listing = _git(root, "ls-files", "--", *names, check=False)
         if listing.returncode:
             return "cannot verify that the derived file is untracked"
         tracked = listing.stdout.strip()
     except StoreError as exc:
         return str(exc)
     if tracked:
-        return "%s is tracked by git" % rel.as_posix()
+        return "%s is tracked by git" % ", ".join(names)
     return None
 
 
@@ -2480,8 +2506,9 @@ class Store:
             return Eligibility(None, None, ["unreadable record file: %s" % type(exc).__name__], unreadable=True)
         invalid_file = parsed_file_errors(record, body)
         lookup = self._lookup(memo)
+        stamp = []
         found = eligibility_reasons(record, today, lookup, authority_on,
-                                    _memo=memo["reasons"], _auth_memo=memo["authority"])
+                                    _memo=memo["reasons"], _auth_memo=memo["authority"], _stamp=stamp)
         # Check 7: a sensitive stub is returned only with its sidecar entry.
         # Its class is recomputed from the stub, which capture stamped at the
         # class the stub alone supports (choice N+16).
@@ -2506,7 +2533,7 @@ class Store:
             if mismatch:
                 found = [r + "; " + mismatch if r.startswith(STORED_ABOVE) else r for r in found]
             return Eligibility(record, body, found)
-        stamped, authority = with_recomputed_authority(record, lookup, authority_on, memo["authority"])
+        stamped, authority = stamp[0]
         # Never report more than the record claims for itself: a record
         # stored as untrusted stays untrusted even when its sources would
         # allow more. Returned authority is min(stored, recomputed).

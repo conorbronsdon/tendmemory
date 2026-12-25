@@ -47,6 +47,7 @@ forge a system of record.
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
@@ -296,21 +297,35 @@ class Remote:
         return self.github
 
 
+class _Live(Remote):
+    """Each reader is made at its first use: a store with no remote sources
+    never loads the HTTP client."""
+
+    def __init__(self, timeout: float, offline: bool):
+        self._timeout, self._offline = timeout, offline
+
+    @functools.cached_property
+    def github(self):
+        from . import github as gh
+
+        return gh.GitHubReader(gh.OfflineTransport() if self._offline else gh.LiveTransport(timeout=self._timeout))
+
+    @functools.cached_property
+    def gitlab(self):
+        from . import gitlab as gl
+
+        return gl.GitLabReader(gl.OfflineTransport() if self._offline else gl.LiveTransport(timeout=self._timeout))
+
+
 def live(timeout: float = 10.0) -> Remote:
     """The live GitHub and GitLab readers, each with its own token from the
     environment if one is set. Wired only by the CLI entry point."""
     import os
 
-    from . import gitlab as gl
-    from .github import GitHubReader, LiveTransport, OfflineTransport
-
     # TENDMEM_REMOTE_OFFLINE can only take reads away: every remote read
     # fails as "no network". The test suite sets it, so CI never calls
     # GitHub or GitLab.
-    if os.environ.get(OFFLINE_ENV, "").strip() not in ("", "0"):
-        return Remote(github=GitHubReader(OfflineTransport()), gitlab=gl.GitLabReader(gl.OfflineTransport()))
-    return Remote(github=GitHubReader(LiveTransport(timeout=timeout)),
-                  gitlab=gl.GitLabReader(gl.LiveTransport(timeout=timeout)))
+    return _Live(timeout, os.environ.get(OFFLINE_ENV, "").strip() not in ("", "0"))
 
 
 def recorded(directory) -> Remote:

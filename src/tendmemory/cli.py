@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import os
 import sys
@@ -1243,6 +1242,58 @@ def _json_arg(text):
     return value
 
 
+def _add_globals(p) -> None:
+    p.add_argument("--store", help="store directory (default: $TENDMEM_STORE or the current directory)")
+    p.add_argument("--runtime", help="runtime name for created_by and receipts (default: $TENDMEM_RUNTIME or cli)")
+
+
+def _add_recall(sub) -> None:
+    s = sub.add_parser("recall", help="look up eligible records, with read states")
+    s.add_argument("query", nargs="*",
+                   help="words to find: the question plus other likely words for the same thing")
+    s.add_argument("--batch", action="store_true",
+                   help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
+    s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
+    s.add_argument("--match", choices=("any", "all"), default="any", help="match any or all query words")
+    s.add_argument("--hot", action="store_true",
+                   help="load the hot set through the kernel (session start); takes no query")
+    s.add_argument("--resolve", action="store_true", help="read pointer targets now")
+    s.add_argument("--fresh", action="store_true", help="withhold unverified matches and read pointer targets now")
+    s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
+    s.add_argument("--read-budget", type=int, default=10, metavar="READS",
+                   help="source reads for read-time checks (default 10)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_recall)
+
+
+class _NotRecall(Exception):
+    """The full parser has to read this command line."""
+
+
+class _RecallParser(argparse.ArgumentParser):
+    """No help and no shortened options, so what this accepts, build_parser()
+    reads the same way. It exits and prints nothing."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**dict(kwargs, add_help=False, allow_abbrev=False))
+
+    def error(self, message):
+        raise _NotRecall
+
+
+def _parse(argv):
+    """The parsed command line. Building the full parser loads most of the
+    package, so a well-formed recall is read by a parser that knows only
+    recall. Everything else, errors and help included, gets the full one."""
+    quick = _RecallParser()
+    _add_globals(quick)
+    _add_recall(quick.add_subparsers(dest="cmd", required=True))
+    try:
+        return quick.parse_args(argv)
+    except _NotRecall:
+        return build_parser().parse_args(argv)
+
+
 def build_parser() -> argparse.ArgumentParser:
     import shutil
 
@@ -1288,6 +1339,8 @@ def build_parser() -> argparse.ArgumentParser:
             # argparse would list every command. Name the closest one instead.
             if action.dest != "cmd" or value in action.choices:
                 return super()._check_value(action, value)
+            import difflib
+
             close = difflib.get_close_matches(value, list(action.choices), n=1)
             self.error("unknown command %r. %s" % (value, "Did you mean %r?" % close[0] if close
                                                    else "Run tendmem --help to see them all."))
@@ -1296,8 +1349,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tendmem", formatter_class=CommandHelp,
         description=intro + "\n\n" + "\n".join(layout.format(*row) for row in examples))
     p.add_argument("--version", action="version", version="tendmem " + __version__)
-    p.add_argument("--store", help="store directory (default: $TENDMEM_STORE or the current directory)")
-    p.add_argument("--runtime", help="runtime name for created_by and receipts (default: $TENDMEM_RUNTIME or cli)")
+    _add_globals(p)
     commands = p.add_subparsers(dest="cmd", required=True, title="commands", metavar="COMMAND",
                                  parser_class=argparse.ArgumentParser)
 
@@ -1402,22 +1454,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="withhold unless sources verify now and any pointer resolves (implies --frame)")
     s.set_defaults(func=cmd_get)
 
-    s = sub.add_parser("recall", help="look up eligible records, with read states")
-    s.add_argument("query", nargs="*",
-                   help="words to find: the question plus other likely words for the same thing")
-    s.add_argument("--batch", action="store_true",
-                   help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
-    s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
-    s.add_argument("--match", choices=("any", "all"), default="any", help="match any or all query words")
-    s.add_argument("--hot", action="store_true",
-                   help="load the hot set through the kernel (session start); takes no query")
-    s.add_argument("--resolve", action="store_true", help="read pointer targets now")
-    s.add_argument("--fresh", action="store_true", help="withhold unverified matches and read pointer targets now")
-    s.add_argument("--budget", type=int, default=2000, metavar="TOKENS")
-    s.add_argument("--read-budget", type=int, default=10, metavar="READS",
-                   help="source reads for read-time checks (default 10)")
-    s.add_argument("--json", action="store_true")
-    s.set_defaults(func=cmd_recall)
+    _add_recall(sub)
 
     s = sub.add_parser("why", help="explain one record (history-class output, not evidence)")
     s.add_argument("id")
@@ -1674,7 +1711,7 @@ def main(argv=None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    args = build_parser().parse_args(argv)
+    args = _parse(argv)
     # Everything the kernel prints is escaped (textsafe): stored and source
     # text can never move the cursor or start a line that looks like a frame.
     saved = sys.stdout, sys.stderr

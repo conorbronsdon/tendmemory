@@ -22,7 +22,6 @@ commit with ids and counts, and emit a receipt, even when nothing applied.
 from __future__ import annotations
 
 import copy
-import difflib
 import os
 import re
 from dataclasses import dataclass, field
@@ -1043,6 +1042,8 @@ def _add_span_lines(store, evidence) -> list:
 
 
 def _diff(store, item, run) -> list:
+    import difflib
+
     try:
         writes = plan_writes(store, item, item, run)
     except (Refused, RecordFileError, OSError, KeyError, TypeError) as exc:
