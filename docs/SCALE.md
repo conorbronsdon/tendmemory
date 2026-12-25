@@ -200,8 +200,9 @@ already used the native parser.
 
 ## Less work before the first record
 
-Recall later stopped loading and repeating what it does not need. Nothing
-is saved between commands, so there is no stored copy to go stale. A
+Recall later stopped loading and repeating what it does not need. None
+of these changes stores a record, parsed or not, between commands. The
+source checks that recall already kept under `.derived/` are unchanged. A
 profile of one recall over 500 records on a Windows 11 laptop, before
 these changes, gave these approximate times in milliseconds.
 

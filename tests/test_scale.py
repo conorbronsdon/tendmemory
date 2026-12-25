@@ -213,7 +213,7 @@ def test_simple_frontmatter_and_the_yaml_it_leaves_to_the_loader():
     for text in [front, "claim: café", "claim: !!str yes", "a: &a key\nb: *a", "a: [1,2]",
                  "note: >\n  hello", "a: word # comment", "a: 'a\u0085b'",
                  "a: " + "x" * 9000]:
-        assert rf._load_frontmatter(text) == rf.yaml.safe_load(text)
+        assert repr(rf._load_frontmatter(text)) == repr(rf.yaml.safe_load(text))
 
 
 def test_record_examples_use_identical_yaml_values():

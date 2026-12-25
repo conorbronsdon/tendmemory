@@ -49,9 +49,11 @@ def test_other_command_lines_still_parse(argv):
 
 def test_recall_of_valid_local_records_loads_no_optional_part(standard):
     rid = standard.capture(basic_input()).id
-    code = ("import sys\nfrom tendmemory import cli\ncode = cli.main(sys.argv[1:])\n"
+    # At the test clock: at the wall clock the record's review date arrives.
+    code = ("import sys\nfrom datetime import datetime\nfrom tendmemory import cli, store\n"
+            "store.utcnow = lambda: datetime.fromisoformat(%r)\ncode = cli.main(sys.argv[1:])\n"
             "print(sorted({'jsonschema', 'cryptography', 'http.client', 'difflib'} & set(sys.modules)),"
-            " file=sys.stderr)\nsys.exit(code)")
+            " file=sys.stderr)\nsys.exit(code)") % standard.clock().isoformat()
     env = dict(os.environ, PYTHONPATH=str(Path(tendmemory.__file__).parents[1]))
     done = subprocess.run([sys.executable, "-c", code, "--store", str(standard.root), "recall", "test", "--json"],
                           capture_output=True, text=True, encoding="utf-8", env=env)
@@ -70,7 +72,7 @@ def test_one_git_call_finds_both_check_files_untracked(standard, monkeypatch):
 
 
 @pytest.mark.parametrize("which", [0, 1])
-def test_a_tracked_check_file_is_named_and_the_other_is_not(standard, which):
+def test_a_tracked_check_file_is_never_written_and_the_other_is(standard, which):
     checks = ChecksFile(standard.root)
     paths = [checks.path, checks.queue_path]
     paths[which].parent.mkdir(parents=True, exist_ok=True)
@@ -79,3 +81,7 @@ def test_a_tracked_check_file_is_named_and_the_other_is_not(standard, which):
     problems = store_module.derived_write_problems(standard.root, paths)
     assert problems[paths[1 - which]] is None
     assert problems[paths[which]] == "%s is tracked by git" % paths[which].relative_to(standard.root).as_posix()
+    checks.data["records"]["r"], checks.queue["r"] = {}, "2026-01-01"
+    checks.save()
+    assert paths[which].read_text(encoding="utf-8") == "{}"
+    assert '"r"' in paths[1 - which].read_text(encoding="utf-8")
