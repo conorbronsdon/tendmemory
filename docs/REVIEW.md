@@ -61,7 +61,8 @@ Tend then says what it did, with each memory's text.
 
 You can withdraw memories this way and reject any proposed change, as in a
 batch. Everything else still needs a terminal or `tendmem ui --approve`. The
-text of the button is saved as your statement, since you wrote none.
+text of the button is saved as your statement with each memory you withdraw,
+since you wrote none.
 
 **What you give up:** this is a weaker check than the terminal. A program or
 agent that can run commands as you could imitate your click, including the

@@ -340,6 +340,17 @@ def test_turning_it_off_right_before_the_write_stops_it(chat, monkeypatch):
     assert "was turned off" in chat.click(question) and active(chat.store, rid)
 
 
+def test_two_changes_to_one_memory_can_be_split_between_questions(chat, monkeypatch):
+    rid, _ = retraction(chat.store, 1)
+    cur.retract(chat.store, rid, "never_true", reason="Again.")
+    whole = chat.choose("--accept", "1", "--reject", "2")
+    monkeypatch.setattr(review_chat, "MAX_TEXT", len(whole["question"]) - 5)
+    questions = chat.ask()
+    said = chat.click(questions)
+    assert len(questions) == 2 and "Applied 1 accepted change." in said and "Rejected 1 change." in said
+    assert not active(chat.store, rid)
+
+
 def test_two_changes_to_one_memory_can_be_decided_together(chat):
     rid, _ = retraction(chat.store, 1)
     cur.retract(chat.store, rid, "never_true", reason="Again.")

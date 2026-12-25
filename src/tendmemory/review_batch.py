@@ -257,6 +257,7 @@ def check(store, rows) -> None:
 
 @dataclass
 class Outcome:
+    withdrawn: set = field(default_factory=set)  # memories this answer withdrew
     applied: list = field(default_factory=list)   # (run, item)
     rejected: list = field(default_factory=list)
     failed: list = field(default_factory=list)    # (run, item, why)
@@ -325,17 +326,17 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
             # were not shown for that very item, stops the run.
             if via == "chat" and not cfg.chat_approval(store.config):
                 raise person.PersonRequired("deciding in the chat was turned off")
-            withdrawn = {row.item["target"] for row in accept if (row.run, row.id) in out.applied}  # by this answer
             for row in every:
                 target = row.item["target"]
-                if target not in withdrawn and row.record != review.preview_record(
+                if target not in out.withdrawn and row.record != review.preview_record(
                         store, target, row.item.get("base_sha256")):
                     raise person.PersonRequired("the memory %s changed after it was shown" % target)
             shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
             new = [text for text in (detail or "").split("\n") if text and text not in shown]
             for row in every:
-                if row.item["target"] in withdrawn:
+                if row.item["target"] in out.withdrawn:
                     continue
+                # One that is gone is fine: they were told more, not less.
                 now = review.delivery_warning(store, row.item)
                 if now and now != row.warning:
                     new.append(now)
@@ -358,6 +359,7 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
         out.rejected += [(run, row.id) for row in no]
         if yes:
             _apply(store, run, decision["review_sha256"], [r.id for r in yes], out)
+            out.withdrawn |= {r.item["target"] for r in yes if (run, r.id) in out.applied}
     return out
 
 
