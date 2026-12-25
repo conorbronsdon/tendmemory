@@ -48,6 +48,7 @@ import json
 import os
 import re
 import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -239,22 +240,40 @@ def _failure(resp: Response) -> str | None:
     return FAIL + "unexpected status %d" % resp.status
 
 
-def _strings(value):
-    """Every string in a parsed value, keys included, without recursion.
-    Each container is walked once: YAML aliases share one, and a file of
-    nested aliases would otherwise take exponential time."""
-    stack, seen = [value], set()
+def _decoded_strings(text: str):
+    """Every string JSON or YAML decodes from text, keys included.
+
+    JSON is read as pairs, so a value under a repeated key is seen. Anything
+    else is read as YAML events, not values: a scalar inside a set or a key,
+    under a repeated key, behind a tag, in a later document or ahead of a
+    syntax error is still an event. The scan stops at a depth no loader
+    reaches (each level takes two Python frames or more), because its cost
+    grows with the square of the depth."""
+    try:
+        stack = [json.loads(text, object_pairs_hook=list)]
+    except (ValueError, RecursionError):
+        import yaml
+
+        depth, deepest = 0, sys.getrecursionlimit() // 2
+        try:
+            for event in yaml.parse(text, Loader=yaml.SafeLoader):
+                if isinstance(event, yaml.ScalarEvent):
+                    yield event.value
+                elif isinstance(event, yaml.CollectionStartEvent):
+                    depth += 1
+                    if depth > deepest:
+                        return
+                elif isinstance(event, yaml.CollectionEndEvent):
+                    depth -= 1
+        except Exception:  # noqa: BLE001 - not YAML from here on: nothing more decodes from it
+            pass
+        return
     while stack:
-        v = stack.pop()
-        if isinstance(v, str):
-            yield v
-        elif isinstance(v, (list, dict)):
-            if id(v) in seen:
-                continue
-            seen.add(id(v))
-            stack.extend(v.keys() if isinstance(v, dict) else v)
-            if isinstance(v, dict):
-                stack.extend(v.values())
+        value = stack.pop()
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, (list, tuple)):
+            stack.extend(value)
 
 
 def echoes(text: str, token) -> bool:
@@ -265,19 +284,7 @@ def echoes(text: str, token) -> bool:
     too."""
     if not isinstance(token, str) or not token or not isinstance(text, str):
         return False
-    if token in text:
-        return True
-    parsed = []
-    try:
-        parsed.append(json.loads(text))
-    except (ValueError, RecursionError):
-        try:
-            import yaml
-
-            parsed.append(yaml.safe_load(text))
-        except Exception:  # noqa: BLE001 - not YAML either: nothing decodes from it
-            pass
-    return any(token in s for p in parsed for s in _strings(p))
+    return token in text or any(token in value for value in _decoded_strings(text))
 
 
 def _lone_surrogate(value) -> bool:

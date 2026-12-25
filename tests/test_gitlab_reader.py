@@ -1262,6 +1262,41 @@ def test_a_token_spelled_with_yaml_escapes_in_a_blob_is_refused():
     assert not echoes("deploy:\n  note: plain\n", token) and not echoes("x", None)
 
 
+@pytest.mark.parametrize("text", [
+    '? ["{0}", other]\n: value\n',
+    'names: !!set\n  ? "{0}"\n',
+    'note: "{0}"\nnote: plain\n',
+    'note: plain\n---\nnote: "{0}"\n',
+    'first: !unknown\n  note: "{0}"\n',
+    'note: "{0}"\nbroken: [\n',
+], ids=["sequence-key", "set", "duplicate-key", "second-document", "unknown-tag", "before-a-syntax-error"])
+def test_an_escaped_token_is_found_wherever_a_yaml_file_holds_it(text):
+    """Each of these is lost, or refused, when the file is loaded as values."""
+    token = "glpat-SENTINELyamlTOKEN000000000"
+    held = text.format("glpat\\x2dSENTINELyamlTOKEN000000000")
+    assert token not in held and gh.echoes(held, token)
+    assert not gh.echoes(text.format("glpat\\x2dANOTHERvalue"), token)
+
+
+def test_the_token_check_stays_fast_on_deep_nesting():
+    """No loader reads this deep, and a full scan would take minutes."""
+    import time
+
+    start = time.monotonic()
+    for text in ("[" * 200_000, "- " * 200_000, "{a: " * 200_000):
+        assert not gh.echoes(text, "glpat-SENTINELdeepTOKEN000000000")
+    assert time.monotonic() - start < 20
+
+
+def test_an_escaped_token_under_a_duplicate_json_key_is_found():
+    token = "glpat-SENTINELjsonTOKEN000000000"
+    text = '{"a": [{"note": "glpat\\u002dSENTINELjsonTOKEN000000000", "note": "plain"}]}'
+    assert token not in text and gh.echoes(text, token)
+    key = '{"glpat\\u002dSENTINELjsonTOKEN000000000": 1}'
+    assert token not in key and gh.echoes(key, token)
+    assert not gh.echoes('{"note": "plain", "note": "other"}', token)
+
+
 def test_a_bare_gitlab_ref_entry_sends_no_token_and_stamps_untrusted(tmp_path, clock, results, at_terminal):
     """An approved registry whose gitlab: entry names no reader: the entry is
     inert, so a read for its subject is anonymous and a capture from it is
