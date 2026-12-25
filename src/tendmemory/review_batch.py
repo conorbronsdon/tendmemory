@@ -113,7 +113,10 @@ def _details(store, item, run, ancestors) -> list:
     retraction's kind and reason, have lines of their own in describe."""
     lines = review._render_item(store, item, None, False, run, ancestors)[2:]
     skip = ("  Startup impact:", "  retraction:", "  reason given:")
-    return [text[2:] for text in lines if not text.startswith(skip)]
+    change = {"merge": ("Keep this memory instead", "survivor"),
+              "down_weight": ("New rank factor (1 is unchanged)", "factor")}.get(item["action"])
+    return (["%s: %s" % (change[0], item[change[1]])] if change else []) + [
+        text[2:] for text in lines if not text.startswith(skip)]
 
 
 def _one_line(text) -> str:
@@ -247,8 +250,8 @@ def check(store, rows) -> None:
             done = proposals.decided(store, run, data, audit=audit)
             for row in (r for r in rows if r.run == run):
                 if row.id in done or row.id not in items or proposals.digest(items[row.id]) != row.digest:
-                    raise _err("%s in %s changed or was decided after it was shown. Nothing was recorded. Run "
-                               "tendmem review --batch again" % (row.id, run))
+                    raise _err("%s in %s changed or was decided after it was shown. Nothing was recorded. List "
+                               "them again" % (row.id, run))
 
 
 @dataclass
@@ -290,7 +293,7 @@ def _apply(store, run, sha, ids, out: Outcome) -> None:
     out.failed += [(run, r["id"], "; ".join(r["reasons"])) for r in result.stale + result.refused]
 
 
-def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
+def record(store, accept, reject, statement, accepted=(), out=None, via="batch") -> Outcome:
     """Record and apply a confirmed batch, one run after another. Each run is
     its own decision and its own commit, so a failure in one leaves the
     others as they are. out is filled as it goes: when this raises, it says
@@ -330,7 +333,7 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
         reached(run, ids)
         try:
             decision = review.decide(store, run, accept=[r.id for r in yes], reject=[r.id for r in no],
-                                     statements={r.id: statement for r in yes}, person=confirmed, via="batch",
+                                     statements={r.id: statement for r in yes}, person=confirmed, via=via,
                                      shown={r.id: r.digest for r in yes + no})
         except (StoreError, proposals.ProposalError, person.PersonRequired) as exc:
             out.failed += [(run, iid, _why(exc)) for iid in ids]
@@ -346,7 +349,7 @@ def record(store, accept, reject, statement, accepted=(), out=None) -> Outcome:
     return out
 
 
-def report(out: Outcome) -> list:
+def report(out: Outcome, again="tendmem review --batch") -> list:
     lines = []
     if out.applied:
         lines.append("Applied %s." % _count(len(out.applied), "accepted change"))
@@ -361,7 +364,7 @@ def report(out: Outcome) -> list:
     for run, iid in out.not_reached:
         lines.append("Not reached: %s in %s." % (iid, run))
     if out.unsure or out.unapplied or out.not_reached:
-        lines.append("Run tendmem review --batch again to finish. It will not ask again about what is already done.")
+        lines.append("Run %s again to finish. It will not ask again about what is already done." % again)
     return lines
 
 

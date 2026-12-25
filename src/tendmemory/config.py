@@ -171,6 +171,8 @@ def shape_problems(config) -> list:
         digest = config.get(key)
         if digest is not None and not _is_digest(digest):
             problems.append("%s must be a sha256 hex digest" % key)
+    if not isinstance(config.get(CHAT_KEY, False), bool):
+        problems.append("chat_approval must be true or false")
     if config.get(ORIGIN_KEY, None) not in (None, EVAL_ORIGIN):
         problems.append("origin, when present, is %s" % EVAL_ORIGIN)
     return problems
@@ -195,6 +197,12 @@ def _curation_problems(config: dict) -> list:
         if not (isinstance(c, dict) and set(c) == set(CURATORS) and all(isinstance(v, bool) for v in c.values())):
             problems.append("curators must list contradiction, pattern and lineage as true or false")
     return problems
+
+
+def chat_approval(config) -> bool:
+    """Whether a line typed in the chat may record a review decision
+    (DESIGN decision 56). Absent is off, and only true itself is on."""
+    return config.get(CHAT_KEY) is True
 
 
 def accept_floor(config):
@@ -236,6 +244,7 @@ SUBJECT_KEY = "subject_registry_sha256"
 # only at init, by that module; no config change or accepted hand edit can
 # add, change or drop it, and an unapproved config.yaml never carries it.
 ORIGIN_KEY = "origin"
+CHAT_KEY = "chat_approval"
 EVAL_ORIGIN = "eval-fixture"
 
 
@@ -407,6 +416,11 @@ def apply_change(config: dict, key: str, value) -> tuple:
             new[key] = str(value).strip()
         else:
             raise ConfigError("%s must be a sha256 hex digest" % key)
+    elif key == CHAT_KEY:
+        if _parse_bool(value):
+            new[CHAT_KEY] = True
+        else:
+            new.pop(CHAT_KEY, None)
     elif key == "source_root":
         if value is None or str(value).strip().lower() in ("", "none", "null"):
             new.pop("source_root", None)
@@ -448,6 +462,8 @@ def loosening_reasons(old: dict, new: dict) -> list:
     # The pass budget: a higher cap lets more through a pass, so it needs a
     # person. The curators are feature toggles either way. Absent keys are
     # compared as their defaults.
+    if chat_approval(new) and not chat_approval(old):
+        reasons.append("lets a line typed in the chat record a review decision")
     if accept_floor(new) < accept_floor(old):
         reasons.append("lowers curation.accept_floor")
     was, now = curation(old), curation(new)
@@ -455,7 +471,7 @@ def loosening_reasons(old: dict, new: dict) -> list:
         if now[k] > was[k]:
             reasons.append("raises curation.%s" % k)
     known = {"spec_version", "profile", "scope", "principal", "writers", "import", "modules", "review_days",
-             "source_root", "curation", "curators", REGISTRY_KEY, SUBJECT_KEY}
+             "source_root", "curation", "curators", REGISTRY_KEY, SUBJECT_KEY, CHAT_KEY}
     for k in set(old) | set(new):
         if k not in known and old.get(k) != new.get(k):
             reasons.append("changes %s, which has no protection ranking" % k)
@@ -479,6 +495,8 @@ def risks_on(config: dict) -> list:
     out = sorted(n for n, (kind, _) in MODULES.items() if kind == "risk" and config["modules"].get(n))
     if config["import"]["mode"] == "active_labeled":
         out.append("import.mode=active_labeled")
+    if chat_approval(config):
+        out.append(CHAT_KEY)
     return out
 
 
@@ -487,7 +505,7 @@ def on_but_not_provided(config: dict) -> list:
 
 
 def get_key(config: dict, key: str):
-    value = effective(config)
+    value = dict(effective(config), **{CHAT_KEY: chat_approval(config)})
     for part in key.split("."):
         if not isinstance(value, dict) or part not in value:
             raise ConfigError("no such key: %s" % key)

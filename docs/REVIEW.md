@@ -39,6 +39,40 @@ retraction accepted earlier with `tendmem review` and not applied yet. A
 decision that also accepted other kinds of change is left for its own
 `tendmem apply`.
 
+## Answer in the chat
+
+You can let one line typed in Claude Code's chat record your decision, with
+no terminal step each time. It is off until you turn it on:
+
+1. Run `tendmem config set chat_approval on`. It prints a request.
+2. Confirm that request yourself in a terminal, with the command it shows.
+3. Add the `UserPromptSubmit` hook from the
+   [Claude Code adapter](../adapters/claude-code/README.md) and start a new
+   session.
+
+Then ask your agent what is waiting. It runs `tendmem review --chat`, shows
+you a numbered list, and you reply with one line:
+
+```text
+tend accept 1-7 reject 8 because I moved off that project
+```
+
+Start with `tend`. Your reason, after `because`, is saved with each change
+you accept. Rejecting on its own needs no reason. Numbers you leave out stay
+waiting. Tend reads your message directly and says what it did, with each
+memory's text, so check that against what you meant. If the line has
+anything Tend does not understand, it records nothing and says why.
+
+You can accept retractions this way and reject any proposed change, as in a
+batch. Everything else still needs a terminal or `tendmem ui --approve`. A
+list works for a day, in the session that showed it.
+
+**What you give up:** at a terminal, Tend prints the changes itself. In the
+chat your agent shows them, and it could leave something out. A program or
+agent that can run commands as you could also imitate your line. Turn it off
+at any time with `tendmem config set chat_approval off`, which needs no
+confirmation.
+
 ## Find work across runs
 
 From the store directory, use either form without a run ID.

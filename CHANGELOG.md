@@ -17,7 +17,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   it changed.
 - Proposed corrections that a person reviews before anything is applied, in
   the terminal or with `tendmem ui --approve`. `tendmem review --batch` goes
-  through several at once and asks you to confirm once.
+  through several at once and asks you to confirm once. With `chat_approval`
+  on (off by default), one line typed in Claude Code's chat can answer.
 - A local browser view, a demo with made-up data and an MCP server.
 - Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode.
 - Sensitive memories kept encrypted outside Git, with erase. They can be

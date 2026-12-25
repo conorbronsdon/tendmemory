@@ -10,6 +10,13 @@
           { "type": "command", "command": "tendmem adapter claude-code-start" }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "tendmem adapter claude-code-prompt", "timeout": 120 }
+        ]
+      }
     ]
   },
   "permissions": {

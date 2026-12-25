@@ -2976,3 +2976,24 @@ There is no batch receipt. A decision that was recorded and not applied is
 found again from the run itself, and the next batch applies it without
 asking, since `apply` needs no person. That covers only decisions that accept
 nothing but retractions.
+
+## Answers in the chat (DESIGN decision 56)
+
+`tendmem review --chat` (`review_chat.show`) prints what
+`review_batch.waiting` returns and saves the numbers in
+`.local/chat-review/SESSION.json`, untracked. Each number holds the run, item,
+proposal digest and warning. Printing again keeps the numbers of unchanged
+rows and gives new ones only to new rows, so a number is never reused. A
+file that cannot be read is an error and is not started over.
+
+`tendmem adapter claude-code-prompt` is the `UserPromptSubmit` hook. A prompt
+that does not start with `tend accept` or `tend reject` ends it before a store
+is opened. `parse` must account for the whole message, on one line. The rows
+are read again from runs `verified` accepts, compared by digest and passed to
+`review_batch.record` with `via="chat"`, which makes the same checks as a
+batch. The hook never blocks the prompt. It prints the result for the person
+(`systemMessage`) and for the agent (`additionalContext`).
+
+The setting is a top-level `chat_approval: true` in `config.yaml`, absent
+when off. Earlier versions ignore the key. `tendmem review RUN` reads how
+each decision was confirmed from its commit message.
