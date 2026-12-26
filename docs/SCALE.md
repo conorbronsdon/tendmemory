@@ -240,6 +240,40 @@ rounds each. These are the medians in milliseconds.
 | Linux | Check since | 333, 359 | 279, 288 |
 | Linux | Lint | 673, 723 | 609, 618 |
 
+## Recall on a store with history
+
+Opening a store checks which receipts the kernel committed, and that reads
+the Git history of `receipts/`. The first workload commits its records
+together, so it shows almost none of that cost. `--history` runs the
+`local-table-history-v1` workload instead: each record has a commit of its
+own, and renewals then cover up to eight records each and add a receipt, as
+everyday writes do. With 500 records that makes 564 commits. The Git objects
+stay loose. `--history` cannot be combined with `--gate`.
+
+```sh
+python ci/scale.py --records 500 --samples 5 --history
+```
+
+Two changes came from measuring it. Neither saves anything between commands.
+
+- The `tendmem` command starts that Git log before it loads the rest of the
+  package, so the two overlap. The receipt check is the same. It uses the
+  early output only when the command and environment are the ones it would
+  run itself, Git finished without an error, and HEAD and the index have not
+  changed. Otherwise it runs its own. Only recall does this.
+- A record that passes its profile's schema is not checked against the core
+  schema again, because every profile includes the core. A record that does
+  not pass gets both checks in full.
+
+On 2026-12-26, on an idle Windows 11 laptop with Python 3.11, the three
+versions took turns on the same two 500-record stores, twelve timed recalls
+each. These are the medians in milliseconds.
+
+| Store | Before | Early Git log | Early log and one schema check |
+| --- | ---: | ---: | ---: |
+| With history | 1021 | 923 | 863 |
+| Without | 766 | 748 | 697 |
+
 ## Establish the 10,000-record CI budgets
 
 Measure on the intended CI runner class first. Keep the candidate revision,
