@@ -259,11 +259,11 @@ Two changes came from measuring it. Neither saves anything between commands.
 - The `tendmem` command starts that Git log before it loads the rest of the
   package, so the two overlap. The receipt check is the same. The early log
   names the commit HEAD held when it started. It is used only when HEAD still
-  holds that commit, Git finished without an error, and nothing that changes
-  how Git reads the history has changed: the index, the command, the
-  environment, the store's Git configuration, replace refs or grafts.
-  Otherwise it runs its own. A store whose Git configuration includes other
-  files never starts early. Only recall does this.
+  holds that commit, Git finished without an error, and the index, the
+  command, the environment and the store's Git configuration are unchanged.
+  Otherwise the check runs its own. A store with replace refs, grafts, a
+  shallow history or a Git configuration that includes other files never
+  starts early. Only recall does this.
 - A record that passes its profile's schema is not checked against the core
   schema again, because every profile includes the core. A record that does
   not pass gets both checks in full.
@@ -274,8 +274,8 @@ each. These are the medians in milliseconds.
 
 | Store | Before | Early Git log | Early log and one schema check |
 | --- | ---: | ---: | ---: |
-| With history | 987 | 851 | 810 |
-| Without | 729 | 707 | 664 |
+| With history | 1123 | 1021 | 944 |
+| Without | 883 | 851 | 786 |
 
 ## Establish the 10,000-record CI budgets
 

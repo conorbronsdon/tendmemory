@@ -223,36 +223,51 @@ def test_ending_a_launcher_ends_the_child_that_does_the_work(standard, tmp_path,
     assert time.monotonic() - begun < 45
 
 
-@pytest.mark.parametrize("how", ["replace", "replace again", "packed", "config", "grafts", "shallow"])
+def _reads_differently(store, how):
+    """Change what git reads for HEAD's commit, and nothing head_key sees."""
+    root, before = store.root, receipt_log.head_key(store.root)
+    dot, first = root / ".git", before[0]  # Not None: the change alone must be what is seen.
+    other = git(root, "commit-tree", first + "^{tree}", "-m", "stand-in").strip()
+    if how == "replace":
+        git(root, "replace", first, other)
+    elif how == "packed replace":
+        with open(dot / "packed-refs", "a", encoding="utf-8", newline="\n") as f:
+            f.write("%s refs/replace/%s\n" % (other, first))
+        assert git(root, "replace", "-l").strip() == first
+    elif how == "config":
+        # The same size and time as before.
+        config, stat = dot / "config", os.stat(dot / "config")
+        text = config.read_text(encoding="utf-8")
+        assert "logallrefupdates = true" in text
+        config.write_text(text.replace("logallrefupdates = true", "logallrefupdates = TRUE"),
+                          encoding="utf-8", newline="")
+        os.utime(config, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    else:
+        path = dot / how
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(first + "\n", encoding="utf-8")
+    assert receipt_log.head_key(root) == before
+
+
+SETTINGS = ["replace", "packed replace", "info/grafts", "shallow"]
+
+
+@pytest.mark.parametrize("how", [*SETTINGS, "config"])
 def test_a_history_git_would_now_read_differently_is_not_used(standard, logs, how):
-    root = standard.root
-    first = git(root, "rev-parse", "HEAD").strip()
-    stand_in, other = (git(root, "commit-tree", first + "^{tree}", "-m", m).strip() for m in ("one", "two"))
-    if how in ("replace again", "packed"):
-        git(root, "replace", first, stand_in)
-
-    def change():
-        git_dir = root / ".git"
-        if how == "replace":
-            git(root, "replace", first, stand_in)
-        elif how == "replace again":
-            git(root, "replace", "-f", first, other)
-        elif how == "packed":
-            git(root, "pack-refs", "--all")
-        elif how == "config":
-            git(root, "config", "log.follow", "false")
-        else:
-            path = git_dir / ("info/grafts" if how == "grafts" else "shallow")
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(first + "\n", encoding="utf-8")
-
-    receipt_log.start(root)
+    receipt_log.start(standard.root)
     log = started()
     log.reader.join()  # Git has read everything before the change.
-    change()
+    _reads_differently(standard, how)
     logs.clear()
     standard._audit_receipts()
     assert len(logs) == 1 and log.process.returncode == 0
+
+
+@pytest.mark.parametrize("how", SETTINGS)
+def test_a_store_that_already_changes_its_history_never_starts_one(standard, how):
+    _reads_differently(standard, how)
+    receipt_log.start(standard.root)
+    assert receipt_log._started is None
 
 
 def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatch):

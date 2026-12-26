@@ -4,9 +4,9 @@ tendmem command starts before it loads the rest of the package.
 The audit is unchanged: it checks the same output of the same command. A log
 started early names the commit HEAD held then, so it describes that commit
 wherever HEAD goes while git reads. It is used only when that is still HEAD's
-commit, git finished without an error, and the index, the command, the
-environment and the files that change how git reads a history are the same.
-Otherwise the audit runs its own.
+commit, git finished without an error, the index, the command, the environment
+and git's settings are the same, and nothing else changes how git reads a
+history. Otherwise the audit runs its own.
 """
 from __future__ import annotations
 
@@ -31,28 +31,27 @@ def command(root, commit) -> list:
     return ["git", "-C", str(root), *_store_git_args(root), *ARGS[:split], commit, *ARGS[split:]]
 
 
-def history_key(root):
-    """What can change the log of a fixed commit: the store's git
-    configuration, replace refs, grafts and a shallow boundary. None when
-    some of it is kept elsewhere: an included file, or a shared git dir."""
-    dot, found = Path(root) / ".git", []
-    if os.path.lexists(dot / "commondir"):
+def _read(path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def settings(root):
+    """The store's git configuration, the one thing left that can change the
+    log of a fixed commit. None for a store with anything else that can:
+    replace refs, grafts, a shallow boundary, configuration in an included
+    file, or a shared git dir. Contents, because a rewritten file can keep
+    its size and time."""
+    dot = Path(root) / ".git"
+    if any(os.path.lexists(dot / name) for name in ("commondir", "info/grafts", "shallow")):
         return None
-    for name in ("config", "config.worktree"):
-        try:
-            text = (dot / name).read_bytes()
-        except FileNotFoundError:
-            text = b""
-        if b"include" in text.lower():
-            return None
-        found.append(text)
-    # Git replaces these files, which also changes the directory of loose refs.
-    for name in ("packed-refs", "refs/replace", "info/grafts", "shallow"):
-        try:
-            info = os.stat(dot / name)
-            found.append((info.st_ino, info.st_size, info.st_mtime_ns))
-        except FileNotFoundError:
-            found.append(None)
+    if any(files for _, _, files in os.walk(dot / "refs" / "replace")):
+        return None
+    found = [_read(dot / "config"), _read(dot / "config.worktree")]
+    if b"refs/replace/" in _read(dot / "packed-refs") or any(b"include" in text.lower() for text in found):
+        return None
     return found
 
 
@@ -95,8 +94,8 @@ class _Started:
 
     def __init__(self, root):
         self.root, self.env = root, git_env()
-        self.head, self.history = head_key(root), history_key(root)
-        if self.head is None or self.history is None:
+        self.head, self.settings = head_key(root), settings(root)
+        if self.head is None or self.settings is None:
             raise StoreError("a later change could not be seen")
         self.command = command(root, self.head[0])
 
@@ -154,7 +153,7 @@ def take(root) -> str | None:
             return None
         # The rest once git is done: it may have changed while git was reading.
         if (log.end() != 0 or log.output is None or log.head != head_key(root)
-                or log.history != history_key(root)):
+                or log.settings != settings(root)):
             return None
         return io.TextIOWrapper(io.BytesIO(log.output), encoding="utf-8").read()
     except (OSError, UnicodeDecodeError):
