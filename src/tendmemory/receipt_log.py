@@ -31,14 +31,25 @@ def command(root, commit) -> list:
     return ["git", "-C", str(root), *_store_git_args(root), *ARGS[:split], commit, *ARGS[split:]]
 
 
-def history_key(root) -> list:
-    """Stat data of what can change the log of a fixed commit: the store's
-    git configuration, replace refs, grafts and a shallow boundary. Git
-    replaces these files, which also changes the directory of loose refs."""
-    found = []
-    for name in ("config", "config.worktree", "packed-refs", "refs/replace", "info/grafts", "shallow"):
+def history_key(root):
+    """What can change the log of a fixed commit: the store's git
+    configuration, replace refs, grafts and a shallow boundary. None when
+    some of it is kept elsewhere: an included file, or a shared git dir."""
+    dot, found = Path(root) / ".git", []
+    if os.path.lexists(dot / "commondir"):
+        return None
+    for name in ("config", "config.worktree"):
         try:
-            info = os.stat(Path(root) / ".git" / name)
+            text = (dot / name).read_bytes()
+        except FileNotFoundError:
+            text = b""
+        if b"include" in text.lower():
+            return None
+        found.append(text)
+    # Git replaces these files, which also changes the directory of loose refs.
+    for name in ("packed-refs", "refs/replace", "info/grafts", "shallow"):
+        try:
+            info = os.stat(dot / name)
             found.append((info.st_ino, info.st_size, info.st_mtime_ns))
         except FileNotFoundError:
             found.append(None)
@@ -80,22 +91,22 @@ def head_key(root):
 
 
 class _Started:
+    process = reader = output = None
+
     def __init__(self, root):
-        self.env, self.head = git_env(), head_key(root)
-        if self.head is None:
-            raise StoreError("HEAD cannot be compared later")
-        self.command, self.history = command(root, self.head[0]), history_key(root)
-        self.output = None
-        self.process = subprocess.Popen(self.command, cwd=str(root), env=self.env, stdin=subprocess.DEVNULL,
+        self.root, self.env = root, git_env()
+        self.head, self.history = head_key(root), history_key(root)
+        if self.head is None or self.history is None:
+            raise StoreError("a later change could not be seen")
+        self.command = command(root, self.head[0])
+
+    def run(self):
+        self.process = subprocess.Popen(self.command, cwd=str(self.root), env=self.env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        try:
-            # Read as it comes: git stops when the pipe is full.
-            self.reader = threading.Thread(target=self._read, daemon=True)
-            self.reader.start()
-        except BaseException:
-            _kill(self.process)
-            self.process.communicate()
-            raise
+        # Read as it comes: git stops when the pipe is full.
+        reader = threading.Thread(target=self._read, daemon=True)
+        reader.start()
+        self.reader = reader
 
     def _read(self):
         try:
@@ -106,9 +117,14 @@ class _Started:
     def end(self, kill=False):
         """Wait until git and any child holding its output have gone. Safe
         to call again, after it finished or was interrupted."""
+        if self.process is None:
+            return None
         if kill:
             _kill(self.process)
-        self.reader.join()
+        if self.reader is None:
+            self._read()
+        else:
+            self.reader.join()
         self.process.stdout.close()
         return self.process.wait()
 
@@ -121,9 +137,11 @@ def start(root) -> None:
     try:
         root = Path(root).resolve()
         if (root / "config.yaml").is_file() and (root / ".git").is_dir():
+            # Known to discard() before git starts, so an interrupt finds it.
             _started = _Started(root)
+            _started.run()
     except (OSError, ValueError, RuntimeError, StoreError):
-        pass
+        discard()
 
 
 def take(root) -> str | None:
@@ -148,7 +166,8 @@ def take(root) -> str | None:
 def discard() -> None:
     """End a log nothing took, so no git process outlives the command."""
     global _started
-    if _started is not None:
-        _started.end(kill=True)
+    log = _started
+    if log is not None:
+        log.end(kill=True)
         # Forgotten only once it has ended, so an interrupted wait is retried.
         _started = None

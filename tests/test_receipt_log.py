@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -356,6 +357,18 @@ def test_no_git_is_left_when_the_command_ends_early(standard, monkeypatch, endin
     assert seen[0].returncode is not None and receipt_log._started is None
 
 
+@pytest.mark.parametrize("name, text", [
+    ("config", "[include]\n\tpath = other\n"), ("config", '[includeIf "gitdir:**"]\n\tpath = other\n'),
+    ("config.worktree", "[INCLUDE]\n\tpath = other\n"), ("commondir", "../elsewhere\n"),
+])
+def test_a_store_whose_git_settings_are_kept_elsewhere_is_left_to_the_audit(standard, monkeypatch, name, text):
+    starts(lambda *a, **k: pytest.fail("started a log"), monkeypatch)
+    with open(standard.root / ".git" / name, "a", encoding="utf-8") as f:
+        f.write(text)
+    receipt_log.start(standard.root)
+    assert receipt_log._started is None and receipt_log.take(standard.root) is None
+
+
 @pytest.mark.parametrize("step", ["__init__", "start"])
 def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch, step):
     seen = []
@@ -378,6 +391,31 @@ def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch, step):
     starts(popen, monkeypatch)
     monkeypatch.setattr(receipt_log.threading, "Thread", NoThread)
     receipt_log.start(standard.root)
+    assert seen[0].returncode is not None and receipt_log._started is None
+
+
+@pytest.mark.parametrize("step", ["__init__", "start"])
+def test_an_interrupt_while_the_log_starts_leaves_no_git(standard, monkeypatch, step):
+    seen = []
+
+    def popen(_, **kw):
+        assert receipt_log._started is not None
+        seen.append(POPEN([sys.executable, "-c", "import time; time.sleep(600)"], **kw))
+        return seen[0]
+
+    class Interrupted(threading.Thread):
+        def __init__(self, **kw):
+            if step == "__init__":
+                raise KeyboardInterrupt
+            super().__init__(**kw)
+
+        def start(self):
+            raise KeyboardInterrupt
+
+    starts(popen, monkeypatch)
+    monkeypatch.setattr(receipt_log, "threading", SimpleNamespace(Thread=Interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        command.main(["--store", str(standard.root), "recall", "x"])
     assert seen[0].returncode is not None and receipt_log._started is None
 
 

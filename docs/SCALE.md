@@ -262,7 +262,8 @@ Two changes came from measuring it. Neither saves anything between commands.
   holds that commit, Git finished without an error, and nothing that changes
   how Git reads the history has changed: the index, the command, the
   environment, the store's Git configuration, replace refs or grafts.
-  Otherwise it runs its own. Only recall does this.
+  Otherwise it runs its own. A store whose Git configuration includes other
+  files never starts early. Only recall does this.
 - A record that passes its profile's schema is not checked against the core
   schema again, because every profile includes the core. A record that does
   not pass gets both checks in full.
