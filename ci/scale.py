@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ from tendmemory.spans import span_digest  # noqa: E402
 from tendmemory.store import CaptureInput, SourceInput, Store, StoreError, _git  # noqa: E402
 
 WORKLOAD = "local-table-v1"
+HISTORY_WORKLOAD = "local-table-history-v1"
 TARGET = 10_000
 ROWS = 8
 OPERATIONS = ("recall", "check_since", "lint")
@@ -40,8 +42,50 @@ def row(i):
     return f"| {service(i)} | weekly |"
 
 
-def prepare(root, count, now):
-    """Build two disposable Git repositories and change one selected row."""
+def bury(store, first, texts, stamp):
+    """Commit each of these records alone, then renew them up to ROWS at a
+    time, each renewal with its receipt, as everyday writes do. The objects stay loose,
+    as they are until Git next collects them."""
+    out, mark = [], 0
+
+    def commit(message, files):
+        nonlocal mark
+        mark += 1
+        raw = message.encode()
+        out.append(b"commit refs/heads/history\nmark :%d\ncommitter Scale <scale@example.invalid> %d +0000\ndata %d\n%s\n"
+                   % (mark, stamp + mark, len(raw), raw))
+        if mark == 1:
+            out.append(b"from %s\n" % first.encode())
+        for name, data in files:
+            out.append(b"M 100644 inline %s\ndata %d\n%s\n" % (name.encode(), len(data), data))
+        out.append(b"\n")
+
+    renewed = []
+    for name, record in texts:
+        text = render_record_file(record).encode()
+        commit("tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s\n" % (name, hashlib.sha256(text).hexdigest()),
+               [("records/%s.md" % name, text)])
+        review = dict(record["review"], next_review="2999-01-01")
+        renewed.append((name, render_record_file(dict(record, review=review)).encode()))
+    at = datetime.fromtimestamp(stamp, timezone.utc)
+    for seq, start in enumerate(range(0, len(renewed), ROWS), 2):
+        batch = [("records/%s.md" % name, name, text) for name, text in renewed[start:start + ROWS]]
+        receipt = {"at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "by": "kernel", "ids": [name for _, name, _ in batch],
+                   "files": {path: hashlib.sha256(text).hexdigest() for path, _, text in batch},
+                   "kind": "renew", "seq": seq, "tier": 0}
+        commit("tendmem renew: %d records\n\nids: %s\n" % (len(batch), ", ".join(receipt["ids"])),
+               [(path, text) for path, _, text in batch] +
+               [("receipts/%06d-%s-renew.json" % (seq, at.strftime("%Y%m%dT%H%M%SZ")),
+                 (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode())])
+    subprocess.run(["git", "-C", str(store.root), "-c", "fastimport.unpackLimit=%d" % (100 * len(out)),
+                    "fast-import", "--quiet"], input=b"".join(out), check=True, capture_output=True)
+    _git(store.root, "reset", "-q", "--hard", "refs/heads/history")
+    _git(store.root, "update-ref", "-d", "refs/heads/history")
+
+
+def prepare(root, count, now, history=False):
+    """Build two disposable Git repositories and change one selected row.
+    history gives each record a commit of its own and a later renewal."""
     src = root / "schedule"
     src.mkdir()
     empty = root / "empty"
@@ -70,14 +114,21 @@ def prepare(root, count, now):
     ))
     _, record, _ = store.load(first.id)
     source = record["sources"][0]
+    texts = []
     for i in range(1, count):
         name = service(i)
         record.update(id=name, subject="release/" + name, claim=f"Release {name} weekly.")
         source.update(ref=ref(i), quote=row(i), sha256=span_digest(row(i)))
         source["select"]["key"] = name
         record["invalidated_if"][0]["ref"] = ref(i)
-        write_text_lf(store.root / "records" / (name + ".md"), render_record_file(record))
-    store._commit(["records"], "Synthetic release schedules")
+        if history:
+            texts.append((name, copy.deepcopy(record)))
+        else:
+            write_text_lf(store.root / "records" / (name + ".md"), render_record_file(record))
+    if history:
+        bury(store, _git(store.root, "rev-parse", "HEAD").stdout.strip(), texts, int(now.timestamp()))
+    else:
+        store._commit(["records"], "Synthetic release schedules")
     changed = src / ref(0)
     write_text_lf(changed, changed.read_text(encoding="utf-8").replace("weekly", "daily", 1))
     _git(src, "commit", "-qam", "Switch first service to daily")
@@ -107,15 +158,15 @@ def validate(name, output, count):
             raise ValueError(f"unexpected recall result at rank {i + 1}")
 
 
-def measure(root, count, samples, now):
-    store, base = prepare(root, count, now)
+def measure(root, count, samples, now, history=False):
+    store, base = prepare(root, count, now, history)
     head = _git(store, "rev-parse", "HEAD").stdout
     commands = {
         "recall": ["recall", "release", "--budget", "2000", "--read-budget", "10", "--json"],
         "check_since": ["check", "--since", base, "--json"],
         "lint": ["lint"],
     }
-    prefix = [sys.executable, "-m", "tendmemory.cli", "--store", str(store)]
+    prefix = [sys.executable, "-m", "tendmemory", "--store", str(store)]
     times = {name: [] for name in commands}
     for iteration in range(samples + 1):
         for name, args in commands.items():
@@ -179,13 +230,15 @@ def main():
     parser.add_argument("--records", type=int, default=32, help="2 to 10000, default 32")
     parser.add_argument("--samples", type=int, default=3, help="1 to 9 timed rounds after one warmup")
     parser.add_argument("--budget", type=Path, help="enforce median limits from this JSON file")
+    parser.add_argument("--history", action="store_true",
+                        help="commit every record on its own and renew it, as a store in daily use does")
     parser.add_argument("--gate", action="store_true", help="require a budgeted 10,000-record run")
     args = parser.parse_args()
     if not 2 <= args.records <= TARGET or not 1 <= args.samples <= 9:
         parser.error("choose 2 to 10000 records and 1 to 9 samples")
-    if args.gate and (args.records != TARGET or args.samples < 3 or args.budget is None):
-        parser.error("--gate requires --records 10000, at least 3 samples and --budget")
-    profile = {"workload": WORKLOAD, "records": args.records, "samples": args.samples}
+    if args.gate and (args.history or args.records != TARGET or args.samples < 3 or args.budget is None):
+        parser.error("--gate requires --records 10000, at least 3 samples and --budget, without --history")
+    profile = {"workload": HISTORY_WORKLOAD if args.history else WORKLOAD, "records": args.records, "samples": args.samples}
     try:
         limits = budgets(args.budget, profile) if args.budget else None
     except (ValueError, OSError, RecursionError) as exc:
@@ -205,7 +258,7 @@ def main():
         kernel = kernel_digest()
         with tempfile.TemporaryDirectory(prefix="tend-scale-") as tmp:
             os.environ.update(TENDMEM_KEYS="dir", TENDMEM_KEY_DIR=str(Path(tmp) / "keys"))
-            times = measure(Path(tmp).resolve(), args.records, args.samples, now)
+            times = measure(Path(tmp).resolve(), args.records, args.samples, now, args.history)
         if kernel != kernel_digest():
             raise ValueError("kernel sources changed during measurement")
         git = subprocess.check_output(["git", "--version"], text=True).strip()

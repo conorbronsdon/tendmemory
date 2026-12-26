@@ -234,14 +234,21 @@ def _quick(profile: str, authority: bool | None):
         return None
 
 
-def record_errors(record, profile: str, authority: bool | None = None) -> list:
-    """Schema errors for a record's frontmatter. Empty when it validates."""
+def surely_valid(record, profile: str, authority: bool | None = None) -> bool:
+    """True when the quick check passes the record. False decides nothing:
+    record_errors does. Every profile includes the whole core schema, so a
+    record that surely passes one passes the core schema too."""
     quick = _quick(profile, authority)
     try:
-        if quick is not None and plain(record) and quick(record):
-            return []
+        return quick is not None and plain(record) and quick(record)
     except RecursionError:
-        pass  # Let the full validator answer.
+        return False  # Let the full validator answer.
+
+
+def record_errors(record, profile: str, authority: bool | None = None) -> list:
+    """Schema errors for a record's frontmatter. Empty when it validates."""
+    if surely_valid(record, profile, authority):
+        return []
     return _messages(record_validator(profile, authority).iter_errors(record))
 
 

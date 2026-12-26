@@ -39,7 +39,7 @@ Issues = "https://github.com/conorbronsdon/tendmemory/issues"
 Changelog = "https://github.com/conorbronsdon/tendmemory/blob/main/CHANGELOG.md"
 
 [project.scripts]
-tendmem = "tendmemory.cli:main"
+tendmem = "tendmemory.__main__:main"
 
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4" # upload tools do not accept 2.5 yet

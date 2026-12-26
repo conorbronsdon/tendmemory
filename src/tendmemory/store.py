@@ -37,14 +37,16 @@ from . import config as cfg
 from .credentials import credential_findings
 from .eligibility import core_reasons, eligibility_reasons
 from . import selectors
+from . import receipt_log
 from . import sidecar_capture
 from . import storelock
+from .gitcalls import _GIT_REDIRECT_VARS, StoreError, _store_git_args, _without_redirects, git_env
 from .reader import SourceRoot, is_local_ref
 from .recordfile import (
     RecordFileError, create_file, parsed_file_errors, read_text, render_record_file, replace_file,
     split_record_file, write_text_lf,
 )
-from .schema import RECORD_SCHEMA, key_label
+from .schema import RECORD_SCHEMA, key_label, surely_valid
 from .spans import file_digest, span_digest
 from .staging import make_dir
 from .textsafe import invisible_characters
@@ -59,10 +61,6 @@ GITIGNORE_ENTRIES = (".sidecar/", ".local/", ".derived/")
 PLACEHOLDER = ".gitkeep"
 RECORD_ID_RE = re.compile(RECORD_SCHEMA["$defs"]["record_id"]["pattern"])
 _ALNUM = string.ascii_lowercase + string.digits
-
-
-class StoreError(Exception):
-    """An operation was refused. The message says why."""
 
 
 class NoStore(StoreError):
@@ -195,46 +193,7 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# Variables that make git act on a repository, index or object store other
-# than the one named by -C, or inject configuration for one invocation.
-_GIT_REDIRECT_VARS = (
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
-    "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_SHALLOW_FILE",
-    "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_QUARANTINE_PATH",
-)
-
 _IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
-
-
-def _without_redirects() -> dict:
-    return {k: v for k, v in os.environ.items()
-            if k not in _GIT_REDIRECT_VARS and k != "GIT_CONFIG_PARAMETERS"
-            and k != "GIT_CONFIG" and not k.startswith("GIT_CONFIG_")}
-
-
-def git_env() -> dict:
-    """The environment every kernel git call runs in.
-
-    No redirection variables, no configuration injected through the
-    environment, and no system or global configuration file: settings there
-    (hooks, a moved work tree, filters, fsmonitor) could change what a store
-    commit does. Only the store's own .git/config is read, and the commands
-    pin the git dir, the work tree and the hooks path on top of it.
-    """
-    env = _without_redirects()
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    # A missing object in a partial clone is an unavailable local read.
-    # Do not let Git silently reach a remote during a local-only operation.
-    env["GIT_NO_LAZY_FETCH"] = "1"
-    env["GIT_ALLOW_PROTOCOL"] = ""
-    # Paths handed to git are names, never patterns: `inbox/new[1].json`
-    # cannot match `inbox/new1.json` in any kernel git call.
-    for k in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
-        env.pop(k, None)
-    env["GIT_LITERAL_PATHSPECS"] = "1"
-    return env
 
 
 def commit_identity(root) -> dict:
@@ -318,23 +277,6 @@ def _refuse_config_hooks(root) -> None:
                          "not write while git could run them. Remove them from .git/config, "
                          ".git/config.worktree, and any file either includes."
                          % ", ".join(found))
-
-
-def _store_git_args(root) -> list:
-    dot_git = Path(root) / ".git"
-    if not dot_git.exists() and not dot_git.is_symlink():
-        return []
-    if dot_git.is_symlink() or not dot_git.is_dir():
-        raise StoreError("the store's .git is not a directory; refusing to follow it")
-    return ["--git-dir", str(dot_git), "--work-tree", str(root),
-            # HEAD is always a regular file in a git dir, so nothing can exist
-            # under this absolute path on any OS: no hook can be found there.
-            "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
-            "-c", "core.fsmonitor=false",
-            # Keep any automatic Git maintenance inside the writer's
-            # lifetime. Detached jobs outlive the lock and accumulate in
-            # containers whose PID 1 does not collect exited children.
-            "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false"]
 
 
 def _crosses_a_link(root, path) -> bool:
@@ -1251,19 +1193,7 @@ class Store:
             self._writing_receipts = ()
 
     def _head_key(self):
-        """HEAD's commit and the index's stat data, read without git, or
-        None when they cannot be read that way (a packed ref, say)."""
-        dot = self.root / ".git"
-        try:
-            head = (dot / "HEAD").read_text(encoding="utf-8")
-            ref = head[5:].strip() if head.startswith("ref: ") else None
-            if ref is not None and (".." in ref or not ref.startswith("refs/")):
-                return None
-            commit = (dot / ref).read_text(encoding="utf-8").strip() if ref else head.strip()
-            index = os.stat(dot / "index")
-        except OSError:
-            return None
-        return (commit, index.st_size, index.st_mtime_ns)
+        return receipt_log.head_key(self.root)
 
     def _receipt_audit(self) -> dict:
         key = self._head_key()
@@ -1280,8 +1210,11 @@ class Store:
         None)} from one `git log` over receipts/: every commit that touched
         a receipt, with all the paths it changed and their blobs. Scope is
         read from the committed blobs, so the working tree cannot widen it."""
-        log = _git(self.root, "-c", "log.showRoot=true", "log", "--no-renames", "--full-diff", "--raw",
-                   "--no-abbrev", "--format=%x1e%H%x1f%s", "--", "receipts", check=False).stdout
+        # A thread holding the store's lock passes it to its git commands
+        # (storelock.child_kwargs); a log started earlier does not have it.
+        log = None if storelock.child_kwargs() else receipt_log.take(self.root)
+        if log is None:
+            log = _git(self.root, *receipt_log.ARGS, check=False).stdout
         touched = {}
         for chunk in log.split("\x1e")[1:]:
             lines = chunk.split("\n")
@@ -1935,13 +1868,13 @@ class Store:
             rid = "%s-%s" % (base, _rand(6))
         return rid
 
-    def _validate_for_profile(self, record: dict) -> list:
+    def _validate_for_profile(self, record: dict, valid=False) -> list:
         # At the spec version the store declares (SPEC section 4), never a
         # later minor this tool also knows.
         from .migrate import declared_errors
 
         return declared_errors(record, self.config["profile"], self.config["modules"].get("authority"),
-                               self.config.get("spec_version"))
+                               self.config.get("spec_version"), valid)
 
     def stamp_authority(self, record: dict, verifications=None) -> dict:
         """Recompute every source's class and the record's authority.
@@ -2506,9 +2439,12 @@ class Store:
             return Eligibility(None, None, ["unreadable record file: %s" % type(exc).__name__], unreadable=True)
         invalid_file = parsed_file_errors(record, body)
         lookup = self._lookup(memo)
+        # The profile check covers the core one, so a record that passes is
+        # checked once. One that does not gets both, in full, as before.
+        valid = surely_valid(record, self.config["profile"], self.config["modules"].get("authority"))
         stamp = []
-        found = eligibility_reasons(record, today, lookup, authority_on,
-                                    _memo=memo["reasons"], _auth_memo=memo["authority"], _stamp=stamp)
+        found = eligibility_reasons(record, today, lookup, authority_on, _memo=memo["reasons"],
+                                    _auth_memo=memo["authority"], _stamp=stamp, _valid=valid)
         # Check 7: a sensitive stub is returned only with its sidecar entry.
         # Its class is recomputed from the stub, which capture stamped at the
         # class the stub alone supports (choice N+16).
@@ -2546,7 +2482,7 @@ class Store:
                 unreadable = record.get("id") in memo.get("verify", {}).get("remote_unreadable", ())
                 labels.append((SOURCE_UNREADABLE_LABEL if unreadable else SOURCE_CHANGED_LABEL) % stored)
             authority = auth.weakest([authority, stored])
-        if self._validate_for_profile(record):
+        if self._validate_for_profile(record, valid):
             labels.append("below profile")
             self._queue_below_profile(rid)
         basis = ((record.get("review") or {}).get("last_verified") or {}).get("basis")
