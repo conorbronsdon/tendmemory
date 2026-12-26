@@ -271,8 +271,8 @@ each. These are the medians in milliseconds.
 
 | Store | Before | Early Git log | Early log and one schema check |
 | --- | ---: | ---: | ---: |
-| With history | 1021 | 923 | 863 |
-| Without | 766 | 748 | 697 |
+| With history | 996 | 889 | 845 |
+| Without | 741 | 729 | 677 |
 
 ## Establish the 10,000-record CI budgets
 
