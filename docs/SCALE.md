@@ -274,8 +274,11 @@ each. These are the medians in milliseconds.
 
 | Store | Before | Early Git log | Early log and one schema check |
 | --- | ---: | ---: | ---: |
-| With history | 1123 | 1021 | 944 |
-| Without | 883 | 851 | 786 |
+| With history | 1022 | 908 | 866 |
+| Without | 751 | 739 | 684 |
+
+Runs made while the laptop was busier were slower for all three versions, in
+the same order on the store with history.
 
 ## Establish the 10,000-record CI budgets
 
