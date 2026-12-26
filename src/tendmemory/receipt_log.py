@@ -4,8 +4,9 @@ tendmem command starts before it loads the rest of the package.
 The audit is unchanged: it checks the same output of the same command. A log
 started early names the commit HEAD held then, so it describes that commit
 wherever HEAD goes while git reads. It is used only when that is still HEAD's
-commit, the index, command and environment are the same, and git finished
-without an error. Otherwise the audit runs its own.
+commit, git finished without an error, and the index, the command, the
+environment and the files that change how git reads a history are the same.
+Otherwise the audit runs its own.
 """
 from __future__ import annotations
 
@@ -28,6 +29,20 @@ def command(root, commit) -> list:
     """The audit's command with HEAD's commit spelled out."""
     split = ARGS.index("--")
     return ["git", "-C", str(root), *_store_git_args(root), *ARGS[:split], commit, *ARGS[split:]]
+
+
+def history_key(root) -> list:
+    """Stat data of what can change the log of a fixed commit: the store's
+    git configuration, replace refs, grafts and a shallow boundary. Git
+    replaces these files, which also changes the directory of loose refs."""
+    found = []
+    for name in ("config", "config.worktree", "packed-refs", "refs/replace", "info/grafts", "shallow"):
+        try:
+            info = os.stat(Path(root) / ".git" / name)
+            found.append((info.st_ino, info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            found.append(None)
+    return found
 
 
 def _kill(process) -> None:
@@ -69,13 +84,13 @@ class _Started:
         self.env, self.head = git_env(), head_key(root)
         if self.head is None:
             raise StoreError("HEAD cannot be compared later")
-        self.command = command(root, self.head[0])
+        self.command, self.history = command(root, self.head[0]), history_key(root)
         self.output = None
         self.process = subprocess.Popen(self.command, cwd=str(root), env=self.env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        # Read as it comes: git stops when the pipe is full.
-        self.reader = threading.Thread(target=self._read, daemon=True)
         try:
+            # Read as it comes: git stops when the pipe is full.
+            self.reader = threading.Thread(target=self._read, daemon=True)
             self.reader.start()
         except BaseException:
             _kill(self.process)
@@ -119,11 +134,12 @@ def take(root) -> str | None:
     try:
         if log.command != command(root, log.head[0]) or log.env != git_env() or log.head != head_key(root):
             return None
-        # HEAD again once git is done: it may have moved while waiting.
-        if log.end() != 0 or log.output is None or log.head != head_key(root):
+        # The rest once git is done: it may have changed while git was reading.
+        if (log.end() != 0 or log.output is None or log.head != head_key(root)
+                or log.history != history_key(root)):
             return None
         return io.TextIOWrapper(io.BytesIO(log.output), encoding="utf-8").read()
-    except UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         return None
     finally:
         discard()

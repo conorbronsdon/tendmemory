@@ -43,8 +43,8 @@ def row(i):
 
 
 def bury(store, first, texts, stamp):
-    """Commit each record alone, then renew them a source file at a time, each
-    renewal with its receipt, as everyday writes do. The objects stay loose,
+    """Commit each of these records alone, then renew them up to ROWS at a
+    time, each renewal with its receipt, as everyday writes do. The objects stay loose,
     as they are until Git next collects them."""
     out, mark = [], 0
 

@@ -222,6 +222,38 @@ def test_ending_a_launcher_ends_the_child_that_does_the_work(standard, tmp_path,
     assert time.monotonic() - begun < 45
 
 
+@pytest.mark.parametrize("how", ["replace", "replace again", "packed", "config", "grafts", "shallow"])
+def test_a_history_git_would_now_read_differently_is_not_used(standard, logs, how):
+    root = standard.root
+    first = git(root, "rev-parse", "HEAD").strip()
+    stand_in, other = (git(root, "commit-tree", first + "^{tree}", "-m", m).strip() for m in ("one", "two"))
+    if how in ("replace again", "packed"):
+        git(root, "replace", first, stand_in)
+
+    def change():
+        git_dir = root / ".git"
+        if how == "replace":
+            git(root, "replace", first, stand_in)
+        elif how == "replace again":
+            git(root, "replace", "-f", first, other)
+        elif how == "packed":
+            git(root, "pack-refs", "--all")
+        elif how == "config":
+            git(root, "config", "log.follow", "false")
+        else:
+            path = git_dir / ("info/grafts" if how == "grafts" else "shallow")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(first + "\n", encoding="utf-8")
+
+    receipt_log.start(root)
+    log = started()
+    log.reader.join()  # Git has read everything before the change.
+    change()
+    logs.clear()
+    standard._audit_receipts()
+    assert len(logs) == 1 and log.process.returncode == 0
+
+
 def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatch):
     _refused(standard, logs, lambda: os.utime(standard.root / ".git" / "index", ns=(1, 1)))
     _refused(standard, logs, lambda: monkeypatch.setenv("TENDMEM_TEST_CHANGE", "1"))
@@ -324,7 +356,8 @@ def test_no_git_is_left_when_the_command_ends_early(standard, monkeypatch, endin
     assert seen[0].returncode is not None and receipt_log._started is None
 
 
-def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch):
+@pytest.mark.parametrize("step", ["__init__", "start"])
+def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch, step):
     seen = []
 
     def popen(_, **kw):
@@ -333,10 +366,14 @@ def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch):
 
     class NoThread:
         def __init__(self, **_):
-            pass
+            self.at("__init__")
 
         def start(self):
-            raise RuntimeError("can't start new thread")
+            self.at("start")
+
+        def at(self, here):
+            if here == step:
+                raise RuntimeError("can't start new thread")
 
     starts(popen, monkeypatch)
     monkeypatch.setattr(receipt_log.threading, "Thread", NoThread)
