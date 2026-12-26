@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,7 +47,8 @@ def logs(monkeypatch):
 def starts(popen, monkeypatch):
     """Replace how the early log starts, and no other call to git."""
     monkeypatch.setattr(receipt_log, "subprocess",
-                        SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL))
+                        SimpleNamespace(Popen=popen, run=subprocess.run, PIPE=subprocess.PIPE,
+                                        DEVNULL=subprocess.DEVNULL))
 
 
 def child(code, monkeypatch):
@@ -68,7 +70,9 @@ def test_the_early_command_is_the_one_the_audit_runs(standard, monkeypatch):
     receipt_log.start(standard.root)
     receipt_log.discard()
     (cmd, kw), (early_cmd, early_kw) = ran[0], early[0]
-    assert early_cmd == cmd and "receipts" in cmd
+    # The same but for naming the commit HEAD holds, ahead of the paths.
+    head, split = git(standard.root, "rev-parse", "HEAD").strip(), cmd.index("--")
+    assert early_cmd == [*cmd[:split], head, *cmd[split:]] and cmd[split + 1:] == ["receipts"]
     assert early_kw["env"] == kw["env"] and early_kw["cwd"] == kw["cwd"]
 
 
@@ -176,6 +180,48 @@ def test_no_git_is_left_when_taking_the_log_is_interrupted(standard, monkeypatch
     assert seen[0].returncode is not None and receipt_log._started is None
 
 
+def test_a_head_that_moves_away_and_back_is_not_what_git_reads(standard, monkeypatch):
+    """Every look at HEAD finds the first commit, but git runs while it holds
+    another one, moved without touching the index."""
+    root = standard.root
+    first = git(root, "rev-parse", "HEAD").strip()
+    expected = git(root, *receipt_log.ARGS)
+    # A commit whose log differs: it drops every receipt.
+    names = ["receipts/" + p.name for p in (root / "receipts").iterdir()]
+    git(root, "rm", "-q", "--cached", *names)
+    second = git(root, "commit-tree", git(root, "write-tree").strip(), "-p", first, "-m", "not the kernel").strip()
+    git(root, "reset", "-q", first)
+    assert git(root, *receipt_log.ARGS[:-2], second, "--", "receipts") != expected
+
+    def popen(cmd, **kw):
+        git(root, "update-ref", "HEAD", second)
+        process = POPEN(cmd, **kw)
+        # Small enough for the pipe, so git ends before HEAD is put back.
+        process.wait(timeout=60)
+        git(root, "update-ref", "HEAD", first)
+        return process
+
+    starts(popen, monkeypatch)
+    receipt_log.start(root)
+    started()
+    assert receipt_log.take(root) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="git is a launcher on Windows")
+def test_ending_a_launcher_ends_the_child_that_does_the_work(standard, tmp_path, monkeypatch):
+    ready = tmp_path / "ready"
+    work = "import pathlib, time; pathlib.Path(%r).touch(); time.sleep(90)" % str(ready)
+    child("import subprocess, sys; subprocess.Popen([sys._base_executable, '-c', %r]).wait()" % work, monkeypatch)
+    receipt_log.start(standard.root)
+    deadline = time.monotonic() + 30
+    while not ready.exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    begun = time.monotonic()
+    receipt_log.discard()  # Returns at the end of the output, which the child holds open.
+    assert time.monotonic() - begun < 45
+
+
 def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatch):
     _refused(standard, logs, lambda: os.utime(standard.root / ".git" / "index", ns=(1, 1)))
     _refused(standard, logs, lambda: monkeypatch.setenv("TENDMEM_TEST_CHANGE", "1"))
@@ -201,7 +247,7 @@ def test_a_thread_that_holds_the_lock_runs_its_own(standard, logs, monkeypatch):
 
 def test_when_git_cannot_run_no_receipt_counts(standard, monkeypatch):
     monkeypatch.setattr(store_module, "_RECEIPT_AUDITS", {})
-    monkeypatch.setattr(receipt_log, "ARGS", ("no-such-git-command",))
+    monkeypatch.setattr(receipt_log, "ARGS", ("no-such-git-command", "--"))
     receipt_log.start(standard.root)
     started()
     opened = Store(standard.root)

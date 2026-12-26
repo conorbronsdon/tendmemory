@@ -257,10 +257,10 @@ python ci/scale.py --records 500 --samples 5 --history
 Two changes came from measuring it. Neither saves anything between commands.
 
 - The `tendmem` command starts that Git log before it loads the rest of the
-  package, so the two overlap. The receipt check is the same. It uses the
-  early output only when the command and environment are the ones it would
-  run itself, Git finished without an error, and HEAD and the index have not
-  changed. Otherwise it runs its own. Only recall does this.
+  package, so the two overlap. The receipt check is the same. The early log
+  names the commit HEAD held when it started. It is used only when HEAD still
+  holds that commit, the index, command and environment have not changed, and
+  Git finished without an error. Otherwise it runs its own. Only recall does this.
 - A record that passes its profile's schema is not checked against the core
   schema again, because every profile includes the core. A record that does
   not pass gets both checks in full.
@@ -271,8 +271,8 @@ each. These are the medians in milliseconds.
 
 | Store | Before | Early Git log | Early log and one schema check |
 | --- | ---: | ---: | ---: |
-| With history | 996 | 889 | 845 |
-| Without | 741 | 729 | 677 |
+| With history | 1000 | 894 | 813 |
+| Without | 750 | 731 | 704 |
 
 ## Establish the 10,000-record CI budgets
 
