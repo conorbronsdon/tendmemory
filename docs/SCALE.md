@@ -265,7 +265,7 @@ Two changes came from measuring it. Neither saves anything between commands.
   schema again, because every profile includes the core. A record that does
   not pass gets both checks in full.
 
-On 2026-12-26, on an idle Windows 11 laptop with Python 3.11, the three
+On 2026-12-26, on a quiet Windows 11 laptop with Python 3.11, the three
 versions took turns on the same two 500-record stores, twelve timed recalls
 each. These are the medians in milliseconds.
 
