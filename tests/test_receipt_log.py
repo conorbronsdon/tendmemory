@@ -74,7 +74,7 @@ def test_the_early_command_is_the_one_the_audit_runs(standard, monkeypatch):
     # The same but for naming the commit HEAD holds, ahead of the paths.
     head, split = git(standard.root, "rev-parse", "HEAD").strip(), cmd.index("--")
     assert early_cmd == [*cmd[:split], head, *cmd[split:]] and cmd[split + 1:] == ["receipts"]
-    assert early_kw["env"] == kw["env"] and early_kw["cwd"] == kw["cwd"]
+    assert early_kw["env"] == {**kw["env"], **receipt_log._PLAIN_HISTORY} and early_kw["cwd"] == kw["cwd"]
 
 
 def test_the_audit_takes_an_early_log_and_finds_the_same(standard, logs):
@@ -261,6 +261,50 @@ def test_a_history_git_would_now_read_differently_is_not_used(standard, logs, ho
     logs.clear()
     standard._audit_receipts()
     assert len(logs) == 1 and log.process.returncode == 0
+
+
+@pytest.mark.parametrize("how", SETTINGS)
+def test_a_history_changed_only_while_git_reads_is_not_what_it_reads(standard, monkeypatch, how):
+    root = standard.root
+    standard.config_change("profile", "minimal")  # A second commit with a receipt.
+    expected = git(root, *receipt_log.ARGS)
+    held = {}
+
+    def popen(cmd, **kw):
+        before = {p for p in (root / ".git").rglob("*") if p.is_file()}
+        packed = root / ".git" / "packed-refs"
+        _reads_differently(standard, how)
+        assert git(root, *receipt_log.ARGS) != expected  # What git reads without the pinned history.
+        process = POPEN(cmd, **kw)
+        process.wait(timeout=60)
+        for path in {p for p in (root / ".git").rglob("*") if p.is_file()} - before:
+            if "objects" not in path.parts:
+                held[path.name] = path.unlink()
+        assert not packed.exists() or how != "packed replace"
+        return process
+
+    starts(popen, monkeypatch)
+    receipt_log.start(root)
+    started()
+    assert held and receipt_log.take(root) == expected
+
+
+@pytest.mark.parametrize("name, plain", [
+    ("main", True), ("topic/a.b-c_1+x", True), ("main.lock", False), ("a.lock/b", False), (".x", False),
+    ("a/.x", False), ("a..b", False), ("x.", False), ("a//b", False), ("a/", False), ("a:b", False), ("a b", False),
+    ("a~1", False), ("@{x", False), ("", False),
+])
+def test_head_is_followed_only_to_names_git_follows(standard, name, plain):
+    assert bool(receipt_log._BRANCH.fullmatch("refs/heads/" + name)) is plain
+    accepted = subprocess.run(["git", "check-ref-format", "refs/heads/" + name]).returncode == 0
+    assert accepted or not plain
+    if name in ("main.lock", ".x"):
+        root = standard.root
+        commit = git(root, "rev-parse", "HEAD")
+        (root / ".git" / "refs" / "heads" / name).write_text(commit, encoding="utf-8")
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/%s\n" % name, encoding="utf-8")
+        receipt_log.start(root)
+        assert receipt_log._started is None
 
 
 @pytest.mark.parametrize("how", SETTINGS)

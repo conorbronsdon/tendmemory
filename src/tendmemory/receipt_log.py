@@ -22,6 +22,14 @@ from .gitcalls import StoreError, _store_git_args, git_env
 ARGS = ("-c", "log.showRoot=true", "log", "--no-renames", "--full-diff", "--raw",
         "--no-abbrev", "--format=%x1e%H%x1f%s", "--", "receipts")
 
+# A plain branch name. Git refuses to follow HEAD to some others, and a commit
+# named outright would be read all the same.
+_BRANCH = re.compile(r"refs/heads(?:/(?!\.)(?![^/]*\.\.)[A-Za-z0-9._+-]+(?<!\.lock)(?<!\.)(?=/|$))+")
+
+# take() uses a log only where the store has no replace refs, grafts or shallow
+# boundary. Git ignores them here, so one that comes and goes changes nothing.
+_PLAIN_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull, "GIT_SHALLOW_FILE": ""}
+
 _started = None
 
 
@@ -77,10 +85,10 @@ def head_key(root):
     dot = Path(root) / ".git"
     try:
         head = (dot / "HEAD").read_text(encoding="utf-8")
-        ref = head[5:].strip() if head.startswith("ref: ") else None
-        if ref is not None and (".." in ref or not ref.startswith("refs/")):
+        ref = head[5:].rstrip() if head.startswith("ref: ") else None
+        if ref is not None and not _BRANCH.fullmatch(ref):
             return None
-        commit = (dot / ref).read_text(encoding="utf-8").strip() if ref else head.strip()
+        commit = ((dot / ref).read_text(encoding="utf-8") if ref else head).rstrip()
         index = os.stat(dot / "index")
     except OSError:
         return None
@@ -100,8 +108,9 @@ class _Started:
         self.command = command(root, self.head[0])
 
     def run(self):
-        self.process = subprocess.Popen(self.command, cwd=str(self.root), env=self.env, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.process = subprocess.Popen(self.command, cwd=str(self.root), env={**self.env, **_PLAIN_HISTORY},
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
         # Read as it comes: git stops when the pipe is full.
         reader = threading.Thread(target=self._read, daemon=True)
         reader.start()
