@@ -15,7 +15,7 @@ from conftest import basic_input, git
 from tendmemory import __main__ as command
 from tendmemory import cli, receipt_log, storelock
 from tendmemory import store as store_module
-from tendmemory.store import Store
+from tendmemory.store import Store, StoreError
 
 POPEN = subprocess.Popen
 
@@ -131,6 +131,49 @@ def test_head_moving_while_git_reads_is_seen(standard, logs, monkeypatch):
 
     monkeypatch.setattr(receipt_log, "head_key", moving)
     _refused(standard, logs)
+
+
+def test_a_head_reached_through_another_ref_is_left_to_git(standard, logs):
+    """HEAD -> alias -> branch: moving the branch changes neither alias's own
+    file nor the index, so nothing here could tell that HEAD had moved."""
+    root = standard.root
+    assert receipt_log.head_key(root)
+    branch = git(root, "symbolic-ref", "HEAD").strip()
+    git(root, "symbolic-ref", "refs/heads/alias", branch)
+    git(root, "symbolic-ref", "HEAD", "refs/heads/alias")
+    assert (root / ".git" / "refs" / "heads" / "alias").read_text(encoding="utf-8").startswith("ref: ")
+    assert receipt_log.head_key(root) is None
+    receipt_log.start(root)
+    assert receipt_log._started is None
+    logs.clear()
+    assert standard._audit_receipts() and len(logs) == 1
+
+
+@pytest.mark.parametrize("where", ["command", "head_key", "wait", "discard"])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, StoreError])
+def test_no_git_is_left_when_taking_the_log_is_interrupted(standard, monkeypatch, where, error):
+    child("import time; time.sleep(600)", monkeypatch)
+    seen = []
+
+    def fail(*_, **__):
+        monkeypatch.undo()
+        raise error("while taking")
+
+    def run(argv):
+        log = started()
+        seen.append(log.process)
+        if where in ("command", "head_key"):
+            monkeypatch.setattr(receipt_log, where, fail)
+        else:
+            if where == "discard":  # Interrupted again while it is being ended.
+                monkeypatch.setattr(receipt_log, "git_env", lambda: {})
+            monkeypatch.setattr(log, "reader", SimpleNamespace(join=fail))
+        receipt_log.take(standard.root)
+
+    monkeypatch.setattr(cli, "main", run)
+    with pytest.raises(error):
+        command.main(["--store", str(standard.root), "recall", "x"])
+    assert seen[0].returncode is not None and receipt_log._started is None
 
 
 def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatch):

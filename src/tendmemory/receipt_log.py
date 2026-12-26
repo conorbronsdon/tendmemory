@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -28,7 +29,8 @@ def command(root) -> list:
 
 def head_key(root):
     """HEAD's commit and the index's stat data, read without git, or
-    None when they cannot be read that way (a packed ref, say)."""
+    None when they cannot be read that way: a packed ref, say, or a ref that
+    names another ref, whose own file stays the same when HEAD moves."""
     dot = Path(root) / ".git"
     try:
         head = (dot / "HEAD").read_text(encoding="utf-8")
@@ -38,6 +40,8 @@ def head_key(root):
         commit = (dot / ref).read_text(encoding="utf-8").strip() if ref else head.strip()
         index = os.stat(dot / "index")
     except OSError:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
         return None
     return (commit, index.st_size, index.st_mtime_ns)
 
@@ -67,7 +71,8 @@ class _Started:
 
     def end(self, kill=False):
         """Wait until git has gone. On Windows git can be a launcher for
-        another process, which the end of the output also accounts for."""
+        another process, which the end of the output also accounts for. Safe
+        to call again, after it finished or was interrupted."""
         if kill:
             self.process.kill()
         self.reader.join()
@@ -90,25 +95,26 @@ def start(root) -> None:
 
 def take(root) -> str | None:
     """The started log's output, once, or None when the audit must run git."""
-    global _started
-    log, _started = _started, None
+    log = _started
     if log is None:
         return None
-    if log.command != command(root) or log.env != git_env() or log.head != head_key(root):
-        log.end(kill=True)
-        return None
-    # HEAD again once git is done: it may have moved while git was reading.
-    if log.end() != 0 or log.output is None or log.head != head_key(root):
-        return None
     try:
+        if log.command != command(root) or log.env != git_env() or log.head != head_key(root):
+            return None
+        # HEAD again once git is done: it may have moved while git was reading.
+        if log.end() != 0 or log.output is None or log.head != head_key(root):
+            return None
         return io.TextIOWrapper(io.BytesIO(log.output), encoding="utf-8").read()
     except UnicodeDecodeError:
         return None
+    finally:
+        discard()
 
 
 def discard() -> None:
     """End a log nothing took, so no git process outlives the command."""
     global _started
-    log, _started = _started, None
-    if log is not None:
-        log.end(kill=True)
+    if _started is not None:
+        _started.end(kill=True)
+        # Forgotten only once it has ended, so an interrupted wait is retried.
+        _started = None
