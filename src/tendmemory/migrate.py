@@ -213,29 +213,30 @@ def _validator(version: str, profile: str, authority=None):
     return _VALIDATORS[key]
 
 
-def record_errors_at(record, profile: str, version: str, authority=None) -> list:
+def record_errors_at(record, profile: str, version: str, authority=None, valid=False) -> list:
     """Schema errors for a record read at a spec version. A field a later
     registered version added is reported as written to a newer minor version,
-    with the version that added it (SPEC section 4), never dropped."""
+    with the version that added it (SPEC section 4), never dropped. valid says
+    that schema.surely_valid passed this record, profile and authority."""
     if _is_shipped(version):
-        errors = record_errors(record, profile, authority)
+        errors = [] if valid else record_errors(record, profile, authority)
     else:
         errors = _messages(_validator(version, profile, authority).iter_errors(record))
     return errors + _newer_messages(record, version)
 
 
-def declared_errors(record, profile: str, authority, declared) -> list:
+def declared_errors(record, profile: str, authority, declared, valid=False) -> list:
     """Schema errors at the version a store declares. Every write and restore
     validates here. A declared version this tool cannot read falls back to
     the shipped schema; writes to such a store are refused anyway
-    (newer_problem)."""
+    (newer_problem). valid is record_errors_at's."""
     try:
         parse_version(declared)
     except MigrateError:
-        return record_errors(record, profile, authority)
+        return [] if valid else record_errors(record, profile, authority)
     if declared not in VERSIONS:
-        return record_errors(record, profile, authority)
-    return record_errors_at(record, profile, declared, authority)
+        return [] if valid else record_errors(record, profile, authority)
+    return record_errors_at(record, profile, declared, authority, valid)
 
 
 def file_rule_errors(record: dict, body: str) -> list:

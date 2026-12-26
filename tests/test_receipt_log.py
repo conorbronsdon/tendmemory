@@ -1,0 +1,268 @@
+"""The receipt log a recall starts early is used only when it is what the
+audit would have read, and never outlives the command."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import tendmemory
+from conftest import basic_input, git
+from tendmemory import __main__ as command
+from tendmemory import cli, receipt_log, storelock
+from tendmemory import store as store_module
+from tendmemory.store import Store
+
+POPEN = subprocess.Popen
+
+
+@pytest.fixture(autouse=True)
+def nothing_started():
+    yield
+    left = receipt_log._started
+    receipt_log.discard()
+    assert left is None, "a test left a log running"
+
+
+@pytest.fixture
+def logs(monkeypatch):
+    """Every git log the audit runs for itself."""
+    calls, original = [], store_module._git
+
+    def counted(root, *args, **kw):
+        if args == receipt_log.ARGS:
+            calls.append(args)
+        return original(root, *args, **kw)
+
+    monkeypatch.setattr(store_module, "_git", counted)
+    monkeypatch.setattr(store_module, "_RECEIPT_AUDITS", {})
+    return calls
+
+
+def starts(popen, monkeypatch):
+    """Replace how the early log starts, and no other call to git."""
+    monkeypatch.setattr(receipt_log, "subprocess",
+                        SimpleNamespace(Popen=popen, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL))
+
+
+def child(code, monkeypatch):
+    """Start this Python code where git would have been started."""
+    starts(lambda _, **kw: POPEN([sys.executable, "-c", code], **kw), monkeypatch)
+
+
+def started():
+    assert receipt_log._started is not None
+    return receipt_log._started
+
+
+def test_the_early_command_is_the_one_the_audit_runs(standard, monkeypatch):
+    ran, run = [], subprocess.run
+    monkeypatch.setattr(store_module.subprocess, "run", lambda cmd, **kw: ran.append((cmd, kw)) or run(cmd, **kw))
+    standard._audit_receipts()
+    early = []
+    starts(lambda cmd, **kw: early.append((cmd, kw)) or POPEN(cmd, **kw), monkeypatch)
+    receipt_log.start(standard.root)
+    receipt_log.discard()
+    (cmd, kw), (early_cmd, early_kw) = ran[0], early[0]
+    assert early_cmd == cmd and "receipts" in cmd
+    assert early_kw["env"] == kw["env"] and early_kw["cwd"] == kw["cwd"]
+
+
+def test_the_audit_takes_an_early_log_and_finds_the_same(standard, logs):
+    # One receipt that counts, one in a commit that is not the kernel's.
+    forged = standard.root / "receipts" / "000009-20261207T120000Z-config.json"
+    forged.write_text(json.dumps({"kind": "config", "config": {}}), encoding="utf-8")
+    git(standard.root, "add", "-A")
+    git(standard.root, "commit", "-qm", "not the kernel")
+    expected = standard._audit_receipts()
+    assert {why is None for _, why in expected.values()} == {True, False}
+    logs.clear()
+    receipt_log.start(standard.root)
+    started()
+    assert standard._audit_receipts() == expected and logs == []
+    # It is used once: the next audit reads the store again.
+    assert standard._audit_receipts() == expected and len(logs) == 1
+
+
+def _refused(standard, logs, before=lambda: None):
+    receipt_log.start(standard.root)
+    process = started().process
+    before()
+    logs.clear()
+    audit = standard._audit_receipts()
+    assert len(logs) == 1 and process.returncode is not None
+    logs.clear()
+    assert audit == standard._audit_receipts() and audit
+    return audit
+
+
+@pytest.mark.parametrize("code", [
+    "import sys; sys.exit(1)",
+    "import sys; print('\\x1e' + '0' * 40 + '\\x1ftendmem init'); sys.exit(128)",
+    "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')",
+])
+def test_a_log_that_failed_or_cannot_be_read_is_not_used(standard, logs, monkeypatch, code):
+    child(code, monkeypatch)
+    _refused(standard, logs)
+
+
+def test_a_commit_after_the_start_is_seen(standard, logs):
+    def forge():
+        path = standard.root / "receipts" / "000009-20261207T120000Z-config.json"
+        path.write_text("{}", encoding="utf-8")
+        git(standard.root, "add", "-A")
+        git(standard.root, "commit", "-qm", "not the kernel")
+
+    audit = _refused(standard, logs, forge)
+    assert "receipts/000009-20261207T120000Z-config.json" in audit
+
+
+def test_head_moving_while_git_reads_is_seen(standard, logs, monkeypatch):
+    # The same at the start and when the log is taken, then not.
+    real, answers = receipt_log.head_key(standard.root), []
+
+    def moving(root):
+        answers.append(root)
+        return ("0" * 40, 0, 0) if len(answers) == 3 else real
+
+    monkeypatch.setattr(receipt_log, "head_key", moving)
+    _refused(standard, logs)
+
+
+def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatch):
+    _refused(standard, logs, lambda: os.utime(standard.root / ".git" / "index", ns=(1, 1)))
+    _refused(standard, logs, lambda: monkeypatch.setenv("TENDMEM_TEST_CHANGE", "1"))
+
+
+def test_a_log_for_another_store_is_not_used(standard, logs, tmp_path):
+    other, _ = Store.init(tmp_path / "other", clock=standard.clock)
+    receipt_log.start(other.root)
+    started()
+    logs.clear()
+    assert standard._audit_receipts() and len(logs) == 1
+
+
+def test_a_thread_that_holds_the_lock_runs_its_own(standard, logs, monkeypatch):
+    receipt_log.start(standard.root)
+    monkeypatch.setattr(storelock, "child_kwargs", lambda: {"close_fds": True})
+    logs.clear()
+    assert standard._audit_receipts() and len(logs) == 1
+    receipt_log.discard()
+
+
+def test_when_git_cannot_run_no_receipt_counts(standard, monkeypatch):
+    monkeypatch.setattr(store_module, "_RECEIPT_AUDITS", {})
+    monkeypatch.setattr(receipt_log, "ARGS", ("no-such-git-command",))
+    receipt_log.start(standard.root)
+    started()
+    opened = Store(standard.root)
+    assert "no config receipt" in opened.config_warning
+
+
+def test_a_missing_git_is_left_to_the_audit_to_report(standard, monkeypatch):
+    def missing(*_, **__):
+        raise FileNotFoundError("git")
+
+    starts(missing, monkeypatch)
+    receipt_log.start(standard.root)
+    assert receipt_log.take(standard.root) is None
+    monkeypatch.setattr(store_module, "_RECEIPT_AUDITS", {})
+    assert Store(standard.root).config_warning is None
+    monkeypatch.setattr(store_module, "_RECEIPT_AUDITS", {})
+    monkeypatch.setattr(store_module.subprocess, "run", missing)
+    with pytest.raises(FileNotFoundError):
+        Store(standard.root)
+
+
+def test_output_larger_than_a_pipe_does_not_stop_git(standard, monkeypatch):
+    child("import sys; sys.stdout.write('line\\n' * 400000)", monkeypatch)
+    receipt_log.start(standard.root)
+    started().process.wait(timeout=60)  # Finished before anything took it.
+    assert receipt_log.take(standard.root) == "line\n" * 400000
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["--version"], ["--help"], ["status"], ["lint"], ["init", "x"], ["recal", "x"], ["recall", "--help"],
+    ["recall", "--budget", "many"], ["recall", "x", "--nope"], ["--store"],
+])
+def test_only_a_recall_that_opens_its_store_starts_one(standard, monkeypatch, argv):
+    monkeypatch.setenv("TENDMEM_STORE", str(standard.root))
+    starts(lambda *a, **k: pytest.fail("started a log"), monkeypatch)
+    monkeypatch.setattr(cli, "main", lambda argv: 7)
+    assert command.main(argv) == 7
+
+
+def test_nothing_starts_where_there_is_no_usable_store(tmp_path, standard, monkeypatch):
+    starts(lambda *a, **k: pytest.fail("started a log"), monkeypatch)
+    git(tmp_path, "init", "-q", "repo")
+    receipt_log.start(tmp_path / "repo")  # A repository, but not a store.
+    receipt_log.start(tmp_path / "absent")
+    (standard.root / ".git").rename(tmp_path / "moved")
+    receipt_log.start(standard.root)
+    (standard.root / ".git").write_text("gitdir: %s\n" % (tmp_path / "moved"), encoding="utf-8")
+    receipt_log.start(standard.root)
+    assert receipt_log._started is None
+
+
+@pytest.mark.parametrize("ending", [KeyboardInterrupt, SystemExit, RuntimeError, None])
+def test_no_git_is_left_when_the_command_ends_early(standard, monkeypatch, ending):
+    child("import time; time.sleep(600)", monkeypatch)
+    seen = []
+
+    def run(argv):
+        seen.append(started().process)
+        assert seen[0].poll() is None
+        if ending:
+            raise ending
+
+    monkeypatch.setattr(cli, "main", run)
+    argv = ["--store", str(standard.root), "recall", "x"]
+    if ending:
+        with pytest.raises(ending):
+            command.main(argv)
+    else:
+        command.main(argv)
+    assert seen[0].returncode is not None and receipt_log._started is None
+
+
+def test_a_log_whose_reader_cannot_start_is_ended(standard, monkeypatch):
+    seen = []
+
+    def popen(_, **kw):
+        seen.append(POPEN([sys.executable, "-c", "import time; time.sleep(600)"], **kw))
+        return seen[0]
+
+    class NoThread:
+        def __init__(self, **_):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    starts(popen, monkeypatch)
+    monkeypatch.setattr(receipt_log.threading, "Thread", NoThread)
+    receipt_log.start(standard.root)
+    assert seen[0].returncode is not None and receipt_log._started is None
+
+
+def test_the_command_starts_its_log_before_the_package_loads(standard):
+    standard.capture(basic_input())
+    code = ("import subprocess, sys\nfrom tendmemory import __main__ as m\nearly = []\nreal = subprocess.Popen\n"
+            "class Popen(real):\n    def __init__(self, cmd, *a, **k):\n"
+            "        if 'log' in cmd: early.append('yaml' in sys.modules)\n        super().__init__(cmd, *a, **k)\n"
+            "subprocess.Popen = Popen\ncode = m.main(sys.argv[1:])\nprint(early, file=sys.stderr)\nsys.exit(code)")
+    env = dict(os.environ, PYTHONPATH=str(Path(tendmemory.__file__).parents[1]))
+    argv = ["--store", str(standard.root), "recall", "test", "--json"]
+    run = [subprocess.run([sys.executable, *how, *argv], capture_output=True, text=True, encoding="utf-8", env=env)
+           for how in (["-c", code], ["-m", "tendmemory"], ["-m", "tendmemory.cli"])]
+    assert [r.returncode for r in run] == [0, 0, 0], [r.stderr for r in run]
+    assert run[0].stderr.splitlines()[-1] == "[False]"  # One log in all, before YAML was loaded.
+    assert run[0].stdout == run[1].stdout == run[2].stdout
+
+
+def test_the_installed_command_is_the_one_that_starts_early():
+    text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'tendmem = "tendmemory.__main__:main"' in text

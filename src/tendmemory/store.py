@@ -46,7 +46,7 @@ from .recordfile import (
     RecordFileError, create_file, parsed_file_errors, read_text, render_record_file, replace_file,
     split_record_file, write_text_lf,
 )
-from .schema import RECORD_SCHEMA, key_label
+from .schema import RECORD_SCHEMA, key_label, surely_valid
 from .spans import file_digest, span_digest
 from .staging import make_dir
 from .textsafe import invisible_characters
@@ -1868,13 +1868,13 @@ class Store:
             rid = "%s-%s" % (base, _rand(6))
         return rid
 
-    def _validate_for_profile(self, record: dict) -> list:
+    def _validate_for_profile(self, record: dict, valid=False) -> list:
         # At the spec version the store declares (SPEC section 4), never a
         # later minor this tool also knows.
         from .migrate import declared_errors
 
         return declared_errors(record, self.config["profile"], self.config["modules"].get("authority"),
-                               self.config.get("spec_version"))
+                               self.config.get("spec_version"), valid)
 
     def stamp_authority(self, record: dict, verifications=None) -> dict:
         """Recompute every source's class and the record's authority.
@@ -2439,9 +2439,12 @@ class Store:
             return Eligibility(None, None, ["unreadable record file: %s" % type(exc).__name__], unreadable=True)
         invalid_file = parsed_file_errors(record, body)
         lookup = self._lookup(memo)
+        # The profile check covers the core one, so a record that passes is
+        # checked once. One that does not gets both, in full, as before.
+        valid = surely_valid(record, self.config["profile"], self.config["modules"].get("authority"))
         stamp = []
-        found = eligibility_reasons(record, today, lookup, authority_on,
-                                    _memo=memo["reasons"], _auth_memo=memo["authority"], _stamp=stamp)
+        found = eligibility_reasons(record, today, lookup, authority_on, _memo=memo["reasons"],
+                                    _auth_memo=memo["authority"], _stamp=stamp, _valid=valid)
         # Check 7: a sensitive stub is returned only with its sidecar entry.
         # Its class is recomputed from the stub, which capture stamped at the
         # class the stub alone supports (choice N+16).
@@ -2479,7 +2482,7 @@ class Store:
                 unreadable = record.get("id") in memo.get("verify", {}).get("remote_unreadable", ())
                 labels.append((SOURCE_UNREADABLE_LABEL if unreadable else SOURCE_CHANGED_LABEL) % stored)
             authority = auth.weakest([authority, stored])
-        if self._validate_for_profile(record):
+        if self._validate_for_profile(record, valid):
             labels.append("below profile")
             self._queue_below_profile(rid)
         basis = ((record.get("review") or {}).get("last_verified") or {}).get("basis")
