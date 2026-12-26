@@ -907,8 +907,6 @@ class Rechecks(dict):
 
 def recheck_attempts(store) -> dict:
     """Only counted passes can force escalation or replace a stale flag."""
-    from .review_queue import audit_history, verified
-
     out = Rechecks()
     needed = set()
     has_flags = False
@@ -923,6 +921,8 @@ def recheck_attempts(store) -> dict:
             needed.add(run)
             needed.update(r["flag"].partition("#")[0] for r in rows)
     if needed or has_flags:
+        from .review_queue import audit_history, verified
+
         audit = audit_history(store)
         if audit.bad:
             # Missing receipts cannot authorize a closure or restart a
@@ -1037,8 +1037,6 @@ def flag_state(store, run: str, flag, attempts=None, snapshot=None) -> tuple:
 
 
 def _undecided_flags(store):
-    from .review_queue import audit_history
-
     audit = None
     for run in iter_runs(store):
         try:
@@ -1048,6 +1046,8 @@ def _undecided_flags(store):
         if not any(i["action"] == "flag" and "report_for" not in i for i in data["items"]):
             continue
         if audit is None and any(d["accepted"] for _, _, d in data["decisions"]):
+            from .review_queue import audit_history
+
             audit = audit_history(store)
         done = decided(store, run, data, audit=audit)
         for item in data["items"]:

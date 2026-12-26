@@ -33,11 +33,6 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
 from .recordfile import replace_file
 
 CIPHER = "aes-256-gcm"
@@ -61,11 +56,16 @@ class SidecarError(Exception):
 
 
 # ------------------------------------------------------------------ crypto
+# cryptography is imported where it is used, so a read that opens no sidecar
+# entry does not load it.
 
 
 def _subkey(key: bytes, info: bytes) -> bytes:
     if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
         raise SidecarError("a record key is 32 bytes")
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(bytes(key))
 
 
@@ -81,6 +81,8 @@ def keyed_digest(key: bytes, claim: str) -> str:
 
 
 def encrypt(key: bytes, rid: str, entry: dict) -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     nonce = secrets.token_bytes(12)
     plain = json.dumps(entry, sort_keys=True, ensure_ascii=False).encode("utf-8")
     sealed = AESGCM(_subkey(key, _ENTRY_INFO)).encrypt(nonce, plain, _AAD + rid.encode("ascii"))
@@ -90,6 +92,9 @@ def encrypt(key: bytes, rid: str, entry: dict) -> bytes:
 def decrypt(key: bytes, rid: str, data: bytes) -> dict:
     if not data.startswith(MAGIC) or len(data) < len(MAGIC) + 12 + 16:
         raise SidecarError("not a sidecar entry")
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     nonce = data[len(MAGIC):len(MAGIC) + 12]
     try:
         plain = AESGCM(_subkey(key, _ENTRY_INFO)).decrypt(nonce, data[len(MAGIC) + 12:],

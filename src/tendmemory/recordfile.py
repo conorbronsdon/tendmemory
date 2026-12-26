@@ -14,12 +14,12 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-import re
 from contextvars import ContextVar
 from pathlib import Path
 
 import yaml
 
+from . import frontmatter
 from .spans import span_digest
 from .staging import make_file
 
@@ -71,27 +71,9 @@ def split_record_file(text: str):
     return _split_record_file(text)
 
 
-# Use LibYAML's safe loader only for the common single-line block form
-# produced by render_record_file. Keep unusual YAML constructs, Unicode
-# line breaks, deep nesting and all diagnostics on the reference path.
-# No directives, anchors, tags, flow collections or multiline values. A plain
-# value starts with a letter, digit, _ or (, and holds printable ASCII with no
-# colon before a space or at the end, and no # after a space.
-_C_SAFE = getattr(yaml, "CSafeLoader", None)
-_SIMPLE_LINE = re.compile(
-    r" {0,32}(?:- )?[a-zA-Z_][a-zA-Z0-9_]*:"
-    r"(?: (?:[a-zA-Z0-9_(](?:[^\x00-\x1f\x7f:#]|:(?=[^ ])|(?<! )#)*|'(?:[^'\x00-\x1f\x7f]|'')*'))?"
-)
-
-
 def _load_frontmatter(front):
-    if (_C_SAFE is not None and len(front) <= 8192 and front.isascii()
-            and all(_SIMPLE_LINE.fullmatch(line) for line in front.split("\n"))):
-        try:
-            return yaml.load(front, Loader=_C_SAFE)
-        except (yaml.YAMLError, ValueError, OverflowError):
-            pass  # Use the same exception class and location on all installations.
-    return yaml.safe_load(front)
+    record = frontmatter.read(front)
+    return yaml.safe_load(front) if record is None else record
 
 
 def _split_record_file(text: str):
@@ -254,5 +236,6 @@ def write_text_lf(path, text: str) -> None:
 
 
 def read_text(path) -> str:
-    with open(path, encoding="utf-8", newline="") as fh:
-        return fh.read()
+    # The bytes at once: a text stream decodes in steps and takes longer.
+    with open(path, "rb", buffering=0) as fh:
+        return fh.read().decode("utf-8")

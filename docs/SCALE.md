@@ -156,7 +156,8 @@ the workload’s correctness checks.
 
 Between `2d0280d` and `5de9715`, simple YAML mappings began using the
 native safe parser when available. Complex YAML, Unicode, parse errors
-and installations without LibYAML use the original Python loader. This
+and installations without LibYAML use the original Python loader.
+[A later change](#less-work-before-the-first-record) replaced that parser. This
 workload uses simple ASCII records. A store full of multiline quotes or
 international text can have different timings.
 
@@ -196,6 +197,48 @@ The runs came one after the other, so treat the difference as approximate.
 
 Stores with longer claims gain more, because this workload's short records
 already used the native parser.
+
+## Less work before the first record
+
+Recall later stopped loading and repeating what it does not need. None
+of these changes stores a record, parsed or not, between commands. The
+source checks that recall already kept under `.derived/` are unchanged. A
+profile of one recall over 500 records on a Windows 11 laptop, before
+these changes, gave these approximate times in milliseconds.
+
+| Part of one recall | Time |
+| --- | ---: |
+| Starting Python | 85 |
+| Importing modules, `jsonschema` alone 111 | 290 |
+| Building the command-line parser | 28 |
+| Five Git calls | 200 |
+| Reading and checking the records | 750 |
+
+The largest parts of the last row were parsing YAML, reading files and
+checking that each path is an ordinary file. The changes were:
+
+- A small reader handles the plain block YAML that record files are written
+  in, including non-ASCII text and literal blocks. It returns what the YAML
+  loader would, or nothing, and then the loader reads the whole text. It
+  replaces the native parser, so times no longer depend on LibYAML.
+- `jsonschema`, `cryptography`, the HTTP client and the full command-line
+  parser load only when a command needs them.
+- One read no longer works out a record's authority twice, or asks the
+  operating system about the same path twice, and one Git call covers both
+  derived files.
+
+GitHub's hosted runners timed 500 records on 2026-12-25 with Python 3.12,
+alternating the two versions twice on the same machine with five timed
+rounds each. These are the medians in milliseconds.
+
+| Runner | Operation | Before | After |
+| --- | --- | ---: | ---: |
+| Windows | Recall | 1027, 1064 | 696, 693 |
+| Windows | Check since | 2200, 2229 | 2009, 1961 |
+| Windows | Lint | 1991, 2030 | 1756, 1747 |
+| Linux | Recall | 386, 420 | 257, 269 |
+| Linux | Check since | 333, 359 | 279, 288 |
+| Linux | Lint | 673, 723 | 609, 618 |
 
 ## Establish the 10,000-record CI budgets
 

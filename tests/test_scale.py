@@ -203,35 +203,17 @@ def test_lint_cache_ends_on_each_call(sstore, monkeypatch):
     assert len(parses) == 2
 
 
-def test_simple_frontmatter_with_and_without_libyaml(monkeypatch):
+def test_simple_frontmatter_and_the_yaml_it_leaves_to_the_loader():
     from tendmemory import recordfile as rf
 
-    native = rf._C_SAFE
-    calls = []
-
-    def load(text, Loader):
-        if Loader is native:
-            calls.append(text)
-        return original(text, Loader=Loader)
-
-    original = rf.yaml.load
-    monkeypatch.setattr(rf.yaml, "load", load)
     # Include scalar resolution, indented lists and quote normalization.
     front = ("schema_version: 1\nflag: true\nhot: off\nother: null\nempty:\n"
              "valid_from: '2026-12-12'\nrows:\n  - key: one\n    quote: '| md | two |'\n"
              "    numeric: 010\n  - key: two\n    number: 0.325")
-    assert rf._load_frontmatter(front) == rf.yaml.safe_load(front)
-    if native:
-        assert calls == [front]
-    calls.clear()
-    for special in ["claim: café", "claim: !!str yes", "a: &a key\nb: *a", "a: [1,2]",
-                    "note: >\n  hello", "a: word # comment", "a: 'a\u0085b'",
-                    "a: " + "x" * 9000]:
-        assert rf._load_frontmatter(special) == rf.yaml.safe_load(special)
-    assert not calls
-    monkeypatch.setattr(rf, "_C_SAFE", None)
-    assert rf._load_frontmatter(front) == rf.yaml.safe_load(front)
-    assert not calls
+    for text in [front, "claim: café", "claim: !!str yes", "a: &a key\nb: *a", "a: [1,2]",
+                 "note: >\n  hello", "a: word # comment", "a: 'a\u0085b'",
+                 "a: " + "x" * 9000]:
+        assert repr(rf._load_frontmatter(text)) == repr(rf.yaml.safe_load(text))
 
 
 def test_record_examples_use_identical_yaml_values():
@@ -267,33 +249,24 @@ def _outcome(load, front):
         return type(exc).__name__, mark and (mark.line, mark.column)
 
 
-def test_generated_frontmatter_reads_the_same_on_the_fast_path(monkeypatch):
+def test_generated_frontmatter_reads_the_same_on_the_fast_path():
     """Punctuation decides where a plain YAML value ends, so the two parsers
     are compared on values made mostly of it, errors and places included."""
     import random
+    from tendmemory import frontmatter
     from tendmemory import recordfile as rf
 
-    if rf._C_SAFE is None:
-        pytest.skip("needs LibYAML")
-    rng, original, fast = random.Random(20261223), rf.yaml.load, []
-
-    def load(text, Loader):
-        if Loader is rf._C_SAFE:
-            fast.append(text)
-        return original(text, Loader=Loader)
-
-    monkeypatch.setattr(rf.yaml, "load", load)
+    rng, fast = random.Random(20261223), 0
     for _ in range(2000):
         front = "claim: %s\nrows:\n  - key: %s\n    other: %s" % tuple(_yaml_value(rng) for _ in range(3))
         assert _outcome(rf._load_frontmatter, front) == _outcome(rf.yaml.safe_load, front), front
-    assert len(fast) > 100
+        fast += frontmatter.read(front) is not None
+    assert fast > 100
 
 
 def test_an_ordinary_sentence_takes_the_fast_path(monkeypatch):
     from tendmemory import recordfile as rf
 
-    if rf._C_SAFE is None:
-        pytest.skip("needs LibYAML")
     front = "claim: Ask Dana (finance) first; it's $5, or see http://x.y/z#top.\nnote: 'It''s fine: really'"
     expected = rf.yaml.safe_load(front)
     monkeypatch.setattr(rf.yaml, "safe_load", lambda _: pytest.fail("took the slow path"))

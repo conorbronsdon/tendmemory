@@ -18,11 +18,12 @@ import json
 import re
 from functools import lru_cache
 from importlib import resources
-
-import jsonschema
-from referencing import Registry, Resource
+from typing import TYPE_CHECKING
 
 from .quickcheck import Unsupported, compile_schema, plain
+
+if TYPE_CHECKING:
+    import jsonschema
 
 PROFILES = ("minimal", "standard", "strict")
 AUTHORITY_TAG = "AUTHORITY MODULE"
@@ -45,7 +46,9 @@ def _authority_blocks(schema: dict) -> list:
     return [b for b in blocks if str(b.get("$comment", "")).startswith(AUTHORITY_TAG)]
 
 
-def _registry(schema: dict) -> Registry:
+def _registry(schema: dict):
+    from referencing import Registry, Resource
+
     return Registry().with_resource(schema["$id"], Resource.from_contents(schema))
 
 
@@ -60,7 +63,12 @@ def record_validator(profile: str, authority: bool | None = None) -> jsonschema.
 
 def build_validator(schema: dict, profile: str, authority: bool | None = None) -> jsonschema.Draft202012Validator:
     """record_validator for any record schema shaped like RECORD_SCHEMA (the
-    migrate module builds one per spec version). Not cached."""
+    migrate module builds one per spec version). Not cached.
+
+    jsonschema is imported here and not with the module: it takes longer to
+    load than a whole read of valid records, which the quick check covers."""
+    import jsonschema
+
     wrapper, root = _profile_schema(schema, profile, authority)
     return jsonschema.Draft202012Validator(wrapper, registry=_registry(root))
 
@@ -88,6 +96,8 @@ def _profile_schema(schema: dict, profile: str, authority: bool | None) -> tuple
 
 @lru_cache(maxsize=None)
 def sidecar_validator() -> jsonschema.Draft202012Validator:
+    import jsonschema
+
     return jsonschema.Draft202012Validator(SIDECAR_SCHEMA)
 
 

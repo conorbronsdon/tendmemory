@@ -203,10 +203,12 @@ class ChecksFile:
             self.queue.pop(rid, None)
 
     def save(self) -> None:
-        from .store import derived_write_problem
+        from .store import derived_write_problems
 
-        for path, data in ((self.path, self.data), (self.queue_path, self.queue)):
-            if path in self._locked or derived_write_problem(self.path.parent.parent, path):
+        files = {self.path: self.data, self.queue_path: self.queue}
+        problems = derived_write_problems(self.path.parent.parent, [p for p in files if p not in self._locked])
+        for path, data in files.items():
+            if path in self._locked or problems[path]:
                 continue  # derived data: skipped, never written over entries that could not be
                 # read, through a link, or onto a tracked file
             try:
