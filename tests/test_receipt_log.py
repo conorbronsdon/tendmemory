@@ -2,6 +2,7 @@
 audit would have read, and never outlives the command."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -138,8 +139,10 @@ def test_an_index_or_environment_that_changed_is_seen(standard, logs, monkeypatc
 
 
 def test_a_log_for_another_store_is_not_used(standard, logs, tmp_path):
-    other, _ = Store.init(tmp_path / "other", clock=standard.clock)
-    receipt_log.start(other.root)
+    # A copy: its HEAD and index look the same, so only the command differs.
+    other = shutil.copytree(standard.root, tmp_path / "other")
+    assert receipt_log.head_key(other) == receipt_log.head_key(standard.root)
+    receipt_log.start(other)
     started()
     logs.clear()
     assert standard._audit_receipts() and len(logs) == 1
@@ -198,6 +201,10 @@ def test_only_a_recall_that_opens_its_store_starts_one(standard, monkeypatch, ar
 def test_nothing_starts_where_there_is_no_usable_store(tmp_path, standard, monkeypatch):
     starts(lambda *a, **k: pytest.fail("started a log"), monkeypatch)
     git(tmp_path, "init", "-q", "repo")
+    (tmp_path / "repo" / "file").write_text("x", encoding="utf-8")
+    git(tmp_path / "repo", "add", "-A")
+    git(tmp_path / "repo", "commit", "-qm", "x")
+    assert receipt_log.head_key(tmp_path / "repo")
     receipt_log.start(tmp_path / "repo")  # A repository, but not a store.
     receipt_log.start(tmp_path / "absent")
     (standard.root / ".git").rename(tmp_path / "moved")
