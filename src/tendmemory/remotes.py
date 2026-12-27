@@ -326,10 +326,12 @@ def add(store, name: str, url: str) -> None:
         baseline = _baseline(store, "Nothing was added")
         differences(store, "tendmem", baseline[1] or "")
         _git(store.root, "remote", "add", "--", name, url)
-        _commit_events(store, baseline, differences(store, "tendmem", baseline[1] or ""),
-                       "tendmem remote: add %s" % name,
-                       "Git has the remote, but its ledger entry could not be committed, so `tendmem doctor` "
-                       "will try again")
+        failed = "Git has the remote, but its ledger entry could not be committed, so `tendmem doctor` will try again"
+        try:
+            new = differences(store, "tendmem", baseline[1] or "")
+        except StoreError as exc:
+            raise StoreError("%s: %s" % (failed, exc)) from None
+        _commit_events(store, baseline, new, "tendmem remote: add %s" % name, failed)
 
 
 def remove(store, name: str) -> str:

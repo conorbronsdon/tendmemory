@@ -543,6 +543,25 @@ def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standa
     assert committed_events(standard) == ["added", "added", "removed", "added"]
 
 
+def test_a_config_unreadable_after_the_remote_is_added_says_the_remote_is_there(standard, monkeypatch, capsys):
+    real, calls = remotes.differences, []
+
+    def second_fails(*args, **kw):
+        calls.append(args)
+        if len(calls) == 2:
+            raise StoreError("git cannot read the store's config")
+        return real(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(remotes, "differences", second_fails)
+        assert main(["--store", str(standard.root), "remote", "add", "one", "https://example.com/one.git"]) != 0
+    said = capsys.readouterr().err
+    assert "Git has the remote, but" in said and "git cannot read the store's config" in said
+    assert git(standard.root, "remote").split() == ["one"]
+    assert "remotes.jsonl: recorded added one" in standard.doctor().info
+    assert committed_events(standard) == ["added"]
+
+
 def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(standard, monkeypatch, capsys):
     run, real, reads = lost_its_url(standard), remotes.read_text, []
 
