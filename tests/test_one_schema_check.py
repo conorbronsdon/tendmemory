@@ -1,5 +1,6 @@
 """A record the profile check passes is not checked against the core schema
 again, and every other record gets both checks in full."""
+import json
 import random
 from datetime import date
 
@@ -42,8 +43,12 @@ def test_every_profile_requires_the_whole_core_schema(profile, authority):
         if part is not root:
             required += part.get("allOf", [])
     assert whole in seen
-    core = {k: v for k, v in schema.RECORD_SCHEMA.items() if k != "$defs"}
-    assert {k: v for k, v in root.items() if k != "$defs"} == core
+
+    def core(whole):
+        """The core schema, with every definition it can use."""
+        return dict(whole, **{"$defs": {k: v for k, v in whole["$defs"].items() if not k.startswith("profile_")}})
+
+    assert core(root) == core(schema.RECORD_SCHEMA) and "#/$defs/profile_" not in json.dumps(core(root))
 
 
 @pytest.mark.parametrize("profile, authority", CRITERIA)
