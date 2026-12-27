@@ -240,6 +240,36 @@ rounds each. These are the medians in milliseconds.
 | Linux | Check since | 333, 359 | 279, 288 |
 | Linux | Lint | 673, 723 | 609, 618 |
 
+## Recall on a store with history
+
+Opening a store checks which receipts the kernel committed, and that reads
+the Git history of `receipts/`. The first workload commits its records
+together, so it shows almost none of that cost. `--history` runs the
+`local-table-history-v1` workload instead: each record has a commit of its
+own, and renewals then cover up to eight records each and add a receipt, as
+everyday writes do. With 500 records that makes 564 commits. The Git objects
+stay loose. `--history` cannot be combined with `--gate`.
+
+```sh
+python ci/scale.py --records 500 --samples 5 --history
+```
+
+Measuring it showed that each record was checked against two schemas. Now a
+record that passes its profile's schema is not checked against the core schema
+again, because every profile includes the core. A record that does not pass
+gets both checks in full. Nothing is saved between commands.
+
+On 2026-12-26, on a quiet Windows 11 laptop with Python 3.11, the two versions
+took turns on a store of about 500 records in daily use, 18 timed recalls
+each. The timing left out saving the check cache.
+
+| Recall | Median | Range |
+| --- | ---: | ---: |
+| Both checks | 894 ms | 869 to 1,160 ms |
+| One check | 861 ms | 836 to 1,051 ms |
+
+Compared run by run, the median saving was 37 ms.
+
 ## Establish the 10,000-record CI budgets
 
 Measure on the intended CI runner class first. Keep the candidate revision,

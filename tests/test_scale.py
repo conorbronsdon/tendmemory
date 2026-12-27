@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import NOW, git
+
 SCRIPT = Path(__file__).resolve().parents[1] / "ci" / "scale.py"
 SMOKE = SCRIPT.with_name("scale-smoke.json")
 spec = importlib.util.spec_from_file_location("scale", SCRIPT)
@@ -29,11 +31,26 @@ def test_smoke_run_with_partial_table_and_read_limit(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_history_gives_every_record_a_commit_and_renewals_that_count(tmp_path):
+    run = subprocess.run([sys.executable, str(SCRIPT), "--records", "11", "--samples", "1", "--history"],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, cwd=tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["workload"] == scale.HISTORY_WORKLOAD
+    root, _ = scale.prepare(tmp_path, 11, NOW.replace(hour=0), True)
+    subjects = git(root, "log", "--format=%s").splitlines()
+    assert [s.split(":")[0] for s in subjects] == ["tendmem renew"] * 2 + ["tendmem capture"] * 11 + ["tendmem init"]
+    paths, problems = scale.Store(root).kernel_receipts()
+    assert len(paths) == 3 and not problems
+    renewals = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "receipts").glob("*-renew.json")]
+    assert sorted(rid for r in renewals for rid in r["ids"]) == sorted(p.stem for p in (root / "records").glob("*.md"))
+
+
 @pytest.mark.parametrize("args", [
     ["--records", "1"], ["--samples", "10"], ["--records", "10001"],
     ["--gate", "--budget", str(SMOKE)], ["--gate", "--records", "10000"],
     ["--gate", "--records", "10000", "--budget", str(SMOKE)],
     ["--gate", "--records", "10000", "--samples", "2", "--budget", str(SMOKE)],
+    ["--gate", "--records", "10000", "--budget", str(SMOKE), "--history"],
 ])
 def test_reject_invalid_profile_before_setup(monkeypatch, args):
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), *args])

@@ -59,7 +59,7 @@ def _restamp(record, lookup_parent, authority_module, memo):
 
 
 def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None, schema_errors=None,
-                 _stamp=None) -> list:
+                 _stamp=None, _valid=False) -> list:
     """Check 6: the file passes the core schema with authority recomputed,
     and its stored authority is not above the recomputed value.
 
@@ -68,11 +68,13 @@ def core_reasons(record, lookup_parent, authority_module: bool, _auth_memo=None,
     spec version, whose messages name a field a later version added.
 
     _stamp, when given a list, receives with_recomputed_authority's answer,
-    so a read that goes on to serve the record need not work it out again."""
+    so a read that goes on to serve the record need not work it out again.
+    _valid says that schema.surely_valid passed the record for some profile,
+    which covers the first of the shipped schema's checks here."""
     if not isinstance(record, dict):
         return ["fails the core schema"]
     if schema_errors is None:
-        if record_errors(record, "minimal", authority=False):
+        if not _valid and record_errors(record, "minimal", authority=False):
             return ["fails the core schema"]
 
         def schema_errors(r):
@@ -118,12 +120,12 @@ def only_spans_changed(record, lookup_parent, authority_module) -> bool:
 
 
 def eligibility_reasons(record, today: date, lookup_parent, authority_module: bool, _seen=None,
-                        _memo=None, _auth_memo=None, _stamp=None) -> list:
+                        _memo=None, _auth_memo=None, _stamp=None, _valid=False) -> list:
     """Reasons this record may not be returned by a default read.
 
     _memo, when given, holds each parent's result by id for one read call,
-    so a parent shared by many descendants is checked once. _stamp is
-    core_reasons's, for this record."""
+    so a parent shared by many descendants is checked once. _stamp and _valid
+    are core_reasons's, for this record."""
     if not isinstance(record, dict) or not isinstance(record.get("id"), str):
         return ["fails the core schema"]
     if _seen and record["id"] in _seen:
@@ -134,7 +136,8 @@ def eligibility_reasons(record, today: date, lookup_parent, authority_module: bo
         row = record if root else lookup_parent(rid)
         if not isinstance(row, dict) or row.get("id") != rid:
             return None  # Distinguish a missing parent from an ineligible one.
-        reasons = core_reasons(row, lookup_parent, authority_module, classes, _stamp=_stamp if root else None)
+        reasons = core_reasons(row, lookup_parent, authority_module, classes, _stamp=_stamp if root else None,
+                               _valid=_valid and root)
         if "fails the core schema" not in reasons:
             try:
                 reasons += _dated_reasons(row, today)
