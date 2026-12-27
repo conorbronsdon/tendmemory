@@ -475,8 +475,9 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         tracked = sorted(set(_git(store.root, "ls-files", "--", *the_plan.paths).stdout.splitlines()))
         # The ledger is appended only after the person confirms: a declined
         # scrub leaves the store as it was.
-        pending = remotes.differences(store, "scrub")
-        ledger = remotes.ledger_state(store, pending)
+        baseline = remotes._baseline(store, "Nothing was scrubbed")
+        pending = remotes.differences(store, "scrub", baseline[1] or "")
+        ledger = remotes.ledger_state(store, pending, baseline[1] or "")
         outcomes = [dict(e, outcome="removed_before_scrub", needs=REMOVED_NEEDS) if e["removed_at"]
                     else dict(e, outcome="not_updated", needs=NOT_UPDATED)
                     for e in ledger]
@@ -498,11 +499,15 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
         require_person(confirm_as_person, "rewrite-history", "Scrubbing %d paths" % len(the_plan.paths),
                        "\n".join(detail), consequence="rewrites this store's git history")
         # Everything the plan rests on is read again after the person answers.
-        if plan(store, ids) != the_plan or _snapshot(store, the_plan) != snapshot:
+        if plan(store, ids) != the_plan or _snapshot(store, the_plan) != snapshot \
+                or remotes._baseline(store, "Nothing was scrubbed") != baseline:
             raise StoreError("the store changed while the person was asked (refs, the plan, or a planned "
                              "path in the working tree); nothing was scrubbed. Run scrub again")
         _guard(store, the_plan, tracked, destination[1])
-        remotes.append(store, pending)
+        # Committed, and checked, while a refusal still leaves history alone.
+        if pending or baseline[1] is not None:
+            remotes._commit_events(store, baseline, pending, "tendmem remote: ledger",
+                                   "Nothing was scrubbed, because the remotes ledger could not be committed")
         old_head = _git(store.root, "rev-parse", "HEAD").stdout.strip()
         mark_unfinished(store.root / ".git")
         result = _rewrite(store, the_plan.paths)
@@ -548,10 +553,7 @@ def scrub(store, ids, confirm_as_person: bool, rewrite_history: bool) -> ScrubRe
             "kept_at_other_paths": kept, "residue": list(RESIDUE),
         }
         receipt = store._write_receipt(payload, destination)
-        paths = [receipt]
-        if (store.root / remotes.LEDGER).is_file():
-            paths.append(store.root / remotes.LEDGER)
-        store._commit(paths, "tendmem scrub: %d paths\n\nids: %s\nreceipt: %s\nreceipt-sha256: %s" % (
+        store._commit([receipt], "tendmem scrub: %d paths\n\nids: %s\nreceipt: %s\nreceipt-sha256: %s" % (
             len(the_plan.paths), " ".join(the_plan.ids), receipt.name, sha256_bytes(receipt.read_bytes())))
         return ScrubResult(the_plan.ids, the_plan.paths, the_plan.related, result["rewritten"], old_head,
                            new_head, receipt, payload["remotes"], list(RESIDUE), result["refs_deleted"], kept)

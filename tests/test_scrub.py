@@ -85,8 +85,11 @@ def test_21_scrub_removes_the_paths_from_every_commit_and_lists_every_remote(sta
         assert subprocess.run(["git", "-C", str(standard.root), "cat-file", "-e", sha]).returncode != 0
     assert PHONE_CLAIM.encode() not in objects(standard.root)
     assert "360-555-0142" not in "".join(read_text(p) for p in (standard.root / "receipts").glob("*.json"))
-    # One commit for one: the rewrite keeps every commit, then adds the receipt's.
-    assert int(git(standard.root, "rev-list", "--count", "HEAD")) == count + 1
+    # One commit for one: the rewrite keeps every commit, the ledger's new entry
+    # ("side", added by hand) included, then adds the receipt's.
+    assert int(git(standard.root, "rev-list", "--count", "HEAD")) == count + 2
+    assert git(standard.root, "log", "-1", "--skip=1", "--format=%s").strip() == "tendmem remote: ledger"
+    assert "remotes.jsonl" not in git(standard.root, "show", "--name-only", "--format=", "HEAD")
     assert git(standard.root, "log", "-1", "--format=%s").startswith("tendmem scrub:")
     # The tag follows its rewritten commit; remote-tracking refs are gone.
     assert git(standard.root, "rev-parse", "v1^{commit}").strip() != ""
@@ -542,6 +545,48 @@ def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standa
     git(root, "config", "--unset", "filter.last.clean")
     assert "remotes.jsonl: recorded added three" in standard.doctor().info
     assert committed_events(standard) == ["added", "added", "removed", "added"]
+
+
+DROPS_ONE = ('f=$(cat); case "$f" in *byhand*) printf "%s\\n" "$f" | grep -v example.com/one.git;; '
+             '*) printf "%s\\n" "$f";; esac')
+
+
+def test_scrub_refuses_a_filter_that_drops_a_former_remote(standard, leaked, person):
+    remotes.add(standard, "one", "https://example.com/one.git")
+    remotes.remove(standard, "one")
+    git(standard.root, "remote", "add", "byhand", "https://example.com/byhand.git")
+    # It changes nothing until scrub adds a line, so git status is clean.
+    use_filter(standard, DROPS_ONE)
+    assert not git(standard.root, "status", "--porcelain").strip()
+    before = ledger_place(standard)
+    with pytest.raises(StoreError, match="Nothing was scrubbed.*what Git staged for remotes.jsonl"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert ledger_place(standard) == before
+    assert PHONE_CLAIM.encode() in objects(standard.root)
+    assert not git(standard.root, "status", "--porcelain").strip()
+    # Nothing is left behind that stops the next try.
+    git(standard.root, "config", "--remove-section", "filter.test")
+    result = standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert {"one", "byhand"} <= {r["name"] for r in result.remotes}
+    names = committed_names(standard)
+    assert ("removed", "one") in names and names[-1] == ("added", "byhand")
+    assert PHONE_CLAIM.encode() not in objects(standard.root)
+    assert not git(standard.root, "status", "--porcelain").strip()
+
+
+def test_scrub_stops_when_the_ledger_changes_while_the_person_is_asked(standard, leaked, person, monkeypatch):
+    from tendmemory import person as p
+
+    ledger, head = standard.root / "remotes.jsonl", git(standard.root, "rev-parse", "HEAD")
+
+    def answer(prompt):
+        ledger.write_bytes(ledger.read_bytes() + ledger_line("meanwhile"))
+        return "rewrite-history"
+
+    monkeypatch.setattr(p, "ask", answer)
+    with pytest.raises(StoreError, match="changed while the person was asked"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert git(standard.root, "rev-parse", "HEAD") == head
 
 
 def test_staged_events_are_not_lost_by_following_the_advice(standard):
