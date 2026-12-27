@@ -24,6 +24,29 @@ def _records():
 
 
 @pytest.mark.parametrize("profile, authority", CRITERIA)
+def test_every_profile_requires_the_whole_core_schema(profile, authority):
+    """So a record no sample here resembles is covered too: follow what the
+    profile requires outright until it names the record schema itself."""
+    wrapper, root = schema._profile_schema(schema.RECORD_SCHEMA, profile, authority)
+    whole = root["$id"]
+    required, seen = [wrapper], set()
+    while required:
+        part = required.pop()
+        if part is root:
+            seen.add(whole)
+        ref = part.get("$ref", "")
+        if ref in ("#", whole):
+            seen.add(whole)
+        elif "#/$defs/" in ref:
+            required.append(root["$defs"][ref.rpartition("/")[2]])
+        if part is not root:
+            required += part.get("allOf", [])
+    assert whole in seen
+    core = {k: v for k, v in schema.RECORD_SCHEMA.items() if k != "$defs"}
+    assert {k: v for k, v in root.items() if k != "$defs"} == core
+
+
+@pytest.mark.parametrize("profile, authority", CRITERIA)
 def test_a_record_that_passes_a_profile_passes_the_core_schema(profile, authority):
     """The full validator is the judge, so neither fast check vouches for the other."""
     core, passed = schema.record_validator("minimal", False), 0

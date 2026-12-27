@@ -41,6 +41,8 @@ def test_history_gives_every_record_a_commit_and_renewals_that_count(tmp_path):
     assert [s.split(":")[0] for s in subjects] == ["tendmem renew"] * 2 + ["tendmem capture"] * 11 + ["tendmem init"]
     paths, problems = scale.Store(root).kernel_receipts()
     assert len(paths) == 3 and not problems
+    renewals = [json.loads(p.read_text(encoding="utf-8")) for p in (root / "receipts").glob("*-renew.json")]
+    assert sorted(rid for r in renewals for rid in r["ids"]) == sorted(p.stem for p in (root / "records").glob("*.md"))
 
 
 @pytest.mark.parametrize("args", [

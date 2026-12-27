@@ -43,9 +43,10 @@ def row(i):
 
 
 def bury(store, first, texts, stamp):
-    """Commit each of these records alone, then renew them up to ROWS at a
-    time, each renewal with its receipt, as everyday writes do. The objects stay loose,
-    as they are until Git next collects them."""
+    """Commit each of these records alone, except the first, which commit
+    `first` holds. Then renew them all, up to ROWS at a time, each renewal
+    with its receipt, as everyday writes do. The objects stay loose, as they
+    are until Git next collects them."""
     out, mark = [], 0
 
     def commit(message, files):
@@ -62,9 +63,10 @@ def bury(store, first, texts, stamp):
 
     renewed = []
     for name, record in texts:
-        text = render_record_file(record).encode()
-        commit("tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s\n" % (name, hashlib.sha256(text).hexdigest()),
-               [("records/%s.md" % name, text)])
+        if renewed:
+            text = render_record_file(record).encode()
+            commit("tendmem capture: %s\n\nrecords: 1\nfile-sha256: %s\n" % (name, hashlib.sha256(text).hexdigest()),
+                   [("records/%s.md" % name, text)])
         review = dict(record["review"], next_review="2999-01-01")
         renewed.append((name, render_record_file(dict(record, review=review)).encode()))
     at = datetime.fromtimestamp(stamp, timezone.utc)
@@ -114,7 +116,7 @@ def prepare(root, count, now, history=False):
     ))
     _, record, _ = store.load(first.id)
     source = record["sources"][0]
-    texts = []
+    texts = [(first.id, copy.deepcopy(record))]
     for i in range(1, count):
         name = service(i)
         record.update(id=name, subject="release/" + name, claim=f"Release {name} weekly.")
