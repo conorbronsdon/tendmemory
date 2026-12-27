@@ -166,7 +166,7 @@ def measure(root, count, samples, now, history=False):
         "check_since": ["check", "--since", base, "--json"],
         "lint": ["lint"],
     }
-    prefix = [sys.executable, "-m", "tendmemory", "--store", str(store)]
+    prefix = [sys.executable, "-m", "tendmemory.cli", "--store", str(store)]
     times = {name: [] for name in commands}
     for iteration in range(samples + 1):
         for name, args in commands.items():

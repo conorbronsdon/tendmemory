@@ -254,31 +254,21 @@ stay loose. `--history` cannot be combined with `--gate`.
 python ci/scale.py --records 500 --samples 5 --history
 ```
 
-Two changes came from measuring it. Neither saves anything between commands.
+Measuring it showed that each record was checked against two schemas. Now a
+record that passes its profile's schema is not checked against the core schema
+again, because every profile includes the core. A record that does not pass
+gets both checks in full. Nothing is saved between commands.
 
-- The `tendmem` command starts that Git log before it loads the rest of the
-  package, so the two overlap. The receipt check is the same. The early log
-  names the commit HEAD held when it started. It is used only when HEAD still
-  holds that commit, Git finished without an error, and the index, the
-  command, the environment and the store's Git configuration are unchanged.
-  Otherwise the check runs its own. A store with replace refs, grafts, a
-  shallow history or a Git configuration that includes other files never
-  starts early. Only recall does this.
-- A record that passes its profile's schema is not checked against the core
-  schema again, because every profile includes the core. A record that does
-  not pass gets both checks in full.
+On 2026-12-26, on a quiet Windows 11 laptop with Python 3.11, the two versions
+took turns on a store of about 500 records in daily use, 18 timed recalls
+each. The timing left out saving the check cache.
 
-On 2026-12-26, on a quiet Windows 11 laptop with Python 3.11, the three
-versions took turns on the same two 500-record stores, twelve timed recalls
-each. These are the medians in milliseconds.
+| Recall | Median | Range |
+| --- | ---: | ---: |
+| Both checks | 894 ms | 869 to 1,160 ms |
+| One check | 861 ms | 836 to 1,051 ms |
 
-| Store | Before | Early Git log | Early log and one schema check |
-| --- | ---: | ---: | ---: |
-| With history | 1022 | 908 | 866 |
-| Without | 751 | 739 | 684 |
-
-Runs made while the laptop was busier were slower for all three versions, in
-the same order on the store with history.
+Compared run by run, the median saving was 37 ms.
 
 ## Establish the 10,000-record CI budgets
 
