@@ -200,8 +200,8 @@ def _commit_staged(store, base: str, message: str, wanted) -> None:
     _git(root, "add", "-A", "--", LEDGER)
     staged = _staged(store)
     if len(staged) != 1 or staged[0] not in wanted:
-        raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter or "
-                         "attribute can change it); nothing was committed")
+        raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter, an "
+                         "attribute or a changed file mode can do that); nothing was committed")
     rows = [row for row in _git_bytes(store, "ls-tree", "-z", base).split(b"\0")
             if row and row.partition(b"\t")[2] != path]
     rows.append(b"%s blob %s\t%s" % (staged[0][0].encode(), staged[0][1].encode(), path))
@@ -394,7 +394,8 @@ def _commit_events(store, baseline, new, message: str, failed: str) -> list:
     whole = text or ""
     if new:  # as `append` writes it
         whole += ("\n" if whole and not whole.endswith("\n") else "") + "".join(map(_line, new))
-    wanted = _as_stored(store, whole)
+    # A change to the file's mode is not this command's to commit.
+    wanted = {entry for entry in _as_stored(store, whole) if not head or entry[0] == head[0]}
     if head not in wanted:
         try:
             append(store, new)

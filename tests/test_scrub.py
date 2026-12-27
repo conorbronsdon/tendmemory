@@ -2,6 +2,7 @@
 the remotes.jsonl ledger. scrub never pushes."""
 import hashlib
 import json
+import os
 import subprocess
 
 import pytest
@@ -541,6 +542,23 @@ def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standa
     git(root, "config", "--unset", "filter.last.clean")
     assert "remotes.jsonl: recorded added three" in standard.doctor().info
     assert committed_events(standard) == ["added", "added", "removed", "added"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Git tracks no file modes on Windows")
+@pytest.mark.parametrize("command", ["add", "remove", "doctor"])
+def test_a_changed_mode_is_not_committed_with_the_ledger(standard, capsys, command):
+    root = standard.root
+    remotes.add(standard, "one", "https://example.com/one.git")
+    (root / "remotes.jsonl").chmod(0o755)
+    before = ledger_place(standard)[:3]
+    if command == "doctor":
+        git(root, "remote", "add", "two", "https://example.com/two.git")
+        assert any("a changed file mode" in w for w in standard.doctor().warnings)
+    else:
+        args = ["two", "https://example.com/two.git"] if command == "add" else ["one"]
+        assert main(["--store", str(root), "remote", command, *args]) != 0
+        assert "a changed file mode" in capsys.readouterr().err
+    assert ledger_place(standard)[:3] == before and (root / "remotes.jsonl").stat().st_mode & 0o111
 
 
 def test_a_config_unreadable_after_the_remote_is_added_says_the_remote_is_there(standard, monkeypatch, capsys):
