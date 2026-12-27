@@ -486,6 +486,39 @@ def test_a_shortened_ledger_is_not_committed_over_its_history(standard, capsys):
     assert main(run) == 0 and committed_events(standard) == ["added"] * 3 + ["removed"]
 
 
+def a_former_remote_cut_from_the_file(store):
+    """The committed ledger says `one` was a remote. The file has lost that."""
+    for name in ("one", "two", "three"):
+        remotes.add(store, name, "https://example.com/%s.git" % name)
+    remotes.remove(store, "one")
+    ledger = store.root / "remotes.jsonl"
+    ledger.write_bytes(ledger.read_bytes().splitlines(True)[1])
+
+
+def test_adding_a_remote_does_not_commit_a_ledger_that_lost_events(standard, capsys):
+    a_former_remote_cut_from_the_file(standard)
+    before, run = ledger_place(standard), ["--store", str(standard.root), "remote", "add", "four",
+                                           "https://example.com/four.git"]
+    assert main(run) != 0 and ledger_place(standard) == before
+    said = capsys.readouterr().err
+    assert "does not start with the ledger that is committed" in said and said.rstrip().endswith("Nothing was added")
+    git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")  # as the message says
+    assert main(run) == 0
+    assert committed_events(standard) == ["added"] * 3 + ["removed", "added"]
+
+
+def test_doctor_does_not_commit_a_ledger_that_lost_events(standard):
+    a_former_remote_cut_from_the_file(standard)
+    before = ledger_place(standard)
+    report = standard.doctor()
+    assert ledger_place(standard) == before
+    assert any("does not start with the ledger that is committed" in w and w.endswith("Nothing was recorded)")
+               for w in report.warnings)
+    assert not any("remotes.jsonl: recorded" in i for i in report.info)
+    git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")
+    assert not any("remotes.jsonl" in w for w in standard.doctor().warnings)
+
+
 def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(standard, monkeypatch, capsys):
     run, real, reads = lost_its_url(standard), remotes.read_text, []
 

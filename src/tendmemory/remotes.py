@@ -269,13 +269,14 @@ def _lost_history(store, commit: str, old: bytes) -> bool:
                for blob in blobs if blob.strip("0"))
 
 
-def _baseline(store) -> tuple:
+def _baseline(store, kept="Nothing was changed, and the remote is still in git") -> tuple:
     """(the commit HEAD names, the ledger's text or None, its entry in that
-    commit, its entries in the index), read once, before `_record` writes
+    commit, its entries in the index), read once, before a caller writes
     anything. The rule: the file is HEAD's ledger, with nothing after it but
     whole events, and the index holds one of those two, with HEAD's mode. Then
     committing the file with more events at its end loses nothing that was
-    committed, staged or written."""
+    committed, staged or written. A refusal ends with `kept`, which says what
+    the caller left alone."""
     from .erase import _git_bytes
     from .sidecar import SidecarError, guard_paths
     from .store import StoreError, _git
@@ -284,7 +285,7 @@ def _baseline(store) -> tuple:
         if advice and head and _lost_history(store, base, old):
             advice = (". The committed ledger lacks events that an earlier commit holds, so do not restore the file "
                       "or the index from HEAD. `git log -p -- remotes.jsonl` shows every version")
-        raise StoreError("%s%s. Nothing was changed, and the remote is still in git" % (why, advice))
+        raise StoreError("%s%s. %s" % (why, advice, kept))
 
     head, old = None, b""
     try:
@@ -333,7 +334,9 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
-        differences(store, "tendmem")  # refuses before git adds one it could not record
+        # Both refuse before git adds a remote the ledger could not record.
+        _, text, _, _ = _baseline(store, "Nothing was added")
+        differences(store, "tendmem", text or "")
         _git(store.root, "remote", "add", "--", name, url)
         sync(store, "tendmem")
         _commit_ledger(store, "tendmem remote: add %s" % name)
@@ -489,6 +492,7 @@ def doctor(store, report) -> None:
         return
     try:
         with store._lock():
+            _baseline(store, "Nothing was recorded")
             new = sync(store, "doctor")
             if new:
                 _commit_ledger(store, "tendmem remote: ledger")

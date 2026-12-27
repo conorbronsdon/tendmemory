@@ -1086,7 +1086,9 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     credential. `doctor` appends what git's remotes show and the ledger
     lacks, and commits it; scrub does the same before its receipt, but
     appends only after the person confirms, so a declined scrub leaves the
-    store unchanged. The ledger reads one
+    store unchanged. `remote add`, `remote remove` and `doctor` record
+    nothing while the file has lost events that the committed ledger holds.
+    The ledger reads one
     `url` per remote from git's config, so it does not record push URLs, files
     in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
     the receipt's residue list says so (issue 100). On a store whose scope
