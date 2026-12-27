@@ -179,18 +179,6 @@ def append(store, new) -> bool:
     return True
 
 
-def sync(store, via: str) -> list:
-    """Append what git's remotes add to the ledger; the caller holds the lock
-    and commits remotes.jsonl."""
-    new = differences(store, via)
-    append(store, new)
-    return new
-
-
-def _commit_ledger(store, message: str) -> None:
-    store._commit([store.root / LEDGER], message)
-
-
 def _commit_staged(store, base: str, message: str, wanted) -> None:
     """Commit the ledger alone, on top of base. `git commit -- PATH` reads the
     file through its filter a second time, so what it commits can differ from
@@ -335,11 +323,13 @@ def add(store, name: str, url: str) -> None:
     with store._lock():
         store._require_receipted_config()
         # Both refuse before git adds a remote the ledger could not record.
-        _, text, _, _ = _baseline(store, "Nothing was added")
-        differences(store, "tendmem", text or "")
+        baseline = _baseline(store, "Nothing was added")
+        differences(store, "tendmem", baseline[1] or "")
         _git(store.root, "remote", "add", "--", name, url)
-        sync(store, "tendmem")
-        _commit_ledger(store, "tendmem remote: add %s" % name)
+        _commit_events(store, baseline, differences(store, "tendmem", baseline[1] or ""),
+                       "tendmem remote: add %s" % name,
+                       "Git has the remote, but its ledger entry could not be committed, so `tendmem doctor` "
+                       "will try again")
 
 
 def remove(store, name: str) -> str:
@@ -387,6 +377,18 @@ def _record(store, name: str, removing: str | None = None) -> list:
                     "at": _ts(store.clock()), "via": "tendmem"})
     if text is None and not new:
         return []
+    return _commit_events(store, (base, text, head, staged), new,
+                          "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
+                          "The remote is still in git, because its ledger entry could not be committed")
+
+
+def _commit_events(store, baseline, new, message: str, failed: str) -> list:
+    """Add these events to the ledger `_baseline` read, commit it, and return
+    all its events. Returns only once HEAD holds them. On any failure the file
+    and its index entry are put back, and the error starts with `failed`."""
+    from .store import StoreError
+
+    base, text, head, staged = baseline
     whole = text or ""
     if new:  # as `append` writes it
         whole += ("\n" if whole and not whole.endswith("\n") else "") + "".join(map(_line, new))
@@ -396,14 +398,12 @@ def _record(store, name: str, removing: str | None = None) -> list:
             append(store, new)
             if _read(store) != whole:
                 raise StoreError("remotes.jsonl does not read back with this change")
-            _commit_staged(store, base, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
-                           wanted)
+            _commit_staged(store, base, message, wanted)
         except BaseException as exc:
             left = _put_back(store, text, whole, staged, wanted)
             if not isinstance(exc, Exception):
                 raise
-            raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s%s"
-                             % (exc, left)) from None
+            raise StoreError("%s: %s%s" % (failed, exc, left)) from None
     return events(store, whole)
 
 
@@ -481,6 +481,8 @@ def doctor(store, report) -> None:
         report.warnings.append(problem)
     try:
         pending = differences(store, "doctor")
+        # Also when nothing is pending: a former remote can be what was lost.
+        _baseline(store, "Nothing was recorded")
     except StoreError as exc:
         report.warnings.append("remotes ledger: %s" % exc)
         return
@@ -492,10 +494,10 @@ def doctor(store, report) -> None:
         return
     try:
         with store._lock():
-            _baseline(store, "Nothing was recorded")
-            new = sync(store, "doctor")
+            baseline = _baseline(store, "Nothing was recorded")
+            new = differences(store, "doctor", baseline[1] or "")
             if new:
-                _commit_ledger(store, "tendmem remote: ledger")
+                _commit_events(store, baseline, new, "tendmem remote: ledger", "The ledger could not be committed")
     except StoreError as exc:
         report.warnings.append("remotes.jsonl lacks %d remote changes git shows (%s)" % (len(pending), exc))
         return

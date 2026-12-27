@@ -486,13 +486,13 @@ def test_a_shortened_ledger_is_not_committed_over_its_history(standard, capsys):
     assert main(run) == 0 and committed_events(standard) == ["added"] * 3 + ["removed"]
 
 
-def a_former_remote_cut_from_the_file(store):
+def a_former_remote_cut_from_the_file(store, keep=slice(1, 2)):
     """The committed ledger says `one` was a remote. The file has lost that."""
     for name in ("one", "two", "three"):
         remotes.add(store, name, "https://example.com/%s.git" % name)
     remotes.remove(store, "one")
     ledger = store.root / "remotes.jsonl"
-    ledger.write_bytes(ledger.read_bytes().splitlines(True)[1])
+    ledger.write_bytes(b"".join(ledger.read_bytes().splitlines(True)[keep]))
 
 
 def test_adding_a_remote_does_not_commit_a_ledger_that_lost_events(standard, capsys):
@@ -507,16 +507,40 @@ def test_adding_a_remote_does_not_commit_a_ledger_that_lost_events(standard, cap
     assert committed_events(standard) == ["added"] * 3 + ["removed", "added"]
 
 
-def test_doctor_does_not_commit_a_ledger_that_lost_events(standard):
-    a_former_remote_cut_from_the_file(standard)
+@pytest.mark.parametrize("keep", [slice(1, 2), slice(1, 3)], ids=["and a current one", "only the former one"])
+def test_doctor_does_not_commit_a_ledger_that_lost_events(standard, keep):
+    a_former_remote_cut_from_the_file(standard, keep)
     before = ledger_place(standard)
     report = standard.doctor()
     assert ledger_place(standard) == before
-    assert any("does not start with the ledger that is committed" in w and w.endswith("Nothing was recorded)")
+    assert any("does not start with the ledger that is committed" in w and w.endswith("Nothing was recorded")
                for w in report.warnings)
     assert not any("remotes.jsonl: recorded" in i for i in report.info)
     git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")
     assert not any("remotes.jsonl" in w for w in standard.doctor().warnings)
+
+
+@pytest.mark.parametrize("command", ["add", "doctor"])
+def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standard, capsys, command):
+    root, https = standard.root, "https://example.com/%s.git"
+    for name in ("one", "two"):
+        remotes.add(standard, name, https % name)
+    remotes.remove(standard, "one")
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "attributes").write_text("remotes.jsonl filter=last\n", encoding="utf-8")
+    git(root, "config", "filter.last.clean", "tail -n 1")
+    before = committed_events(standard), git(root, "rev-parse", "HEAD"), (root / "remotes.jsonl").read_bytes()
+    if command == "add":
+        assert main(["--store", str(root), "remote", "add", "three", https % "three"]) != 0
+        assert "Git has the remote, but" in capsys.readouterr().err
+    else:
+        git(root, "remote", "add", "three", https % "three")
+        assert any("lacks 1 remote changes" in w and "nothing was committed" in w for w in standard.doctor().warnings)
+    assert (committed_events(standard), git(root, "rev-parse", "HEAD"),
+            (root / "remotes.jsonl").read_bytes()) == before
+    git(root, "config", "--unset", "filter.last.clean")
+    assert "remotes.jsonl: recorded added three" in standard.doctor().info
+    assert committed_events(standard) == ["added", "added", "removed", "added"]
 
 
 def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(standard, monkeypatch, capsys):
