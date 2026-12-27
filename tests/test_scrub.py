@@ -544,6 +544,17 @@ def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standa
     assert committed_events(standard) == ["added", "added", "removed", "added"]
 
 
+def test_staged_events_are_not_lost_by_following_the_advice(standard):
+    remotes.add(standard, "one", "https://example.com/one.git")
+    ledger = standard.root / "remotes.jsonl"
+    ledger.write_bytes(ledger.read_bytes() + ledger_line("staged"))
+    git(standard.root, "add", "remotes.jsonl")
+    ledger.write_bytes(b"")
+    said = next(w for w in standard.doctor().warnings if w.startswith("remotes ledger"))
+    assert "does not start with the ledger that is committed" in said and "Another version is staged" in said
+    assert "git checkout" not in said
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Git tracks no file modes on Windows")
 @pytest.mark.parametrize("command", ["add", "remove", "doctor"])
 def test_a_changed_mode_is_not_committed_with_the_ledger(standard, capsys, command):

@@ -296,7 +296,9 @@ def _baseline(store, kept="Nothing was changed, and the remote is still in git")
     if not data.startswith(old) or (added and old and not old.endswith(b"\n") and not added.startswith(b"\n")):
         refuse("remotes.jsonl does not start with the ledger that is committed, so committing it would lose "
                "history. A Git filter on it can cause this too. Compare them with `git diff HEAD -- remotes.jsonl`",
-               ". `git checkout HEAD -- remotes.jsonl` in the store replaces the file with the committed one")
+               ". `git checkout HEAD -- remotes.jsonl` in the store replaces the file with the committed one"
+               if staged == [head] else ". Another version is staged, and restoring the committed one would lose it. "
+               "`git show :remotes.jsonl` in the store shows it")
     if any(row.strip() and not _event(row) for row in added.decode("utf-8").split("\n")):
         refuse("remotes.jsonl has an uncommitted line that is not a whole event, as an interrupted write leaves. "
                "Complete that line or delete it")
