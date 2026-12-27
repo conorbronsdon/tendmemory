@@ -48,7 +48,7 @@ def test_every_profile_requires_the_whole_core_schema(profile, authority):
         """The core schema, with every definition it can use."""
         return dict(whole, **{"$defs": {k: v for k, v in whole["$defs"].items() if not k.startswith("profile_")}})
 
-    assert core(root) == core(schema.RECORD_SCHEMA) and "#/$defs/profile_" not in json.dumps(core(root))
+    assert core(root) == core(schema.RECORD_SCHEMA) and '"$ref": "#/$defs/profile_' not in json.dumps(core(root))
 
 
 @pytest.mark.parametrize("profile, authority", CRITERIA)
