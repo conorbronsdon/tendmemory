@@ -56,7 +56,8 @@ class TranscriptFormatError(ValueError):
 
 
 def _objects(text: str):
-    for line in text.splitlines():
+    # Not splitlines(): JSON allows U+0085, U+2028 and U+2029 raw in a string.
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:
