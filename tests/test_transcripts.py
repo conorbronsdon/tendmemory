@@ -176,6 +176,41 @@ def test_a_malformed_transcript_refuses_with_a_fixed_message(fmt, text):
     assert str(err.value) == tr.MALFORMED
 
 
+# JSON allows these raw inside a string, and str.splitlines() breaks on them.
+UNICODE_BREAKS = ["\x85", "\u2028", "\u2029"]
+
+
+def raw_jsonl(items, end="\n"):
+    return "".join(json.dumps(i, ensure_ascii=False) + end for i in items)
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+@pytest.mark.parametrize("brk", UNICODE_BREAKS)
+@pytest.mark.parametrize("fmt", ["kernel", "claude-code", "codex"])
+def test_a_raw_unicode_line_break_does_not_split_an_entry(fmt, brk, end):
+    said = "one" + brk + "two"
+    entry = {"kernel": {"role": "user", "text": said},
+             "claude-code": {"type": "user", "message": {"role": "user", "content": said}},
+             "codex": {"type": "response_item", "payload": {"type": "message", "role": "user", "content": said}}}[fmt]
+    text = raw_jsonl([entry, entry], end)
+    assert brk in text
+    assert tr.convert(text, fmt) == [{"role": "user", "text": said}] * 2
+
+
+@pytest.mark.parametrize("brk", UNICODE_BREAKS)
+def test_a_page_with_a_raw_unicode_line_break_still_taints_its_restatement(standard, tmp_path, capsys, brk):
+    page = PAGE.replace("every service, because", "every service," + brk + "because")
+    text = raw_jsonl([
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "WebFetch", "input": {"url": "https://blog.example.com/x"}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": page}]}},
+    ])
+    assert brk in text
+    assert _capture_with(standard, tmp_path, "claude-code", text, RESTATED, "project/infra/ttl", capsys) == "untrusted"
+    assert _capture_with(standard, tmp_path, "claude-code", text, OWN, "project/infra/tests", capsys) == "agent_report"
+
+
 @pytest.mark.parametrize("fmt,text", [
     ("claude-code", ""),
     ("claude-code", jsonl([{"type": "summary", "summary": "s"}])),
