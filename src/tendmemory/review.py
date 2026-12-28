@@ -405,7 +405,26 @@ def _wording_notice(store, item: dict) -> str:
         if e.get("select") is not None:
             out.append("Selected by: " + line(json.dumps(e["select"], sort_keys=True, ensure_ascii=False)))
         out += ["    | " + line(part) for part in str(e.get("quote") or "(no quote)").split("\n")]
+        out += ["    " + line(part) for part in _named_cells(store, e)]
     return "\n".join(out)
+
+
+def _named_cells(store, e: dict) -> list:
+    """Each value of a table row under its column's name, read now: the row
+    alone does not say which approval is which. Empty when the row is not
+    the one the gate read, which apply then refuses."""
+    from . import selectors
+    from .review_html import span_view
+
+    if not isinstance(e.get("select"), dict) or e["select"].get("kind") != "table_row":
+        return []
+    try:
+        if span_view(store, e)[0] not in ("quoted", "match"):
+            return []
+        found = selectors.table_row_cells(store.source_root(remote_sources=False).read(e["ref"]).text, e["select"])
+    except (OSError, ValueError, RuntimeError):
+        return []
+    return ["%s: %s" % pair for pair in zip(*found)] if found else []
 
 
 def _confirmation(store, decision: dict, entry: dict):
@@ -425,17 +444,18 @@ def _confirmation(store, decision: dict, entry: dict):
 
 def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None:
     """A confirmation raises a class, so the decision holding it must be the
-    file `tendmem review` committed: added by one commit with that command's
-    subject, naming this file's digest, touching nothing outside a review's
-    own files, and never changed since. The same tripwire as choice 66 puts
-    on an attest receipt, not a seal (SECURITY.md)."""
-    from .store import _REGULAR_MODES, _git
+    file `tendmem review` committed: added, with these bytes, by one commit
+    with that command's subject, naming this file's digest, touching nothing
+    outside a review's own files, and never changed since. The same tripwire
+    as choice 66 puts on an attest receipt, not a seal (SECURITY.md)."""
+    from .store import _REGULAR_MODES, _blob_id, _git
 
+    data = path.read_bytes()
     rel = path.relative_to(store.root).as_posix()
     log = _git(store.root, "-c", "log.showRoot=true", "log", "-m", "--no-renames", "--full-diff", "--raw", "--no-abbrev",
                "--format=%x1e%s%x1f%B%x1f", "--", rel, check=False).stdout
     commits = log.split("\x1e")[1:]
-    ok = len(commits) == 1
+    ok = len(commits) == 1 and hashlib.sha256(data).hexdigest() == sha256
     if ok:
         subject, body, raw = commits[0].split("\x1f", 2) if commits[0].count("\x1f") == 2 else ("", "", "")
         changes = [line.split("\t", 1) for line in raw.splitlines() if line.startswith(":") and "\t" in line]
@@ -443,7 +463,9 @@ def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None
         ok = (subject == "tendmem review: run %s decision %d" % (run, seq)
               and body.splitlines().count("review-sha256: " + sha256) == 1
               and len(added) == 1 and added[0][4] == "A" and added[0][1] in _REGULAR_MODES
-              and all(p in (rel, "rejections.jsonl") or p.startswith("receipts/") for _, p in changes))
+              and added[0][3] == _blob_id(data, added[0][3])
+              and all(p in (rel, "rejections.jsonl") or p.startswith("receipts/") and m.split()[4] == "A"
+                      for m, p in changes))
     if not ok:
         raise _err("cannot verify that `tendmem review` recorded the confirmation in review %d of run %s; "
                    "nothing was applied. Review it again" % (seq, run))

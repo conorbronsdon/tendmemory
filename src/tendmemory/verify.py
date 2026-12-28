@@ -18,8 +18,9 @@ each is repeated by every read, with nothing taken from the stored stamp:
   quote's digest. A transcript handed to the kernel never raises a class: on
   the CLI the caller who would hand it is the agent.
 
-A `confirmation` counts only when a receipt from `tendmem attest` binds it:
-the record id, the digest of the claim as it is now, and the same `by` and
+A `confirmation` counts only when an attest receipt binds it, written by
+`tendmem attest` or by the apply of a correction whose wording a person
+confirmed (choice 107): the record id, the digest of the claim as it is now, and the same `by` and
 `at`. A confirmation field written by hand, or left over from a claim that
 was edited since, confirms nothing.
 

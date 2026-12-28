@@ -1599,7 +1599,7 @@ def build_parser() -> argparse.ArgumentParser:
                    "an item held for a person and for every resolution")
     s.add_argument("--confirm-successor", action="append", default=[], metavar="ITEM",
                    help="confirm the exact wording of an item's successor claim: needed when your statement "
-                   "does not quote it, and keeps a registered source's standing")
+                   "does not quote it, and keeps a registered source's standing. Needs --statement for the item")
     s.add_argument("--confirm-as-person", action="store_true")
     s.set_defaults(func=cmd_review)
 

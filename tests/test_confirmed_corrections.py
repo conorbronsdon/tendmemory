@@ -9,7 +9,7 @@ from conftest import ACME_ROW, REGISTER, git, selected_input, store_on, write_fi
 from test_apply import APPROVED, NEW_CLAIM, sup
 from test_source_registry import REGISTRY, approve_registry, pending_claim
 from tendmemory import curate, person, review
-from tendmemory.proposals import file_digest
+from tendmemory.proposals import file_digest, load_run
 from tendmemory.recall import recall
 from tendmemory.recordfile import render_record_file, split_record_file
 from tendmemory.store import StoreError
@@ -182,6 +182,21 @@ def test_an_accepted_decision_edited_later_confirms_nothing(reg2, src, at_termin
     assert reg2.load(rid)[1]["status"] == "active" and receipts(reg2, "attest") == []
 
 
+def test_a_commit_that_holds_other_bytes_than_the_file_confirms_nothing(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    rel, good = out["path"].relative_to(reg.root).as_posix(), out["path"].read_bytes()
+    message = git(reg.root, "log", "-1", "--format=%B")
+    out["path"].write_bytes(good.replace(b"I read the register.", b"I read the REGISTER."))
+    git(reg.root, "add", "--", rel)
+    git(reg.root, "commit", "-q", "--amend", "-m", message)
+    out["path"].write_bytes(good)
+    data = load_run(reg, run)
+    seq, path, _ = data["decisions"][0]
+    with pytest.raises(StoreError, match="cannot verify that `tendmem review` recorded"):
+        review._require_recorded_here(reg, run, seq, path, out["review_sha256"])
+
+
 def test_a_decision_from_before_this_rule_keeps_its_meaning(reg, src, at_terminal):
     # Older versions wrote confirms_successor without showing the source.
     rid, run, iid = flagged(reg, src)
@@ -203,8 +218,7 @@ def test_a_record_swapped_during_the_apply_is_never_attested(reg, src, at_termin
     with pytest.raises(StoreError, match="changed while it was being written"):
         review.apply(reg, run, out["review_sha256"])
     monkeypatch.undo()
-    assert {k: v for k, v in tree(reg).items() if not k.startswith("records/" + rid)} == {
-        k: v for k, v in before.items() if not k.startswith("records/" + rid)}
+    assert tree(reg) == before
 
 
 def test_a_decision_swapped_while_it_is_recorded_is_refused(reg, src, at_terminal, monkeypatch):
@@ -249,7 +263,8 @@ def test_the_person_is_shown_the_claim_and_the_source_they_confirm(reg, src, at_
     assert "    | " + NEW_CLAIM in detail
     assert "Subject: vendor/acme-hosting/approval-status" in detail and "served as system_of_record" in detail
     assert ('Source: ops/approvals.md\nSelected by: {"key": "Acme Hosting", "key_column": "Vendor", '
-            '"kind": "table_row"}\n    | | Acme Hosting | Approved | 2026-11-30 |') in detail
+            '"kind": "table_row"}\n    | | Acme Hosting | Approved | 2026-11-30 |\n'
+            '    Vendor: Acme Hosting\n    Status: Approved\n    ') in detail
 
 
 def test_the_saved_proposal_says_how_to_keep_the_source(reg, src, at_terminal):

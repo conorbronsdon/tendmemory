@@ -188,9 +188,10 @@ Quote a successor claim verbatim or explicitly confirm its wording with
 `--confirm-successor ITEM`. Apply separately with the printed digest.
 
 Use `--confirm-successor ITEM` when the claim says what its source says.
-Review shows you the claim beside the source text first. If the source is
-in the approved registry and still reads the same at apply, the corrected
-memory is served as `system_of_record`. Without the flag it is served as
+Review shows you the claim beside the source text first, and the flag needs
+a `--statement`. If every source is in the approved registry and still reads
+the same at apply, the corrected memory is served as `system_of_record`,
+unless a memory it derives from ranks lower. Without the flag it is served as
 `agent_report`, unless one structured field of the source already contains
 the claim's text. A resolution in your own words (`--resolve
 ITEM=supersede`) rests on your statement and drops the source.
