@@ -179,18 +179,6 @@ def append(store, new) -> bool:
     return True
 
 
-def sync(store, via: str) -> list:
-    """Append what git's remotes add to the ledger; the caller holds the lock
-    and commits remotes.jsonl."""
-    new = differences(store, via)
-    append(store, new)
-    return new
-
-
-def _commit_ledger(store, message: str) -> None:
-    store._commit([store.root / LEDGER], message)
-
-
 def _commit_staged(store, base: str, message: str, wanted) -> None:
     """Commit the ledger alone, on top of base. `git commit -- PATH` reads the
     file through its filter a second time, so what it commits can differ from
@@ -212,8 +200,8 @@ def _commit_staged(store, base: str, message: str, wanted) -> None:
     _git(root, "add", "-A", "--", LEDGER)
     staged = _staged(store)
     if len(staged) != 1 or staged[0] not in wanted:
-        raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter or "
-                         "attribute can change it); nothing was committed")
+        raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter, an "
+                         "attribute or a changed file mode can do that); nothing was committed")
     rows = [row for row in _git_bytes(store, "ls-tree", "-z", base).split(b"\0")
             if row and row.partition(b"\t")[2] != path]
     rows.append(b"%s blob %s\t%s" % (staged[0][0].encode(), staged[0][1].encode(), path))
@@ -269,13 +257,14 @@ def _lost_history(store, commit: str, old: bytes) -> bool:
                for blob in blobs if blob.strip("0"))
 
 
-def _baseline(store) -> tuple:
+def _baseline(store, kept="Nothing was changed, and the remote is still in git") -> tuple:
     """(the commit HEAD names, the ledger's text or None, its entry in that
-    commit, its entries in the index), read once, before `_record` writes
+    commit, its entries in the index), read once, before a caller writes
     anything. The rule: the file is HEAD's ledger, with nothing after it but
     whole events, and the index holds one of those two, with HEAD's mode. Then
     committing the file with more events at its end loses nothing that was
-    committed, staged or written."""
+    committed, staged or written. A refusal ends with `kept`, which says what
+    the caller left alone."""
     from .erase import _git_bytes
     from .sidecar import SidecarError, guard_paths
     from .store import StoreError, _git
@@ -284,7 +273,7 @@ def _baseline(store) -> tuple:
         if advice and head and _lost_history(store, base, old):
             advice = (". The committed ledger lacks events that an earlier commit holds, so do not restore the file "
                       "or the index from HEAD. `git log -p -- remotes.jsonl` shows every version")
-        raise StoreError("%s%s. Nothing was changed, and the remote is still in git" % (why, advice))
+        raise StoreError("%s%s. %s" % (why, advice, kept))
 
     head, old = None, b""
     try:
@@ -307,7 +296,9 @@ def _baseline(store) -> tuple:
     if not data.startswith(old) or (added and old and not old.endswith(b"\n") and not added.startswith(b"\n")):
         refuse("remotes.jsonl does not start with the ledger that is committed, so committing it would lose "
                "history. A Git filter on it can cause this too. Compare them with `git diff HEAD -- remotes.jsonl`",
-               ". `git checkout HEAD -- remotes.jsonl` in the store replaces the file with the committed one")
+               ". `git checkout HEAD -- remotes.jsonl` in the store replaces the file with the committed one"
+               if staged == [head] else ". Another version is staged, and restoring the committed one would lose it. "
+               "`git show :remotes.jsonl` in the store shows it")
     if any(row.strip() and not _event(row) for row in added.decode("utf-8").split("\n")):
         refuse("remotes.jsonl has an uncommitted line that is not a whole event, as an interrupted write leaves. "
                "Complete that line or delete it")
@@ -333,10 +324,16 @@ def add(store, name: str, url: str) -> None:
                          "config; use a credential helper instead. Nothing was added.")
     with store._lock():
         store._require_receipted_config()
-        differences(store, "tendmem")  # refuses before git adds one it could not record
+        # Both refuse before git adds a remote the ledger could not record.
+        baseline = _baseline(store, "Nothing was added")
+        differences(store, "tendmem", baseline[1] or "")
         _git(store.root, "remote", "add", "--", name, url)
-        sync(store, "tendmem")
-        _commit_ledger(store, "tendmem remote: add %s" % name)
+        failed = "Git has the remote, but its ledger entry could not be committed, so `tendmem doctor` will try again"
+        try:
+            new = differences(store, "tendmem", baseline[1] or "")
+        except StoreError as exc:
+            raise StoreError("%s: %s" % (failed, exc)) from None
+        _commit_events(store, baseline, new, "tendmem remote: add %s" % name, failed)
 
 
 def remove(store, name: str) -> str:
@@ -384,23 +381,34 @@ def _record(store, name: str, removing: str | None = None) -> list:
                     "at": _ts(store.clock()), "via": "tendmem"})
     if text is None and not new:
         return []
+    return _commit_events(store, (base, text, head, staged), new,
+                          "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
+                          "The remote is still in git, because its ledger entry could not be committed")
+
+
+def _commit_events(store, baseline, new, message: str, failed: str) -> list:
+    """Add these events to the ledger `_baseline` read, commit it, and return
+    all its events. Returns only once HEAD holds them. On any failure the file
+    and its index entry are put back, and the error starts with `failed`."""
+    from .store import StoreError
+
+    base, text, head, staged = baseline
     whole = text or ""
     if new:  # as `append` writes it
         whole += ("\n" if whole and not whole.endswith("\n") else "") + "".join(map(_line, new))
-    wanted = _as_stored(store, whole)
+    # A change to the file's mode is not this command's to commit.
+    wanted = {entry for entry in _as_stored(store, whole) if not head or entry[0] == head[0]}
     if head not in wanted:
         try:
             append(store, new)
             if _read(store) != whole:
                 raise StoreError("remotes.jsonl does not read back with this change")
-            _commit_staged(store, base, "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
-                           wanted)
+            _commit_staged(store, base, message, wanted)
         except BaseException as exc:
             left = _put_back(store, text, whole, staged, wanted)
             if not isinstance(exc, Exception):
                 raise
-            raise StoreError("The remote is still in git, because its ledger entry could not be committed: %s%s"
-                             % (exc, left)) from None
+            raise StoreError("%s: %s%s" % (failed, exc, left)) from None
     return events(store, whole)
 
 
@@ -478,6 +486,8 @@ def doctor(store, report) -> None:
         report.warnings.append(problem)
     try:
         pending = differences(store, "doctor")
+        # Also when nothing is pending: a former remote can be what was lost.
+        _baseline(store, "Nothing was recorded")
     except StoreError as exc:
         report.warnings.append("remotes ledger: %s" % exc)
         return
@@ -489,9 +499,10 @@ def doctor(store, report) -> None:
         return
     try:
         with store._lock():
-            new = sync(store, "doctor")
+            baseline = _baseline(store, "Nothing was recorded")
+            new = differences(store, "doctor", baseline[1] or "")
             if new:
-                _commit_ledger(store, "tendmem remote: ledger")
+                _commit_events(store, baseline, new, "tendmem remote: ledger", "The ledger could not be committed")
     except StoreError as exc:
         report.warnings.append("remotes.jsonl lacks %d remote changes git shows (%s)" % (len(pending), exc))
         return
