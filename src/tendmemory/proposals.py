@@ -94,7 +94,11 @@ def record_digest(store, rid):
 
 def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_lf(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    write_text_lf(path, json_text(data))
+
+
+def json_text(data) -> str:
+    return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
 def read_json(path: Path):
@@ -470,7 +474,7 @@ def _proposals_shape(run: str, data) -> None:
     _need(len(set(ids)) == len(ids))
 
 
-_STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True})
+_STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True, "confirms_source": lambda v: v is True})
 
 
 def original_change(flag):

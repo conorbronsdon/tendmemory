@@ -191,7 +191,8 @@ Use `--confirm-successor ITEM` when the claim says what its source says.
 Review shows you the claim beside the source text first. If the source is
 in the approved registry and still reads the same at apply, the corrected
 memory is served as `system_of_record`. Without the flag it is served as
-`agent_report`, unless the claim is the exact text of one register field. A resolution in your own words (`--resolve
+`agent_report`, unless one structured field of the source already contains
+the claim's text. A resolution in your own words (`--resolve
 ITEM=supersede`) rests on your statement and drops the source.
 
 The original evidence and base digest still have to pass the gate. If the

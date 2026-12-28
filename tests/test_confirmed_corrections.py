@@ -7,7 +7,7 @@ import pytest
 
 from conftest import ACME_ROW, REGISTER, git, selected_input, store_on, write_files
 from test_apply import APPROVED, NEW_CLAIM, sup
-from test_source_registry import approve_registry, pending_claim
+from test_source_registry import REGISTRY, approve_registry, pending_claim
 from tendmemory import curate, person, review
 from tendmemory.proposals import file_digest
 from tendmemory.recall import recall
@@ -120,6 +120,108 @@ def test_a_claim_its_source_holds_verbatim_needs_no_confirmation(reg, src, at_te
     assert receipts(reg, "attest") == [] and shown(reg, new["id"]) == ("system_of_record", "verified")
 
 
+SIGNED = "| Vendor | Contract |\n|---|---|\n| Acme Hosting | Signed |\n"
+TWO_REGISTERS = REGISTRY + (
+    "- subject_prefix: vendor/*/approval-status\n"
+    "  ref: ops/contracts.md\n"
+    "  select: { kind: table_row, key_column: Vendor, key: \"{2}\" }\n"
+    "  structured: [Contract]\n")
+
+
+@pytest.fixture
+def reg2(sstore, at_terminal):
+    return approve_registry(sstore, at_terminal, TWO_REGISTERS)
+
+
+def accepted_partly_backed(store, src):
+    """A correction the gate passes on its first source, which holds the
+    claim in a cell, while its second registered source does not."""
+    rid = store.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED, "ops/contracts.md": SIGNED})
+    second = {"ref": "ops/contracts.md", "select": dict(ACME_ROW), "quote": "| Acme Hosting | Signed |"}
+    result = curate.curate(store, "rot", proposals=[
+        sup(store, rid, successor={"claim": "Approved"}, evidence=[sup(store, rid)["evidence"][0], second])])
+    [item] = [i for i in result.items if i["action"] == "supersede"]
+    return rid, result.run, item["id"]
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_an_accepted_correction_that_needs_the_confirmation_follows_the_same_rule(reg2, src, at_terminal, confirm):
+    rid, run, iid = accepted_partly_backed(reg2, src)
+    out = review.decide(reg2, run, accept=[iid], statements={iid: "I read the register."},
+                        confirm_successors=[iid] if confirm else [], confirm_as_person=True)
+    assert review.apply(reg2, run, out["review_sha256"]).applied == [iid]
+    if confirm:
+        assert shown(reg2, successor(reg2, rid)["id"]) == ("system_of_record", "verified")
+        assert len(receipts(reg2, "attest")) == 1
+    else:
+        new = successor(reg2, rid)
+        assert new["authority"] == "agent_report" and "confirmation" not in new and receipts(reg2, "attest") == []
+
+
+def amend(store, path, change, subject=None):
+    """Rewrite a decision in the commit that added it, digest and all."""
+    old, data = file_digest(path), json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    message = git(store.root, "log", "-1", "--format=%B").replace(old, file_digest(path))
+    git(store.root, "add", "--", path.relative_to(store.root).as_posix())
+    git(store.root, "commit", "-q", "--amend", "-m", message)
+    return file_digest(path)
+
+
+def test_an_accepted_decision_edited_later_confirms_nothing(reg2, src, at_terminal):
+    # No other history check covers a plain accept.
+    rid, run, iid = accepted_partly_backed(reg2, src)
+    path = review.decide(reg2, run, accept=[iid], statements={iid: "I read it."}, confirm_as_person=True)["path"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    with pytest.raises(StoreError, match="cannot verify that `tendmem review` recorded"):
+        review.apply(reg2, run, file_digest(path))
+    assert reg2.load(rid)[1]["status"] == "active" and receipts(reg2, "attest") == []
+
+
+def test_a_decision_from_before_this_rule_keeps_its_meaning(reg, src, at_terminal):
+    # Older versions wrote confirms_successor without showing the source.
+    rid, run, iid = flagged(reg, src)
+    path = decide(reg, run, iid)["path"]
+    sha = amend(reg, path, lambda d: d["statements"][iid].pop("confirms_source"))
+    assert review.apply(reg, run, sha).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_a_record_swapped_during_the_apply_is_never_attested(reg, src, at_terminal, monkeypatch):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    before, real = tree(reg), review.replace_file
+
+    def swaps(path, data):
+        real(path, data.replace(NEW_CLAIM.encode(), b"Acme Hosting may skip review."))
+
+    monkeypatch.setattr(review, "replace_file", swaps)
+    with pytest.raises(StoreError, match="changed while it was being written"):
+        review.apply(reg, run, out["review_sha256"])
+    monkeypatch.undo()
+    assert {k: v for k, v in tree(reg).items() if not k.startswith("records/" + rid)} == {
+        k: v for k, v in before.items() if not k.startswith("records/" + rid)}
+
+
+def test_a_decision_swapped_while_it_is_recorded_is_refused(reg, src, at_terminal, monkeypatch):
+    rid, run, iid = flagged(reg, src)
+    real = review.write_json
+
+    def swaps(path, data):
+        data = json.loads(json.dumps(data))
+        data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+        real(path, data)
+
+    monkeypatch.setattr(review, "write_json", swaps)
+    with pytest.raises(StoreError, match="nothing was recorded"):
+        decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
+    assert not list((reg.root / "proposals" / run / "decisions").glob("*.json"))
+
+
 def test_with_the_authority_module_off_a_confirmation_writes_nothing(tmp_path, clock, src, at_terminal):
     store = store_on(tmp_path, clock, src, "minimal")
     rid = store.capture(selected_input()).id
@@ -145,7 +247,9 @@ def test_the_person_is_shown_the_claim_and_the_source_they_confirm(reg, src, at_
     decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
     [detail] = seen
     assert "    | " + NEW_CLAIM in detail
-    assert "Source: ops/approvals.md\n    | | Acme Hosting | Approved | 2026-11-30 |" in detail
+    assert "Subject: vendor/acme-hosting/approval-status" in detail and "served as system_of_record" in detail
+    assert ('Source: ops/approvals.md\nSelected by: {"key": "Acme Hosting", "key_column": "Vendor", '
+            '"kind": "table_row"}\n    | | Acme Hosting | Approved | 2026-11-30 |') in detail
 
 
 def test_the_saved_proposal_says_how_to_keep_the_source(reg, src, at_terminal):
@@ -233,7 +337,7 @@ def test_a_decision_edited_to_confirm_is_refused(reg, src, at_terminal):
     out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
     path = out["path"]
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["statements"][iid]["confirms_successor"] = True
+    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     for digest in (out["review_sha256"], file_digest(path)):
         with pytest.raises(StoreError):
@@ -247,7 +351,7 @@ def test_a_committed_edit_that_adds_the_confirmation_is_refused(reg, src, at_ter
     out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
     path = out["path"]
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["statements"][iid]["confirms_successor"] = True
+    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     rel = path.relative_to(reg.root).as_posix()
     git(reg.root, "add", "--", rel)

@@ -2229,10 +2229,15 @@ Numbered after slice C's 71 to 93.
     already verbatim in a structured field needs none and gets none.
     Only the explicit flag counts. A claim that merely appears in the
     statement confirms nothing here, since the words around it may doubt it.
-    The person check shows the claim and every span it rests on. The flag
-    without a statement is refused, where it used to be dropped silently. A
+    The person check shows the subject, the claim, and each source with its
+    selector and quote, and only then does the decision record hold
+    `confirms_source`. A decision made before this choice holds only
+    `confirms_successor` and keeps its old effect. The flag without a
+    statement is refused, where it used to be dropped silently. A
     `supersede` resolution in the person's own words still rests on the
-    statement alone. After the receipts are written, apply recomputes each
+    statement alone. The receipt binds the text apply planned, never a file
+    read back, and a file that differs from the plan stops the apply. After the
+    receipts are written, apply recomputes each
     such record through the verifier every read uses, and a class or source
     that differs from what it stored rolls the whole apply back.
     Because the confirmation raises a class, apply first requires that the
@@ -2240,7 +2245,9 @@ Numbered after slice C's 71 to 93.
     that command's subject and this file's digest in its message, touching
     only a review's own files, and nothing changed it since. This is the
     tripwire of choice 66, not a seal: a process with file access can still
-    make such a commit.
+    make such a commit. As with `attest`, the receipt binds the claim and not
+    the sources, so sources edited by hand to another registered span for the
+    same subject keep the confirmation.
 
 ## CLI surface choices (lane cli)
 
