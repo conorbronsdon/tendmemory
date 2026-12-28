@@ -1084,9 +1084,13 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     fragment, and a URL that still holds a credential shape is recorded as
     its digest. `tendmem remote add` refuses a URL with a user name or a
     credential. `doctor` appends what git's remotes show and the ledger
-    lacks, and commits it; scrub does the same before its receipt, but
-    appends only after the person confirms, so a declined scrub leaves the
-    store unchanged. The ledger reads one
+    lacks, and commits it; scrub does the same in a commit of its own, after
+    the person confirms, so a declined scrub leaves the store unchanged, and
+    before it rewrites history, so a ledger it cannot commit stops it with
+    nothing scrubbed. `remote add`, `remote remove`, `doctor` and scrub record
+    nothing while the file has lost events that the committed ledger holds,
+    and commit only the exact ledger they checked, so a Git filter that
+    changes it stops them. The ledger reads one
     `url` per remote from git's config, so it does not record push URLs, files
     in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
     the receipt's residue list says so (issue 100). On a store whose scope

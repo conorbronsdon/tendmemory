@@ -2,6 +2,7 @@
 the remotes.jsonl ledger. scrub never pushes."""
 import hashlib
 import json
+import os
 import subprocess
 
 import pytest
@@ -84,8 +85,11 @@ def test_21_scrub_removes_the_paths_from_every_commit_and_lists_every_remote(sta
         assert subprocess.run(["git", "-C", str(standard.root), "cat-file", "-e", sha]).returncode != 0
     assert PHONE_CLAIM.encode() not in objects(standard.root)
     assert "360-555-0142" not in "".join(read_text(p) for p in (standard.root / "receipts").glob("*.json"))
-    # One commit for one: the rewrite keeps every commit, then adds the receipt's.
-    assert int(git(standard.root, "rev-list", "--count", "HEAD")) == count + 1
+    # One commit for one: the rewrite keeps every commit, the ledger's new entry
+    # ("side", added by hand) included, then adds the receipt's.
+    assert int(git(standard.root, "rev-list", "--count", "HEAD")) == count + 2
+    assert git(standard.root, "log", "-1", "--skip=1", "--format=%s").strip() == "tendmem remote: ledger"
+    assert "remotes.jsonl" not in git(standard.root, "show", "--name-only", "--format=", "HEAD")
     assert git(standard.root, "log", "-1", "--format=%s").startswith("tendmem scrub:")
     # The tag follows its rewritten commit; remote-tracking refs are gone.
     assert git(standard.root, "rev-parse", "v1^{commit}").strip() != ""
@@ -484,6 +488,152 @@ def test_a_shortened_ledger_is_not_committed_over_its_history(standard, capsys):
     assert "does not start with the ledger that is committed" in capsys.readouterr().err
     git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")  # as the message says
     assert main(run) == 0 and committed_events(standard) == ["added"] * 3 + ["removed"]
+
+
+def a_former_remote_cut_from_the_file(store, keep=slice(1, 2)):
+    """The committed ledger says `one` was a remote. The file has lost that."""
+    for name in ("one", "two", "three"):
+        remotes.add(store, name, "https://example.com/%s.git" % name)
+    remotes.remove(store, "one")
+    ledger = store.root / "remotes.jsonl"
+    ledger.write_bytes(b"".join(ledger.read_bytes().splitlines(True)[keep]))
+
+
+def test_adding_a_remote_does_not_commit_a_ledger_that_lost_events(standard, capsys):
+    a_former_remote_cut_from_the_file(standard)
+    before, run = ledger_place(standard), ["--store", str(standard.root), "remote", "add", "four",
+                                           "https://example.com/four.git"]
+    assert main(run) != 0 and ledger_place(standard) == before
+    said = capsys.readouterr().err
+    assert "does not start with the ledger that is committed" in said and said.rstrip().endswith("Nothing was added")
+    git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")  # as the message says
+    assert main(run) == 0
+    assert committed_events(standard) == ["added"] * 3 + ["removed", "added"]
+
+
+@pytest.mark.parametrize("keep", [slice(1, 2), slice(1, 3)], ids=["and a current one", "only the former one"])
+def test_doctor_does_not_commit_a_ledger_that_lost_events(standard, keep):
+    a_former_remote_cut_from_the_file(standard, keep)
+    before = ledger_place(standard)
+    report = standard.doctor()
+    assert ledger_place(standard) == before
+    assert any("does not start with the ledger that is committed" in w and w.endswith("Nothing was recorded")
+               for w in report.warnings)
+    assert not any("remotes.jsonl: recorded" in i for i in report.info)
+    git(standard.root, "checkout", "HEAD", "--", "remotes.jsonl")
+    assert not any("remotes.jsonl" in w for w in standard.doctor().warnings)
+
+
+@pytest.mark.parametrize("command", ["add", "doctor"])
+def test_a_filter_that_drops_events_does_not_shorten_the_committed_ledger(standard, capsys, command):
+    root, https = standard.root, "https://example.com/%s.git"
+    for name in ("one", "two"):
+        remotes.add(standard, name, https % name)
+    remotes.remove(standard, "one")
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "attributes").write_text("remotes.jsonl filter=last\n", encoding="utf-8")
+    git(root, "config", "filter.last.clean", "tail -n 1")
+    before = committed_events(standard), git(root, "rev-parse", "HEAD"), (root / "remotes.jsonl").read_bytes()
+    if command == "add":
+        assert main(["--store", str(root), "remote", "add", "three", https % "three"]) != 0
+        assert "Git has the remote, but" in capsys.readouterr().err
+    else:
+        git(root, "remote", "add", "three", https % "three")
+        assert any("lacks 1 remote changes" in w and "nothing was committed" in w for w in standard.doctor().warnings)
+    assert (committed_events(standard), git(root, "rev-parse", "HEAD"),
+            (root / "remotes.jsonl").read_bytes()) == before
+    git(root, "config", "--unset", "filter.last.clean")
+    assert "remotes.jsonl: recorded added three" in standard.doctor().info
+    assert committed_events(standard) == ["added", "added", "removed", "added"]
+
+
+DROPS_ONE = ('f=$(cat); case "$f" in *byhand*) printf "%s\\n" "$f" | grep -v example.com/one.git;; '
+             '*) printf "%s\\n" "$f";; esac')
+
+
+def test_scrub_refuses_a_filter_that_drops_a_former_remote(standard, leaked, person):
+    remotes.add(standard, "one", "https://example.com/one.git")
+    remotes.remove(standard, "one")
+    git(standard.root, "remote", "add", "byhand", "https://example.com/byhand.git")
+    # It changes nothing until scrub adds a line, so git status is clean.
+    use_filter(standard, DROPS_ONE)
+    assert not git(standard.root, "status", "--porcelain").strip()
+    before = ledger_place(standard)
+    with pytest.raises(StoreError, match="Nothing was scrubbed.*what Git staged for remotes.jsonl"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert ledger_place(standard) == before
+    assert PHONE_CLAIM.encode() in objects(standard.root)
+    assert not git(standard.root, "status", "--porcelain").strip()
+    # Nothing is left behind that stops the next try.
+    git(standard.root, "config", "--remove-section", "filter.test")
+    result = standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert {"one", "byhand"} <= {r["name"] for r in result.remotes}
+    names = committed_names(standard)
+    assert ("removed", "one") in names and names[-1] == ("added", "byhand")
+    assert PHONE_CLAIM.encode() not in objects(standard.root)
+    assert not git(standard.root, "status", "--porcelain").strip()
+
+
+def test_scrub_stops_when_the_ledger_changes_while_the_person_is_asked(standard, leaked, person, monkeypatch):
+    from tendmemory import person as p
+
+    ledger, head = standard.root / "remotes.jsonl", git(standard.root, "rev-parse", "HEAD")
+
+    def answer(prompt):
+        ledger.write_bytes(ledger.read_bytes() + ledger_line("meanwhile"))
+        return "rewrite-history"
+
+    monkeypatch.setattr(p, "ask", answer)
+    with pytest.raises(StoreError, match="changed while the person was asked"):
+        standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True)
+    assert git(standard.root, "rev-parse", "HEAD") == head
+
+
+def test_staged_events_are_not_lost_by_following_the_advice(standard):
+    remotes.add(standard, "one", "https://example.com/one.git")
+    ledger = standard.root / "remotes.jsonl"
+    ledger.write_bytes(ledger.read_bytes() + ledger_line("staged"))
+    git(standard.root, "add", "remotes.jsonl")
+    ledger.write_bytes(b"")
+    said = next(w for w in standard.doctor().warnings if w.startswith("remotes ledger"))
+    assert "does not start with the ledger that is committed" in said and "Another version is staged" in said
+    assert "git checkout" not in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Git tracks no file modes on Windows")
+@pytest.mark.parametrize("command", ["add", "remove", "doctor"])
+def test_a_changed_mode_is_not_committed_with_the_ledger(standard, capsys, command):
+    root = standard.root
+    remotes.add(standard, "one", "https://example.com/one.git")
+    (root / "remotes.jsonl").chmod(0o755)
+    before = ledger_place(standard)[:3]
+    if command == "doctor":
+        git(root, "remote", "add", "two", "https://example.com/two.git")
+        assert any("a changed file mode" in w for w in standard.doctor().warnings)
+    else:
+        args = ["two", "https://example.com/two.git"] if command == "add" else ["one"]
+        assert main(["--store", str(root), "remote", command, *args]) != 0
+        assert "a changed file mode" in capsys.readouterr().err
+    assert ledger_place(standard)[:3] == before and (root / "remotes.jsonl").stat().st_mode & 0o111
+
+
+def test_a_config_unreadable_after_the_remote_is_added_says_the_remote_is_there(standard, monkeypatch, capsys):
+    real, calls = remotes.differences, []
+
+    def second_fails(*args, **kw):
+        calls.append(args)
+        if len(calls) == 2:
+            raise StoreError("git cannot read the store's config")
+        return real(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(remotes, "differences", second_fails)
+        assert main(["--store", str(standard.root), "remote", "add", "one", "https://example.com/one.git"]) != 0
+    said = capsys.readouterr().err
+    assert "Git has the remote, but" in said and "git cannot read the store's config" in said
+    assert git(standard.root, "remote").split() == ["one"]
+    assert "remotes.jsonl: recorded added one" in standard.doctor().info
+    assert committed_events(standard) == ["added"]
 
 
 def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(standard, monkeypatch, capsys):
