@@ -37,7 +37,8 @@ class TranscriptError(ValueError):
 
 def parse_jsonl(text: str) -> list:
     turns = []
-    for n, line in enumerate(text.splitlines(), 1):
+    # Not splitlines(): JSON allows U+0085, U+2028 and U+2029 raw in a string.
+    for n, line in enumerate(text.split("\n"), 1):
         if not line.strip():
             continue
         try:
