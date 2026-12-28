@@ -1659,6 +1659,9 @@ class Store:
     def _lock(self, unfinished_restore_ok: bool = False, erases=None):
         """Hold the store's write lock (storelock.py). erases is the id of the
         record an erase is for: it may finish an interrupted erase of it."""
+        if not _store_git_args(self.root):  # refuses a .git that is not a plain folder
+            raise StoreError("the store at %s has no .git folder of its own, so tendmem cannot write to it. "
+                             "Put the folder back from a backup" % self.root)
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(storelock.hold(self.root / ".git", functools.partial(

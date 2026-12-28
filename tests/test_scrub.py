@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from tendmemory import remotes
+from tendmemory import store as store_module
 from tendmemory.cli import main
 from tendmemory.person import PersonRequired
 from tendmemory.recordfile import read_text
@@ -356,6 +357,25 @@ def test_a_filter_that_changes_its_answer_cannot_change_the_commit(standard, cap
     after = ledger_place(standard)
     assert main(run) != 0 and ledger_place(standard) == after
     assert "git has no remote named two" in capsys.readouterr().err
+
+
+def test_a_failed_listing_is_not_reported_as_a_missing_remote(standard, monkeypatch, capsys):
+    run = three_remotes(standard)
+    before, real = ledger_place(standard), store_module._git
+
+    def failing(root, *args, **kwargs):
+        done = real(root, *args, **kwargs)
+        if args == ("remote",):
+            done.returncode, done.stdout = 128, ""
+        return done
+
+    monkeypatch.setattr(store_module, "_git", failing)
+    capsys.readouterr()
+    assert main(run) == 1
+    assert "refused: git cannot list the store's remotes, so nothing was removed" in capsys.readouterr().err
+    monkeypatch.undo()
+    assert ledger_place(standard) == before
+    assert sorted(git(standard.root, "remote").split()) == ["one", "three", "two"]
 
 
 def test_a_filter_that_is_wrong_at_first_is_refused_and_a_retry_works(standard, capsys):

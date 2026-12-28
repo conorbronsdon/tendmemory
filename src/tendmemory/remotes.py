@@ -351,7 +351,10 @@ def remove(store, name: str) -> str:
         url = _urls(store).get(name)
         # git's error repeats the name, and the commit message keeps it.
         safe = sanitize_name(name)
-        if name not in (_output(_git, store, (0,), "remote") or "").split("\n"):
+        listed = _output(_git, store, (0,), "remote")
+        if listed is None:
+            raise StoreError("git cannot list the store's remotes, so nothing was removed")
+        if name not in listed.split("\n"):
             raise StoreError("git has no remote named %s" % safe if safe == name else "git has no such remote")
         # Committed before git forgets the remote, and only about this one:
         # what the ledger lacks about others is doctor's to record.
