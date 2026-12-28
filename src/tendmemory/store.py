@@ -690,7 +690,7 @@ RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"
                  "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
                  # Slice C (choice 92).
                  "curate": {"pass"}, "retract": {"proposal"}, "propose": {"proposal"},
-                 "apply": {"apply", "witness"},
+                 "apply": {"apply", "attest", "witness"},
                  "review": {"review"}, "budget": {"flag-only-reset"},
                  "decline": {"decline"}}
 

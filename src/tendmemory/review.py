@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 from . import authority as auth
@@ -235,6 +235,10 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
             succ = (resolved.get(iid) or items.get(iid) or {}).get("successor")
             if iid not in accept + list(resolve) or not isinstance(succ, dict):
                 raise _err("--confirm-successor names an item you accept or resolve that has a successor (%s)" % iid)
+            if iid not in statements:
+                # Kept with the statement: without one it would be lost silently.
+                raise _err("--confirm-successor %s needs your statement in your own words (--statement %s=TEXT)" % (
+                    iid, iid))
         for iid in accept + list(resolve):
             item = resolved.get(iid) or items[iid]
             if not item.get("held_for_person"):
@@ -253,6 +257,8 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
         ancestors = startup_ancestors(store, accepted_items)
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
+        notices.extend(_wording_notice(resolved.get(i) or items[i]) for i in confirm_successors
+                       if (resolved.get(i) or items[i])["action"] == "supersede")
         detail = "\n".join(filter(None, notices))
         if not terminal and any("bind_json" in items[iid] for iid in accept):
             raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
@@ -368,6 +374,104 @@ def _as_source(e: dict) -> dict:
     return src
 
 
+def _wording_notice(item: dict) -> str:
+    """What a person who confirms a correction's wording stands behind: the
+    claim and the spans it rests on, escaped, inside the person check
+    (choice 107). A person's own correction rests on their statement."""
+    from .store import claim_block
+    from .textsafe import line
+
+    if not item.get("evidence"):
+        return "You confirm this wording (%s). It rests on your statement.\n%s" % (
+            item["id"], claim_block(item["successor"].get("claim")))
+    out = ["You confirm that this claim says what its source says (%s)." % item["id"],
+           claim_block(item["successor"].get("claim"))]
+    for e in item["evidence"]:
+        out.append("Source: " + line(str(e.get("ref"))))
+        out += ["    | " + line(part) for part in str(e.get("quote") or "(no quote)").split("\n")]
+    return "\n".join(out)
+
+
+def _confirmation(store, decision: dict, entry: dict):
+    """The confirmation a decision gives a proposed correction, or None
+    (choice 107): one accepted, or resolved with its saved proposal. A
+    `supersede` resolution rests on the statement alone, so it has none.
+    Only the explicit `confirms_successor` counts: a claim that merely
+    appears in a statement may be denied or doubted there."""
+    item, st = entry["item"], (decision.get("statements") or {}).get(entry["id"])
+    if (entry.get("resolution") not in (None, "original") or item.get("action") != "supersede"
+            or not isinstance(st, dict) or st.get("confirms_successor") is not True
+            or not st.get("by") == decision.get("by") == store.config["principal"]):
+        return None
+    return {"by": st["by"], "at": st["at"]}
+
+
+def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None:
+    """A confirmation raises a class, so the decision holding it must be the
+    file `tendmem review` committed: added by one commit with that command's
+    subject, naming this file's digest, touching nothing outside a review's
+    own files, and never changed since. The same tripwire as choice 66 puts
+    on an attest receipt, not a seal (SECURITY.md)."""
+    from .store import _REGULAR_MODES, _git
+
+    rel = path.relative_to(store.root).as_posix()
+    log = _git(store.root, "-c", "log.showRoot=true", "log", "-m", "--no-renames", "--full-diff", "--raw", "--no-abbrev",
+               "--format=%x1e%s%x1f%B%x1f", "--", rel, check=False).stdout
+    commits = log.split("\x1e")[1:]
+    ok = len(commits) == 1
+    if ok:
+        subject, body, raw = commits[0].split("\x1f", 2) if commits[0].count("\x1f") == 2 else ("", "", "")
+        changes = [line.split("\t", 1) for line in raw.splitlines() if line.startswith(":") and "\t" in line]
+        added = [m.split() for m, p in changes if p == rel]
+        ok = (subject == "tendmem review: run %s decision %d" % (run, seq)
+              and body.splitlines().count("review-sha256: " + sha256) == 1
+              and len(added) == 1 and added[0][4] == "A" and added[0][1] in _REGULAR_MODES
+              and all(p in (rel, "rejections.jsonl") or p.startswith("receipts/") for _, p in changes))
+    if not ok:
+        raise _err("cannot verify that `tendmem review` recorded the confirmation in review %d of run %s; "
+                   "nothing was applied. Review it again" % (seq, run))
+
+
+def _confirmed_record(store, record: dict, confirmation: dict):
+    """The record with the person's confirmation, or None unless every source
+    is a registered span the kernel reads now, so that the confirmation makes
+    it system_of_record. It can lift nothing else: an unregistered, unread or
+    changed source keeps the class it has. A claim the source already carries
+    verbatim needs no confirmation, as with `attest` (choice 60)."""
+    context = store._authority()
+    if not context or store.stamp_authority(record)["authority"] == "system_of_record":
+        return None
+    record = dict(record, confirmation=dict(confirmation))
+    verified = {i: replace(auth._verify(context, record, i, s), claim_confirmed=True)
+                for i, s in enumerate(record["sources"])}
+    stamped = store.stamp_authority(record, verified)
+    if stamped["authority"] != "system_of_record":
+        return None
+    first = stamped["sources"][0]
+    stamped["review"] = dict(record["review"], last_verified={
+        "at": record["recorded_at"], "source_ref": first["ref"], "authority": first["authority"], "basis": "live"})
+    return stamped, verified
+
+
+def _bind_confirmations(store, paths, before, created) -> None:
+    """Write the attest receipt that binds each new record's confirmation,
+    then read the record's class back through the verifier every read uses.
+    A record that does not recompute to its stored class stops the apply."""
+    from .verify import ATTEST_KIND, claim_digest
+
+    new = [split_record_file(read_text(p))[0] for p in paths
+           if before[p] is None and p.parent == store.root / "records" and p.exists()]
+    for record in (r for r in new if "confirmation" in r):
+        store._write_receipt({"kind": ATTEST_KIND, "by": store.config["principal"], "id": record["id"],
+                              "statements": [], "claim_sha256": claim_digest(record["claim"]),
+                              "confirmation": dict(record["confirmation"])}, created=created)
+        with store._counting(created):
+            ok = store._authority().verify(record, 0, record["sources"][0]).claim_confirmed
+            same = ok and store.stamp_authority(dict(record, authority="untrusted"))
+        if not same or same["authority"] != record["authority"] or same["sources"] != record["sources"]:
+            raise _err("a source changed while the correction was being applied; nothing was applied, run it again")
+
+
 def _statement_source(statement: dict) -> dict:
     """A person's review statement as a source: its quote is its span."""
     from .spans import span_digest
@@ -376,14 +480,14 @@ def _statement_source(statement: dict) -> dict:
             "quote": statement["quote"], "sha256": span_digest(statement["quote"])}
 
 
-def _check_record(store, record: dict, body: str, active=True) -> dict:
+def _check_record(store, record: dict, body: str, active=True, verifications=None) -> dict:
     from .store import CaptureRejected, impossible_dates, policy_findings
 
     if credential_findings(record, body):
         raise Refused("the result would hold credential-shaped content")
     if active:
         try:
-            record = store.stamp_authority(record)
+            record = store.stamp_authority(record, verifications)
         except CaptureRejected as exc:
             raise Refused(str(exc)) from None
     errors = store._validate_for_profile(record) + impossible_dates(record)
@@ -444,8 +548,9 @@ def _new_read(store, rids) -> list:
 
 
 @refuses_unfinished_restore
-def plan_writes(store, item: dict, shown: dict, run: str) -> list:
+def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> list:
     """[(path, new text or None)] that applying one gated item would write.
+    `confirmation` is the person's confirmation of a successor's wording.
     Raises Refused when the result could not be written."""
     from .store import RECORD_DIRS
 
@@ -517,7 +622,7 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         if problem:
             raise Refused(problem)
         end, _ = gt.successor_dates(record, item, today)
-        succ_id, succ_text = _successor(store, item, record, statement, run, today, at)
+        succ_id, succ_text = _successor(store, item, record, statement, run, today, at, confirmation)
         retired = _retire(store, record, body, {"status": "superseded", "superseded_by": succ_id, "valid_to": end})
         out += [(path, None), (history, render_record_file(retired, body)),
                 (store.root / "records" / (succ_id + ".md"), succ_text)]
@@ -563,7 +668,7 @@ def _add_writes(store, item, run) -> list:
     return [(path, render_record_file(_check_record(store, record, body), body))]
 
 
-def _successor(store, item, record, statement, run, today, at) -> tuple:
+def _successor(store, item, record, statement, run, today, at, confirmation=None) -> tuple:
     from .store import CaptureRejected
 
     succ = item["successor"]
@@ -607,7 +712,9 @@ def _successor(store, item, record, statement, run, today, at) -> tuple:
         except CaptureRejected as exc:
             raise Refused("the successor's pointer: %s" % exc) from None
     body = succ.get("body") or ""
-    return rid, render_record_file(_check_record(store, new, body), body)
+    found = _confirmed_record(store, new, confirmation) if confirmation else None
+    new, verified = found or (new, None)
+    return rid, render_record_file(_check_record(store, new, body, verifications=verified), body)
 
 
 # ------------------------------------------------------------ apply
@@ -690,6 +797,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 _require_verified(store, run, data)
         if any(e.get("resolution") == "original" for e in decision["accepted"]):
             _require_verified(store, run, data)
+        if any(_confirmation(store, decision, e) for e in decision["accepted"]):
+            _require_recorded_here(store, run, seq, dpath, confirm)
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
         result = ApplyResult(run)
@@ -726,7 +835,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     result.refused.append({"id": iid, "reasons": gated.reasons})
                     continue
                 try:
-                    writes = plan_writes(store, gated.item, item, run)
+                    writes = plan_writes(store, gated.item, item, run, _confirmation(store, decision, entry))
                 except (Refused, RecordFileError, OSError) as exc:
                     result.refused.append({"id": iid, "reasons": [str(exc)]})
                     continue
@@ -763,6 +872,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                           for p in paths},
             }, created=created)
             result.receipt = receipt
+            _bind_confirmations(store, paths, before, created)
             # A new record resting on a registered span the kernel read live
             # gets the witness capture writes, in the same commit, so a later
             # change to that span serves it labelled (choice 57, DESIGN test 23).
@@ -983,6 +1093,9 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
             as_diff = False
         else:
             lines.append("  Saved proposal: use --resolve %s=original with your own statement." % item["id"])
+            if item["action"] == "supersede":
+                lines.append("  If the claim says what its source says, add --confirm-successor %s: a registered "
+                             "source then keeps its standing. A supersede resolution drops the source." % item["id"])
     succ = item.get("successor")
     if "bind_json" in item:
         from .bind_json import summary

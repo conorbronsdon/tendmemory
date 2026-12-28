@@ -1,0 +1,296 @@
+"""An approved correction keeps its source's standing only when a person
+confirmed its wording and the kernel reads the registered source again
+(choice 107)."""
+import json
+
+import pytest
+
+from conftest import ACME_ROW, REGISTER, git, selected_input, store_on, write_files
+from test_apply import APPROVED, NEW_CLAIM, sup
+from test_source_registry import approve_registry, pending_claim
+from tendmemory import curate, person, review
+from tendmemory.proposals import file_digest
+from tendmemory.recall import recall
+from tendmemory.recordfile import render_record_file, split_record_file
+from tendmemory.store import StoreError
+from tendmemory.verify import claim_digest
+
+DENIAL = "I could not tell whether this is right: " + NEW_CLAIM
+
+
+@pytest.fixture
+def at_terminal(monkeypatch):
+    """A person at the terminal who types whatever phrase is asked for."""
+    class Terminal:
+        phrase, prompts = None, []
+
+    seen = Terminal()
+    seen.prompts = []
+
+    def ask(prompt):
+        seen.prompts.append(prompt)
+        return prompt.split("Type ", 1)[1].split(" to confirm", 1)[0]
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", ask)
+    return seen
+
+
+@pytest.fixture
+def reg(sstore, at_terminal):
+    return approve_registry(sstore, at_terminal)
+
+
+def flagged(store, src, **over):
+    rid = store.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    result = curate.curate(store, "rot", proposals=[sup(store, rid, **over)])
+    [flag] = [i for i in result.items if i.get("downgraded_from")]
+    return rid, result.run, flag["id"]
+
+
+def decide(store, run, iid, how="original", confirm=True, statement="I read the register.", **kw):
+    return review.decide(store, run, resolve={iid: how}, statements={iid: statement},
+                         confirm_successors=[iid] if confirm else [], confirm_as_person=True, **kw)
+
+
+def successor(store, rid):
+    return store.load(store.load(rid)[1]["superseded_by"])[1]
+
+
+def shown(store, rid):
+    [entry] = [e for e in recall(store, "Acme Hosting approval").entries if e["id"] == rid]
+    return entry["class"], entry["read_state"]
+
+
+def receipts(store, kind):
+    return [d for p in sorted((store.root / "receipts").glob("*.json"))
+            for d in [json.loads(p.read_text(encoding="utf-8"))] if d["kind"] == kind]
+
+
+def unlifted(store, rid):
+    """The successor as it was before choice 107: no confirmation, no receipt."""
+    new = successor(store, rid)
+    assert new["authority"] == "agent_report" and "confirmation" not in new
+    assert "last_verified" not in new["review"] and receipts(store, "attest") == []
+    assert shown(store, new["id"])[0] == "agent_report"
+    return new
+
+
+def tree(store):
+    return {p.relative_to(store.root).as_posix(): p.read_bytes() for d in ("records", "history", "receipts")
+            for p in sorted((store.root / d).rglob("*")) if p.is_file()}
+
+
+def test_a_confirmed_correction_is_served_with_its_sources_standing(reg, src, at_terminal, clock):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    result = review.apply(reg, run, out["review_sha256"])
+    assert result.applied == [iid] and result.refused == result.stale == []
+    new = successor(reg, rid)
+    assert new["claim"] == NEW_CLAIM and new["authority"] == "system_of_record"
+    assert [(s["ref"], s["authority"]) for s in new["sources"]] == [("ops/approvals.md", "system_of_record")]
+    assert new["confirmation"] == {"by": "owner", "at": "2026-12-07T12:00:00Z"}
+    assert new["review"]["last_verified"] == {"at": "2026-12-07T12:00:00Z", "source_ref": "ops/approvals.md",
+                                              "authority": "system_of_record", "basis": "live"}
+    [receipt] = receipts(reg, "attest")
+    assert receipt["id"] == new["id"] and receipt["claim_sha256"] == claim_digest(NEW_CLAIM)
+    assert receipt["statements"] == [] and receipt["confirmation"] == new["confirmation"]
+    assert shown(reg, new["id"]) == ("system_of_record", "verified")
+    assert reg.counted_receipts()[1] == {} and reg.doctor().errors == []
+
+
+def accepted(store, src):
+    """A correction that passes the gate itself: its claim is one cell of the row."""
+    rid = store.capture(pending_claim()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    result = curate.curate(store, "rot", proposals=[sup(store, rid, successor={"claim": "Approved"})])
+    [item] = [i for i in result.items if i["action"] == "supersede"]
+    return rid, result.run, item["id"]
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_a_claim_its_source_holds_verbatim_needs_no_confirmation(reg, src, at_terminal, confirm):
+    rid, run, iid = accepted(reg, src)
+    out = review.decide(reg, run, accept=[iid], statements={iid: "I read the register."},
+                        confirm_successors=[iid] if confirm else [], confirm_as_person=True)
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    new = successor(reg, rid)
+    assert new["authority"] == "system_of_record" and "confirmation" not in new
+    assert receipts(reg, "attest") == [] and shown(reg, new["id"]) == ("system_of_record", "verified")
+
+
+def test_with_the_authority_module_off_a_confirmation_writes_nothing(tmp_path, clock, src, at_terminal):
+    store = store_on(tmp_path, clock, src, "minimal")
+    rid = store.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    result = curate.curate(store, "rot", proposals=[sup(store, rid)])
+    [item] = [i for i in result.items if i["action"] == "supersede"]
+    out = review.decide(store, result.run, accept=[item["id"]], statements={item["id"]: "I read the register."},
+                        confirm_successors=[item["id"]], confirm_as_person=True)
+    assert review.apply(store, result.run, out["review_sha256"]).applied == [item["id"]]
+    new = successor(store, rid)
+    assert new["claim"] == NEW_CLAIM and "confirmation" not in new and receipts(store, "attest") == []
+
+
+def test_a_confirmation_without_a_statement_is_refused_not_dropped(reg, src, at_terminal):
+    rid, run, iid = accepted(reg, src)
+    with pytest.raises(StoreError, match="needs your statement"):
+        review.decide(reg, run, accept=[iid], confirm_successors=[iid], confirm_as_person=True)
+
+
+def test_the_person_is_shown_the_claim_and_the_source_they_confirm(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    seen = []
+    decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
+    [detail] = seen
+    assert "    | " + NEW_CLAIM in detail
+    assert "Source: ops/approvals.md\n    | | Acme Hosting | Approved | 2026-11-30 |" in detail
+
+
+def test_the_saved_proposal_says_how_to_keep_the_source(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    assert "--confirm-successor " + iid in review.show(reg, run)
+
+
+@pytest.mark.parametrize("statement", [NEW_CLAIM, DENIAL])
+def test_words_that_only_hold_the_claim_confirm_nothing(reg, src, at_terminal, statement):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid, confirm=False, statement=statement)
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_an_unregistered_source_gains_nothing(sstore, src, at_terminal):
+    rid, run, iid = flagged(sstore, src)
+    out = decide(sstore, run, iid)
+    assert review.apply(sstore, run, out["review_sha256"]).applied == [iid]
+    unlifted(sstore, rid)
+
+
+def test_one_unregistered_source_among_several_gains_nothing(reg, src, at_terminal):
+    write_files(src, {"notes.md": "# Log\n\nAcme was approved.\n"})
+    rid, run, iid = flagged(reg, src, evidence=[
+        {"ref": "ops/approvals.md", "select": dict(ACME_ROW), "quote": "| Acme Hosting | Approved | 2026-11-30 |"},
+        {"ref": "notes.md", "select": {"kind": "heading", "heading": "Log"}}])
+    out = decide(reg, run, iid)
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_another_vendors_row_gains_nothing(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src, evidence=[
+        {"ref": "ops/approvals.md", "select": dict(ACME_ROW, key="Nimbrel Analytics"),
+         "quote": "| Nimbrel Analytics | Approved | 2026-08-14 |"}])
+    out = decide(reg, run, iid)
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_a_claim_in_the_persons_own_words_still_rests_on_their_statement(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid, how="supersede", successors={iid: "Acme Hosting is approved for everything."})
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    assert unlifted(reg, rid)["sources"][0]["ref"].startswith("review:")
+
+
+def test_a_source_that_changed_after_the_review_is_stale(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    write_files(src, {"ops/approvals.md": APPROVED.replace("Approved | 2026-11-30", "Declined | 2026-12-01")})
+    result = review.apply(reg, run, out["review_sha256"])
+    assert result.applied == [] and [s["id"] for s in result.stale] == [iid]
+    assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
+
+
+def test_a_source_that_changes_during_the_apply_rolls_everything_back(reg, src, at_terminal, monkeypatch):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    before, real = tree(reg), review.plan_writes
+
+    def changes(*args, **kw):
+        writes = real(*args, **kw)
+        write_files(src, {"ops/approvals.md": REGISTER})
+        return writes
+
+    monkeypatch.setattr(review, "plan_writes", changes)
+    with pytest.raises(StoreError, match="changed while the correction was being applied"):
+        review.apply(reg, run, out["review_sha256"])
+    assert tree(reg) == before
+
+
+def test_a_registry_changed_after_the_review_lifts_nothing(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    path = reg.root / "sources.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "# edited, not approved\n", encoding="utf-8", newline="\n")
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_a_decision_edited_to_confirm_is_refused(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
+    path = out["path"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["statements"][iid]["confirms_successor"] = True
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    for digest in (out["review_sha256"], file_digest(path)):
+        with pytest.raises(StoreError):
+            review.apply(reg, run, digest)
+    assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
+
+
+@pytest.mark.parametrize("subject", ["notes", "tendmem review: run {run} decision 1"])
+def test_a_committed_edit_that_adds_the_confirmation_is_refused(reg, src, at_terminal, subject):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
+    path = out["path"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["statements"][iid]["confirms_successor"] = True
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    rel = path.relative_to(reg.root).as_posix()
+    git(reg.root, "add", "--", rel)
+    git(reg.root, "commit", "-q", "-m", subject.format(run=run) + "\n\nreview-sha256: " + file_digest(path), "--", rel)
+    with pytest.raises(StoreError, match="cannot verify that `tendmem review` recorded"):
+        review.apply(reg, run, file_digest(path))
+    assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
+
+
+@pytest.mark.parametrize("change", ["subject", "digest", "scope"])
+def test_a_decision_from_a_commit_the_review_did_not_make_confirms_nothing(reg, src, at_terminal, change):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    message = git(reg.root, "log", "-1", "--format=%B")
+    if change == "subject":
+        message = message.replace("tendmem review:", "notes:")
+    if change == "digest":
+        message = message.replace(out["review_sha256"], "0" * 64)
+    if change == "scope":
+        (reg.root / "extra.txt").write_text("x\n", encoding="utf-8")
+        git(reg.root, "add", "--", "extra.txt")
+    git(reg.root, "commit", "-q", "--amend", "-m", message)
+    with pytest.raises(StoreError, match="cannot verify that `tendmem review` recorded"):
+        review.apply(reg, run, out["review_sha256"])
+    assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
+
+
+def test_an_edited_claim_loses_the_confirmation(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    review.apply(reg, run, decide(reg, run, iid)["review_sha256"])
+    new = successor(reg, rid)
+    path = reg.root / "records" / (new["id"] + ".md")
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    path.write_text(render_record_file(dict(record, claim="Acme Hosting may skip review."), body),
+                    encoding="utf-8", newline="\n")
+    got = reg.get(new["id"])
+    assert got.record is None or got.authority != "system_of_record"
+
+
+def test_a_later_change_to_the_source_is_labelled(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    review.apply(reg, run, decide(reg, run, iid)["review_sha256"])
+    write_files(src, {"ops/approvals.md": APPROVED.replace("Approved | 2026-11-30", "Declined | 2026-12-01")})
+    new = successor(reg, rid)
+    [entry] = [e for e in recall(reg, "Acme Hosting approval").entries if e["id"] == new["id"]]
+    assert (entry["class"], entry["read_state"]) == ("agent_report", "source changed")

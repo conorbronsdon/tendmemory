@@ -2212,6 +2212,36 @@ Numbered after slice C's 71 to 93.
     target. A stale or refused add cannot take a `review --follow-up`
     flag, which needs an existing target; run the curator again.
 
+107. **A confirmed correction keeps its source's standing.** A curator's
+    correction is usually a full sentence, which no register cell holds, so
+    a successor resting on a registered row was stored `agent_report`
+    although a person had approved its wording. Now, when a person accepts a
+    `supersede`, or resolves a flag with its saved proposal
+    (`--resolve ITEM=original`), and gives `--confirm-successor ITEM`, apply
+    does for the successor what `attest` does for a record (choice 60): it
+    writes the `confirmation` and an `attest` receipt binding the record id,
+    the claim's SHA-256 and the same `by` and `at`, in the apply commit, so
+    RECEIPT_KINDS lets an apply commit carry that kind. It does so only when
+    every source then recomputes to `system_of_record`: a registered span,
+    read again at apply, holding the span and quote the person reviewed. An
+    unregistered or unread source, or a registry nobody approved, leaves the
+    successor as it was before this choice, with no confirmation. A claim
+    already verbatim in a structured field needs none and gets none.
+    Only the explicit flag counts. A claim that merely appears in the
+    statement confirms nothing here, since the words around it may doubt it.
+    The person check shows the claim and every span it rests on. The flag
+    without a statement is refused, where it used to be dropped silently. A
+    `supersede` resolution in the person's own words still rests on the
+    statement alone. After the receipts are written, apply recomputes each
+    such record through the verifier every read uses, and a class or source
+    that differs from what it stored rolls the whole apply back.
+    Because the confirmation raises a class, apply first requires that the
+    decision record came from `tendmem review`: one commit added it, with
+    that command's subject and this file's digest in its message, touching
+    only a review's own files, and nothing changed it since. This is the
+    tripwire of choice 66, not a seal: a process with file access can still
+    make such a commit.
+
 ## CLI surface choices (lane cli)
 
 N+1 (lane cli). **The hot set is regenerated on every load.** `recall --hot`
