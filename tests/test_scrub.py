@@ -369,11 +369,11 @@ def test_a_failed_listing_is_not_reported_as_a_missing_remote(standard, monkeypa
             done.returncode, done.stdout = 128, ""
         return done
 
-    monkeypatch.setattr(store_module, "_git", failing)
     capsys.readouterr()
-    assert main(run) == 1
+    with monkeypatch.context() as patched:
+        patched.setattr(store_module, "_git", failing)
+        assert main(run) == 1
     assert "refused: git cannot list the store's remotes, so nothing was removed" in capsys.readouterr().err
-    monkeypatch.undo()
     assert ledger_place(standard) == before
     assert sorted(git(standard.root, "remote").split()) == ["one", "three", "two"]
 
