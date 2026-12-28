@@ -73,10 +73,11 @@ tendmem --store 'STORE' suggest --claim "Run the tests with npm test." --json
 
 Show the person each fact, its file and the text that supports it. *Ask* which
 to keep. If they keep none, skip to step 6. Save only those, with the
-`--source` and `--select` values that `suggest` returned.
+`--source` and `--select` values that `suggest` returned. Keep the quotes
+around each value, since a file name can have a space in it.
 
 ```sh
-tendmem --store 'STORE' capture --subject project/tests --claim "Run the tests with npm test." --source package.json --select '{"kind":"json_path","path":"$.scripts.test"}' --invalidated-if "source_changed:The test script changes."
+tendmem --store 'STORE' capture --subject project/tests --claim "Run the tests with npm test." --source 'package.json' --select '{"kind":"json_path","path":"$.scripts.test"}' --invalidated-if "source_changed:The test script changes."
 ```
 
 Windows PowerShell 5.1 drops the double quotes inside the JSON. There, put a

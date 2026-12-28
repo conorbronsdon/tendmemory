@@ -139,8 +139,12 @@ the message says which command has it and what to do.
   right, commit it. To undo it, first copy anything you want to keep, since
   this discards staged text too. Run `git reset -q`, put each changed file
   back with `git checkout -- PATH`, and delete each new file listed under
-  "Untracked files". If `git status` does not list a file Tend names, an ignore rule or an index
-  flag hides it: look with `git status --ignored` and `git ls-files -v`.
+  "Untracked files". If `git status` does not list a file Tend names, an
+  ignore rule or an index flag hides it. If `git status --ignored` lists it
+  or its folder, it is a new file: copy it if you want to keep it, then
+  delete it. If not, run `git update-index --no-skip-worktree -- PATH` and
+  then `git update-index --no-assume-unchanged -- PATH`, as two commands.
+  `git status` then shows it, and you can commit it or put it back as above.
   Then run your command again. An interrupted `tendmem erase` is the
   exception: run the same erase again to finish it.
 - **A scrub stopped after it began to rewrite history.** Check the store with
