@@ -1102,7 +1102,8 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     because a digest in a committed file lets a reader test guesses at a
     password. `remote add` refuses a credential-shaped name, and `remote
     remove` takes any name git holds. `remote remove` stops
-    before it changes anything when git's config cannot be read. A scrub
+    before it changes anything when git's config cannot be read, or when
+    git cannot list the remotes. A scrub
     receipt names each remote and gives no address and no ready-made push
     command: `url.<base>.insteadOf`, `pushInsteadOf` and push URLs can all
     send a push elsewhere. It says to run `git push --dry-run` with the
@@ -2925,6 +2926,8 @@ created with `O_EXCL`, which is the only lock older versions know, and holds
 the owner: format, command name, process id, start time and which system it
 ran on. The command's arguments are never written, since they can hold a
 claim.
+
+A store with no `.git` folder of its own is refused before the lock is tried.
 
 `storelock.child_kwargs` gives the lock to each git command that can change
 the store (`pass_fds`, or an inheritable handle on Windows). A byte-range lock would

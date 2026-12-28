@@ -21,8 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from tendmemory import person, review, scrub, storelock
+from tendmemory import person, remotes, review, scrub, storelock
 from tendmemory import curate as cur
+from tendmemory.cli import main
 from tendmemory.store import Store, StoreError
 
 from conftest import basic_input, git
@@ -576,3 +577,16 @@ def test_a_refused_answer_writes_nothing(standard, monkeypatch):
     with pytest.raises(person.PersonRequired, match="did not match"):
         standard.renew_by_person(rid, "2027-06-01", True)
     assert commits(standard) == before and not lock_file(standard).exists()
+
+
+@pytest.mark.parametrize("command", [("remote", "remove", "one"), ("remote", "add", "two", "https://example.com/two.git")])
+def test_a_store_without_its_own_git_folder_is_refused_in_words(standard, capsys, command):
+    """It used to end in a traceback, at the lock."""
+    remotes.add(standard, "one", "https://example.com/one.git")
+    (standard.root / ".git").rename(standard.root.parent / "kept.git")
+    before = {p.relative_to(standard.root): p.read_bytes() for p in standard.root.rglob("*") if p.is_file()}
+    capsys.readouterr()
+    assert main(["--store", str(standard.root), *command]) == 1
+    assert ("refused: the store at %s has no .git folder of its own, so tendmem cannot write to it. "
+            "Put the folder back from a backup" % standard.root) in capsys.readouterr().err
+    assert {p.relative_to(standard.root): p.read_bytes() for p in standard.root.rglob("*") if p.is_file()} == before
