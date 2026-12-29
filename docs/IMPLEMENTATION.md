@@ -1091,7 +1091,8 @@ N+14 (lane s4). **The remote ledger.** `remotes.jsonl` is one JSON event
     nothing while the file has lost events that the committed ledger holds,
     and commit only the exact ledger they checked, so a Git filter that
     changes it stops them. The ledger reads one
-    `url` per remote from git's config, so it does not record push URLs, files
+    `url` per remote from git's config (the last, when a remote has several),
+    so it does not record the others, push URLs, files
     in `.git/remotes` or `.git/branches`, or a push straight to a URL, and
     the receipt's residue list says so (issue 100). On a store whose scope
     is `private`, `doctor` and `tendmem remote add` warn while `git remote`
@@ -1159,7 +1160,11 @@ N+20 (lane s4). **Erase commits only the bytes it recorded.** Paths given to
     git are literal (`GIT_LITERAL_PATHSPECS=1`), so a name such as
     `inbox/new[1].json` never matches a sibling. `Store._commit` takes an
     `expect` map of path to (mode, blob id) or absence; after staging, the
-    index must hold exactly that or nothing is committed. Erase builds the
+    index must hold exactly that or nothing is committed. Those entries
+    themselves are committed (`Store._commit_entries`, which the remote
+    ledger uses too), because `git commit -- PATHS` reads the files again,
+    through any filter. The branch HEAD was on when the write began is moved
+    by name, only from the commit it was at. Erase builds the
     map from the bytes it wrote; the erase receipt records `purged_sha256`
     (a digest, or null for a removed file) so the retry checks each purged
     output too. The checks compare raw bytes, with no line-ending
@@ -3013,7 +3018,8 @@ with HEAD. `scrub` marks the owner file before it moves a ref, and the mark
 stays if the scrub is killed or fails. An erase may follow an interrupted
 erase of the same record, and `restore-recover` an unfinished restore, because
 they finish them, but not past a git lock file. If something is still left
-when they are done, the old owner file goes back.
+when they are done, the old owner file goes back. A write that follows one
+that had finished never puts that one's file back: what it leaves is its own.
 
 `person.ask_outside_lock` runs a write up to its question, lets the lock go,
 asks, and runs the write again from the start. The answer counts only if the
