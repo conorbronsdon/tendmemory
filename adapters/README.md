@@ -29,3 +29,6 @@ the build.
 | Codex | [`codex/`](codex/) | `tendmem adapter codex-transcript` finds the session's rollout file | Not supported by the runtime; the instruction file asks the agent not to read it |
 
 Point every call at the store with `TENDMEM_STORE` (or `--store`).
+
+For read-only tool access from [OpenClaw](openclaw/), generate an MCP
+entry for one explicit store. It has no session hooks or capture tools.
