@@ -1197,6 +1197,10 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
             if item["action"] == "supersede":
                 lines.append("  If the claim says what its source says, add --confirm-successor %s: a registered "
                              "source then keeps its standing. A supersede resolution drops the source." % item["id"])
+    if item.get("action") == "merge":
+        lines.append("  Keep this memory instead: %s" % item.get("survivor"))
+    if item.get("action") == "down_weight":
+        lines.append("  New rank factor (1 is unchanged): %s" % item.get("factor"))
     succ = item.get("successor")
     if "bind_json" in item:
         from .bind_json import summary
