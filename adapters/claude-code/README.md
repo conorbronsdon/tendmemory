@@ -7,8 +7,9 @@ restatement of what the session read from outside.
 
 ## Install
 
-1. Install the CLI (`pipx install tendmemory` or `uvx --from tendmemory tendmem`)
-   and create a store outside your project's repository:
+1. [Install the CLI](../../docs/INSTALL.md)
+   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
+   a store outside your project's repository:
 
    ```
    tendmem init ~/memory/myproject --scope project
