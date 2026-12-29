@@ -1324,6 +1324,14 @@ class Store:
                 audit[rel] = (blob, "is a %s receipt in a %s commit, which does not write that kind" % (
                     kind if isinstance(kind, str) else "malformed", operation))
                 continue
+            if operation == "apply" and kind == "attest":
+                # An apply confirms only a correction it writes (choice 107):
+                # never a record it did not add, and never a session quote.
+                data = parse_receipt(blobs[blob])
+                if data.get("statements") != [] or ("A", "records/%s.md" % data.get("id")) not in {
+                        c[:2] for c in changes}:
+                    audit[rel] = (blob, "is an attest receipt in an apply commit that did not add its record")
+                    continue
             audit[rel] = (blob, None)
         return audit
 

@@ -474,7 +474,7 @@ def _proposals_shape(run: str, data) -> None:
     _need(len(set(ids)) == len(ids))
 
 
-_STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True, "confirms_source": lambda v: v is True})
+_STATEMENT = _object({"by": _text, "at": _text, "text": _text}, {"confirms_successor": lambda v: v is True, "confirms_source": _hex})
 
 
 def original_change(flag):

@@ -287,11 +287,11 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
                 said[iid] = {"by": by, "at": now, "text": statements[iid]}
                 if iid in confirm_successors:
                     said[iid]["confirms_successor"] = True
-                    if wording.get(iid, ("", False))[1]:
+                    if wording.get(iid, ("", None))[1]:
                         # Set only here, after the person saw the claim beside
                         # its sources: `confirms_successor` alone, as older
                         # decisions hold it, never meant that (choice 107).
-                        said[iid]["confirms_source"] = True
+                        said[iid]["confirms_source"] = wording[iid][1]
             if needs:
                 claim, confirmed = gt.supported_claim(item, _target_record(store, item))
                 item["review_source"] = {
@@ -390,35 +390,51 @@ def _as_source(e: dict) -> dict:
 def _wording_notice(store, item: dict) -> tuple:
     """(text, shown) for a person who confirms a correction's wording: the
     claim and the sources it rests on, escaped, inside the person check
-    (choice 107). shown is True only when every source has a saved quote,
-    could be read now and was put in front of them, so only then may the
-    confirmation count for more than the wording. A person's own correction has no source."""
+    (choice 107). shown is the digest of what they saw (_shown_digest), or
+    None unless every source has a saved quote and could be read now and the
+    memory is the one the proposal names, so only then may the confirmation
+    count for more than the wording. A person's own correction has no
+    source."""
     from .store import claim_block
     from .textsafe import line
 
     claim = claim_block(item["successor"].get("claim"))
     if not item.get("evidence"):
-        return "You confirm this wording (%s). It rests on your statement.\n%s" % (item["id"], claim), False
-    out, shown = [], True
-    for e in item["evidence"]:
+        return "You confirm this wording (%s). It rests on your statement.\n%s" % (item["id"], claim), None
+    target = preview_record(store, item["target"], item["base_sha256"])
+    texts = [_source_now(store, e) for e in item["evidence"]]
+    out, shown = [], _shown_digest(item, texts) if target else None
+    for e, text in zip(item["evidence"], texts):
         out.append("Source: " + line(str(e.get("ref"))))
         if e.get("select") is not None:
             out.append("Selected by: " + line(json.dumps(e["select"], sort_keys=True, ensure_ascii=False)))
-        text = _source_now(store, e)
         if text is None:
-            shown = False
             out.append("    (cannot be shown now)")
             text = [str(e["quote"])] if e.get("quote") else []
         elif not e.get("quote"):
-            shown = False
             out.append("    (no saved quote)")
         out += ["    | " + line(part) for block in text for part in block.split("\n")]
     effect = ("If every source is registered and nothing the memory derives from ranks lower, it is served as "
               "system_of_record." if shown else
-              "A source cannot be shown now or has no saved quote, so this confirms the wording only and does "
-              "not raise its class.")
+              "The memory or a source cannot be shown now, or has no saved quote, so this confirms the wording "
+              "only and does not raise its class.")
     return "\n".join(["You confirm that this claim says what its source says (%s). %s" % (item["id"], effect),
-                      "Subject: " + line(str(_target_record(store, item).get("subject"))), claim] + out), shown
+                      "Subject: " + (line(str(target.get("subject"))) if target else
+                                     "(the memory changed or cannot be shown)"), claim] + out), shown
+
+
+def _shown_digest(item: dict, texts: list):
+    """The digest of a claim beside its sources as a person sees them, or
+    None when one is missing or has no saved quote. It covers the column
+    names, which a row's own digest does not."""
+    if any(text is None or not e.get("quote") for e, text in zip(item["evidence"], texts)):
+        return None
+    return digest([item["successor"]["claim"], item["evidence"], texts])
+
+
+def _still_shown(store, item: dict, shown) -> bool:
+    """Whether the sources would be shown now as the person saw them."""
+    return _shown_digest(item, [_source_now(store, e) for e in item["evidence"]]) == shown
 
 
 def _source_now(store, e: dict):
@@ -453,7 +469,7 @@ def _confirmation(store, decision: dict, entry: dict):
     be denied or doubted there."""
     item, st = entry["item"], (decision.get("statements") or {}).get(entry["id"])
     if (entry.get("resolution") not in (None, "original") or item.get("action") != "supersede"
-            or not isinstance(st, dict) or st.get("confirms_source") is not True
+            or not isinstance(st, dict) or not st.get("confirms_source")
             or not st.get("by") == decision.get("by") == store.config["principal"]):
         return None
     return {"by": st["by"], "at": st["at"]}
@@ -517,13 +533,14 @@ def _confirmed_record(store, record: dict, confirmation: dict):
 def _bind_confirmations(store, confirmed, created) -> None:
     """Write the attest receipt that binds each confirmed record, then read
     its class back through the verifier every read uses. `confirmed` holds
-    the (path, text) this apply planned from a person's decision, and the
-    receipt comes from that text, never from the file. A file that differs,
-    or a record that does not recompute to its stored class, stops the
-    apply."""
+    the (path, text) this apply planned from a person's decision, with the
+    item and the digest of what they were shown, and the receipt comes from
+    that text, never from the file. A file that differs, a source that would
+    be shown differently now, or a record that does not recompute to its
+    stored class, stops the apply."""
     from .verify import ATTEST_KIND, claim_digest
 
-    for path, text in confirmed:
+    for path, text, item, shown in confirmed:
         record = split_record_file(text)[0]
         if path.read_bytes() != text.encode("utf-8"):
             raise _err("record %s changed while it was being written; nothing was applied" % record["id"])
@@ -533,7 +550,8 @@ def _bind_confirmations(store, confirmed, created) -> None:
         with store._counting(created):
             ok = store._authority().verify(record, 0, record["sources"][0]).claim_confirmed
             same = ok and store.stamp_authority(dict(record, authority="untrusted"))
-        if not same or same["authority"] != record["authority"] or same["sources"] != record["sources"]:
+        if (not same or same["authority"] != record["authority"] or same["sources"] != record["sources"]
+                or not _still_shown(store, item, shown)):
             raise _err("a source changed while the correction was being applied; nothing was applied, run it again")
 
 
@@ -901,6 +919,10 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     continue
                 try:
                     confirmation = _confirmation(store, decision, entry)
+                    shown = decision["statements"][iid]["confirms_source"] if confirmation else None
+                    if confirmation and not _still_shown(store, item, shown):
+                        raise Refused("a source no longer reads as it was shown when its wording was confirmed "
+                                      "(a column renamed, say); review it again")
                     writes = plan_writes(store, gated.item, item, run, confirmation)
                 except (Refused, RecordFileError, OSError) as exc:
                     result.refused.append({"id": iid, "reasons": [str(exc)]})
@@ -923,7 +945,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                         replace_file(p, text.encode("utf-8"))
                         if (confirmation and p.parent == store.root / "records" and before[p] is None
                                 and split_record_file(text)[0].get("confirmation") == confirmation):
-                            confirmed.append((p, text))
+                            confirmed.append((p, text, item, shown))
                 result.applied.append(iid)
                 if item.get("action") == "add" and ctx.applied is not None:
                     # A later add in this apply compares with this one too.

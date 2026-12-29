@@ -175,7 +175,7 @@ def test_an_accepted_decision_edited_later_confirms_nothing(reg2, src, at_termin
     rid, run, iid = accepted_partly_backed(reg2, src)
     path = review.decide(reg2, run, accept=[iid], statements={iid: "I read it."}, confirm_as_person=True)["path"]
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+    data["statements"][iid].update(confirms_successor=True, confirms_source="0" * 64)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     with pytest.raises(StoreError, match="cannot verify that `tendmem review` recorded"):
         review.apply(reg2, run, file_digest(path))
@@ -227,7 +227,7 @@ def test_a_decision_swapped_while_it_is_recorded_is_refused(reg, src, at_termina
 
     def swaps(path, data):
         data = json.loads(json.dumps(data))
-        data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+        data["statements"][iid].update(confirms_successor=True, confirms_source="0" * 64)
         real(path, data)
 
     monkeypatch.setattr(review, "write_json", swaps)
@@ -265,6 +265,73 @@ def test_the_person_is_shown_the_claim_and_the_source_they_confirm(reg, src, at_
     assert ('Source: ops/approvals.md\nSelected by: {"key": "Acme Hosting", "key_column": "Vendor", '
             '"kind": "table_row"}\n    | | Acme Hosting | Approved | 2026-11-30 |\n'
             '    | Vendor: Acme Hosting\n    | Status: Approved\n    | ') in detail
+
+
+SWAPPED = APPROVED.replace("| Vendor | Status |", "| Vendor | Was |", 1)
+
+
+def test_a_column_renamed_after_the_review_refuses_the_correction(reg, src, at_terminal):
+    # The row, and so its own digest, is unchanged; what it says is not.
+    assert SWAPPED != APPROVED
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    write_files(src, {"ops/approvals.md": SWAPPED})
+    result = review.apply(reg, run, out["review_sha256"])
+    assert result.applied == [] and "no longer reads as it was shown" in result.refused[0]["reasons"][0]
+    assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
+
+
+def test_a_column_renamed_during_the_apply_rolls_it_back(reg, src, at_terminal, monkeypatch):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    before, real, calls = tree(reg), review._still_shown, []
+
+    def renamed(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            write_files(src, {"ops/approvals.md": SWAPPED})
+        return real(*args)
+
+    monkeypatch.setattr(review, "_still_shown", renamed)
+    with pytest.raises(StoreError, match="a source changed while"):
+        review.apply(reg, run, out["review_sha256"])
+    assert len(calls) == 2 and tree(reg) == before
+
+
+def test_a_memory_swapped_during_the_review_gains_nothing(reg, src, at_terminal):
+    rid, run, iid = flagged(reg, src)
+    path = reg.root / "records" / (rid + ".md")
+    good = path.read_bytes()
+    other = good.replace(b"Acme Hosting", b"Acme Testing")
+    assert other != good
+    path.write_bytes(other)
+    seen = []
+    try:
+        out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
+    except StoreError:
+        out = None
+    path.write_bytes(good)
+    assert not seen or "(the memory changed or cannot be shown)" in seen[0]
+    if out:
+        assert "confirms_source" not in json.loads(out["path"].read_text(encoding="utf-8"))["statements"][iid]
+
+
+@pytest.mark.parametrize("change", ["other", "statement"])
+def test_an_apply_commit_attests_only_a_record_it_added(reg, src, at_terminal, change):
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    review.apply(reg, run, out["review_sha256"])
+    [path] = [p for p in (reg.root / "receipts").glob("*.json")
+              if json.loads(p.read_text(encoding="utf-8"))["kind"] == "attest"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if change == "other":
+        data["id"] = rid
+    else:
+        data["statements"] = [{"ref": "session:x", "sha256": "0" * 64}]
+    path.write_text(json.dumps(data) + "\n", encoding="utf-8", newline="\n")
+    git(reg.root, "add", "--", path.relative_to(reg.root).as_posix())
+    git(reg.root, "commit", "-q", "--amend", "--no-edit")
+    assert "did not add its record" in reg.counted_receipts()[1][path.name]
 
 
 @pytest.mark.parametrize("state", ["gone", "changed"])
@@ -356,6 +423,7 @@ def test_a_source_without_a_saved_quote_is_not_promised_anything(reg, src, at_te
     seen = []
     out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
     assert "(no saved quote)" in seen[0] and "system_of_record" not in seen[0]
+    assert "confirms_source" not in json.loads(out["path"].read_text(encoding="utf-8"))["statements"][iid]
     assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
     unlifted(reg, rid)
 
@@ -415,7 +483,7 @@ def test_a_decision_edited_to_confirm_is_refused(reg, src, at_terminal):
     out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
     path = out["path"]
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+    data["statements"][iid].update(confirms_successor=True, confirms_source="0" * 64)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     with pytest.raises(StoreError, match="cannot verify the proposal and decision history"):
         review.apply(reg, run, file_digest(path))
@@ -428,7 +496,7 @@ def test_a_committed_edit_that_adds_the_confirmation_is_refused(reg, src, at_ter
     out = decide(reg, run, iid, confirm=False, statement=NEW_CLAIM)
     path = out["path"]
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["statements"][iid].update(confirms_successor=True, confirms_source=True)
+    data["statements"][iid].update(confirms_successor=True, confirms_source="0" * 64)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     rel = path.relative_to(reg.root).as_posix()
     git(reg.root, "add", "--", rel)
