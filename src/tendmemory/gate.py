@@ -199,8 +199,15 @@ class PassReads:
                 pass
         return self.names[ref]
 
+    def _opens(self, ref) -> bool:
+        """False for a locator the gate refuses without a read."""
+        try:
+            return is_local_ref(ref) and locate(self.store, ref)[0] == "ok"
+        except (OSError, ValueError, RuntimeError):
+            return True
+
     def fits(self, refs) -> bool:
-        return len(self.kept.keys() | {self._name(r) for r in refs if is_local_ref(r)}) <= max(self.limit, self.spent)
+        return len(self.kept.keys() | {self._name(r) for r in refs if self._opens(r)}) <= max(self.limit, self.spent)
 
     def read(self, ref, subject=None):
         if not is_local_ref(ref):  # a pass is offline: nothing is read

@@ -309,11 +309,13 @@ def test_a_proposal_over_the_source_read_budget_is_refused_unread(sstore, src, c
     assert pass_receipts(sstore)[-1]["counts"]["reads"] == 2
 
 
-def test_evidence_with_no_selector_needs_no_read(sstore, src, counted):
+@pytest.mark.parametrize("change", [{"select": None}, {"ref": ".git/config"}])
+def test_evidence_the_gate_never_reads_is_not_reserved(sstore, src, counted, change):
     refs = ["notes/%d.md" % n for n in range(2)]
     write_files(src, {ref: "# Note\n\nText %s.\n" % ref for ref in refs})
     proposals = _flags(sstore, refs)
-    del proposals[1]["evidence"][0]["select"]
+    span = dict(proposals[1]["evidence"][0], **change)
+    proposals[1]["evidence"] = [{k: v for k, v in span.items() if v is not None}]
     sstore.config_change("curators.contradiction", "on")
     sstore.config_change("curation.source_reads", "1")
     counted.clear()
@@ -338,6 +340,7 @@ def test_evidence_the_selection_already_read_costs_nothing_more(sstore, src, cou
 
 def test_a_file_read_for_a_record_that_did_not_fit_is_counted(sstore, src, counted):
     sstore.capture(selected_input())
+    counted.clear()
     kernel = sstore._shared_root = gate.PassReads(sstore)
     try:
         chosen = curate.select(sstore, "rot", 0)
