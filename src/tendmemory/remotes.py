@@ -7,8 +7,8 @@ and how it was seen (`tendmem remote`, `doctor`, or `scrub`). The ledger is
 committed, so a scrub receipt can name remotes that were removed before it.
 Lines are only ever appended.
 
-It is not every place the store was pushed. It reads one `url` per remote,
-when one of those commands runs. It does not record push URLs, files in
+It is not every place the store was pushed. It reads one `url` per remote
+(the last, when a remote has several), when one of those commands runs. It does not record push URLs, files in
 .git/remotes or .git/branches, a push straight to a URL, or a remote that
 came and went in between.
 """
@@ -179,39 +179,20 @@ def append(store, new) -> bool:
     return True
 
 
-def _commit_staged(store, base: str, message: str, wanted) -> None:
-    """Commit the ledger alone, on top of base. `git commit -- PATH` reads the
+def _commit_staged(store, place, message: str, wanted) -> None:
+    """Commit the ledger alone, on top of place. `git commit -- PATH` reads the
     file through its filter a second time, so what it commits can differ from
     what was checked. Here the file is staged once, that entry is checked, and
-    the commit is base's tree with only that entry changed. HEAD moves only if
-    it is still at base. Other staged files stay staged."""
-    from .erase import _git_bytes
-    from .store import StoreError, _git, _refuse_config_hooks, commit_identity
+    it alone is committed (Store._commit_entries)."""
+    from .store import StoreError, _git, _refuse_config_hooks
 
-    root, path = store.root, LEDGER.encode("ascii")
-    _refuse_config_hooks(root)
-    identity = commit_identity(root)
-    signing = _git(root, "config", "--type=bool", "--get", "commit.gpgsign", check=False)
-    if signing.returncode not in (0, 1):
-        raise StoreError("could not read commit.gpgsign: %s" % signing.stderr.strip())
-    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # git refuses a commit of one path here too
-        if (root / ".git" / name).exists():
-            raise StoreError("a merge or cherry-pick is in progress in the store. Finish or abort it first")
-    _git(root, "add", "-A", "--", LEDGER)
+    _refuse_config_hooks(store.root)
+    _git(store.root, "add", "-A", "--", LEDGER)
     staged = _staged(store)
     if len(staged) != 1 or staged[0] not in wanted:
         raise StoreError("what Git staged for remotes.jsonl is not what this command recorded (a Git filter, an "
                          "attribute or a changed file mode can do that); nothing was committed")
-    rows = [row for row in _git_bytes(store, "ls-tree", "-z", base).split(b"\0")
-            if row and row.partition(b"\t")[2] != path]
-    rows.append(b"%s blob %s\t%s" % (staged[0][0].encode(), staged[0][1].encode(), path))
-    tree = _git_bytes(store, "mktree", "-z", stdin=b"\0".join(rows) + b"\0").decode("ascii").strip()
-    sign = ["-S"] if signing.stdout.strip() == "true" else []
-    made = _git(root, "commit-tree", *sign, "-p", base, "-m", message, tree, identity=identity,
-                extra_env=store._commit_dates()).stdout.strip()
-    if _git(root, "update-ref", "-m", "commit: " + message, "HEAD", made, base, check=False).returncode:
-        raise StoreError("git could not move HEAD to the new commit. Another commit may have been made at the same "
-                         "time, or HEAD is locked; nothing was committed")
+    store._commit_entries(place, {LEDGER: staged[0]}, message)
 
 
 def _lf(data: bytes) -> bytes:
@@ -258,8 +239,9 @@ def _lost_history(store, commit: str, old: bytes) -> bool:
 
 
 def _baseline(store, kept="Nothing was changed, and the remote is still in git") -> tuple:
-    """(the commit HEAD names, the ledger's text or None, its entry in that
-    commit, its entries in the index), read once, before a caller writes
+    """(where to commit: the commit HEAD names and its branch, the ledger's
+    text or None, its entry in that commit, its entries in the index), read
+    once, before a caller writes
     anything. The rule: the file is HEAD's ledger, with nothing after it but
     whole events, and the index holds one of those two, with HEAD's mode. Then
     committing the file with more events at its end loses nothing that was
@@ -281,7 +263,8 @@ def _baseline(store, kept="Nothing was changed, and the remote is still in git")
         text = _read(store)
     except (SidecarError, StoreError) as exc:
         refuse(exc)
-    base = _git(store.root, "rev-parse", "HEAD").stdout.strip()
+    place = store._commit_place()
+    base = place[0]
     head, staged = _committed(store, base), _staged(store)
     if head:
         old = _lf(_git_bytes(store, "cat-file", "blob", head[1]))
@@ -290,7 +273,7 @@ def _baseline(store, kept="Nothing was changed, and the remote is still in git")
             source = "" if staged and staged != [head] else "HEAD "
             refuse("remotes.jsonl is missing", ". `git checkout %s-- remotes.jsonl` in the store brings the %s one "
                    "back" % (source, "committed" if source else "staged"))
-        return base, None, None, []
+        return place, None, None, []
     data = _lf(text.encode("utf-8"))
     added = data[len(old):]
     if not data.startswith(old) or (added and old and not old.endswith(b"\n") and not added.startswith(b"\n")):
@@ -308,7 +291,7 @@ def _baseline(store, kept="Nothing was changed, and the remote is still in git")
     if head and staged[0][0] != head[0]:
         refuse("a change to the mode of remotes.jsonl is staged",
                ". Commit it, or unstage it with `git reset -- remotes.jsonl`")
-    return base, text, head, staged
+    return place, text, head, staged
 
 
 def add(store, name: str, url: str) -> None:
@@ -359,6 +342,10 @@ def remove(store, name: str) -> str:
         # Committed before git forgets the remote, and only about this one:
         # what the ledger lacks about others is doctor's to record.
         held = _record(store, safe, url)
+        if _urls(store).get(name) != url:
+            _record(store, safe)  # the new address is not lost with the remote
+            raise StoreError("another program changed the URL of the remote %s meanwhile, so it was not removed. "
+                             "remotes.jsonl holds both addresses. Run this again to remove it" % safe)
         if _git(store.root, "remote", "remove", "--", name, check=False).returncode:
             _record(store, safe)  # still configured, so say so again
             raise StoreError("git could not remove the remote %s" % safe)
@@ -377,14 +364,22 @@ def _record(store, name: str, removing: str | None = None) -> list:
     any failure the file and its index entry are put back."""
     from .store import StoreError, _ts
 
-    base, text, head, staged = _baseline(store)
+    place, text, head, staged = _baseline(store)
     new = [e for e in differences(store, "tendmem", text or "") if e["name"] == name]
     if removing is not None:
-        new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
-                    "at": _ts(store.clock()), "via": "tendmem"})
+        event = {"name": name, "url": sanitize_url(removing), "at": _ts(store.clock()), "via": "tendmem"}
+
+        def held(pending):
+            return any((e["name"], e["url"], e["removed_at"]) == (name, event["url"], None)
+                       for e in ledger_state(store, pending, text or ""))
+
+        if held(new):
+            new.append(dict(event, event="removed"))
+        elif not held(()):  # git's address changed before the ledger had this one
+            new = [dict(event, event="added"), *new, dict(event, event="removed")]
     if text is None and not new:
         return []
-    return _commit_events(store, (base, text, head, staged), new,
+    return _commit_events(store, (place, text, head, staged), new,
                           "tendmem remote: %s %s" % ("record" if removing is None else "remove", name),
                           "The remote is still in git, because its ledger entry could not be committed")
 
@@ -395,7 +390,7 @@ def _commit_events(store, baseline, new, message: str, failed: str) -> list:
     and its index entry are put back, and the error starts with `failed`."""
     from .store import StoreError
 
-    base, text, head, staged = baseline
+    place, text, head, staged = baseline
     whole = text or ""
     if new:  # as `append` writes it
         whole += ("\n" if whole and not whole.endswith("\n") else "") + "".join(map(_line, new))
@@ -406,7 +401,7 @@ def _commit_events(store, baseline, new, message: str, failed: str) -> list:
             append(store, new)
             if _read(store) != whole:
                 raise StoreError("remotes.jsonl does not read back with this change")
-            _commit_staged(store, base, message, wanted)
+            _commit_staged(store, place, message, wanted)
         except BaseException as exc:
             left = _put_back(store, text, whole, staged, wanted)
             if not isinstance(exc, Exception):

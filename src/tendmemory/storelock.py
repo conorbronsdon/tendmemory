@@ -310,8 +310,10 @@ def hold(git_dir, left_behind, erases=None):
     left_behind(owner, entering) runs when the write that made the owner file
     has ended without removing it. It returns why this write may not go
     ahead, or None. A refusal leaves the owner file, so later writes are
-    refused too. It runs again when this write is done (entering False):
-    while there is still a reason, the old owner file goes back.
+    refused too. When this write fails, an old owner file whose write had
+    left something unfinished (entering False says so) goes back while that is
+    still so. One whose write had finished does not: what is unfinished now is
+    this write's.
 
     erases is the id of the record this write erases. The owner file names
     it, so that only an erase of the same record finishes this one."""
@@ -338,6 +340,8 @@ def hold(git_dir, left_behind, erases=None):
             problem = left_behind(gone, True)
             if problem:
                 raise Locked(problem) from None
+            if not left_behind(gone, False):
+                gone = None
             replace_file(path, ours)
         else:
             try:

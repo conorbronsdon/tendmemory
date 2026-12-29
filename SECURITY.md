@@ -120,7 +120,7 @@ constrained" and avoids "enforced" for that reason.
   scrub receipt lists the remotes tendmem has seen in the store's git config,
   by name, and how to see where git would push. It gives no address and no
   ready-made push command, because git's settings can redirect a push. It does
-  not cover push URLs, files in `.git/remotes` or `.git/branches`, or a push
+  not cover a remote's other addresses when it has several, push URLs, files in `.git/remotes` or `.git/branches`, or a push
   straight to a URL.
 - **Not safe to open a store you did not create.** A store's .git
   directory is trusted as executable configuration. The kernel's git
