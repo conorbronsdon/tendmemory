@@ -236,11 +236,11 @@ def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_pat
     monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", re.search(r"`(kernel)` format", GUIDE).group(1))
     local = re.findall(r"`(\w+)`", GUIDE.split("names each tool turn's")[1].split("Any other channel")[0])
     assert set(local) - {"channel"} == restatement.LOCAL_CHANNELS
-    for name, extra, label in (("marked", ", " + mark, "untrusted"), ("unmarked", "", "agent_report"),
-                               ("web", ', "ref": "https://notes.example/build"', "untrusted"),
-                               ("other", ', "channel": "notes"', "untrusted")):
+    for name, extra, label in (("marked", json.loads("{%s}" % mark), "untrusted"), ("unmarked", {}, "agent_report"),
+                               ("web", {"ref": "https://notes.example/build"}, "untrusted"),
+                               ("other", {"channel": "notes"}, "untrusted")):
         transcript = tmp_path / (name + ".jsonl")
-        transcript.write_text('{"role": "tool", "channel": "shell", "text": %s%s}\n' % (json.dumps(claim), extra),
+        transcript.write_text(json.dumps({"role": "tool", "channel": "shell", "text": claim, **extra}) + "\n",
                               encoding="utf-8")
         monkeypatch.setenv("TENDMEM_TRANSCRIPT", str(transcript))
         assert main(capture + ["--subject", "project/build/" + name]) == 0
@@ -306,6 +306,9 @@ def test_a_wrong_label_is_corrected_as_the_guide_says(tmp_path, monkeypatch, cap
     assert main(shlex.split(review)[1:]) == 0 and not list(answers)
     assert labels() == []
     capsys.readouterr()
+    assert load("--external-source") != 0 and "held this claim" in capsys.readouterr().err
+    assert "reword its claim" in section
+    line["claim"] = "According to the notes, " + line["claim"]
     assert load("--external-source") == 0, capsys.readouterr().err
     (_, label), = labels()
     assert label == "untrusted"

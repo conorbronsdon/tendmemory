@@ -238,8 +238,9 @@ tendmem --store memory review --batch
 
 Use `--withdrawn`, not `--never-true`: the claim may be right, and only its
 label was wrong. Accept the change in the review. Then put the fact's line
-alone in a new ledger and run the script again, with its subject listed or
-not as it should have been.
+alone in a new ledger and reword its claim, because a withdrawn claim is never
+captured again in the same words. Run the script again on that ledger, with
+its subject listed or not as it should have been.
 
 ## After the load
 
