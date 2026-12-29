@@ -87,7 +87,7 @@ from pathlib import Path
 
 from ..reader import MAX_BYTES, Read, _is_link, decode
 from . import parse_gitlab
-from .github import _NoRedirect, _tls_context, echoes
+from .github import DEEP, ECHOED, _NoRedirect, _tls_context, token_problem
 
 API_HOST = "gitlab.com"
 API = "https://" + API_HOST
@@ -128,7 +128,7 @@ MOVED = FAIL + "the issue was moved to another project; read it where it now is"
 THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
 UNSTABLE_ORDER = (FAIL + "comments created at the same time fall across a page boundary, and GitLab "
                   "orders them by time alone, so paging could repeat one and skip another")
-TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
+TOKEN_ECHOED, TOKEN_TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
 BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
 NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
 
@@ -552,8 +552,9 @@ class GitLabReader:
         tokens = set(tokens_sent)
         token_of = getattr(self.transport, "active_token", None)
         tokens.add(token_of() if callable(token_of) else None)
-        if result.text is not None and any(echoes(result.text, t) for t in tokens):
-            result = Read(None, TOKEN_ECHOED)
+        problem = token_problem(result.text, tokens) if result.text is not None else None
+        if problem:
+            result = Read(None, FAIL + problem)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
         return Read(result.text, result.reason, result.fetched_at, any(sent))

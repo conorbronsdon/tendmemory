@@ -126,3 +126,51 @@ def test_restore_fixture_refuses_planted_sources_and_leaves_nothing(tmp_path, mo
     with pytest.raises(StoreError, match="not in the committed tree"):
         evalsupport.restore_fixture(tmp_path / "fx", FIXTURE)
     assert not (tmp_path / "fx").exists()
+
+
+def test_a_sources_yaml_that_differs_from_the_commit_is_refused(tmp_path, monkeypatch):
+    real = evalsupport._same_here
+    seen = []
+
+    def edited(rel, committed):
+        if rel.endswith("/sources.yaml"):
+            seen.append(rel)
+            return False
+        return real(rel, committed)
+
+    monkeypatch.setattr(evalsupport, "_same_here", edited)
+    with pytest.raises(StoreError, match="sources.yaml does not match the committed tree"):
+        evalsupport.restore_fixture(tmp_path / "fx", "vendor-approval/value")
+    assert seen and not (tmp_path / "fx").exists()
+
+
+def test_a_working_copy_is_compared_with_the_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(evalsupport, "REPO", tmp_path)
+    assert evalsupport._same_here("sources.yaml", None) and not evalsupport._same_here("sources.yaml", b"a\n")
+    (tmp_path / "sources.yaml").write_bytes(b"a\r\n")
+    assert evalsupport._same_here("sources.yaml", b"a\n")
+    assert not evalsupport._same_here("sources.yaml", b"b\n") and not evalsupport._same_here("sources.yaml", None)
+
+
+def test_parents_are_attested_before_their_children():
+    def text(*parents):
+        return "---\nid: x\nderived_from: [%s]\n---\n" % ", ".join(parents)
+
+    assert evalsupport._parents_first({"a": text("z"), "b": text(), "m": text("a", "gone"), "z": text("y"), "y": text()}
+                                      ) == ["y", "z", "a", "b", "m"]
+    assert sorted(evalsupport._parents_first({"a": text("b"), "b": text("a")})) == ["a", "b"]  # a cycle ends
+
+
+def test_a_fixture_record_without_its_own_scope_is_refused(standard):
+    from tendmemory.recordfile import render_record_file, split_record_file
+
+    texts = {}
+    for path, text in evalsupport.pinned_fixture("vendor-approval/value").items():
+        record, body = split_record_file(text)
+        record.pop("scope", None)
+        texts[path] = render_record_file(record, body)
+    bundle = bundle_from_texts(sorted(texts.items()), scope=evalsupport.DEFAULT_SCOPE)
+    at = "2026-12-07T12:00:00Z"
+    assert restore.plan(bundle, standard.config, at)  # an ordinary restore gives it the exporter's
+    with pytest.raises(StoreError, match="must carry its own scope"):
+        restore.plan(bundle, standard.config, at, verbatim=True)

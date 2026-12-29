@@ -130,6 +130,38 @@ def committed_fixture_files(fixture_name: str, commit: str) -> list:
     raise StoreError("no eval fixture store named %r" % fixture_name)
 
 
+def _same_here(rel, committed) -> bool:
+    """Whether the working copy of rel is the committed one, line endings
+    aside. With committed None, whether there is none here either."""
+    try:
+        data = (REPO / rel).read_bytes()
+    except FileNotFoundError:
+        return committed is None
+    except OSError:
+        return False
+    return committed is not None and committed.replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n")
+
+
+def _parents_first(texts: dict) -> list:
+    """Record ids, each after the records it is derived from, so a parent is
+    attested before a child whose class rests on it. Otherwise in id order."""
+    from .recordfile import split_record_file
+
+    parents = {rid: split_record_file(text)[0].get("derived_from") or [] for rid, text in texts.items()}
+    out, seen = [], set()
+
+    def visit(rid):
+        if rid in parents and rid not in seen:
+            seen.add(rid)
+            for parent in sorted(parents[rid]):
+                visit(parent)
+            out.append(rid)
+
+    for rid in sorted(parents):
+        visit(rid)
+    return out
+
+
 def pinned_fixture(fixture_name: str, commit: str | None = None) -> dict:
     """{repository path: text} for a fixture. HEAD is resolved to a commit
     once; each file is read once, those exact bytes are checked against that
@@ -139,13 +171,8 @@ def pinned_fixture(fixture_name: str, commit: str | None = None) -> dict:
     commit = commit or head_commit()
     out = {}
     for rel in committed_fixture_files(fixture_name, commit):
-        try:
-            data = (REPO / rel).read_bytes()
-        except OSError:
-            data = None
         committed = _committed(rel, commit)
-        if data is None or committed is None or (
-                committed.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")):
+        if committed is None or not _same_here(rel, committed):
             raise StoreError("fixture file %s does not match the committed tree; restore_fixture "
                              "loads committed fixtures only" % rel)
         out[rel] = committed.decode("utf-8")
@@ -191,13 +218,8 @@ def pinned_sources(base: str, commit: str) -> list:
         rel = _safe_rel(m.group(2))
         if not rel.startswith(base + "/sources/"):
             raise StoreError("a fixture source is not under the fixture's sources/")
-        try:
-            data = (REPO / rel).read_bytes()
-        except OSError:
-            data = None
         committed = _committed(rel, commit)
-        if data is None or committed is None or (
-                committed.replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")):
+        if committed is None or not _same_here(rel, committed):
             raise StoreError("fixture source %s does not match the committed tree; restore_fixture "
                              "loads committed fixtures only" % rel)
         out.append(rel)
@@ -275,6 +297,9 @@ def _restore_fixture(path, fixture_name, *, workspace_commit=None):
         base = _fixture_base(pinned)
         registry_rel = base + "/sources.yaml"
         registry = _committed(registry_rel, commit)
+        if not _same_here(registry_rel, registry):
+            raise StoreError("the fixture's sources.yaml does not match the committed tree; restore_fixture "
+                             "loads committed fixtures only")
         # A store never reads sources inside itself. Check the fixture's
         # sources/ tree in this checkout file by file before either use.
         sources = pinned_sources(base, commit)
@@ -317,7 +342,8 @@ def _restore_fixture(path, fixture_name, *, workspace_commit=None):
                           verbatim=True)
         result.registry_approved, result.registry_refused = approved, refused
         paths = {Path(rel).stem: rel for rel in pinned}
-        for rid in result.restored:
+        restored = set(result.restored)
+        for rid in _parents_first({rid: pinned[rel] for rid, rel in paths.items() if rid in restored}):
             d, p = store._record_path(rid)
             stored = split_record_file(p.read_text(encoding="utf-8"))[0].get("authority") if p else None
             if stored not in TOP_CLASSES:

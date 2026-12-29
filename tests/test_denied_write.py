@@ -135,15 +135,24 @@ def test_recall_ends_in_a_folder_windows_denies_writes_to(standard):
                                "recall", "quick test"], env=env, capture_output=True, text=True,
                               encoding="utf-8", timeout=60)
 
+    # The same command, naming every new file it asks the system for.
+    watched = ("import os, sys\nreal = os.open\n"
+               "def watch(path, flags, *a, **kw):\n"
+               "    if flags & os.O_EXCL: print('create', path, file=sys.stderr)\n"
+               "    return real(path, flags, *a, **kw)\n"
+               "os.open = watch\nfrom tendmemory.cli import main\nsys.exit(main(sys.argv[1:]))")
+
     # Everyone: no new files or folders here or below.
     subprocess.run(["icacls", str(folder), "/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"], check=True, capture_output=True)
     try:
         with pytest.raises(PermissionError):
             (folder / "probe").write_bytes(b"")
-        done = run()
+        done = subprocess.run([sys.executable, "-c", watched, "--store", str(standard.root), "recall", "quick test"],
+                              env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
     finally:
         subprocess.run(["icacls", str(folder), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
     assert done.returncode == 0, done.stderr
     assert rid in done.stdout and not (folder / "checks.json").exists()
-    # The same command saves the cache once it may, so the denied run tried to.
+    assert any(line.startswith("create ") and str(folder) in line for line in done.stderr.splitlines())
+    # The same command saves the cache once it may.
     assert rid in run().stdout and (folder / "checks.json").exists()

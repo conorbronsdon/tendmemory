@@ -84,7 +84,9 @@ IS_PULL = FAIL + "the issue number names a pull request; use the pull form"
 TOO_MANY_COMMENTS = FAIL + "the issue has more than %d comments" % (PER_PAGE * MAX_PAGES)
 BAD_LOCATOR = FAIL + "not a GitHub locator this reader accepts"
 NOT_TEXT = FAIL + "the file is not UTF-8 text"
-TOKEN_ECHOED = FAIL + "the response holds the token it was sent with, so no part of it is used"
+ECHOED = "the response holds the token it was sent with, so no part of it is used"
+DEEP = "the response is nested too deeply to check for the token it was sent with, so no part of it is used"
+TOKEN_ECHOED, TOKEN_TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
 NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
@@ -241,6 +243,9 @@ def _failure(resp: Response) -> str | None:
 
 # The YAML selectors read about 330 levels at Python's usual recursion limit.
 _DEEPEST = 500
+# Levels past the first 50, added up over every container the scan opens: the
+# parser spends time on each, so many deep runs cost far more than their size.
+_MAX_DEPTH_WORK = 1_000_000
 
 
 def _decoded_strings(text: str):
@@ -250,22 +255,23 @@ def _decoded_strings(text: str):
     else is read as YAML events, not values: a scalar inside a set or a key,
     under a repeated key, behind a tag, in a later document or ahead of a
     syntax error is still an event. A selector returns a !!binary value as
-    its text, which is what the event holds. Past _DEEPEST levels this raises
-    RecursionError, because the scan's cost grows with the square of the
-    depth."""
+    its text, which is what the event holds. Past _DEEPEST levels, or
+    _MAX_DEPTH_WORK in all, this raises RecursionError, because the scan's
+    cost grows with the square of the depth."""
     try:
         stack = [json.loads(text, object_pairs_hook=list)]
     except (ValueError, RecursionError):
         import yaml
 
-        depth = 0
+        depth = work = 0
         try:
             for event in yaml.parse(text, Loader=yaml.SafeLoader):
                 if isinstance(event, yaml.ScalarEvent):
                     yield event.value
                 elif isinstance(event, yaml.CollectionStartEvent):
                     depth += 1
-                    if depth > _DEEPEST:
+                    work += max(0, depth - 50)
+                    if depth > _DEEPEST or work > _MAX_DEPTH_WORK:
                         raise RecursionError
                 elif isinstance(event, yaml.CollectionEndEvent):
                     depth -= 1
@@ -274,12 +280,16 @@ def _decoded_strings(text: str):
         except Exception:  # noqa: BLE001 - not YAML from here on: nothing more decodes from it
             pass
         return
+    stack = [(stack.pop(), 0)]
     while stack:
-        value = stack.pop()
+        value, depth = stack.pop()
         if isinstance(value, str):
             yield value
         elif isinstance(value, (list, tuple)):
-            stack.extend(value)
+            depth += isinstance(value, list)  # an object is a list of pairs, and a pair is no level
+            if depth > _DEEPEST:
+                raise RecursionError
+            stack.extend((v, depth) for v in value)
 
 
 def echoes(text: str, token) -> bool:
@@ -290,10 +300,21 @@ def echoes(text: str, token) -> bool:
     too. Text nested too deeply to check counts as holding it."""
     if not isinstance(token, str) or not token or not isinstance(text, str):
         return False
+    return token_problem(text, [token]) is not None
+
+
+def token_problem(text: str, tokens) -> str | None:
+    """Why a result may not be used because of the tokens it was sent with
+    (ECHOED or DEEP), or None."""
+    tokens = [t for t in tokens if isinstance(t, str) and t]
+    if not tokens:
+        return None
     try:
-        return token in text or any(token in value for value in _decoded_strings(text))
+        if any(t in text for t in tokens) or any(t in value for value in _decoded_strings(text) for t in tokens):
+            return ECHOED
     except RecursionError:
-        return True
+        return DEEP
+    return None
 
 
 def _lone_surrogate(value) -> bool:
@@ -419,8 +440,9 @@ class GitHubReader:
         tokens = set(tokens_sent)
         token_of = getattr(self.transport, "active_token", None)
         tokens.add(token_of() if callable(token_of) else None)
-        if result.text is not None and any(echoes(result.text, t) for t in tokens):
-            result = Read(None, TOKEN_ECHOED)
+        problem = token_problem(result.text, tokens) if result.text is not None else None
+        if problem:
+            result = Read(None, FAIL + problem)
         # Whether a token went with any request this read made, from the
         # transport: never merely whether one was allowed.
         return Read(result.text, result.reason, result.fetched_at, any(sent))
