@@ -25,8 +25,8 @@ from datetime import datetime, timedelta, timezone
 from . import config as cfg
 from . import person, proposals, review, review_queue, session
 from .recordfile import replace_file
-from .review_batch import (PARTIAL, Outcome, Row, _count, _details, _err, _one_line, describe, parse_numbers,
-                           record, report, waiting)
+from .review_batch import (PARTIAL, Outcome, _count, _err, _one_line, describe, parse_numbers, read_row, record,
+                           report, waiting)
 from .textsafe import line
 
 TOOL = "AskUserQuestion"
@@ -57,8 +57,9 @@ def _path(store, sid):
 
 
 def _load(store, sid) -> dict:
+    path = _path(store, sid)  # outside the try: no session is not an empty list
     try:
-        data = json.loads(_path(store, sid).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -150,9 +151,7 @@ def _rows(store, draft) -> tuple:
             item = next((i for i in data["items"] if i["id"] == iid), None) if data is not None else None
             if item is None or iid in data.decisions or proposals.digest(item) != digest:
                 raise NotRecorded("%s in %s changed or was decided since it was listed" % (iid, run))
-            ancestors = review.startup_ancestors(store, [item])
-            row = Row(run, item, digest, review.preview_record(store, item["target"], item.get("base_sha256")),
-                      review.delivery_warning(store, item, ancestors=ancestors), _details(store, item, run, ancestors))
+            row = read_row(store, run, item, digest)
             if side == "accept" and row.why_not:
                 raise NotRecorded("%s in %s cannot be accepted in the chat: %s. Use tendmem review %s at a terminal"
                                   % (iid, run, row.why_not, run))
@@ -192,6 +191,12 @@ def _review_questions(store, draft) -> tuple:
         raise NotRecorded("that is too much to read on one card. Pass on fewer numbers at a time, or use tendmem "
                           "review --batch in a terminal")
     return questions, groups
+
+
+def _states(groups) -> list:
+    """The digest of each memory whose text the questions cannot show. The
+    question reads the same after such a memory changes, so this must too."""
+    return [[row.run, row.id, row.state] for group in groups for rows in group for row in rows if row.record is None]
 
 
 def _turn_on_request(store) -> str:
@@ -243,8 +248,8 @@ def before(store, data) -> list:
             raise NotRecorded(OFF)
         if not state.get("draft"):
             raise NotRecorded("nothing is chosen. Run tendmem review --chat first")
-        about = {"draft": state["draft"]}
-        questions = _review_questions(store, state["draft"])[0]
+        questions, groups = _review_questions(store, state["draft"])
+        about = {"draft": state["draft"], "states": _states(groups)}
     else:
         raise NotRecorded('a question headed "%s" is Tend\'s. Its text is "%s" or "%s"' % (HEADER, REVIEW, TURN_ON))
     # The draft stays until an answer, so a card that was closed can be asked again.
@@ -282,7 +287,7 @@ def after(store, data) -> str:
     if not cfg.chat_approval(store.config):
         raise NotRecorded(OFF)
     now, groups = _review_questions(store, asked["draft"])
-    if now != questions:
+    if now != questions or _states(groups) != asked.get("states"):
         raise NotRecorded("a memory, its proposed change or a warning changed since the question was shown")
     # The person wrote no reason, so what is kept as their statement is the
     # button they clicked, word for word.
@@ -296,6 +301,11 @@ def after(store, data) -> str:
         if not out.problems and not out.through:
             raise
         out.failed.append(("this answer", "stopped", str(exc) or type(exc).__name__))
+        # Clicked, and in a question the error came before.
+        told = {entry[:2] for name in ("applied", "rejected", "failed", "unsure", "unapplied", "not_reached")
+                for entry in getattr(out, name)}
+        out.not_reached += [(row.run, row.id) for yes, group in zip(clicked, groups) if yes for rows in group
+                            for row in rows if (row.run, row.id) not in told]
     said = report(out, again="tendmem review --chat")
     done = {**dict.fromkeys(out.applied, "Withdrawn"), **dict.fromkeys(out.rejected, "Rejected")}
     said += ["%s: %s" % (done[row.run, row.id], _one_line((row.record or row.item.get("record") or {}).get("claim")) or row.item["target"])

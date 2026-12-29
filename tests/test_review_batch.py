@@ -367,7 +367,7 @@ def test_a_run_changed_after_the_first_check_is_refused_alone(standard, terminal
     assert [(run, iid) for run, iid, _ in out.failed] == [(rows[1].run, rows[1].id)]
 
 
-def test_a_refused_batch_names_what_was_not_reached(standard, terminal, monkeypatch):
+def test_a_batch_refused_before_any_write_says_nothing_was_recorded(standard, terminal, monkeypatch):
     [retraction(standard, n) for n in range(2)]
 
     def broken(*args):
@@ -377,7 +377,51 @@ def test_a_refused_batch_names_what_was_not_reached(standard, terminal, monkeypa
     terminal.answers = ["1-2", "", WHY, "accept 2"]
     before = head(standard)
     assert batch(standard) == EXIT_REFUSED
-    assert terminal.text.count("Not reached: ") == 2 and head(standard) == before
+    assert "None of the decisions you just made was recorded." in terminal.text
+    assert "Not reached" not in terminal.text and "to finish" not in terminal.text
+    assert head(standard) == before
+
+
+@pytest.mark.parametrize("change", ["applied", "stale"])
+def test_a_retraction_applied_elsewhere_is_reported_as_it_ended(standard, terminal, monkeypatch, change):
+    """Another process applies the accepted retraction before this one does."""
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real = review.apply
+
+    def elsewhere_first(store, run, sha):
+        if change == "stale":
+            _, path = store._record_path(rid)
+            path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+            git(store.root, "commit", "-q", "-am", "test: edit")
+        real(store, run, sha)
+        return real(store, run, sha)
+
+    monkeypatch.setattr(review, "apply", elsewhere_first)
+    out = review_batch.record(standard, [row], [], WHY)
+    assert not out.unapplied and active(standard, rid) == (change == "stale")
+    if change == "applied":
+        assert out.applied == [(row.run, row.id)] and not out.problems
+    else:
+        assert not out.applied and [entry[:2] for entry in out.failed] == [(row.run, row.id)]
+
+
+def test_a_hidden_memory_that_changes_again_is_not_rejected(standard, terminal):
+    rid, _ = retraction(standard, 1)
+    _, path = standard._record_path(rid)
+
+    def edit():
+        path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+        git(standard.root, "commit", "-q", "-am", "test: edit")
+
+    edit()
+    [row] = review_batch.waiting(standard).rows
+    assert row.record is None
+    edit()
+    out = review_batch.record(standard, [], [row], None)
+    assert not out.rejected and "changed after it was shown" in out.failed[0][2]
+    [row] = review_batch.waiting(standard).rows
+    assert review_batch.record(standard, [], [row], None).rejected == [(row.run, row.id)]
 
 
 def test_it_needs_a_person_at_a_terminal(standard, capsys, monkeypatch):
