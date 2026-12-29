@@ -23,10 +23,12 @@ def test_quickstart_shows_what_the_commands_answer(tmp_path):
         pytest.skip("no bash on this machine")
     run, shown = blocks("run"), blocks("output")
     assert list(run) == ["store", "save", "change"] and list(shown) == ["save", "change"]
+    # The page leaves out the line that confirms the save and shows all the rest.
+    before = {"save": "captured record build-command\n", "change": ""}
     for name, script in run.items():
         proc = subprocess.run([bash(), "-e", "-c", script], cwd=str(tmp_path), env=tendmem_on_path(os.environ),
                               capture_output=True, text=True, encoding="utf-8", timeout=600)
         assert proc.returncode == 0, proc.stderr
         if name in shown:
-            assert shown[name].strip() and shown[name] in proc.stdout
+            assert proc.stdout == before[name] + shown[name] + "\n"
     assert "Build with make." not in proc.stdout
