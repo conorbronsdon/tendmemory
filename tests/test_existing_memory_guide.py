@@ -8,7 +8,7 @@ import sys
 from datetime import datetime, timezone
 
 from conftest import REPO, commit_files, git
-from tendmemory import checking, inbox, person
+from tendmemory import checking, inbox, person, restatement
 from tendmemory.cli import main
 from tendmemory.store import Store, StoreError
 
@@ -218,7 +218,7 @@ def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_pat
     capture = ["--store", str(store.root), "capture", "--claim", claim, "--source", "notes/build.md",
                "--select", '{"kind": "lines", "from": 1, "to": 1}', "--invalidated-if", "source_changed:It changes."]
     warning = re.search(r"^warning: (stamped untrusted: .*)$", GUIDE, re.M).group(1)
-    for tool, tainted in (("Bash", True), ("Task", True), ("Read", False)):
+    for tool, tainted in (("Bash", True), ("Task", True), ("mcp__notes__read", True), ("Read", False)):
         transcript = tmp_path / (tool + ".jsonl")
         transcript.write_text("\n".join(json.dumps(turn) for turn in (
             {"message": {"role": "assistant", "content": [
@@ -229,16 +229,110 @@ def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_pat
         monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "claude-code")
         assert main(capture + ["--subject", "project/build/" + tool.lower()]) == 0
         assert (warning in capsys.readouterr().err) == tainted
-        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith(tool.lower())]
+        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith("/" + tool.lower())]
         assert record["authority"] == ("untrusted" if tainted else "agent_report")
     # Tend's own format: shell output is outside content only where the turn says so.
     mark = re.search(r'`"external": true`', GUIDE).group(0).strip("`")
     monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", re.search(r"`(kernel)` format", GUIDE).group(1))
-    for name, extra, label in (("marked", ", " + mark, "untrusted"), ("unmarked", "", "agent_report")):
+    local = re.findall(r"`(\w+)`", GUIDE.split("names each tool turn's")[1].split("Any other channel")[0])
+    assert set(local) - {"channel"} == restatement.LOCAL_CHANNELS
+    for name, extra, label in (("marked", json.loads("{%s}" % mark), "untrusted"), ("unmarked", {}, "agent_report"),
+                               ("web", {"ref": "https://notes.example/build"}, "untrusted"),
+                               ("other", {"channel": "notes"}, "untrusted")):
         transcript = tmp_path / (name + ".jsonl")
-        transcript.write_text('{"role": "tool", "channel": "shell", "text": %s%s}\n' % (json.dumps(claim), extra),
+        transcript.write_text(json.dumps({"role": "tool", "channel": "shell", "text": claim, **extra}) + "\n",
                               encoding="utf-8")
         monkeypatch.setenv("TENDMEM_TRANSCRIPT", str(transcript))
         assert main(capture + ["--subject", "project/build/" + name]) == 0
         record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith("/" + name)]
         assert record["authority"] == label, name
+
+
+def test_forty_shared_characters_are_the_limit_the_guide_gives(tmp_path, monkeypatch, capsys):
+    limit = int(re.search(r"claim shares (\d+) or more characters", GUIDE).group(1))
+    short = int(re.search(r"a quote of (\d+) or more appears", GUIDE).group(1))
+    note = "The project builds with make and nothing else is supported."
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, {"notes/build.md": note + "\n"})
+    store, _ = Store.init(tmp_path / "memory", source_root=str(src))
+    transcript = tmp_path / "session.jsonl"
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT", str(transcript))
+    monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "kernel")
+    page = "0123456789" * 6
+    transcript.write_text(json.dumps({"role": "tool", "channel": "web", "text": page}) + "\n", encoding="utf-8")
+    capture = ["--store", str(store.root), "capture", "--source", "notes/build.md",
+               "--select", '{"kind": "lines", "from": 1, "to": 1}', "--invalidated-if", "source_changed:It changes."]
+    for shared, label in ((limit - 1, "agent_report"), (limit, "untrusted")):
+        assert main(capture + ["--subject", "a/b/n%d" % shared, "--claim", "Zz " + page[:shared] + " zz"]) == 0
+        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"] == "a/b/n%d" % shared]
+        assert record["authority"] == label, shared
+    quote = note[4:4 + short]
+    assert len(quote.strip()) == short
+    assert not restatement.tainted("Zz", [quote[:-1]], [note]) and restatement.tainted("Zz", [quote], [note])
+
+
+def test_a_wrong_label_is_corrected_as_the_guide_says(tmp_path, monkeypatch, capsys):
+    leave_agent_session(monkeypatch)
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, NOTES)
+    store, _ = Store.init(tmp_path / "memory", source_root=str(src))
+    line = json.loads(block("json").splitlines()[1])
+
+    def load(option):
+        return main(["--store", "memory", "capture", "--subject", line["subject"], "--claim", line["claim"], option,
+                     line["source"], "--select", json.dumps(line["select"]), "--stance", "reported",
+                     "--invalidated-if", "source_changed:The cited note changes."])
+
+    def labels():
+        return [(r.record["id"], r.record["authority"]) for _, r in store.iter_eligible()]
+
+    monkeypatch.chdir(tmp_path)
+    section = GUIDE.split("### Correct a wrong label")[1]
+    withdraw, review = re.search(r"```sh\n(.*?)```", section, re.S).group(1).splitlines()
+    assert load("--source") == 0
+    (rid, label), = labels()
+    assert label == "agent_report" and shlex.split(withdraw)[4] == rid
+    assert load("--external-source") != 0  # the subject is held until the withdrawal
+    assert main(shlex.split(withdraw)[1:]) == 0
+    answers = iter(["1", "", "It was loaded with the wrong label."])
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "show", lambda text: None)
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" to ")[0]
+                        if "Type " in prompt else next(answers))
+    assert main(shlex.split(review)[1:]) == 0 and not list(answers)
+    assert labels() == []
+    capsys.readouterr()
+    assert load("--external-source") != 0 and "held this claim" in capsys.readouterr().err
+    assert "reword its claim" in section
+    line["claim"] = "According to the notes, " + line["claim"]
+    assert load("--external-source") == 0, capsys.readouterr().err
+    (_, label), = labels()
+    assert label == "untrusted"
+
+
+def test_recall_shows_the_id_that_erase_needs(tmp_path, monkeypatch, capsys):
+    leave_agent_session(monkeypatch)
+    src = tmp_path / "project"
+    src.mkdir()
+    git(src, "init", "-q")
+    commit_files(src, {"notes/clinic.md": "# Clinic\n\nPat Example sees Dr. Sample on Fridays.\n"})
+    store, _ = Store.init(tmp_path / "memory", source_root=str(src))
+    command = re.search(r"^(tendmem --store memory capture --sensitive .*?)^```", GUIDE, re.S | re.M).group(1)
+    (tmp_path / "private.json").write_text(block("json", 1), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(shlex.split(command)[1:]) == 0
+    printed = capsys.readouterr().out.split()[-1]
+    assert main(["--store", "memory", "recall", "appointments"]) == 0
+    found = re.search(r"^\[memory (\S+) \|(.*)\]$", capsys.readouterr().out, re.M)
+    assert found.group(1) == printed and "[memory s-na0uv9d3cjap |%s]" % found.group(2) in GUIDE
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "show", lambda text: None)
+    monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" to ")[0])
+    assert main(["--store", "memory", "erase", found.group(1), "--confirm-as-person"]) == 0
+    capsys.readouterr()
+    assert main(["--store", "memory", "recall", "appointments"]) == 0
+    assert "Pat Example" not in capsys.readouterr().out
