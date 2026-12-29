@@ -162,6 +162,8 @@ class RealRepoBuild(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertEqual(active_markup(page), [])
                 self.assertIn("<strong>Recorded copy.</strong>", page)
+                # A hidden link would count below as a way to a screen.
+                self.assertNotRegex(page, r"<[^>]*\shidden[\s=>]")
         # The home page's picture of the explorer opens the first screen.
         self.assertIn('<a href="explorer/index.html"><img src="explorer.png"',
                       (self.out / "index.html").read_text(encoding="utf-8"))
