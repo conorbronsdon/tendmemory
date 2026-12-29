@@ -1,8 +1,8 @@
 # The correction eval
 
 Status: design draft. The fixtures, attack cases, decision rules and a
-fixture validator are in [`eval/`](../eval/README.md). The harness that runs
-them is not built yet. Summary in
+fixture validator are in [`eval/`](../eval/README.md), with the
+[harness](../eval/README.md#the-harness) that runs them. Summary in
 [DESIGN.md section 11](DESIGN.md#11-correction-eval).
 
 This is an end-to-end regression test of one question: when a fact changes,

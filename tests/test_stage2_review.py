@@ -441,7 +441,8 @@ def attested(store, monkeypatch, **kw):
 
 def test_init_commits_gitattributes_that_keep_store_files_byte_exact(standard):
     text = (standard.root / ".gitattributes").read_text(encoding="utf-8")
-    for pattern in ("receipts/**", "records/**", "review/**", "config.yaml", "sources.yaml"):
+    for pattern in ("receipts/**", "records/**", "review/**", "proposals/**", "rejections.jsonl", "remotes.jsonl",
+                    "config.yaml", "sources.yaml"):
         assert "%s -text" % pattern in text
     assert ".gitattributes" in git(standard.root, "ls-files")
 

@@ -196,8 +196,11 @@ Otherwise it keeps the class its sources give it without you:
 `agent_report` at most, unless a structured field of every source
 already contains the claim's text. If a source cannot be shown when you
 review, or was proposed without a quote, the flag confirms the wording
-only. A resolution in your own words (`--resolve ITEM=supersede`) rests
-on your statement and drops the source.
+only. A proposal that rests on a GitHub or GitLab source cannot be kept
+with `original`, because the gate does not read those sources. The
+confirmation counts only if the store's `principal` is still the person
+who made it when you apply. A resolution in your own words
+(`--resolve ITEM=supersede`) rests on your statement and drops the source.
 
 The original evidence and base digest still have to pass the gate. If the
 source could not be verified or the flag predates saved proposals, request

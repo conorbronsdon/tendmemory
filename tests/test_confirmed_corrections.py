@@ -12,7 +12,7 @@ from tendmemory import curate, person, review
 from tendmemory.proposals import file_digest, load_run
 from tendmemory.recall import recall
 from tendmemory.recordfile import render_record_file, split_record_file
-from tendmemory.store import StoreError
+from tendmemory.store import Store, StoreError
 from tendmemory.verify import claim_digest
 
 DENIAL = "I could not tell whether this is right: " + NEW_CLAIM
@@ -98,6 +98,19 @@ def test_a_confirmed_correction_is_served_with_its_sources_standing(reg, src, at
     assert receipt["statements"] == [] and receipt["confirmation"] == new["confirmation"]
     assert shown(reg, new["id"]) == ("system_of_record", "verified")
     assert reg.counted_receipts()[1] == {} and reg.doctor().errors == []
+
+
+def test_a_confirmation_applies_in_a_clone_that_converts_line_endings(reg, src, at_terminal, clock):
+    git(reg.root, "add", "sources.yaml")
+    git(reg.root, "commit", "-q", "-m", "keep the registry")
+    rid, run, iid = flagged(reg, src)
+    out = decide(reg, run, iid)
+    clone = reg.root.parent / "clone"
+    git(reg.root.parent, "clone", "-q", "--config", "core.autocrlf=true", str(reg.root), str(clone))
+    copy = Store(clone, clock=clock)
+    result = review.apply(copy, run, out["review_sha256"])
+    assert result.applied == [iid] and result.refused == result.stale == []
+    assert successor(copy, rid)["authority"] == "system_of_record"
 
 
 def accepted(store, src):

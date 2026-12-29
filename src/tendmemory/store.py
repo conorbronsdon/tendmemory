@@ -526,6 +526,7 @@ _RECEIPT_AUDITS = {}
 GITATTRIBUTES = (
     "# tendmem: store files are compared byte for byte; never convert line endings.\n"
     "receipts/** -text\nrecords/** -text\nreview/** -text\nhistory/** -text\n"
+    "proposals/** -text\nrejections.jsonl -text\nremotes.jsonl -text\n"
     "config.yaml -text\nsources.yaml -text\n"
 )
 

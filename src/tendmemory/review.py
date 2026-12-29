@@ -501,7 +501,7 @@ def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None
                       for m, p in changes))
     if not ok:
         raise _err("cannot verify that `tendmem review` recorded the confirmation in review %d of run %s; "
-                   "nothing was applied. Review it again" % (seq, run))
+                   "nothing was applied. Run the curator again and review the new proposal" % (seq, run))
 
 
 def _confirmed_record(store, record: dict, confirmation: dict):
@@ -648,7 +648,8 @@ def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> 
         # so it must be the memory the person and the gate saw (choice 107).
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != item["base_sha256"]:
-            raise Refused("the memory changed while its correction was being applied; review it again")
+            raise Refused("the memory changed while its correction was being applied; run the curator again and "
+                          "review the new proposal")
         record, body = split_record_file(data.decode("utf-8"))
     else:
         record, body = split_record_file(read_text(path))
@@ -930,7 +931,8 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     shown = decision["statements"][iid]["confirms_source"] if confirmation else None
                     if confirmation and not _still_shown(store, item, shown):
                         raise Refused("a source no longer reads as it was shown when its wording was confirmed "
-                                      "(a column renamed, say); review it again")
+                                      "(a column renamed, say); run the curator again and review the new "
+                                      "proposal")
                     writes = plan_writes(store, gated.item, item, run, confirmation)
                 except (Refused, RecordFileError, OSError) as exc:
                     result.refused.append({"id": iid, "reasons": [str(exc)]})
