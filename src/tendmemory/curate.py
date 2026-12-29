@@ -671,7 +671,8 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         # and refused at the end if a restore ran while it read.
         epoch = store._read_begin()
         # The selection's reads and the gate's come out of one budget. rot and
-        # lineage are the curators whose selection reads sources.
+        # lineage are the curators whose selection reads sources. For the
+        # others, a registered source read to judge eligibility isn't counted.
         reads, offline = gt.PassReads(store), store._shared_root
         if curator in ("rot", "lineage"):
             store._shared_root = reads

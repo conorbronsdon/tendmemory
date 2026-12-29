@@ -1522,7 +1522,11 @@ Numbered after export and restore's 40 to 52.
     whose evidence and pointer need more reads than are left is rejected
     before any of them is read. A flag due a recheck stays ahead of the
     budget (choice 87), and the gate then reads no new file. The receipt's `counts.reads` is the files
-    read; `inputs.json` keeps the selection's own number, which counts each
+    read for the selection's sources and the evidence. For `contradiction`
+    and `pattern`, whose selection reads no source, it leaves out a
+    registered source that is read again only to judge whether a memory is
+    eligible, as any read does: counting those could leave the gate no
+    reads in a store with many. `inputs.json` keeps the selection's own number, which counts each
     source of a selected record. Raising a cap loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate
     --plan` take `--confirm-as-person` for it). Curators never select a
