@@ -1758,18 +1758,79 @@ class Store:
         expect, when given, is {path: (mode, blob id)} or {path: None} for a
         path that must be absent: after staging, the index must hold exactly
         that, or nothing is committed (erase binds its commit to the bytes it
-        recorded this way)."""
+        recorded this way). `git commit -- PATHS` would read the files, and run
+        any filter on them, once more, so here the checked entries themselves
+        are committed."""
         rel = [(self.root / p).resolve().relative_to(self.root).as_posix() for p in paths]
+        if expect is not None:
+            entries = {(self.root / p).relative_to(self.root).as_posix(): want for p, want in expect.items()}
+            if set(rel) != set(entries):
+                raise StoreError("a commit was asked for paths it cannot check; nothing was committed")
+            at = self._commit_place()
+            _refuse_config_hooks(self.root)
+            commit_identity(self.root)  # refuses before anything is staged
+            _git(self.root, "add", "-A", "--", *rel)
+            problem = self._staged_mismatch(expect)
+            try:
+                if problem:
+                    raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
+                self._commit_entries(at, entries, message, dates)
+            except StoreError:
+                _git(self.root, "reset", "-q", "--", *rel, check=False)
+                raise
+            return
         _refuse_config_hooks(self.root)
         identity = commit_identity(self.root)
         _git(self.root, "add", "-A", "--", *rel)
-        if expect is not None:
-            problem = self._staged_mismatch(expect)
-            if problem:
-                _git(self.root, "reset", "-q", "--", *rel, check=False)
-                raise StoreError("%s is not the bytes erase recorded; nothing was committed" % problem)
         _git(self.root, "commit", "-q", "-m", message, "--", *rel, identity=identity,
              extra_env=dates or self._commit_dates())
+
+    def _commit_place(self) -> tuple:
+        """(the commit HEAD names, the branch it is on or None), for
+        _commit_entries to build on. Read before the first write."""
+        branch = _git(self.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+        return _git(self.root, "rev-parse", "HEAD").stdout.strip(), branch or None
+
+    def _commit_entries(self, place, entries: dict, message: str, dates=None) -> None:
+        """Commit exactly these entries, {path: (mode, blob id) or None to
+        remove it}, on top of place, reading no file. The branch moves only if
+        it is still at that commit and HEAD is still on it. The index is left
+        alone, so other staged files stay staged."""
+        root, (base, branch) = self.root, place
+        _refuse_config_hooks(root)
+        identity = commit_identity(root)
+        signing = _git(root, "config", "--type=bool", "--get", "commit.gpgsign", check=False)
+        if signing.returncode not in (0, 1):
+            raise StoreError("could not read commit.gpgsign: %s" % signing.stderr.strip())
+        for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD"):  # git refuses a commit of some paths here too
+            if (root / ".git" / name).exists():
+                raise StoreError("a merge or cherry-pick is in progress in the store. Finish or abort it first")
+        with tempfile.TemporaryDirectory(prefix="tendmem-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            _git(root, "read-tree", base, extra_env=env)
+            for path, entry in entries.items():
+                how = ["--force-remove", "--", path] if entry is None else [
+                    "--add", "--cacheinfo", "%s,%s,%s" % (*entry, path)]
+                _git(root, "update-index", *how, extra_env=env)
+            tree = _git(root, "write-tree", extra_env=env).stdout.strip()
+        if tree == _git(root, "rev-parse", base + "^{tree}").stdout.strip():
+            raise StoreError("there is nothing to commit")
+        sign = ["-S"] if signing.stdout.strip() == "true" else []
+        made = _git(root, "commit-tree", *sign, "-p", base, "-m", message, tree, identity=identity,
+                    extra_env=dates or self._commit_dates()).stdout.strip()
+        moved = StoreError("git could not move HEAD to the new commit. Another commit may have been made at the same "
+                           "time, or HEAD is locked; nothing was committed")
+        if self._commit_place()[1] != branch:
+            raise StoreError("another program switched the store to another branch; nothing was committed")
+        # The branch by name: one with the same commit can become HEAD at any moment.
+        ref = [branch] if branch else ["--no-deref", "HEAD"]
+        if _git(root, "update-ref", "-m", "commit: " + message.split("\n")[0], *ref, made, base,
+                check=False).returncode:
+            raise moved
+        if self._commit_place()[1] != branch:
+            raise StoreError("another program switched the store to another branch while this was committed to %s, so "
+                             "the store does not hold it now. Switch back to that branch to have it"
+                             % (branch.removeprefix("refs/heads/") if branch else "no branch"))
 
     def _staged_mismatch(self, expect):
         """The first path whose index entry is not what expect says, or None."""

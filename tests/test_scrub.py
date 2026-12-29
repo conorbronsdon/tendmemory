@@ -442,6 +442,52 @@ def test_a_commit_made_during_a_removal_is_not_lost(standard, capsys):
     assert committed_names(standard) == THREE + [("removed", "two")]
 
 
+@pytest.mark.parametrize("moment", ["commit-tree", "update-ref"])
+def test_a_branch_switched_to_during_a_removal_does_not_get_it(standard, monkeypatch, capsys, moment):
+    """At the same commit, so only the branch's name can tell."""
+    from tendmemory import store as st
+
+    run, root = three_remotes(standard), standard.root
+    first = git(root, "symbolic-ref", "HEAD").strip()
+    head = git(root, "rev-parse", "HEAD").strip()
+    git(root, "branch", "other")
+    ledger, real, done = (root / "remotes.jsonl").read_bytes(), st._git, []
+
+    def switch(at, *args, **kw):
+        if args[0] == moment and not done:
+            done.append(1)
+            git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+        return real(at, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(st, "_git", switch)
+        assert main(run) != 0
+    assert "switched the store to another branch" in capsys.readouterr().err
+    assert git(root, "rev-parse", "refs/heads/other").strip() == head
+    assert "two" in git(root, "remote").split() and (root / "remotes.jsonl").read_bytes() == ledger
+    if moment == "commit-tree":
+        assert git(root, "rev-parse", first).strip() == head
+
+
+def test_an_address_changed_during_a_removal_is_kept(standard, monkeypatch, capsys):
+    run, root, real = three_remotes(standard), standard.root, remotes._record
+
+    def then_changed(store, name, removing=None):
+        out = real(store, name, removing)
+        if removing is not None:
+            git(root, "remote", "set-url", "two", "https://example.com/moved.git")
+        return out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(remotes, "_record", then_changed)
+        assert main(run) != 0
+    assert "changed the URL of the remote two" in capsys.readouterr().err
+    state = [(e["url"], e["removed_at"] is None) for e in remotes.ledger_state(standard) if e["name"] == "two"]
+    assert state == [("https://example.com/two.git", False), ("https://example.com/moved.git", True)]
+    assert "two" in git(root, "remote").split()
+    assert main(run) == 0 and "two" not in git(root, "remote").split()
+
+
 def test_a_staged_mode_change_is_not_lost(standard, capsys):
     run = three_remotes(standard)
     git(standard.root, "update-index", "--chmod=+x", "remotes.jsonl")
@@ -1160,7 +1206,7 @@ def test_a_dry_run_shows_where_git_would_push_and_changes_nothing(tmp_path):
 def test_the_receipt_says_what_its_remote_list_does_not_cover(standard, leaked, person):
     receipt = json.loads(read_text(standard.scrub([leaked["x"]], confirm_as_person=True, rewrite_history=True).receipt))
     note, = [r for r in receipt["residue"] if "does not cover" in r]
-    assert all(s in note for s in ("push URLs", ".git/remotes", ".git/branches", "push straight to a URL"))
+    assert all(s in note for s in ("a remote with several", "push URLs", ".git/remotes", ".git/branches", "push straight to a URL"))
 
 
 def test_an_unsafe_name_already_in_the_ledger_is_not_repeated(standard):
