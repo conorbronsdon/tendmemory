@@ -1,7 +1,8 @@
 # Decision rules for the correction eval
 
 Status: committed before any held-out run, as [EVAL.md](../docs/EVAL.md)
-requires under "Rules committed first". No held-out run has been made.
+requires under "Rules committed first". Nothing here has been run. The kernel
+and the harness are being built.
 
 A held-out run is valid only if, at the commit it names, this file has every
 slot below filled and has not changed since the slots were filled. Changing a
