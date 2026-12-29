@@ -32,8 +32,13 @@ claim shares 40 or more characters with outside content the session read, or
 if a quote of 12 or more appears there. With the adapters Tend ships,
 for Claude Code and Codex, outside content includes **everything a shell
 command prints** and the output of subagents and MCP tools. Claude Code's
-own Read and Grep tools count as local. A transcript written in Tend's own
-`kernel` format has to mark such a turn itself, with `"external": true`.
+own Read and Grep tools count as local.
+
+A transcript written in Tend's own `kernel` format names each tool turn's
+`channel`. Shell output on the `shell` channel counts as local there unless
+the turn has `"external": true`, and so does a turn on `local_command`,
+`local_file`, `file_read` or `edit`. Any other channel already counts as
+outside content, and so does a turn whose `ref` is a web address.
 
 So a session that ran `cat` on the old notes, or had subagents sort them,
 usually can't then capture them as its own work. You will see this warning.
@@ -115,7 +120,14 @@ can also have a `quote`. The file can add a `body` and a list of `entities`.
 `--sensitive` keeps the subject, claim, quote and source path out of the
 store's Git history. They go in an encrypted file under `.sidecar/`, which
 Git ignores, and `tendmem erase` can destroy it. Git gets a stub with a
-random id, dates and labels. The key is kept outside the store, in your
+random id, dates and labels. `erase` needs that id. The capture prints it, and
+a recall that finds the entry shows it after `memory`, here `s-na0uv9d3cjap`.
+
+```text
+[memory s-na0uv9d3cjap | REPORTED, UNTRUSTED SOURCE | verified | sensitive]
+```
+
+Check the text under that line before you erase the entry. The key is kept outside the store, in your
 system's keyring or in a key directory if there is none. Anyone who has both
 the key and `.sidecar/` can read the entry.
 
@@ -212,6 +224,22 @@ Afterwards, recall each fact you listed, for example with
   which is what the check exists to prevent.
 - An agent session without Tend's adapter may set none of these, so the
   script can't notice it. Open the terminal yourself.
+
+### Correct a wrong label
+
+A label can't be edited. If a fact was loaded with the wrong one, withdraw it
+and capture it again. The withdrawal needs your review, and it needs the
+memory's id, which recall shows after `memory`.
+
+```sh
+tendmem --store memory retract vendor-acme-rate-limit --withdrawn --reason "Loaded with the wrong label."
+tendmem --store memory review --batch
+```
+
+Use `--withdrawn`, not `--never-true`: the claim may be right, and only its
+label was wrong. Accept the change in the review. Then put the fact's line
+alone in a new ledger and run the script again, with its subject listed or
+not as it should have been.
 
 ## After the load
 

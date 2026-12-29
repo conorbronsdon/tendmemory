@@ -16,13 +16,37 @@ import tempfile
 import textwrap
 import unittest
 from html.parser import HTMLParser
+from unittest import mock
 from pathlib import Path
+from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_site  # noqa: E402
 
 REPO_ROOT = build_site.REPO_ROOT
+
+
+def pictures(page: str) -> set[str]:
+    """Every address in the home page that names a file in an art/ folder, as
+    a path from the top of the site."""
+    return {urljoin(build_site.SITE_ORIGIN + "/", address).removeprefix(build_site.SITE_ORIGIN + "/")
+            for address in re.findall(r'[^\s",]*\bart/[^\s",]+', page)}
+
+
+def linked_screens(page: str) -> list[str]:
+    return re.findall(r'href="([a-z-]+\.html)', page)
+
+
+def on_a_phone(page: str) -> str:
+    """The part of a recorded screen that shows at 800 pixels or less."""
+    hidden = [("<article", "</article>")]
+    if '<body class="reading">' in page:
+        hidden = [('<nav id="filters"', "</nav>"), ('<section class="list"', "</section>")]
+    for start, end in hidden:
+        before, rest = page.split(start, 1)
+        page = before + rest.split(end, 1)[1]
+    return page
 
 
 def repo_ids() -> dict[str, list[Path]]:
@@ -137,13 +161,24 @@ class RealRepoBuild(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertEqual(active_markup(page), [])
                 self.assertIn("<strong>Recorded copy.</strong>", page)
-        found, todo = set(), ["index.html"]
-        while todo:
-            name = todo.pop()
-            if name not in found:
-                found.add(name)
-                todo += re.findall(r'href="([a-z-]+\.html)', pages[name])
-        self.assertEqual(found, set(pages))
+        # The home page's picture of the explorer opens the first screen.
+        self.assertIn('<a href="explorer/index.html"><img src="explorer.png"',
+                      (self.out / "index.html").read_text(encoding="utf-8"))
+        # Every screen is one tap from another, also on a phone, where an open
+        # memory hides the filters and the list.
+        css = (self.out / "explorer/explorer.css").read_text(encoding="utf-8")
+        phone = css.split("@media(max-width:800px){", 1)[1].split("\n}", 1)[0]
+        self.assertIn("body.reading .list,body.reading #filters,body.reading h1 {display:none}", phone)
+        self.assertIn("  article {display:none}", phone)
+        for narrow in (False, True):
+            found, todo = set(), ["index.html"]
+            while todo:
+                name = todo.pop()
+                if name not in found:
+                    found.add(name)
+                    todo += linked_screens(on_a_phone(pages[name]) if narrow else pages[name])
+            with self.subTest(narrow=narrow):
+                self.assertEqual(found, set(pages))
 
     def test_landing_page_is_the_home_page_and_runs_nothing(self):
         home = (self.out / "index.html").read_text(encoding="utf-8")
@@ -165,8 +200,29 @@ class RealRepoBuild(unittest.TestCase):
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             self.assertTrue((self.out / name).is_file())
         # Every picture the page names is served, and every picture served is used.
-        self.assertEqual(set(re.findall(r'\bart/[^\s",]+', home)),
-                         {"art/" + p.name for p in (self.out / "art").iterdir()})
+        self.assertEqual(pictures(home), {"art/" + p.name for p in (self.out / "art").iterdir()})
+        self.assertEqual(pictures('<img src="/missing/art/a.jpg" srcset="art/b.jpg 1x, ./art/c.jpg 2x">'
+                                  '<meta content="https://tendmemory.com/art/d.jpg">'),
+                         {"missing/art/a.jpg", "art/b.jpg", "art/c.jpg", "art/d.jpg"})
+
+    def test_pictures_are_added_to_a_folder_a_schema_already_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dest = Path(tmp) / "art", Path(tmp) / "out/art"
+            for name in ("new.jpg", "deep/new.jpg", "taken.jpg", "file/new.jpg"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text("picture", encoding="utf-8")
+            dest.mkdir(parents=True)
+            for name in ("schema.json", "taken.jpg", "file"):
+                (dest / name).write_text("schema", encoding="utf-8")
+            site = build_site.Site(root=Path(tmp))
+            with mock.patch.object(build_site, "SITE_DIR", Path(tmp)):
+                build_site.copy_new(site, source, dest)
+            self.assertEqual(site.errors, ["site/art/file/new.jpg needs a folder where the output already has a file",
+                                           "site/art/taken.jpg would replace a file already in the output"])
+            self.assertEqual({p.relative_to(dest).as_posix(): p.read_text(encoding="utf-8")
+                              for p in dest.rglob("*") if p.is_file()},
+                             {"schema.json": "schema", "taken.jpg": "schema", "file": "schema",
+                              "new.jpg": "picture", "deep/new.jpg": "picture"})
 
     def test_home_guides_and_runtime_walkthroughs(self):
         home = (self.out / "overview.html").read_text(encoding="utf-8")
