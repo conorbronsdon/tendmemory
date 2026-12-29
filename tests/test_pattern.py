@@ -1422,9 +1422,9 @@ def _covered(store, how):
 
         store.capture(sensitive_input(subject=SUBJECT))
     elif how == "readers":
-        store.capture(basic_input(id="held", subject=SUBJECT, access={"readers": ["agent:ops"]}))
+        store.capture(basic_input(id="held", subject=SUBJECT, readers=["agent:ops"]))
     elif how == "retracted-readers":
-        _retracted(store, access={"readers": ["agent:ops"]})
+        _retracted(store, readers=["agent:ops"])
     else:
         from test_store_sensitive import sensitive_input
 
@@ -1448,6 +1448,22 @@ def test_a_refusal_does_not_say_which_hidden_thing_covers_an_add(pstore, how):
     assert not result.items and result.rejected[0]["reasons"] == [pattern.COVERED]
     # A person applying one is told which it is.
     assert pattern.holder_problem(pstore, add()["record"]) not in (None, pattern.COVERED)
+
+
+@pytest.mark.parametrize("how", [None, "sensitive", "readers"])
+def test_a_reason_the_runtime_may_read_hides_that_something_else_covers_the_add(pstore, how):
+    _retracted(pstore, **({} if how is None else {"subject": "other/place"}))
+    if how:
+        pstore.capture(_hidden_holder(how))
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert result.rejected[0]["reasons"] == ["a retracted record held this claim; it is not added again"]
+
+
+def _hidden_holder(how):
+    from test_store_sensitive import sensitive_input
+
+    return sensitive_input(subject=SUBJECT) if how == "sensitive" else basic_input(
+        id="holder", subject=SUBJECT, readers=["agent:ops"])
 
 
 def test_a_refusal_still_names_a_record_the_runtime_can_read(pstore):

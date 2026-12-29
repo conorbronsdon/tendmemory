@@ -135,20 +135,24 @@ def holder_problem(store, payload, *, for_runtime=False) -> str | None:
     scope = store.scope_key({"subject": subject})
     rid = store.active_holder(subject, scope)
     why = "an active record already holds this subject; curate that record instead"
-    if rid is None:
-        rid = store.retracted_claim(payload["claim"])
-        hidden = sidecar_capture.sensitive_holder(store, subject, scope) is not None
-        if hidden:
-            rid = None
-        elif rid is not None:
-            why = "a retracted record held this claim; it is not added again"
-        elif recaptured(store, payload["claim"])[0] is not None:
-            hidden, why = True, "this claim was erased and that erase blocked recapture"
-        if rid is None and not hidden:
-            return None
-    if for_runtime and (rid is None or not _may_read(store, rid)):
-        return COVERED
-    return why
+    retracted = store.retracted_claim(payload["claim"]) if rid is None or for_runtime else None
+    again = "a retracted record held this claim; it is not added again"
+    if for_runtime:
+        # A reason it may read comes first, so the answer is the same whether
+        # or not something hidden covers the add as well.
+        for found, reason in ((rid, why), (retracted, again)):
+            if found is not None and _may_read(store, found):
+                return reason
+        covered = rid is not None or retracted is not None
+        return COVERED if (covered or sidecar_capture.sensitive_holder(store, subject, scope)
+                           or recaptured(store, payload["claim"])[0] is not None) else None
+    if rid is not None or sidecar_capture.sensitive_holder(store, subject, scope):
+        return why
+    if retracted is not None:
+        return again
+    if recaptured(store, payload["claim"])[0] is not None:
+        return "this claim was erased and that erase blocked recapture"
+    return None
 
 
 def _may_read(store, rid) -> bool:
