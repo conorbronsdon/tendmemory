@@ -717,5 +717,10 @@ def test_one_item_is_listed_exactly_when_the_snapshot_lists_it(mstore, src):
     moved = both()
     (mstore.root / "records" / path.name).write_bytes((mstore.root / "history" / path.name).read_bytes())
     assert both() == {first} and first in moved  # the same id twice is shown nowhere
+    copy = mstore.root / "review" / (first_rid + ".md")
+    text = (mstore.root / "records" / copy.name).read_text(encoding="utf-8")
+    copy.write_text(text.replace("---\n", "---\nsensitive: true\n", 1), encoding="utf-8")
+    assert first not in both()  # nor when one of the two is withheld
+    copy.unlink()
     review.decide(mstore, run, reject=[first], person=lambda *a: None)
     assert both() == set()

@@ -661,6 +661,8 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
   }
   // If this page closes before Apply now, the decision stays recorded and
   // the same apply runs from a terminal.
+  // Signed out while it was on its way: nothing here can apply it now.
+  if (store && !store.approve) return;
   wrap.replaceChildren(element("p","","Recorded your decision."), ...applying(data, status));
   // Listed at the top at once, so leaving this memory does not lose it.
   if (store) {
