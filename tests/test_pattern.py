@@ -1468,9 +1468,17 @@ def test_a_hidden_retraction_does_not_change_the_reason_a_readable_one_gives(pst
     record, body = split_record_file(path.read_text(encoding="utf-8"))
     record.update(id=hidden, subject="other/place", access={"readers": ["agent:ops"]})
     (path.parent / (hidden + ".md")).write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
-    assert sorted(pstore.retracted_claims(CLAIM)) == sorted(["held", hidden])
-    assert not pattern._may_read(pstore, hidden) and pattern._may_read(pstore, "held")
+    assert sorted(rid for rid, _ in pstore.retracted_claims(CLAIM)) == sorted(["held", hidden])
     assert pattern.holder_problem(pstore, add()["record"], for_runtime=True).startswith("a retracted record held")
+
+
+def test_a_readable_file_with_the_same_id_does_not_vouch_for_a_hidden_retraction(pstore):
+    _covered(pstore, "retracted-readers")
+    from conftest import hand_write
+
+    hand_write(pstore, "records", dict(pstore.load(pstore.capture(basic_input(id="plain", subject="x/plain")).id)[1],
+                                       id="held", subject="x/held"))
+    assert pattern.holder_problem(pstore, add()["record"], for_runtime=True) == pattern.COVERED
 
 
 def _hidden_holder(how):

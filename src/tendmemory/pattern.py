@@ -141,8 +141,9 @@ def holder_problem(store, payload, *, for_runtime=False) -> str | None:
         covered = False
         for found, reason in ((store.active_holders(subject, scope), why),
                               (store.retracted_claims(payload["claim"]), again)):
-            for rid in found:
-                if _may_read(store, rid):
+            for _, record in found:
+                # The very record that matched: another file can have its id.
+                if _shown(store, record, store._lookup(store._new_read_memo()), {}):
                     return reason
                 covered = True
         return COVERED if (covered or sidecar_capture.sensitive_holder(store, subject, scope)
@@ -154,17 +155,6 @@ def holder_problem(store, payload, *, for_runtime=False) -> str | None:
     if recaptured(store, payload["claim"])[0] is not None:
         return "this claim was erased and that erase blocked recapture"
     return None
-
-
-def _may_read(store, rid) -> bool:
-    from .proposals import record_file
-    from .recordfile import RecordFileError, read_text, split_record_file
-
-    try:
-        record, _ = split_record_file(read_text(record_file(store, rid)[1]))
-    except (OSError, UnicodeDecodeError, RecordFileError, AttributeError, TypeError):
-        return False
-    return isinstance(record, dict) and _shown(store, record, store._lookup(store._new_read_memo()), {})
 
 
 def _proposer(store, run) -> str:

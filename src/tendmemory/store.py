@@ -1846,10 +1846,10 @@ class Store:
 
     def active_holder(self, subject: str, scope: tuple):
         """Id of the active record holding subject in scope, or None."""
-        return next(self.active_holders(subject, scope), None)
+        return next((rid for rid, _ in self.active_holders(subject, scope)), None)
 
     def active_holders(self, subject: str, scope: tuple):
-        """The id of each active record holding subject in scope."""
+        """(id, record) of each active record holding subject in scope."""
         for _, p in self.iter_record_files(ACTIVE_DIRS):
             try:
                 record, _ = split_record_file(self._read_record_text(p))
@@ -1859,14 +1859,14 @@ class Store:
                 continue
             if record.get("subject") == subject and self.scope_key(record) == scope:
                 rid = record.get("id")
-                yield rid if isinstance(rid, str) else p.stem
+                yield rid if isinstance(rid, str) else p.stem, record
 
     def retracted_claim(self, claim):
         """Id of a retracted record in history/ that held this claim, or None."""
-        return next(self.retracted_claims(claim), None)
+        return next((rid for rid, _ in self.retracted_claims(claim)), None)
 
     def retracted_claims(self, claim):
-        """The id of each retracted record in history/ that held this claim.
+        """(id, record) of each retracted record in history/ that held this claim.
         Compared after textsafe.fold: NFKC, case folded, zero-width and
         bidirectional characters removed, whitespace collapsed."""
         from .proposals import plain_file
@@ -1888,7 +1888,7 @@ class Store:
             if (isinstance(record, dict) and record.get("status") == "retracted"
                     and isinstance(record.get("claim"), str)
                     and fold(record["claim"]) == want):
-                yield record.get("id") if isinstance(record.get("id"), str) else p.stem
+                yield record.get("id") if isinstance(record.get("id"), str) else p.stem, record
 
     @staticmethod
     def _new_read_memo() -> dict:
