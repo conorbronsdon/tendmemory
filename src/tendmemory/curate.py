@@ -277,11 +277,13 @@ def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
 def _offline(fn):
     """A curator pass reads offline, as lint does (choice 101): every read
     it makes, the verifier's included, goes through one root with no remote
-    reader, so a remote source reads as not requested."""
+    reader, so a remote source reads as not requested. Inside a pass that
+    root is the pass's own, which counts what is read."""
     @functools.wraps(fn)
     def wrapper(store, *args, **kwargs):
         previous = store._shared_root
-        store._shared_root = store.source_root(remote_sources=False)
+        if not isinstance(previous, gt.PassReads):
+            store._shared_root = store.source_root(remote_sources=False)
         try:
             return fn(store, *args, **kwargs)
         finally:
