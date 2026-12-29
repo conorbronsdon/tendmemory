@@ -71,9 +71,13 @@ your statement, and **Accept** or **Reject**; a flag offers **Acknowledge**,
 which closes it and changes no memory. Before anything is recorded the
 page shows the same warnings `tendmem review` would and asks you to type the
 run ID, as the terminal does. If the proposal changed after you read it, the
-page records nothing and asks you to read it again. After you accept, **Apply now** applies exactly
+page records nothing and offers **Read the proposal again**. After you accept, **Apply now** applies exactly
 the decision you recorded; the page also shows the terminal command for
-the same apply, in case you close it first. A JSON value type, resolving a
+the same apply, in case you close it first. A change you accepted and have not
+applied stays listed at the top until this sign-in ends, even if the page lost
+its connection while you accepted it. One that an apply left out, because
+something changed after you accepted it, is listed there as not applied. If the sign-in itself loses its
+connection, the page stays read only and says to start again. A JSON value type, resolving a
 flag and proposals for a new memory still use the terminal. The page shows
 only proposals about memories it lists.
 

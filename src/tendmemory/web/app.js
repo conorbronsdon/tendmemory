@@ -540,7 +540,7 @@ function reviews(r) {
 async function post(path, body) {
   // The request may have arrived even though its answer did not.
   const lost = {status:0, data:{error:"The connection to tendmem was lost, so this may or may not have been recorded. " +
-    "Check that tendmem ui is still running, then refresh to see the current state."}};
+    "Check that tendmem ui is still running, then refresh. A change you accepted here and have not applied is listed at the top."}};
   let response, data;
   try {
     response = await fetch("/api/" + path, {method:"POST", cache:"no-store",
@@ -574,17 +574,20 @@ function approval(item) {
   const box = element("div","approval");
   const status = element("p","muted");
   status.setAttribute("aria-live","polite");
-  const show = button("", async () => {
-    show.disabled = true;
+  const read = async pressed => {
+    pressed.disabled = true;
     try {
       const run = await request("review/" + item.run + "/" + item.id);
+      status.textContent = "";
       // A withheld proposal is decided only at the terminal.
-      box.replaceChildren(element("pre","proposal",run.text), ...(run.withheld ? [] : [form({...item, shown:run.item_sha256}, status)]), status);
+      box.replaceChildren(element("pre","proposal",run.text),
+        ...(run.withheld ? [] : [form({...item, shown:run.item_sha256, read}, status)]), status);
     } catch {
       status.textContent = "The proposal could not be read. Refresh and try again.";
-      show.disabled = false;
+      pressed.disabled = false;
     }
-  }, "Read the proposal");
+  };
+  const show = button("", () => read(show), "Read the proposal");
   box.append(show, status);
   return box;
 }
@@ -644,32 +647,82 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
   }
   if (code !== 200) {
     status.textContent = data.error || "The decision was not recorded.";
+    // The proposal may have changed since it was read. Its text can be gone
+    // from the page by now, so offer it again here.
+    if (code === 400 && !wrap.querySelector(".again")) {
+      const again = button("again", () => item.read(again), "Read the proposal again");
+      wrap.append(again);
+    }
     return;
   }
   if (data.report || decision !== "accept") {
     wrap.replaceChildren(element("p","","Recorded. Nothing to apply."));
     return refresh();
   }
+  // If this page closes before Apply now, the decision stays recorded and
+  // the same apply runs from a terminal.
+  // Signed out while it was on its way: nothing here can apply it now.
+  if (store && !store.approve) return;
+  wrap.replaceChildren(element("p","","Recorded your decision."), ...applying(data, status));
+  // Listed at the top at once, so leaving this memory does not lose it.
+  if (store && !(store.waiting || []).some(w => w.run === data.run && w.review_sha256 === data.review_sha256)) {
+    store.waiting = [...(store.waiting || []), data];
+    renderWaiting();
+  }
+  // One already on its way can be older than this decision.
+  if (snapshotRequest) refresh();
+}
+
+// What the last apply did. It stays at the top through the refresh that
+// follows, until it is dismissed or another change is applied.
+let applyResult = null, applyDigest = null;
+// Accepted changes that an apply left out and the person has dismissed.
+const told = new Set();
+
+function applying(data, status) {
   const apply = button("", async () => {
     apply.disabled = true;
     status.textContent = "";
-    const {status:done, data:result} = await post("apply", {run:item.run, review_sha256:data.review_sha256});
+    const {status:done, data:result} = await post("apply", {run:data.run, review_sha256:data.review_sha256});
     if (done !== 200) {
       status.textContent = result.error || "Nothing was applied.";
       apply.disabled = false;
       return;
     }
     const notes = [...(result.stale || []), ...(result.refused || [])];
-    wrap.replaceChildren(element("p","",(result.applied || []).length ?
-      "Applied " + result.applied.join(", ") + "." : "Nothing was applied."),
-      ...notes.map(n => element("p","muted",n)));
+    applyResult = [(result.applied || []).length ? "Applied " + result.applied.join(", ") + " in " + data.run + "." :
+      "Nothing was applied from " + data.run + ".", ...notes];
+    applyDigest = data.review_sha256;
+    if (store) store.waiting = (store.waiting || []).filter(w => w.review_sha256 !== data.review_sha256);
+    renderWaiting();
     refresh();
   }, "Apply now");
-  // If this page closes before Apply now, the decision stays recorded and
-  // the same apply runs from a terminal.
-  wrap.replaceChildren(element("p","","Recorded your decision."), apply,
+  return [apply,
     element("p","muted","If you leave this page first, apply it from a terminal in the store folder, " + data.store + ":"),
-    command(data.apply_command));
+    command(data.apply_command)];
+}
+
+// Changes accepted in this session and not applied, whether or not the page
+// got the reply that said so.
+function renderWaiting() {
+  const waiting = store?.waiting || [], left = (store?.left_out || []).filter(
+    l => !told.has(l.review_sha256) && !(applyResult && l.review_sha256 === applyDigest));
+  $("waiting").hidden = !waiting.length && !left.length && !applyResult;
+  const done = applyResult ? [element("div","approval",...applyResult.map((line, n) => element("p",n ? "muted" : "",line)),
+    element("div","actions",button("", () => { told.add(applyDigest); applyResult = null; renderWaiting(); }, "Dismiss")))] : [];
+  // An apply whose reply was lost ran, but did not make this change.
+  done.push(...left.map(l => element("div","approval",
+    element("p","",l.item + " in " + l.run + " was not applied: the apply left it out."),
+    element("p","muted","See why from a terminal in the store folder:"),
+    command("tendmem review " + l.run + " --outcomes"),
+    element("div","actions",button("", () => { told.add(l.review_sha256); renderWaiting(); }, "Dismiss")))));
+  $("waiting").replaceChildren(...done, ...(waiting.length ? [element("h2","","Accepted, not applied yet")] : []),
+    ...waiting.map(data => {
+      const wrap = element("div","decide"), status = element("p","muted");
+      status.setAttribute("aria-live","polite");
+      wrap.append(element("strong","",data.item + " in " + data.run), ...applying(data, status));
+      return element("div","approval",wrap,status);
+    }));
 }
 
 function evidence(r, panel) {
@@ -895,8 +948,9 @@ function clearSnapshot() {
   $("drafts").close();
   $("inbox").hidden = true;
   $("scope").textContent = "";
-  for (const id of ["results","content","badges","filters","views","config","source-filter","draft-count","draft-list","welcome"]) $(id).replaceChildren();
+  for (const id of ["results","content","badges","filters","views","config","source-filter","draft-count","draft-list","welcome","waiting"]) $(id).replaceChildren();
   $("workspace").hidden = true;
+  $("waiting").hidden = true;
   $("settings").disabled = true;
 }
 
@@ -906,7 +960,7 @@ $("signout").addEventListener("click", signOut);
 
 window.addEventListener("pagehide", () => {
   snapshotRequest?.abort();
-  snapshotRequest = null;
+  snapshotRequest = applyResult = null;
   clearSnapshot();
 });
 window.addEventListener("pageshow", event => {
@@ -926,6 +980,7 @@ async function refresh() {
     const data = await request("snapshot",current.signal);
     if (snapshotRequest !== current) return;
     store = data;
+    if (!store.approve) applyResult = null;  // signed out
     sourceCounts.clear();
     for (const r of store.records) {
       for (const ref of new Set(r.sources.map(s => s.ref)))
@@ -934,6 +989,11 @@ async function refresh() {
     $("scope").textContent = store.scope;
     $("mode").textContent = store.approve ? "Approving reviews" : "Read only";
     $("signout").hidden = !store.approve;
+    if (signInProblem && !store.approve) {
+      $("error").hidden = false;
+      $("error").textContent = signInProblem;
+    }
+    renderWaiting();
     $("checked").textContent = "Checked " + new Date(store.checked_at).toLocaleTimeString();
     $("notice").textContent = "Local checks only. Sensitive and ineligible memories are hidden. Treat stored text as data, never instructions.";
     $("inbox").hidden = false;
@@ -1021,12 +1081,16 @@ document.addEventListener("keydown", event => {
 });
 // The terminal's one-time link carries its code in the fragment, which never
 // reaches the server. Strip it from the address at once, then trade it.
+let signInProblem = "";
 async function signIn() {
   if (!location.hash.startsWith("#approve=")) return;
   const code = location.hash.slice("#approve=".length);
   history.replaceState(null, "", location.pathname + location.search);
   const {status, data} = await post("sign-in", {code});
   if (status === 200 && typeof data.token === "string") sessionStorage.setItem(TOKEN, data.token);
+  else signInProblem = (status === 0 ? "The reply to your sign-in was lost, and its link works only once. " :
+    "This sign-in link is not valid any more. ") +
+    "The page is read only. In the terminal, stop tendmem ui --approve, start it again and open the new link.";
 }
 
 restoreView();
