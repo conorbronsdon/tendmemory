@@ -352,10 +352,10 @@ def test_3_at_apply_a_malformed_item_is_refused_and_the_rest_applies(mstore, at_
     out = review.decide(mstore, run, accept=["rot-001", "rot-002"], confirm_as_person=True)
     real = review.plan_writes
 
-    def plan(store, item, shown, run_):
+    def plan(store, item, shown, run_, confirmation=None):
         if item["target"] == a:
             raise TypeError("malformed")
-        return real(store, item, shown, run_)
+        return real(store, item, shown, run_, confirmation)
 
     monkeypatch.setattr(review, "plan_writes", plan)
     result = review.apply(mstore, run, out["review_sha256"])
