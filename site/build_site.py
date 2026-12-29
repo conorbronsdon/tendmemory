@@ -676,6 +676,23 @@ def check_links(out: Path) -> list[str]:
 # ---------------------------------------------------------------- build
 
 
+def copy_new(site: Site, source: Path, dest: Path) -> None:
+    """Copy a folder's files into dest, which a schema's `$id` may already
+    have made. A file already there is an error, never overwritten."""
+    for path in sorted(p for p in source.rglob("*") if p.is_file()):
+        target = dest / path.relative_to(source)
+        shown = path.relative_to(SITE_DIR).as_posix()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            site.errors.append(f"site/{shown} needs a folder where the output already has a file")
+            continue
+        if target.exists():
+            site.errors.append(f"site/{shown} would replace a file already in the output")
+            continue
+        shutil.copyfile(path, target)
+
+
 def build(out: Path, root: Path = REPO_ROOT) -> Site:
     site = Site(root=root)
     site.pages = discover_pages(root)
@@ -714,7 +731,7 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
         shutil.copyfile(root / LANDING, out / "index.html")
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             shutil.copyfile(SITE_DIR / name, out / name)
-        shutil.copytree(SITE_DIR / "art", out / "art")
+        copy_new(site, SITE_DIR / "art", out / "art")
         (out / "explorer").mkdir(exist_ok=True)
         for path in [*(SITE_DIR / "explorer").glob("*.html"), SITE_DIR / "explorer/explorer.css"]:
             shutil.copyfile(path, out / "explorer" / path.name)
