@@ -75,7 +75,8 @@ page records nothing and offers **Read the proposal again**. After you accept, *
 the decision you recorded; the page also shows the terminal command for
 the same apply, in case you close it first. A change you accepted and have not
 applied stays listed at the top until this sign-in ends, even if the page lost
-its connection while you accepted it. If the sign-in itself loses its
+its connection while you accepted it. One that an apply left out, because
+something changed after you accepted it, is listed there as not applied. If the sign-in itself loses its
 connection, the page stays read only and says to start again. A JSON value type, resolving a
 flag and proposals for a new memory still use the terminal. The page shows
 only proposals about memories it lists.

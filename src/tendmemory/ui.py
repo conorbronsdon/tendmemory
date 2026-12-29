@@ -230,7 +230,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # A copy: never write into what the explorer returned.
                 payload = {**explorer.snapshot(self.server.store), "approve": self._signed_in()}
                 if payload["approve"]:
-                    payload["waiting"] = self._waiting()
+                    payload["waiting"], payload["left_out"] = self._waiting()
             elif self.path.startswith("/api/history/"):
                 rid = self.path.removeprefix("/api/history/")
                 if not valid_id(rid) or unsafe_id(rid):
@@ -262,13 +262,16 @@ class _Handler(BaseHTTPRequestHandler):
         record, cited records and survivor are all eligible to show."""
         return explorer.listed(self.server.store, run, item)
 
-    def _waiting(self) -> list:
-        """Changes accepted in this session and not applied yet, so a page that
-        never got the reply can still apply them."""
-        from .review import _applied
-
-        return [self._to_apply(run, digest, item) for run, digest, item in self._approval().to_apply()
-                if digest not in _applied(self.server.store, run)]
+    def _waiting(self) -> tuple:
+        """(changes accepted in this session and not applied yet, those an
+        apply left out), so a page that never got a reply still says both."""
+        accepted = self._approval().to_apply()
+        applies = {(data.get("run"), data.get("review_sha256")): data["applied"]
+                   for _, data in (self.server.store.counted_receipts()[0] if accepted else [])
+                   if isinstance(data, dict) and data.get("kind") == "apply"}
+        return ([self._to_apply(run, digest, item) for run, digest, item in accepted if (run, digest) not in applies],
+                [{"run": run, "item": item, "review_sha256": digest} for run, digest, item in accepted
+                 if item not in applies.get((run, digest), [item])])
 
     def _to_apply(self, run, digest, item) -> dict:
         # The path is shown as text, never quoted into a command for a shell

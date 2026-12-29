@@ -19,7 +19,7 @@ from tendmemory import curate, explorer, person, review, ui
 from tendmemory.person import PersonRequired
 from tendmemory.proposals import digest, load_run, record_digest
 
-from conftest import ACME_ROW, REGISTER, selected_input, store_on, write_files
+from conftest import ACME_ROW, REGISTER, git, selected_input, store_on, write_files
 
 PORT = 46123
 HOST = "127.0.0.1:%d" % PORT
@@ -681,6 +681,21 @@ def test_a_change_applied_at_the_terminal_is_no_longer_listed(mstore, src):
     done = _accepted(server, mstore, run, sid)
     assert review.apply(mstore, run, done["review_sha256"]).applied == [sid]
     assert _waiting(server) == []
+
+
+def test_a_change_an_apply_left_out_is_still_reported(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    done = _accepted(server, mstore, run, sid)
+    path = mstore.root / "records" / (rid + ".md")
+    path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+    git(mstore.root, "commit", "-qam", "test: edit")
+    # The page never gets this reply.
+    status, out = post(server, "/api/apply", {"run": run, "review_sha256": done["review_sha256"]})
+    assert status == 200 and out["applied"] == []
+    assert _waiting(server) == []
+    _, data = call("/api/snapshot", API, SAME, sign_in_token(server), server=server)
+    assert json.loads(data)["left_out"] == [{"run": run, "item": sid, "review_sha256": done["review_sha256"]}]
 
 
 def test_a_rejection_leaves_nothing_to_apply(mstore, src):
