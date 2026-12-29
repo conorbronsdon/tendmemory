@@ -675,8 +675,8 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
 
 // What the last apply did. It stays at the top through the refresh that
 // follows, until it is dismissed or another change is applied.
-let applyResult = null;
-// Accepted changes an apply left out whose reasons were shown here already.
+let applyResult = null, applyDigest = null;
+// Accepted changes that an apply left out and the person has dismissed.
 const told = new Set();
 
 function applying(data, status) {
@@ -690,9 +690,9 @@ function applying(data, status) {
       return;
     }
     const notes = [...(result.stale || []), ...(result.refused || [])];
-    told.add(data.review_sha256);
     applyResult = [(result.applied || []).length ? "Applied " + result.applied.join(", ") + " in " + data.run + "." :
       "Nothing was applied from " + data.run + ".", ...notes];
+    applyDigest = data.review_sha256;
     if (store) store.waiting = (store.waiting || []).filter(w => w.review_sha256 !== data.review_sha256);
     renderWaiting();
     refresh();
@@ -705,10 +705,11 @@ function applying(data, status) {
 // Changes accepted in this session and not applied, whether or not the page
 // got the reply that said so.
 function renderWaiting() {
-  const waiting = store?.waiting || [], left = (store?.left_out || []).filter(l => !told.has(l.review_sha256));
+  const waiting = store?.waiting || [], left = (store?.left_out || []).filter(
+    l => !told.has(l.review_sha256) && !(applyResult && l.review_sha256 === applyDigest));
   $("waiting").hidden = !waiting.length && !left.length && !applyResult;
   const done = applyResult ? [element("div","approval",...applyResult.map((line, n) => element("p",n ? "muted" : "",line)),
-    element("div","actions",button("", () => { applyResult = null; renderWaiting(); }, "Dismiss")))] : [];
+    element("div","actions",button("", () => { told.add(applyDigest); applyResult = null; renderWaiting(); }, "Dismiss")))] : [];
   // An apply whose reply was lost ran, but did not make this change.
   done.push(...left.map(l => element("div","approval",
     element("p","",l.item + " in " + l.run + " was not applied: the apply left it out."),
