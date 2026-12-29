@@ -456,11 +456,12 @@ def _lint_proposals(store) -> list:
 def _evidence_refs(p) -> set:
     """The locators the gate may read for a proposal, its evidence and its
     successor's pointer, before any shape check. An evidence list the gate
-    refuses for its length needs no read."""
+    refuses for its length needs no read, nor does an item with no selector."""
     if not isinstance(p, dict):
         return set()
     raw, successor = p.get("evidence"), p.get("successor")
-    named = raw if isinstance(raw, list) and len(raw) <= gt.MAX_EVIDENCE else []
+    named = [e for e in raw if isinstance(e, dict) and isinstance(e.get("select"), dict)] if (
+        isinstance(raw, list) and len(raw) <= gt.MAX_EVIDENCE) else []
     if isinstance(successor, dict):
         named = [*named, successor.get("pointer")]
     return {e["ref"] for e in named if isinstance(e, dict) and isinstance(e.get("ref"), str)}

@@ -309,6 +309,18 @@ def test_a_proposal_over_the_source_read_budget_is_refused_unread(sstore, src, c
     assert pass_receipts(sstore)[-1]["counts"]["reads"] == 2
 
 
+def test_evidence_with_no_selector_needs_no_read(sstore, src, counted):
+    refs = ["notes/%d.md" % n for n in range(2)]
+    write_files(src, {ref: "# Note\n\nText %s.\n" % ref for ref in refs})
+    proposals = _flags(sstore, refs)
+    del proposals[1]["evidence"][0]["select"]
+    sstore.config_change("curators.contradiction", "on")
+    sstore.config_change("curation.source_reads", "1")
+    counted.clear()
+    result = curate.curate(sstore, "contradiction", proposals=proposals)
+    assert not result.rejected and len(result.items) == 2 and counted == refs[:1]
+
+
 def test_evidence_the_selection_already_read_costs_nothing_more(sstore, src, counted):
     rid = sstore.capture(selected_input()).id
     write_files(src, {"ops/approvals.md": APPROVED, "notes/other.md": "# Note\n\nText.\n"})
