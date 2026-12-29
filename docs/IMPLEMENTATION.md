@@ -1515,7 +1515,12 @@ Numbered after export and restore's 40 to 52.
     a cap and lists the rest as not reached; it never skips ahead to a
     cheaper one. Tokens are estimated as a quarter of the JSON length of
     what the pass hands a model. Proposals over the cap are kept in the
-    run's rejected list with the reason. Raising a cap loosens protection and needs a person, like any loosening. So does a
+    run's rejected list with the reason. The gate's evidence reads count
+    against `source_reads` too (`gate.PassReads`, issue 73): each local
+    locator once a pass, and one the selection read costs nothing more. A
+    proposal whose evidence needs more reads than are left is rejected
+    before any of it is read. The receipt's `counts.reads` is the total;
+    `inputs.json` keeps the selection's own number. Raising a cap loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate
     --plan` take `--confirm-as-person` for it). Curators never select a
     sensitive record: every pool leaves it out (`rot` and `lint` read

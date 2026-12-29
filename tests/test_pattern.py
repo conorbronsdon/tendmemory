@@ -1408,3 +1408,15 @@ def test_a_name_that_now_leads_to_another_file_is_not_a_case_rename(pstore, monk
         "notes/session-a.md": "notes/other.md", "notes/session-b.md": "Notes/Session-B.md"}[ref])
     item = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md")])
     assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/session-a.md", "Notes/Session-B.md"]
+
+
+def test_an_add_that_needs_more_reads_than_the_budget_is_refused_unread(pstore, monkeypatch):
+    from tendmemory.reader import SourceRoot
+
+    pstore.config_change("curation.source_reads", "1")
+    calls, real = [], SourceRoot.read
+    monkeypatch.setattr(SourceRoot, "read",
+                        lambda self, ref, subject=None: calls.append(ref) or real(self, ref, subject))
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert not result.items and "curation.source_reads" in result.rejected[0]["reasons"][0]
+    assert calls == []

@@ -269,3 +269,53 @@ def test_contradiction_takes_flags_citing_two_records(sstore):
 
 
 # ------------------------------------------------------------ measure
+
+
+# ------------------------------------------------------------ evidence reads (issue 73)
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    """Every locator a pass really reads, in order."""
+    from tendmemory.reader import SourceRoot
+
+    calls, real = [], SourceRoot.read
+    monkeypatch.setattr(SourceRoot, "read", lambda self, ref, subject=None: calls.append(ref) or real(self, ref, subject))
+    return calls
+
+
+def _flags(store, refs):
+    rid = store.capture(basic_input()).id
+    return [{"action": "flag", "target": rid, "base_sha256": record_digest(store, rid), "reasoning": "Differs, %s." % ref,
+             "evidence": [{"ref": ref, "select": {"kind": "heading", "heading": "Note"}}]} for ref in refs]
+
+
+def test_a_proposal_over_the_source_read_budget_is_refused_unread(sstore, src, counted):
+    refs = ["notes/%d.md" % n for n in range(4)]
+    write_files(src, {ref: "# Note\n\nText %s.\n" % ref for ref in refs})
+    proposals = _flags(sstore, refs)
+    sstore.config_change("curation.source_reads", "2")
+    # The same locator again costs nothing more.
+    proposals.insert(1, dict(proposals[0], reasoning="Another reason."))
+    counted.clear()
+    result = curate.curate(sstore, "contradiction", proposals=proposals)
+    assert [i["evidence"][0]["ref"] for i in result.items] == [refs[0], refs[0], refs[1]]
+    assert set(counted) == set(refs[:2])
+    assert [r["index"] for r in result.rejected] == [4, 5]
+    assert all("may read 2 sources (curation.source_reads)" in r["reasons"][0] for r in result.rejected)
+    assert pass_receipts(sstore)[-1]["counts"]["reads"] == 2
+
+
+def test_evidence_the_selection_already_read_costs_nothing_more(sstore, src, counted):
+    rid = sstore.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED, "notes/other.md": "# Note\n\nText.\n"})
+    sstore.config_change("curation.source_reads", "1")
+    counted.clear()
+    base = {"action": "flag", "target": rid, "base_sha256": record_digest(sstore, rid)}
+    result = curate.curate(sstore, "rot", proposals=[
+        dict(base, reasoning="The row changed.", evidence=[{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]),
+        dict(base, reasoning="Another file.", evidence=[
+            {"ref": "notes/other.md", "select": {"kind": "heading", "heading": "Note"}}])])
+    assert set(counted) == {"ops/approvals.md"}
+    assert [(r["origin"], r["index"]) for r in result.rejected] == [("runtime", 2)]
+    assert result.items and pass_receipts(sstore)[-1]["counts"]["reads"] == 1

@@ -40,7 +40,8 @@ from . import authority as auth
 from . import selectors as sel
 from .credentials import credential_findings
 from .proposals import ACTIONS, REVIEW_REF_RE, hot_change, record_digest, record_file, repeats_rejection
-from .reader import EXCLUDED_DIRS, is_local_ref
+from .checks import BUDGET_SPENT
+from .reader import EXCLUDED_DIRS, Read, is_local_ref
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
 
@@ -164,6 +165,34 @@ class MemoryIndex:
 # ------------------------------------------------------------ context
 
 
+class PassReads:
+    """The sources one curation pass reads for its evidence, counted against
+    `curation.source_reads` with the ones its selection read. Each locator is
+    read once. One the selection already read costs nothing more."""
+
+    def __init__(self, store, limit, spent, seen):
+        self.root, self.limit, self.spent, self.seen = store.source_root(), limit, spent, set(seen)
+        self.kept = {}
+
+    def __getattr__(self, name):
+        return getattr(self.root, name)
+
+    def fits(self, refs) -> bool:
+        return self.spent + len({r for r in refs if is_local_ref(r)} - self.seen) <= self.limit
+
+    def read(self, ref, subject=None):
+        if not is_local_ref(ref):  # a pass is offline: nothing is read
+            return self.root.read(ref, subject)
+        if ref not in self.kept:
+            if ref not in self.seen:
+                if self.spent >= self.limit:
+                    return Read(None, BUDGET_SPENT)
+                self.spent += 1
+                self.seen.add(ref)
+            self.kept[ref] = self.root.read(ref, subject)
+        return self.kept[ref]
+
+
 @dataclass
 class GateContext:
     curator: str
@@ -175,6 +204,10 @@ class GateContext:
     reserved: set | None = None      # at curate: ids open adds already hold (pattern)
     applied: list | None = None      # at apply: (run, item, digests) of applied adds, loaded once
     respelled: dict = field(default_factory=dict)   # rejected adds under their files' current names
+    sources: PassReads | None = None  # in a curation pass: its bounded source reads
+
+    def root(self, store):
+        return store.source_root() if self.sources is None else self.sources
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -934,7 +967,7 @@ def _params(store, proposal, action, target, item, ctx) -> None:
             from .store import CaptureRejected
 
             try:
-                store._capture_pointer(succ["pointer"], store.source_root(), succ["claim"])
+                store._capture_pointer(succ["pointer"], ctx.root(store), succ["claim"])
             except CaptureRejected as exc:
                 raise _Reject("the successor's pointer: %s" % exc) from None
         if target.get("type") == "procedural":
@@ -1057,7 +1090,7 @@ def _evidence(store, e, n, claim, own, ctx, target, authority):
     problem = sel.validate(selector)
     if problem:
         raise _Reject("evidence %d: the selector cannot run: %s" % (n, problem))
-    read = store.source_root().read(ref)
+    read = ctx.root(store).read(ref)
     if not read.ok:
         return _unread(norm, n, read.reason, ctx)
     if _history_class(read.text):
