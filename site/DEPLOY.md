@@ -71,9 +71,8 @@ fails when the copies differ. A page in `site/pages/` starts with a comment
 that gives its title and description. Add new ones to `SITE_NAV` in
 `site/shell.py`.
 
-An address with no page returns `404.html` with status 404
-(`not_found_handling` in `site/wrangler.jsonc`). To check that and the
-headers before a deploy, build the site and run
+An address with no page returns status 404. To check that and the headers
+before a deploy, build the site and run
 `npx wrangler dev --config site/wrangler.jsonc`, which needs no sign-in.
 
 Add a guide to `GUIDES` in `site/build_site.py` to choose its navigation
