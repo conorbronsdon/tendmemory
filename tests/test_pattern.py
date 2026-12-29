@@ -838,7 +838,10 @@ def test_an_ambiguous_spelling_keeps_the_ref_as_given(pstore, src, monkeypatch):
     from tendmemory import gate
 
     # Resolve as POSIX does (case kept), and list a second name equal under casefold.
+    # `locate` is stood in for, so the listing is reached where the respelled file does not exist too.
     monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(gate.os.path.abspath(self)))
+    monkeypatch.setattr(gate, "locate", lambda store, ref: ("ok", None, (src / ref).resolve()))
+    assert gate._canonical_ref(pstore, "NOTES/Session-A.md") == "notes/session-a.md"  # one match is taken
     real = gate.os.listdir
     monkeypatch.setattr(gate.os, "listdir", lambda d: real(d) + (["SESSION-A.md"] if str(d).endswith("notes") else []))
     assert gate._canonical_ref(pstore, "notes/Session-A.md") == "notes/Session-A.md"
@@ -1096,7 +1099,7 @@ def registered(pstore):
 def test_evidence_authority_is_classified_on_the_stored_spelling(registered, src, spelled):
     from conftest import ACME_ROW
 
-    if not (src / "OPS" / "Approvals.md").exists():
+    if not (src / spelled).exists():
         pytest.skip("this file system is case-sensitive")
     row = {"ref": spelled, "select": dict(ACME_ROW), "quote": "| Acme Hosting | Pending | 2026-10-05 |"}
     # The claim lies in a structured field of the registered row.
@@ -1408,3 +1411,54 @@ def test_a_name_that_now_leads_to_another_file_is_not_a_case_rename(pstore, monk
         "notes/session-a.md": "notes/other.md", "notes/session-b.md": "Notes/Session-B.md"}[ref])
     item = add(evidence=[heading("notes/session-a.md"), heading("notes/session-b.md")])
     assert [e["ref"] for e in gate.respell(pstore, item)["evidence"]] == ["notes/session-a.md", "Notes/Session-B.md"]
+
+
+# ------------------------------------------------------------ what a refusal tells the runtime (issue 74)
+
+
+def _covered(store, how):
+    if how == "sensitive":
+        from test_store_sensitive import sensitive_input
+
+        store.capture(sensitive_input(subject=SUBJECT))
+    elif how == "readers":
+        store.capture(basic_input(id="held", subject=SUBJECT, access={"readers": ["agent:ops"]}))
+    elif how == "retracted-readers":
+        _retracted(store, access={"readers": ["agent:ops"]})
+    else:
+        from test_store_sensitive import sensitive_input
+
+        rid = store.capture(sensitive_input(claim=CLAIM)).id
+        store.erase(rid, block_recapture=True, confirm_as_person=True)
+
+
+def _retracted(store, **extra):
+    rid = store.capture(basic_input(id="held", claim=CLAIM, **extra)).id
+    run = curate.retract(store, rid, "withdrawn")
+    item = run.items[0]["id"]
+    out = review.decide(store, run.run, accept=[item], statements={item: "I no longer want this."},
+                        confirm_as_person=True)
+    assert review.apply(store, run.run, out["review_sha256"]).applied == [item]
+
+
+@pytest.mark.parametrize("how", ["sensitive", "readers", "retracted-readers", "erased"])
+def test_a_refusal_does_not_say_which_hidden_thing_covers_an_add(pstore, how):
+    _covered(pstore, how)
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert not result.items and result.rejected[0]["reasons"] == [pattern.COVERED]
+    # A person applying one is told which it is.
+    assert pattern.holder_problem(pstore, add()["record"]) not in (None, pattern.COVERED)
+
+
+def test_a_refusal_still_names_a_record_the_runtime_can_read(pstore):
+    _retracted(pstore)
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert "a retracted record held this claim" in result.rejected[0]["reasons"][0]
+
+
+def test_an_applied_add_names_the_runtime_that_proposed_it(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    applier = type(pstore)(pstore.root, clock=pstore.clock, runtime="person-cli")
+    assert accept_and_apply(applier, run.run).applied == ["pattern-001"]
+    record = applier._parent(run.items[0]["target"])
+    assert record["created_by"]["runtime"] == "test-runtime" and record["created_by"]["run_id"] == run.run

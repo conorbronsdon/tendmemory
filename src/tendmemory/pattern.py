@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 from datetime import timedelta
 
-from . import textsafe
+from . import proposals, textsafe
 from .proposals import digest
 
 # Only semantic: an episodic record needs an event stage, and a recurring
@@ -56,6 +56,16 @@ def subject_key(subject) -> str:
 # ------------------------------------------------------------ selection
 
 
+def _shown(store, record, lookup, memo) -> bool:
+    """True when a runtime may read this record: it is not sensitive and has
+    no reader list, its own or inherited through access-inheritance."""
+    from .access import read_problem
+
+    return (not record.get("sensitive")
+            and not (isinstance(record.get("access"), dict) and "readers" in record["access"])
+            and not read_problem(store, record, lookup=lookup, memo=memo))
+
+
 def select_known(store, budget) -> dict:
     """The records a runtime compares new friction against: id, subject,
     type and claim of each eligible, non-sensitive record with no reader
@@ -63,7 +73,6 @@ def select_known(store, budget) -> dict:
     none), directly or inherited through access-inheritance, is left out:
     the runtime is not among its readers. No body,
     source, quote or reader list. Reads no source."""
-    from .access import read_problem
     from .curate import _tokens, priority
 
     today = store.today()
@@ -71,9 +80,7 @@ def select_known(store, budget) -> dict:
     # The kernel's default-read check, as the other curators use, so a
     # record that inherits a reader list is left out too.
     pool = [(rid, found) for rid, found in store.iter_eligible()
-            if "sensitive" not in found.labels and not found.record.get("sensitive")
-            and not (isinstance(found.record.get("access"), dict) and "readers" in found.record["access"])
-            and not read_problem(store, found.record, lookup=lookup, memo=memo)]
+            if "sensitive" not in found.labels and _shown(store, found.record, lookup, memo)]
     pool.sort(key=lambda row: priority(row[1].record, False, today))
     selected, not_reached, used = [], [], 0
     for rid, found in pool:
@@ -113,22 +120,57 @@ def payload_problem(payload) -> str | None:
     return None
 
 
-def holder_problem(store, payload) -> str | None:
-    """Why the store already covers this payload, or None."""
-    from . import sidecar_capture
+COVERED = ("the store cannot take this add: something it holds, or once held, already covers the subject or the claim. "
+           "A person can look it up")
 
-    subject = payload["subject"]
-    probe = {"subject": subject}
-    scope = store.scope_key(probe)
-    if store.active_holder(subject, scope) or sidecar_capture.sensitive_holder(store, subject, scope):
-        return "an active record already holds this subject; curate that record instead"
-    if store.retracted_claim(payload["claim"]):
-        return "a retracted record held this claim; it is not added again"
+
+def holder_problem(store, payload, *, for_runtime=False) -> str | None:
+    """Why the store already covers this payload, or None. The reason a
+    runtime is given names only a record it may read. For anything else, an
+    erased claim included, it is COVERED, whichever it was."""
+    from . import sidecar_capture
     from .erase import recaptured
 
-    if recaptured(store, payload["claim"])[0] is not None:
-        return "this claim was erased and that erase blocked recapture"
-    return None
+    subject = payload["subject"]
+    scope = store.scope_key({"subject": subject})
+    rid = store.active_holder(subject, scope)
+    why = "an active record already holds this subject; curate that record instead"
+    if rid is None:
+        rid = store.retracted_claim(payload["claim"])
+        hidden = sidecar_capture.sensitive_holder(store, subject, scope) is not None
+        if hidden:
+            rid = None
+        elif rid is not None:
+            why = "a retracted record held this claim; it is not added again"
+        elif recaptured(store, payload["claim"])[0] is not None:
+            hidden, why = True, "this claim was erased and that erase blocked recapture"
+        if rid is None and not hidden:
+            return None
+    if for_runtime and (rid is None or not _may_read(store, rid)):
+        return COVERED
+    return why
+
+
+def _may_read(store, rid) -> bool:
+    from .proposals import record_file
+    from .recordfile import RecordFileError, read_text, split_record_file
+
+    try:
+        record, _ = split_record_file(read_text(record_file(store, rid)[1]))
+    except (OSError, UnicodeDecodeError, RecordFileError, AttributeError, TypeError):
+        return False
+    return isinstance(record, dict) and _shown(store, record, store._lookup(store._new_read_memo()), {})
+
+
+def _proposer(store, run) -> str:
+    """The runtime that proposed this run, from its counted pass receipt.
+    With none that can be used, the one writing now."""
+    if not proposals.RUN_RE.fullmatch(run):  # the gate's trial build, before there is a run
+        return store.runtime
+    names = {data.get("runtime") for _, data in store.counted_receipts()[0]
+             if isinstance(data, dict) and data.get("kind") == "pass" and data.get("run") == run}
+    name = names.pop() if len(names) == 1 else None
+    return name if isinstance(name, str) and name else store.runtime
 
 
 def build_record(store, item: dict, run: str) -> tuple:
@@ -155,7 +197,7 @@ def build_record(store, item: dict, run: str) -> tuple:
                             "detail": "This place no longer records the correction."}
                            for ref in dict.fromkeys(s["ref"] for s in sources)],
         "review": {"volatility": "slow", "consequence": "low"},
-        "created_by": {"runtime": store.runtime, "run_id": run, "principal": store.config["principal"]},
+        "created_by": {"runtime": _proposer(store, run), "run_id": run, "principal": store.config["principal"]},
     }
     record["review"]["next_review"] = (today + timedelta(days=_interval(store, record))).isoformat()
     if any(s.get("authority") == "untrusted" or auth.is_external_ref(s["ref"]) for s in sources):
