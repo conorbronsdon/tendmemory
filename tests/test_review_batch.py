@@ -367,7 +367,7 @@ def test_a_run_changed_after_the_first_check_is_refused_alone(standard, terminal
     assert [(run, iid) for run, iid, _ in out.failed] == [(rows[1].run, rows[1].id)]
 
 
-def test_a_refused_batch_names_what_was_not_reached(standard, terminal, monkeypatch):
+def test_a_batch_refused_before_any_write_says_nothing_was_recorded(standard, terminal, monkeypatch):
     [retraction(standard, n) for n in range(2)]
 
     def broken(*args):
@@ -377,7 +377,51 @@ def test_a_refused_batch_names_what_was_not_reached(standard, terminal, monkeypa
     terminal.answers = ["1-2", "", WHY, "accept 2"]
     before = head(standard)
     assert batch(standard) == EXIT_REFUSED
-    assert terminal.text.count("Not reached: ") == 2 and head(standard) == before
+    assert "None of the decisions you just made was recorded." in terminal.text
+    assert "Not reached" not in terminal.text and "to finish" not in terminal.text
+    assert head(standard) == before
+
+
+@pytest.mark.parametrize("change", ["applied", "stale"])
+def test_a_retraction_applied_elsewhere_is_reported_as_it_ended(standard, terminal, monkeypatch, change):
+    """Another process applies the accepted retraction before this one does."""
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real = review.apply
+
+    def elsewhere_first(store, run, sha):
+        if change == "stale":
+            _, path = store._record_path(rid)
+            path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+            git(store.root, "commit", "-q", "-am", "test: edit")
+        real(store, run, sha)
+        return real(store, run, sha)
+
+    monkeypatch.setattr(review, "apply", elsewhere_first)
+    out = review_batch.record(standard, [row], [], WHY)
+    assert not out.unapplied and active(standard, rid) == (change == "stale")
+    if change == "applied":
+        assert out.applied == [(row.run, row.id)] and not out.problems
+    else:
+        assert not out.applied and [entry[:2] for entry in out.failed] == [(row.run, row.id)]
+
+
+def test_a_hidden_memory_that_changes_again_is_not_rejected(standard, terminal):
+    rid, _ = retraction(standard, 1)
+    _, path = standard._record_path(rid)
+
+    def edit():
+        path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+        git(standard.root, "commit", "-q", "-am", "test: edit")
+
+    edit()
+    [row] = review_batch.waiting(standard).rows
+    assert row.record is None
+    edit()
+    out = review_batch.record(standard, [], [row], None)
+    assert not out.rejected and "changed after it was shown" in out.failed[0][2]
+    [row] = review_batch.waiting(standard).rows
+    assert review_batch.record(standard, [], [row], None).rejected == [(row.run, row.id)]
 
 
 def test_it_needs_a_person_at_a_terminal(standard, capsys, monkeypatch):
@@ -432,3 +476,64 @@ def test_a_warning_shown_for_another_item_does_not_count(standard, terminal, mon
 @pytest.mark.parametrize("text,numbers", [("", []), ("1 3-5, 7", [1, 3, 4, 5, 7]), (" 2,1 ", [1, 2])])
 def test_numbers(text, numbers):
     assert review_batch.parse_numbers(text, 8) == numbers
+
+
+def test_a_hidden_memory_that_cannot_be_read_is_not_decided(standard, terminal, monkeypatch):
+    """It could change and look the same both times."""
+    rid, _ = retraction(standard, 1)
+    _, path = standard._record_path(rid)
+    with monkeypatch.context() as patch:
+        patch.setattr(review, "preview_record", lambda *a, **k: None)
+        real = type(path).read_bytes
+
+        def denied(self):
+            if self.name == path.name:
+                raise PermissionError("denied")
+            return real(self)
+
+        patch.setattr(type(path), "read_bytes", denied)
+        [row] = review_batch.waiting(standard).rows
+        assert row.record is None and row.state == review_batch.UNREADABLE
+        assert review_batch._changed(standard, row)
+
+
+@pytest.mark.parametrize("error", [OSError("the disk went away"), RuntimeError("a bug")])
+def test_an_apply_whose_outcome_cannot_be_read_is_not_called_unapplied(standard, terminal, monkeypatch, error):
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real, out = review.apply, review_batch.Outcome()
+
+    def committed_then_failed(store, run, sha):
+        real(store, run, sha)
+        monkeypatch.setattr(review_batch, "_applied_already", unreadable)
+        raise error
+
+    def unreadable(*args):
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(review, "apply", committed_then_failed)
+    if isinstance(error, OSError):
+        review_batch.record(standard, [row], [], WHY, out=out)
+    else:
+        with pytest.raises(RuntimeError):
+            review_batch.record(standard, [row], [], WHY, out=out)
+    assert not active(standard, rid) and not out.unapplied and out.problems == 1
+    said = " ".join(review_batch.report(out))
+    assert "may or may not be applied: %s in %s" % (row.id, row.run) in said and "not applied yet" not in said
+
+
+def test_an_apply_whose_receipt_does_not_count_is_not_called_unapplied(standard, terminal, monkeypatch):
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real, out, before = review.apply, review_batch.Outcome(), set(standard._receipt_paths())
+
+    def committed_then_damaged(store, run, sha):
+        before.update(store._receipt_paths())
+        real(store, run, sha)
+        [made] = set(store._receipt_paths()) - before
+        made.write_bytes(made.read_bytes() + b" ")
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(review, "apply", committed_then_damaged)
+    review_batch.record(standard, [row], [], WHY, out=out)
+    assert not active(standard, rid) and not out.unapplied and [e[1] for e in out.unclear] == [row.id]

@@ -11,6 +11,7 @@ no longer the one shown is refused.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 
@@ -37,6 +38,7 @@ class Row:
     record: dict | None  # the record as it reads now, when it can be shown
     warning: str | None
     details: list = field(default_factory=list)  # what a single review shows beyond the lines above
+    state: str | None = None  # the record file's digest, when its text cannot be shown
 
     @property
     def id(self):
@@ -87,11 +89,7 @@ def waiting(store, passed=()) -> Waiting:
                 if len(out.rows) == LIMIT:
                     out.more += 1
                     continue
-                ancestors = review.startup_ancestors(store, [item])
-                out.rows.append(Row(run, item, proposals.digest(item),
-                                    review.preview_record(store, item["target"], item.get("base_sha256")),
-                                    review.delivery_warning(store, item, ancestors=ancestors),
-                                    _details(store, item, run, ancestors)))
+                out.rows.append(read_row(store, run, item, proposals.digest(item)))
         for seq, path, decision in data["decisions"]:
             ids = [e["id"] for e in decision["accepted"]]
             if seq in applied or not ids or not set(ids) <= data.awaiting:
@@ -108,16 +106,45 @@ def waiting(store, passed=()) -> Waiting:
 # ------------------------------------------------------------ what is shown
 
 
+UNREADABLE = "unreadable"
+
+
+def _file_state(store, rid) -> str | None:
+    """A digest of a record's file, None when there is no file, or UNREADABLE."""
+    path = proposals.record_file(store, rid)[1]
+    try:
+        return None if path is None else hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+
+
+def read_row(store, run, item, digest) -> Row:
+    """What is shown of a proposal, as the store reads now."""
+    ancestors = review.startup_ancestors(store, [item])
+    # Read first: a change between the two reads is then seen as one later.
+    state = _file_state(store, item["target"])
+    record = review.preview_record(store, item["target"], item.get("base_sha256"))
+    return Row(run, item, digest, record, review.delivery_warning(store, item, ancestors=ancestors),
+               _details(store, item, run, ancestors), state if record is None else None)
+
+
+def _changed(store, row) -> bool:
+    """Whether the memory a row is about differs from when it was read, or may:
+    a file that cannot be read can have changed unseen."""
+    if row.record is None and (row.state == UNREADABLE or row.state != _file_state(store, row.item["target"])):
+        return True
+    return row.record != review.preview_record(store, row.item["target"], row.item.get("base_sha256"))
+
+
 def _details(store, item, run, ancestors) -> list:
     """The rest of what `tendmem review RUN` prints for an item: evidence,
-    gate notes and every field the change would set. The warning, and a
+    gate notes, and the fields the change would set. The warning, and a
     retraction's kind and reason, have lines of their own in describe."""
     lines = review._render_item(store, item, None, False, run, ancestors)[2:]
     skip = ("  Startup impact:", "  retraction:", "  reason given:")
-    change = {"merge": ("Keep this memory instead", "survivor"),
-              "down_weight": ("New rank factor (1 is unchanged)", "factor")}.get(item["action"])
-    return (["%s: %s" % (change[0], item[change[1]])] if change else []) + [
-        text[2:] for text in lines if not text.startswith(skip)]
+    return [text[2:] for text in lines if not text.startswith(skip)]
 
 
 def _one_line(text) -> str:
@@ -263,6 +290,7 @@ class Outcome:
     failed: list = field(default_factory=list)    # (run, item, why)
     unsure: list = field(default_factory=list)    # the decision may or may not be recorded: (run, item, why)
     unapplied: list = field(default_factory=list)  # accepted and recorded, not applied: (run, item, why)
+    unclear: list = field(default_factory=list)    # accepted, and it may or may not be applied: (run, item, why)
     not_reached: list = field(default_factory=list)
     partial: bool = False  # some runs could not be checked, so there may be more
 
@@ -272,11 +300,26 @@ class Outcome:
 
     @property
     def problems(self) -> int:
-        return len(self.failed) + len(self.unsure) + len(self.unapplied) + len(self.not_reached)
+        return len(self.failed) + len(self.unsure) + len(self.unapplied) + len(self.unclear) + len(self.not_reached)
 
 
 def _why(exc) -> str:
     return str(exc) or type(exc).__name__
+
+
+def _applied_already(store, run, sha, ids):
+    """(applied, failed) for a review that a counted receipt says was applied,
+    or None. Another process can apply it while the person answers. A
+    receipt that does not count can be that one, so then this raises."""
+    counted, problems = store.counted_receipts()
+    for _, data in counted:
+        if (isinstance(data, dict) and data.get("kind") == "apply" and data.get("run") == run
+                and data.get("review_sha256") == sha):
+            applied = [iid for iid in ids if iid in data["applied"]]
+            return applied, [iid for iid in ids if iid not in applied]
+    if problems:
+        raise ValueError("a receipt that does not count can be the one for this review")
+    return None
 
 
 def _apply(store, run, sha, ids, out: Outcome) -> None:
@@ -287,10 +330,21 @@ def _apply(store, run, sha, ids, out: Outcome) -> None:
     try:
         result = review.apply(store, run, sha)
     except BaseException as exc:
-        out.unapplied += [(run, iid, _why(exc)) for iid in ids]
-        if isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
-            return
-        raise
+        try:
+            known = _applied_already(store, run, sha, ids)
+        except (StoreError, OSError, ValueError, KeyError, TypeError):
+            # The apply can have been committed before its error.
+            out.unclear += [(run, iid, _why(exc)) for iid in ids]
+        else:
+            if known is None:
+                out.unapplied += [(run, iid, _why(exc)) for iid in ids]
+            else:
+                out.applied += [(run, iid) for iid in known[0]]
+                out.failed += [(run, iid, "the recorded apply left this one out. See tendmem "
+                                          "review %s --outcomes" % run) for iid in known[1]]
+        if not isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
+            raise
+        return
     out.applied += [(run, iid) for iid in result.applied]
     out.failed += [(run, r["id"], "; ".join(r["reasons"])) for r in result.stale + result.refused]
 
@@ -305,9 +359,9 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
     out = Outcome() if out is None else out
     rows = list(accept) + list(reject)
     out.not_reached += [(run, iid) for run, _, ids in accepted for iid in ids]
-    out.not_reached += [(row.run, row.id) for row in rows]
     if rows:
-        check(store, rows)
+        check(store, rows)  # nothing of this answer is recorded before it passes
+    out.not_reached += [(row.run, row.id) for row in rows]
 
     def reached(run, ids):
         out.not_reached[:] = [e for e in out.not_reached if e[0] != run or e[1] not in ids]
@@ -328,8 +382,7 @@ def record(store, accept, reject, statement, accepted=(), out=None, via="batch")
                 raise person.PersonRequired("deciding in the chat was turned off")
             for row in every:
                 target = row.item["target"]
-                if target not in out.withdrawn and row.record != review.preview_record(
-                        store, target, row.item.get("base_sha256")):
+                if target not in out.withdrawn and _changed(store, row):
                     raise person.PersonRequired("the memory %s changed after it was shown" % target)
             shown = {text for row in rows if row.warning for text in row.warning.split("\n")}
             new = [text for text in (detail or "").split("\n") if text and text not in shown]
@@ -375,15 +428,20 @@ def report(out: Outcome, again="tendmem review --batch") -> list:
         lines.append("May or may not be recorded: %s in %s. %s" % (iid, run, why))
     for run, iid, why in out.unapplied:
         lines.append("Accepted, not applied yet: %s in %s. %s" % (iid, run, why))
+    for run, iid, why in out.unclear:
+        lines.append("Accepted, but it may or may not be applied: %s in %s. %s Check with tendmem review %s --outcomes."
+                     % (iid, run, why, run))
     for run, iid in out.not_reached:
         lines.append("Not reached: %s in %s." % (iid, run))
-    if out.unsure or out.unapplied or out.not_reached:
+    if out.unsure or out.unapplied or out.unclear or out.not_reached:
         lines.append("Run %s again to finish. It will not ask again about what is already done." % again)
     return lines
 
 
 def run(store) -> Outcome:
     """The whole command. Raises PersonRequired without an interactive terminal."""
+    from .store import StoreError
+
     if not person.is_interactive():
         raise person.PersonRequired("review --batch needs a person at an interactive terminal")
     found = waiting(store)
@@ -418,6 +476,10 @@ def run(store) -> Outcome:
     accept, reject, statement = answer or ([], [], None)
     try:
         record(store, accept, reject, statement, accepted, out)
+    except (StoreError, proposals.ProposalError):
+        if answer is not None and not out.through and not (out.failed or out.unsure or out.unapplied):
+            _show(["None of the decisions you just made was recorded."])
+        raise
     finally:
         if out.through or out.problems:
             _show(report(out))

@@ -377,8 +377,9 @@ def test_too_much_for_one_card_is_refused(chat, monkeypatch):
     ({"action": "merge", "survivor": "keep-me-1"}, "Keep this memory instead: keep-me-1"),
     ({"action": "down_weight", "factor": 0.25}, "New rank factor (1 is unchanged): 0.25")])
 def test_the_list_says_what_a_change_it_can_only_reject_would_do(monkeypatch, item, text):
-    monkeypatch.setattr(review, "_render_item", lambda *a: ["", "[item]", "  evidence"])
-    assert review_batch._details(None, item, "run", None) == [text, "evidence"]
+    monkeypatch.setattr(review, "delivery_warning", lambda *a, **k: None)
+    assert review_batch._details(None, item, "run", None) == [text]
+    assert "  " + text in review._render_item(None, item, None, False, "run", None)  # and in tendmem review RUN
 
 
 def test_what_a_batch_cannot_accept_the_chat_cannot_either(chat, monkeypatch):
@@ -501,6 +502,60 @@ def test_chat_goes_only_with_its_own_options_and_needs_a_session(chat, monkeypat
         assert chat.run("review", "--chat", *extra)[0] == EXIT_REFUSED
     assert chat.run("review", "--batch", "--accept", "1")[0] == EXIT_REFUSED
     monkeypatch.delenv("TENDMEM_SESSION")
-    assert chat.run("review", "--chat")[0] == EXIT_REFUSED
+    for args in ([], ["--accept", "1"]):
+        code, out = chat.run("review", "--chat", *args)
+        assert code == EXIT_REFUSED and "works in a Claude Code session" in out
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
     assert chat.run("review", "--chat")[0] == 0
+
+
+def test_a_hidden_memory_that_changes_before_the_click_is_not_rejected(chat):
+    rid, _ = retraction(chat.store, 1)
+    _, path = chat.store._record_path(rid)
+
+    def edit():
+        path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+        git(chat.store.root, "commit", "-q", "-am", "test: edit")
+
+    edit()
+    question = chat.choose("--reject", "1")
+    assert "its text cannot be shown here" in question["question"]
+    edit()
+    before = head(chat.store)
+    assert "changed since the question" in chat.click(question) and head(chat.store) == before
+    assert "Rejected 1 change." in chat.click(chat.choose("--reject", "1"))
+
+
+def test_an_error_between_questions_names_the_ones_left(chat, monkeypatch):
+    [retraction(chat.store, n) for n in range(3)]
+    monkeypatch.setattr(review_chat, "MAX_TEXT", len(chat.choose("--accept", "1")["question"]) + 45)
+    questions = chat.choose("--accept", "1-3")
+    rows = review_batch.waiting(chat.store).rows
+    assert len(questions) == 3
+    real, calls = review_chat.record, []
+
+    def then_a_bug(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("a bug")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(review_chat, "record", then_a_bug)
+    said = chat.click(questions)
+    assert "Applied 1 accepted change." in said and "a bug" in said
+    assert [("Not reached: %s in %s." % (row.id, row.run)) in said for row in rows] == [False, True, True]
+
+
+def test_an_error_in_the_first_question_names_every_one_clicked(chat, monkeypatch):
+    [retraction(chat.store, n) for n in range(3)]
+    monkeypatch.setattr(review_chat, "MAX_TEXT", len(chat.choose("--accept", "1")["question"]) + 45)
+    questions = chat.choose("--accept", "1-3")
+    rows, before = review_batch.waiting(chat.store).rows, head(chat.store)
+
+    def a_bug(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(review_chat, "record", a_bug)
+    said = chat.click(questions)
+    assert "a bug" in said and head(chat.store) == before
+    assert all(("Not reached: %s in %s." % (row.id, row.run)) in said for row in rows)
