@@ -2227,42 +2227,43 @@ Numbered after slice C's 71 to 93.
     registered span, read again at apply, holding the span and quote the
     person reviewed. An unregistered or unread source, or a registry nobody
     approved, leaves the successor as it was before this choice, with no
-    confirmation. A claim already verbatim in a structured field needs none
-    and gets none. Only the explicit flag counts. A claim that merely
-    appears in the statement confirms nothing here, since the words around
-    it may doubt it. The person check shows the subject, the claim, and each
-    source with its selector and quote, a table row's values under their
-    column names, all from one read that still matches what the gate read.
-    Only when every source has a saved quote and was shown that way and the
-    memory is the one the proposal names, does the decision record hold
-    `confirms_source`, the digest of what was shown; otherwise the flag
-    confirms the wording and raises nothing. A decision made before this
-    choice holds only `confirms_successor` and keeps its old effect. The
-    flag without a statement is refused, where it used to be dropped
-    silently. A `supersede` resolution in the person's own words still rests
-    on the statement alone. The receipt binds the text apply planned, never
-    a file read back, and a file that differs from the plan stops the apply.
-    After the receipts are written, apply recomputes each such record
-    through the verifier every read uses, and a class or source that differs
-    from what it stored rolls the whole apply back. Because the confirmation
-    raises a class, apply first requires that the decision record came from
-    `tendmem review`: one commit added it with these bytes, with that
-    command's subject and this file's digest in its message, touching only a
-    review's own files, and nothing changed it since. This is the tripwire
-    of choice 66, not a seal: a process with file access can still make such
-    a commit. As with `attest`, the receipt binds the claim and not the
-    sources, so sources edited by hand to another registered span for the
-    same subject keep the confirmation. Apply shows itself the sources
-    again: one that would read differently now, a column renamed over the
-    same row included, refuses the correction. After the apply, as for every
-    table source, a heading renamed while the row stays the same is not
-    noticed. At apply, a source whose span changed makes the correction
-    stale and nothing of it is applied. Where the spans still match but no
-    longer qualify, because the registry or the principal changed, the
-    correction is applied with the class its sources give it, and the result
-    does not say so. A difference found when apply checks the written record
-    rolls the whole apply back; a source that changes after that is caught
-    by the next read.
+    confirmation. A claim that every source already carries verbatim in a
+    structured field needs none and gets none. Only the explicit flag
+    counts. A claim that merely appears in the statement confirms nothing
+    here, since the words around it may doubt it. The person check shows the
+    subject, the claim, and each source with its selector and quote, a table
+    row's values under their column names, all from one read that still
+    matches what the gate read. Only when every source has a saved quote and
+    was shown that way and the memory is the one the proposal names, does
+    the decision record hold `confirms_source`, the digest of what was
+    shown; otherwise the flag confirms the wording and raises nothing. A
+    decision made before this choice holds only `confirms_successor` and
+    keeps its old effect. The flag without a statement is refused, where it
+    used to be dropped silently. A `supersede` resolution in the person's
+    own words still rests on the statement alone. The receipt binds the text
+    apply planned, never a file read back, and a file that differs from the
+    plan stops the apply. After the receipts are written, apply recomputes
+    each such record through the verifier every read uses, and a class or
+    source that differs from what it stored rolls the whole apply back.
+    Because the confirmation raises a class, apply first requires that the
+    decision record came from `tendmem review`: one commit added it with
+    these bytes, with that command's subject and this file's digest in its
+    message, touching only a review's own files, and nothing changed it
+    since. This is the tripwire of choice 66, not a seal: a process with
+    file access can still make such a commit. As with `attest`, the receipt
+    binds the claim and not the sources, so sources edited by hand to
+    another registered span for the same subject keep the confirmation.
+    Apply shows itself the sources again: one that would read differently
+    now, a column renamed over the same row included, refuses the
+    correction, and so does a memory that is no longer the one reviewed.
+    After the apply, as for every table source, a heading renamed while the
+    row stays the same is not noticed. At apply, a source whose span changed
+    makes the correction stale and nothing of it is applied. Where the spans
+    still match but no longer qualify, because the registry or the principal
+    changed, the correction is applied with the class its sources give it,
+    and the result does not say so. A difference found when apply checks the
+    written record rolls the whole apply back; a source that changes after
+    that is caught by the next read.
 
 ## CLI surface choices (lane cli)
 

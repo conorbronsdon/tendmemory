@@ -643,7 +643,15 @@ def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> 
     d, path = record_file(store, rid)
     if path is None:
         raise Refused("no record %s that is a regular file reached through no link" % rid)
-    record, body = split_record_file(read_text(path))
+    if confirmation:
+        # The successor takes its subject, scope and ancestry from this read,
+        # so it must be the memory the person and the gate saw (choice 107).
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["base_sha256"]:
+            raise Refused("the memory changed while its correction was being applied; review it again")
+        record, body = split_record_file(data.decode("utf-8"))
+    else:
+        record, body = split_record_file(read_text(path))
     now = store.clock()
     today, at = now.date(), _ts(store)
     statement = shown.get("review_source")

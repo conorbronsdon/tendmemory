@@ -298,22 +298,34 @@ def test_a_column_renamed_during_the_apply_rolls_it_back(reg, src, at_terminal, 
     assert len(calls) == 2 and tree(reg) == before
 
 
-def test_a_memory_swapped_during_the_review_gains_nothing(reg, src, at_terminal):
+def test_a_memory_changed_between_the_gate_and_the_plan_is_refused(reg, src, at_terminal, monkeypatch):
     rid, run, iid = flagged(reg, src)
-    path = reg.root / "records" / (rid + ".md")
+    out = decide(reg, run, iid)
+    path, real = reg.root / "records" / (rid + ".md"), review.gt.check
     good = path.read_bytes()
-    other = good.replace(b"Acme Hosting", b"Acme Testing")
-    assert other != good
-    path.write_bytes(other)
-    seen = []
-    try:
-        out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
-    except StoreError:
-        out = None
+
+    def then_changes(*args, **kw):
+        found = real(*args, **kw)
+        path.write_bytes(good + b"\n")
+        return found
+
+    monkeypatch.setattr(review.gt, "check", then_changes)
+    result = review.apply(reg, run, out["review_sha256"])
+    assert result.applied == [] and "the memory changed while" in result.refused[0]["reasons"][0]
+    assert receipts(reg, "attest") == [] and reg.load(rid)[1]["status"] == "active"
+
+
+def test_a_memory_swapped_during_the_review_gains_nothing(reg2, src, at_terminal):
+    # A plain accept reads the target only to show it.
+    rid, run, iid = accepted_partly_backed(reg2, src)
+    path = reg2.root / "records" / (rid + ".md")
+    good, seen = path.read_bytes(), []
+    path.write_bytes(good + b"\n")
+    out = review.decide(reg2, run, accept=[iid], statements={iid: "I read it."}, confirm_successors=[iid],
+                        person=lambda phrase, what, detail=None, **k: seen.append(detail))
     path.write_bytes(good)
-    assert not seen or "(the memory changed or cannot be shown)" in seen[0]
-    if out:
-        assert "confirms_source" not in json.loads(out["path"].read_text(encoding="utf-8"))["statements"][iid]
+    assert "(the memory changed or cannot be shown)" in seen[0] and "system_of_record" not in seen[0]
+    assert "confirms_source" not in json.loads(out["path"].read_text(encoding="utf-8"))["statements"][iid]
 
 
 @pytest.mark.parametrize("change", ["other", "statement"])
