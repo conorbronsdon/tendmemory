@@ -126,6 +126,12 @@ def believed_at(store: Store, day) -> tuple:
     return out, notes
 
 
+def _was_held(store: Store, rid: str) -> bool:
+    """True when any commit on HEAD's history holds or held a file of this id."""
+    paths = ["%s/%s.md" % (d, rid) for d in RECORD_DIRS]
+    return bool(_git_text(store, "rev-list", "-1", "HEAD", "--", *paths).strip())
+
+
 def valid_at(store: Store, day) -> list:
     """Every record, active or retired, whose validity window holds `day`,
     except records retracted as never_true, which were never valid and
@@ -177,7 +183,9 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
         chain = {r.get("id") for r in _chain(store, rid)}
         if not chain and rid in {r.get("id") for r in records}:
             chain = {rid}   # held that day, and its file is gone since
-        if not chain:       # a mistyped id is not an answer about that day
+        # A mistyped id is not an answer about that day. One whose file is gone
+        # and was not held yet that day is: the answer is nothing.
+        if not chain and not (believed_at_date is not None and _was_held(store, rid)):
             raise NoRecord("no record %s" % rid)
         records = [r for r in records if r.get("id") in chain]
     return {"class": "history", "evidence": False, "notice": NOT_EVIDENCE,

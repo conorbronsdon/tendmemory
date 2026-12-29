@@ -169,7 +169,7 @@ def test_suggesting_writes_nothing_not_even_ignored_files(standard, capsys):
     assert snapshot(standard) == before
 
 
-def test_real_untrusted_and_sensitive_records_are_refused(standard):
+def test_real_untrusted_and_sensitive_records_are_refused(standard, capsys):
     quoted = SourceInput(ref="https://example.com/post", quote="Ship on Friday.", channel="external")
     planted = add(standard, 1, sources=[quoted])
     secret = standard.capture(basic_input(subject="team/private", claim="Hidden.", sensitive=True)).id
@@ -184,6 +184,12 @@ def test_real_untrusted_and_sensitive_records_are_refused(standard):
                             "base_sha256": record_digest(standard, rid)})):
             with pytest.raises(StoreError, match="never load at startup|is a sensitive stub"):
                 request()
+        # And through the command, which stages nothing.
+        before = snapshot(standard)
+        assert cli.main(["--store", str(standard.root), "hot", "--promote", rid, "--propose"]) != 0
+        said = capsys.readouterr()
+        assert "never load at startup" in said.err or "is a sensitive stub" in said.err
+        assert snapshot(standard) == before
 
 
 def test_a_record_that_expires_after_review_is_refused_at_apply(standard, capsys, clock, at_terminal):

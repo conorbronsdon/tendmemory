@@ -1278,12 +1278,47 @@ def test_an_escaped_token_is_found_wherever_a_yaml_file_holds_it(text):
     assert not gh.echoes(text.format("glpat\\x2dANOTHERvalue"), token)
 
 
-def test_text_nested_too_deeply_to_check_counts_as_holding_the_token(monkeypatch):
-    """A full scan would take minutes, whatever the recursion limit."""
+def test_many_deep_runs_stop_at_one_budget_for_the_whole_scan(monkeypatch):
+    """Each run is under the depth limit, and scanning them all is slow."""
+    import yaml
+
+    events, real = [], yaml.parse
+    monkeypatch.setattr(yaml, "parse", lambda *a, **kw: (events.append(1) or e for e in real(*a, **kw)))
+    token, run = "glpat-SENTINELdeepTOKEN000000000", "- " + "[" * 490 + "]" * 490 + "\n"
+    assert gh.token_problem(run, [token]) is None
+    events.clear()
+    assert gh.token_problem(run * 200, [token]) == gh.DEEP
+    assert len(events) < 980 * 15
+    assert gh.token_problem("- a: [1, {b: c}]\n" * 500, [token]) is None
+
+
+def test_a_reader_says_a_result_was_too_deep_to_check(monkeypatch):
+    from tendmemory.reader import Read
+
+    class GhToken(gh.RecordedTransport):
+        def active_token(self):
+            return TOKEN
+
+    for module, reader, loc in ((gl, gl.GitLabReader(_WithToken({})), MR_LOC),
+                                (gh, gh.GitHubReader(GhToken({})), "github:example-org/infra/pull/418")):
+        monkeypatch.setattr(type(reader), "_read", lambda self, locator, get: Read("[" * 200_000))
+        read = reader.read(loc)
+        assert read.text is None and read.reason == module.TOO_DEEP
+    assert gl.TOO_DEEP.startswith("GitLab read failed: ") and "too deeply" in gh.TOO_DEEP
+
+
+def test_text_nested_too_deeply_to_check_counts_as_holding_the_token():
+    """A full scan would take minutes. The limit is the scan's own: raising
+    Python's does not let 1,000 levels through."""
     import sys
     import time
 
-    monkeypatch.setattr(sys, "getrecursionlimit", lambda: 1_000_000)
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(20_000)
+    try:
+        assert gh.token_problem("a: " + "[" * 1000 + "]" * 1000, ["glpat-SENTINELdeepTOKEN000000000"]) == gh.DEEP
+    finally:
+        sys.setrecursionlimit(before)
     start = time.monotonic()
     for text in ("[" * 200_000, "- " * 200_000, "{a: " * 200_000):
         assert gh.echoes(text, "glpat-SENTINELdeepTOKEN000000000")

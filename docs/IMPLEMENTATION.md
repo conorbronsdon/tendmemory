@@ -2964,7 +2964,8 @@ N+7 (lane gl). **Hostile responses are refused before they are parsed or
     one transport never see or clear each other's) and the current one, both in the rendered text and in every string, keys
     included, decoded from it (JSON escapes a `"` or `\` in a token, and a
     selector decodes it back; the GitHub reader checks a blob's JSON or
-    YAML strings the same way, walking each shared container once): the read fails with a fixed reason, so the token cannot reach
+    YAML strings the same way, and refuses one nested too deeply to check, or
+    with too many deep runs, for a reason of its own): the read fails with a fixed reason, so the token cannot reach
     a pointer's output, a record or a receipt. A test captures valid
     records first, then sweeps output, receipts and store files for a
     sentinel token across hostile answers, asserting each command reached
