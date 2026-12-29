@@ -380,21 +380,25 @@ def _string(node):
 
 
 def _type(node):
-    """A note's type as text. A list is shown as one, so it matches no known type."""
+    """A note's type as text. A list, an empty one too, is shown as one, so it
+    matches no known type. Past five entries it says it goes on."""
     if isinstance(node, yaml.SequenceNode):
-        return "[%s]" % ", ".join(_string(item) or "?" for item in node.value[:5]) if node.value else None
+        shown = [_string(item) or "?" for item in node.value[:5]]
+        return "[%s]" % ", ".join(shown + ["..."] * (len(node.value) > 5))
     return _string(node)
 
 
 def _size(path, name):
-    """How many bytes the survey reads of this file: none of a link, a
-    hard-linked file, one over the reader's limit or one whose name is
+    """How many bytes the survey reads of this file: none of the index, a
+    link, a hard-linked file, one over the reader's limit or one whose name is
     withheld, which it only counts."""
     try:
         _check_text(name)
     except (StoreError, ValueError):
         return 0
     info = path.lstat()
+    if path.name.casefold() == _INDEX_FILE:
+        return 0
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
         return 0
     return info.st_size
@@ -423,7 +427,13 @@ def _note(store, root, name, budget, work):
         _check_text(name)
         path = _local(store, root, name)
         info = path.stat()
-        if not path.is_file() or info.st_nlink != 1 or info.st_size > MAX_BYTES:
+        if not path.is_file() or info.st_nlink != 1:
+            return withheld, size
+        row = dict(withheld, source=name, kind="untyped")
+        folded = path.name.casefold()
+        if folded == _INDEX_FILE:  # only counted, so it is not even read
+            return dict(row, kind="index"), size
+        if info.st_size > MAX_BYTES:
             return withheld, size
         read = root.read(name)
         size = max(info.st_size, len(read.text.encode("utf-8")) if read.ok else 0)
@@ -431,10 +441,6 @@ def _note(store, root, name, budget, work):
             raise _OverBudget
         if not read.ok:
             return withheld, size
-        row = dict(withheld, source=name, kind="untyped")
-        folded = path.name.casefold()
-        if folded == _INDEX_FILE:  # only counted, so nothing in it can be shown
-            return dict(row, kind="index"), size
         if gate._history_class(read.text):
             return withheld, size
         _check_text(read.text)

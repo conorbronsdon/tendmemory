@@ -657,10 +657,12 @@ def test_no_contradiction_notice_when_the_curator_is_on_or_nothing_is_staged(sst
     note(description='"dana\\u0040example.com"'),
     "---\nname: a\n",
     "```\nopen\n",
-])
+    "- one\n" * (imports.MAX_BYTES // 6 + 1),  # too large for a note
+    "\udcff",  # not UTF-8
+], ids=["address", "escaped-address", "open-frontmatter", "open-fence", "large", "not-utf-8"])
 def test_by_note_counts_the_index_whatever_it_holds(sstore, src, monkeypatch, capsys, text):
     (src / "memory").mkdir()
-    (src / "memory" / "MEMORY.md").write_text(text, encoding="utf-8")
+    (src / "memory" / "MEMORY.md").write_text(text, encoding="utf-8", errors="surrogateescape")
     report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
     assert report["counts"]["index"] == 1 and report["counts"]["withheld"] == 0
     assert report["notes"] == [{"source": "memory/MEMORY.md", "kind": "index", "type": None, "name": None,
@@ -675,6 +677,18 @@ def test_by_note_shows_a_type_given_as_a_list(sstore, src, monkeypatch, capsys, 
     assert (row["kind"], row["type"]) == ("untyped", "[feedback, user, ?]")
     assert cli.main(["import", "memory", "--by-note"]) == 0
     assert "untyped  [feedback, user, ?] memory/one.md" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("given, shown", [
+    ("[]", "[]"),
+    ("[project, project, project, project, project, feedback]", "[project, project, project, project, project, ...]"),
+])
+def test_by_note_never_sorts_by_part_of_a_list(sstore, src, given, shown):
+    (src / "memory").mkdir()
+    (src / "memory" / "one.md").write_text(
+        "---\ntype: %s\nmetadata:\n  type: feedback\n---\nText.\n" % given, encoding="utf-8")
+    (row,) = imports.survey(sstore, "memory")["notes"]
+    assert (row["kind"], row["type"]) == ("untyped", shown)
 
 
 def test_by_note_counts_a_junction_named_like_a_note_as_withheld(sstore, src, tmp_path):
