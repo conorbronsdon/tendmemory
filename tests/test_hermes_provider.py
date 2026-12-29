@@ -41,6 +41,7 @@ def test_fresh_reads_withhold_changed_evidence(plugin, sstore, src):
     assert {s["name"] for s in provider.get_tool_schemas()} == {"tendmemory_recall", "tendmemory_get"}
     assert "pending approval" in call(provider, "tendmemory_get", id=rid)["result"]
     assert "pending approval" in call(provider, "tendmemory_recall", query="Acme")["result"]
+    assert call(provider, "tendmemory_get", id="bad id") == {"error": "Unknown tool or arguments"}
     assert "error" in call(provider, "tendmemory_get", id=rid, fresh=False)
     assert "error" in call(provider, "tendmemory_capture", claim="unsafe")
     write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})

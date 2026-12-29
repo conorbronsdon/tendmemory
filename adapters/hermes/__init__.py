@@ -90,6 +90,10 @@ class TendMemoryProvider(MemoryProvider):
                 "params": {"name": tool_name.removeprefix("tendmemory_"),
                            "arguments": {**args, "fresh": True, "resolve": True}},
             })
+            if "error" in response:
+                if response["error"]["code"] == -32602:
+                    return json.dumps({"error": "Unknown tool or arguments"})
+                return json.dumps({"error": "Provider unavailable"})
             result = response["result"]
             if not result["isError"]:
                 return json.dumps({"result": result["content"][0]["text"]})
