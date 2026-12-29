@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from tendmemory import curate
+from tendmemory import curate, gate
 from tendmemory.proposals import load_run, record_digest
 from tendmemory.store import StoreError
 
@@ -285,22 +285,25 @@ def counted(monkeypatch):
 
 
 def _flags(store, refs):
-    rid = store.capture(basic_input()).id
-    return [{"action": "flag", "target": rid, "base_sha256": record_digest(store, rid), "reasoning": "Differs, %s." % ref,
-             "evidence": [{"ref": ref, "select": {"kind": "heading", "heading": "Note"}}]} for ref in refs]
+    pair = [store.capture(basic_input(id=rid, subject="x/" + rid, claim=claim)).id for rid, claim in (
+        ("rule-a", "Always squash commits before merging."), ("rule-b", "Never squash commits; keep every commit."))]
+    cites = [{"id": rid, "sha256": record_digest(store, rid)} for rid in pair]
+    return [{"action": "flag", "target": pair[0], "base_sha256": cites[0]["sha256"], "cites": cites,
+             "reasoning": "Differs, %s." % ref, "evidence": [{"ref": ref, "select": {"kind": "heading", "heading": "Note"}}]} for ref in refs]
 
 
 def test_a_proposal_over_the_source_read_budget_is_refused_unread(sstore, src, counted):
     refs = ["notes/%d.md" % n for n in range(4)]
     write_files(src, {ref: "# Note\n\nText %s.\n" % ref for ref in refs})
     proposals = _flags(sstore, refs)
+    sstore.config_change("curators.contradiction", "on")
     sstore.config_change("curation.source_reads", "2")
     # The same locator again costs nothing more.
     proposals.insert(1, dict(proposals[0], reasoning="Another reason."))
     counted.clear()
     result = curate.curate(sstore, "contradiction", proposals=proposals)
     assert [i["evidence"][0]["ref"] for i in result.items] == [refs[0], refs[0], refs[1]]
-    assert set(counted) == set(refs[:2])
+    assert counted == refs[:2]
     assert [r["index"] for r in result.rejected] == [4, 5]
     assert all("may read 2 sources (curation.source_reads)" in r["reasons"][0] for r in result.rejected)
     assert pass_receipts(sstore)[-1]["counts"]["reads"] == 2
@@ -316,6 +319,37 @@ def test_evidence_the_selection_already_read_costs_nothing_more(sstore, src, cou
         dict(base, reasoning="The row changed.", evidence=[{"ref": "ops/approvals.md", "select": dict(ACME_ROW)}]),
         dict(base, reasoning="Another file.", evidence=[
             {"ref": "notes/other.md", "select": {"kind": "heading", "heading": "Note"}}])])
-    assert set(counted) == {"ops/approvals.md"}
+    assert counted == ["ops/approvals.md"]  # once, so the gate judged the text the selection read
     assert [(r["origin"], r["index"]) for r in result.rejected] == [("runtime", 2)]
     assert result.items and pass_receipts(sstore)[-1]["counts"]["reads"] == 1
+
+
+def test_a_file_read_for_a_record_that_did_not_fit_is_counted(sstore, src, counted):
+    rid = sstore.capture(selected_input()).id
+    other = sstore.capture(basic_input()).id
+    write_files(src, {"notes/other.md": "# Note\n\nText.\n"})
+    sstore.config_change("curation.source_reads", "1")
+    size = curate._tokens(curate.select(sstore, "rot")["selected"][0])
+    counted.clear()
+    curate.curate(sstore, "rot", budget_tokens=0, proposals=[
+        {"action": "flag", "target": x, "base_sha256": record_digest(sstore, x), "reasoning": "Another file.",
+         "evidence": [{"ref": "notes/other.md", "select": {"kind": "heading", "heading": "Note"}}]}
+        for x in (rid, other)])
+    assert size and len(counted) <= 1 and pass_receipts(sstore)[-1]["counts"]["reads"] == len(counted)
+
+
+def test_a_successors_pointer_is_reserved_with_the_evidence():
+    named = {"evidence": [{"ref": "a.md"}], "successor": {"pointer": {"ref": "b.md"}}}
+    assert curate._evidence_refs(named) == {"a.md", "b.md"}
+    assert curate._evidence_refs(dict(named, evidence=[{"ref": "a.md"}] * (gate.MAX_EVIDENCE + 1))) == {"b.md"}
+    for odd in (None, [], {"successor": []}, {"successor": {"pointer": "b.md"}}, {"evidence": [{"ref": 1}, 2]}):
+        assert curate._evidence_refs(odd) == set()
+
+
+def test_two_spellings_of_one_file_are_one_read(sstore, monkeypatch, counted):
+    monkeypatch.setattr(gate, "_canonical_ref", lambda store, ref: ref.casefold())
+    reads = gate.PassReads(sstore).limited(1)
+    assert reads.fits({"Ops/Approvals.md", "ops/approvals.md"}) and not reads.fits({"ops/approvals.md", "b.md"})
+    first = reads.read("ops/approvals.md")
+    assert first.ok and reads.read("Ops/Approvals.md") is first and counted == ["ops/approvals.md"]
+    assert not reads.read("b.md").ok and reads.spent == 1 and counted == ["ops/approvals.md"]

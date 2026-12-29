@@ -166,31 +166,46 @@ class MemoryIndex:
 
 
 class PassReads:
-    """The sources one curation pass reads for its evidence, counted against
-    `curation.source_reads` with the ones its selection read. Each locator is
-    read once. One the selection already read costs nothing more."""
+    """The files one curation pass reads, for its selection and then for the
+    gate, each once under any spelling. The selection keeps to its own
+    allowance. From `limited` on, a new file is read only within
+    `curation.source_reads`, which every file read so far counts against."""
 
-    def __init__(self, store, limit, spent, seen):
-        self.root, self.limit, self.spent, self.seen = store.source_root(), limit, spent, set(seen)
-        self.kept = {}
+    def __init__(self, store):
+        self.store, self.root, self.limit = store, store.source_root(), None
+        self.kept, self.names = {}, {}
 
     def __getattr__(self, name):
         return getattr(self.root, name)
 
+    def limited(self, limit) -> PassReads:
+        self.limit = limit
+        return self
+
+    @property
+    def spent(self) -> int:
+        return len(self.kept)
+
+    def _name(self, ref):
+        if ref not in self.names:
+            try:
+                self.names[ref] = _canonical_ref(self.store, ref)
+            except (OSError, ValueError, RuntimeError):
+                self.names[ref] = ref
+        return self.names[ref]
+
     def fits(self, refs) -> bool:
-        return self.spent + len({r for r in refs if is_local_ref(r)} - self.seen) <= self.limit
+        return len(self.kept.keys() | {self._name(r) for r in refs if is_local_ref(r)}) <= max(self.limit, self.spent)
 
     def read(self, ref, subject=None):
         if not is_local_ref(ref):  # a pass is offline: nothing is read
             return self.root.read(ref, subject)
-        if ref not in self.kept:
-            if ref not in self.seen:
-                if self.spent >= self.limit:
-                    return Read(None, BUDGET_SPENT)
-                self.spent += 1
-                self.seen.add(ref)
-            self.kept[ref] = self.root.read(ref, subject)
-        return self.kept[ref]
+        name = self._name(ref)
+        if name not in self.kept:
+            if self.limit is not None and self.spent >= self.limit:
+                return Read(None, BUDGET_SPENT)
+            self.kept[name] = self.root.read(ref, subject)
+        return self.kept[name]
 
 
 @dataclass

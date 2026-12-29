@@ -454,12 +454,16 @@ def _lint_proposals(store) -> list:
 
 
 def _evidence_refs(p) -> set:
-    """The locators a proposal's evidence names, before any shape check. A list
-    the gate refuses for its length needs no read."""
-    raw = p.get("evidence") if isinstance(p, dict) else None
-    if not isinstance(raw, list) or len(raw) > gt.MAX_EVIDENCE:
+    """The locators the gate may read for a proposal, its evidence and its
+    successor's pointer, before any shape check. An evidence list the gate
+    refuses for its length needs no read."""
+    if not isinstance(p, dict):
         return set()
-    return {e["ref"] for e in raw if isinstance(e, dict) and isinstance(e.get("ref"), str)}
+    raw, successor = p.get("evidence"), p.get("successor")
+    named = raw if isinstance(raw, list) and len(raw) <= gt.MAX_EVIDENCE else []
+    if isinstance(successor, dict):
+        named = [*named, successor.get("pointer")]
+    return {e["ref"] for e in named if isinstance(e, dict) and isinstance(e.get("ref"), str)}
 
 
 def _rejection_summary(origin, n, p) -> dict:
@@ -663,7 +667,15 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         # Every read of this pass is guarded like Store.load: refused mid-restore,
         # and refused at the end if a restore ran while it read.
         epoch = store._read_begin()
-        chosen = select(store, curator, budget_tokens)
+        # The selection's reads and the gate's come out of one budget. rot and
+        # lineage are the curators whose selection reads sources.
+        reads, offline = gt.PassReads(store), store._shared_root
+        if curator in ("rot", "lineage"):
+            store._shared_root = reads
+        try:
+            chosen = select(store, curator, budget_tokens)
+        finally:
+            store._shared_root = offline
         limited = flag_only(store, curator)
         if conflict_gone is not None or plan_id is not None:
             if curator != "contradiction" or proposals is not None or not conflict_gone:
@@ -682,10 +694,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         ctx = gt.GateContext.for_curate(store, curator, selection=None)
         rctx = gt.GateContext.for_curate(store, curator, selection=selection)
         rctx.memory = ctx.memory
-        # The gate's evidence reads come out of the same budget as the selection's.
-        reads = ctx.sources = rctx.sources = gt.PassReads(
-            store, chosen["budget"]["source_reads"], chosen["reads"],
-            [r["ref"] for entry in chosen["selected"] for r in entry.get("reads") or []])
+        ctx.sources = rctx.sources = reads.limited(chosen["budget"]["source_reads"])
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
         adding, rctx.reserved, holding = _pending_adds(store) if curator == "pattern" else ({}, set(), [])
