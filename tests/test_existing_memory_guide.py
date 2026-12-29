@@ -229,7 +229,7 @@ def test_a_session_that_printed_the_notes_cannot_capture_them_as_its_own(tmp_pat
         monkeypatch.setenv("TENDMEM_TRANSCRIPT_FORMAT", "claude-code")
         assert main(capture + ["--subject", "project/build/" + tool.lower()]) == 0
         assert (warning in capsys.readouterr().err) == tainted
-        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith(tool.lower())]
+        record, = [r.record for _, r in store.iter_eligible() if r.record["subject"].endswith("/" + tool.lower())]
         assert record["authority"] == ("untrusted" if tainted else "agent_report")
     # Tend's own format: shell output is outside content only where the turn says so.
     mark = re.search(r'`"external": true`', GUIDE).group(0).strip("`")
@@ -268,8 +268,9 @@ def test_forty_shared_characters_are_the_limit_the_guide_gives(tmp_path, monkeyp
         assert main(capture + ["--subject", "a/b/n%d" % shared, "--claim", "Zz " + page[:shared] + " zz"]) == 0
         record, = [r.record for _, r in store.iter_eligible() if r.record["subject"] == "a/b/n%d" % shared]
         assert record["authority"] == label, shared
-    assert not restatement.tainted("Zz", [note[:short - 1]], [note])
-    assert restatement.tainted("Zz", [note[:short]], [note])
+    quote = note[4:4 + short]
+    assert len(quote.strip()) == short
+    assert not restatement.tainted("Zz", [quote[:-1]], [note]) and restatement.tainted("Zz", [quote], [note])
 
 
 def test_a_wrong_label_is_corrected_as_the_guide_says(tmp_path, monkeypatch, capsys):
@@ -297,12 +298,12 @@ def test_a_wrong_label_is_corrected_as_the_guide_says(tmp_path, monkeypatch, cap
     assert label == "agent_report" and shlex.split(withdraw)[4] == rid
     assert load("--external-source") != 0  # the subject is held until the withdrawal
     assert main(shlex.split(withdraw)[1:]) == 0
-    answers = iter(["1", ""])
+    answers = iter(["1", "", "It was loaded with the wrong label."])
     monkeypatch.setattr(person, "is_interactive", lambda: True)
     monkeypatch.setattr(person, "show", lambda text: None)
     monkeypatch.setattr(person, "ask", lambda prompt: prompt.rsplit("Type ", 1)[1].split(" to ")[0]
                         if "Type " in prompt else next(answers))
-    assert main(shlex.split(review)[1:]) == 0
+    assert main(shlex.split(review)[1:]) == 0 and not list(answers)
     assert labels() == []
     capsys.readouterr()
     assert load("--external-source") == 0, capsys.readouterr().err

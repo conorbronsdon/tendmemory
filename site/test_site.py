@@ -30,7 +30,7 @@ REPO_ROOT = build_site.REPO_ROOT
 def pictures(page: str) -> set[str]:
     """Every address in the home page that names a file in an art/ folder, as
     a path from the top of the site."""
-    return {urljoin(build_site.SITE_ORIGIN + "/", address).removeprefix(build_site.SITE_ORIGIN + "/")
+    return {urljoin(build_site.SITE_ORIGIN, address).removeprefix(build_site.SITE_ORIGIN)
             for address in re.findall(r'[^\s",]*\bart/[^\s",]+', page)}
 
 
@@ -44,8 +44,7 @@ def on_a_phone(page: str) -> str:
     if '<body class="reading">' in page:
         hidden = [('<nav id="filters"', "</nav>"), ('<section class="list"', "</section>")]
     for start, end in hidden:
-        before, rest = page.split(start, 1)
-        page = before + rest.split(end, 1)[1]
+        page = re.sub(re.escape(start) + ".*?" + re.escape(end), "", page, count=1, flags=re.S)
     return page
 
 
@@ -200,7 +199,10 @@ class RealRepoBuild(unittest.TestCase):
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             self.assertTrue((self.out / name).is_file())
         # Every picture the page names is served, and every picture served is used.
-        self.assertEqual(pictures(home), {"art/" + p.name for p in (self.out / "art").iterdir()})
+        art = REPO_ROOT / "site/art"
+        served = {"art/" + p.relative_to(art).as_posix() for p in art.rglob("*") if p.is_file()}
+        self.assertEqual(pictures(home), served)
+        self.assertTrue(all((self.out / name).is_file() for name in served))
         self.assertEqual(pictures('<img src="/missing/art/a.jpg" srcset="art/b.jpg 1x, ./art/c.jpg 2x">'
                                   '<meta content="https://tendmemory.com/art/d.jpg">'),
                          {"missing/art/a.jpg", "art/b.jpg", "art/c.jpg", "art/d.jpg"})
