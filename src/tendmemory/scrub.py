@@ -42,7 +42,7 @@ RESIDUE = (
     "every remote in remotes.jsonl, until everything on it that holds the old history is replaced or "
     "deleted, and the host's backups",
     "any other place this store was pushed. remotes.jsonl holds one `url` per remote, from git's config at "
-    "the times tendmem read it. It does not cover push URLs, files in .git/remotes or .git/branches, or a "
+    "the times tendmem read it. It does not cover the other addresses of a remote with several, push URLs, files in .git/remotes or .git/branches, or a "
     "push straight to a URL",
     "backups and sync copies of this store made before the scrub",
     "session transcripts and model provider logs that held the text",
