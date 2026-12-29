@@ -128,7 +128,7 @@ MOVED = FAIL + "the issue was moved to another project; read it where it now is"
 THREAD_CHANGED = FAIL + "the issue or its comments changed while the comments were read"
 UNSTABLE_ORDER = (FAIL + "comments created at the same time fall across a page boundary, and GitLab "
                   "orders them by time alone, so paging could repeat one and skip another")
-TOKEN_ECHOED, TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
+TOKEN_ECHOED, TOKEN_TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
 BAD_LOCATOR = FAIL + "not a GitLab locator this reader accepts"
 NOT_TEXT = FAIL + "the recorded result is not UTF-8 text"
 

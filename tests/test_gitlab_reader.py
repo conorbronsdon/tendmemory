@@ -1292,6 +1292,16 @@ def test_many_deep_runs_stop_at_one_budget_for_the_whole_scan(monkeypatch):
     assert gh.token_problem("- a: [1, {b: c}]\n" * 500, [token]) is None
 
 
+@pytest.mark.parametrize("start,end", [("[", "]"), ('{"a":', "}")], ids=["array", "object"])
+def test_json_has_the_same_depth_limit(start, end):
+    token = "glpat-SENTINELdeepTOKEN000000000"
+    text = '%s"glpat\\u002d%s"%s'
+    at, past = [(start * n, "%s", end * n) for n in (gh._DEEPEST, gh._DEEPEST + 1)]
+    assert gh.token_problem(text % at % "SENTINELdeepTOKEN000000000", [token]) == gh.ECHOED
+    assert gh.token_problem(text % at % "ANOTHERvalue", [token]) is None
+    assert gh.token_problem(text % past % "ANOTHERvalue", [token]) == gh.DEEP
+
+
 def test_a_reader_says_a_result_was_too_deep_to_check(monkeypatch):
     from tendmemory.reader import Read
 
@@ -1303,8 +1313,10 @@ def test_a_reader_says_a_result_was_too_deep_to_check(monkeypatch):
                                 (gh, gh.GitHubReader(GhToken({})), "github:example-org/infra/pull/418")):
         monkeypatch.setattr(type(reader), "_read", lambda self, locator, get: Read("[" * 200_000))
         read = reader.read(loc)
-        assert read.text is None and read.reason == module.TOO_DEEP
-    assert gl.TOO_DEEP.startswith("GitLab read failed: ") and "too deeply" in gh.TOO_DEEP
+        assert read.text is None and read.reason == module.TOKEN_TOO_DEEP
+    assert gl.TOKEN_TOO_DEEP.startswith("GitLab read failed: ") and "too deeply" in gh.TOKEN_TOO_DEEP
+    # The limit on an API response's own nesting keeps its reason: no token need have been sent.
+    assert "levels deep" in gl.TOO_DEEP and "token" not in gl.TOO_DEEP
 
 
 def test_text_nested_too_deeply_to_check_counts_as_holding_the_token():

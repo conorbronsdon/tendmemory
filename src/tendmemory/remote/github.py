@@ -86,7 +86,7 @@ BAD_LOCATOR = FAIL + "not a GitHub locator this reader accepts"
 NOT_TEXT = FAIL + "the file is not UTF-8 text"
 ECHOED = "the response holds the token it was sent with, so no part of it is used"
 DEEP = "the response is nested too deeply to check for the token it was sent with, so no part of it is used"
-TOKEN_ECHOED, TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
+TOKEN_ECHOED, TOKEN_TOO_DEEP = FAIL + ECHOED, FAIL + DEEP
 NOT_A_FILE = FAIL + "the path is not a regular file at that ref (a symlink, a submodule or a directory)"
 
 
@@ -280,12 +280,16 @@ def _decoded_strings(text: str):
         except Exception:  # noqa: BLE001 - not YAML from here on: nothing more decodes from it
             pass
         return
+    stack = [(stack.pop(), 0)]
     while stack:
-        value = stack.pop()
+        value, depth = stack.pop()
         if isinstance(value, str):
             yield value
         elif isinstance(value, (list, tuple)):
-            stack.extend(value)
+            depth += isinstance(value, list)  # an object is a list of pairs, and a pair is no level
+            if depth > _DEEPEST:
+                raise RecursionError
+            stack.extend((v, depth) for v in value)
 
 
 def echoes(text: str, token) -> bool:
