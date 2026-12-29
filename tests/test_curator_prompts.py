@@ -36,7 +36,8 @@ def test_the_rot_prompts_example_passes_the_gate_as_written(sstore, src):
     assert item.get("downgraded_from", item["action"]) == "supersede"
     change = item.get("original", item)
     assert change["valid_to"] == "2026-11-30"
-    assert change["successor"]["claim"] == "The Acme Hosting migration was approved on 2026-11-30."
+    assert change["successor"]["claim"] == (
+        "The register lists Acme Hosting as Approved, dated 2026-11-30.")
 
 
 @pytest.mark.parametrize("change", [

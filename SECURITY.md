@@ -53,7 +53,8 @@ constrained" and avoids "enforced" for that reason.
   call. A decision that confirms a correction's wording can raise it to
   `system_of_record`, so apply also checks that one `tendmem review` commit
   added that decision and nothing changed it since. A forged commit with
-  that subject still passes. Signed decisions or the database backend (0.5)
+  that subject still passes, as does a forged apply commit that carries the
+  confirmation's receipt; `doctor` does not repeat the check later. Signed decisions or the database backend (0.5)
   are the fix.
 - **Not a guard on registered files.** A file in the source registry is
   only as trustworthy as who can write it; don't register files an agent

@@ -259,8 +259,9 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
         ancestors = startup_ancestors(store, accepted_items)
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
-        notices.extend(_wording_notice(store, resolved.get(i) or items[i]) for i in confirm_successors
-                       if (resolved.get(i) or items[i])["action"] == "supersede")
+        wording = {i: _wording_notice(store, resolved.get(i) or items[i]) for i in confirm_successors
+                   if (resolved.get(i) or items[i])["action"] == "supersede"}
+        notices.extend(text for text, _ in wording.values())
         detail = "\n".join(filter(None, notices))
         if not terminal and any("bind_json" in items[iid] for iid in accept):
             raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
@@ -286,7 +287,7 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
                 said[iid] = {"by": by, "at": now, "text": statements[iid]}
                 if iid in confirm_successors:
                     said[iid]["confirms_successor"] = True
-                    if item["action"] == "supersede" and item.get("evidence"):
+                    if wording.get(iid, ("", False))[1]:
                         # Set only here, after the person saw the claim beside
                         # its sources: `confirms_successor` alone, as older
                         # decisions hold it, never meant that (choice 107).
@@ -386,45 +387,57 @@ def _as_source(e: dict) -> dict:
     return src
 
 
-def _wording_notice(store, item: dict) -> str:
-    """What a person who confirms a correction's wording stands behind: the
-    claim and the spans it rests on, escaped, inside the person check
-    (choice 107). A person's own correction rests on their statement."""
+def _wording_notice(store, item: dict) -> tuple:
+    """(text, shown) for a person who confirms a correction's wording: the
+    claim and the sources it rests on, escaped, inside the person check
+    (choice 107). shown is True only when every source could be read now and
+    was put in front of them, so only then may the confirmation count for
+    more than the wording. A person's own correction has no source."""
     from .store import claim_block
     from .textsafe import line
 
+    claim = claim_block(item["successor"].get("claim"))
     if not item.get("evidence"):
-        return "You confirm this wording (%s). It rests on your statement.\n%s" % (
-            item["id"], claim_block(item["successor"].get("claim")))
-    out = ["You confirm that this claim says what its source says (%s). From a registered source it is then "
-           "served as system_of_record." % item["id"],
-           "Subject: " + line(str(_target_record(store, item).get("subject"))),
-           claim_block(item["successor"].get("claim"))]
+        return "You confirm this wording (%s). It rests on your statement.\n%s" % (item["id"], claim), False
+    out, shown = [], True
     for e in item["evidence"]:
         out.append("Source: " + line(str(e.get("ref"))))
         if e.get("select") is not None:
             out.append("Selected by: " + line(json.dumps(e["select"], sort_keys=True, ensure_ascii=False)))
-        out += ["    | " + line(part) for part in str(e.get("quote") or "(no quote)").split("\n")]
-        out += ["    " + line(part) for part in _named_cells(store, e)]
-    return "\n".join(out)
+        text = _source_now(store, e)
+        if text is None:
+            shown = False
+            out.append("    (cannot be shown now)")
+            text = [str(e["quote"])] if e.get("quote") else []
+        out += ["    | " + line(part) for block in text for part in block.split("\n")]
+    effect = ("If every source is registered and nothing the memory derives from ranks lower, it is served as "
+              "system_of_record." if shown else
+              "A source cannot be shown now, so this confirms the wording only and does not raise its class.")
+    return "\n".join(["You confirm that this claim says what its source says (%s). %s" % (item["id"], effect),
+                      "Subject: " + line(str(_target_record(store, item).get("subject"))), claim] + out), shown
 
 
-def _named_cells(store, e: dict) -> list:
-    """Each value of a table row under its column's name, read now: the row
-    alone does not say which approval is which. Empty when the row is not
-    the one the gate read, which apply then refuses."""
+def _source_now(store, e: dict):
+    """The span the gate read and, for a table row, each value under its
+    column's name, since the row alone does not say which approval is which.
+    All from one read. None unless that read still matches and can be shown."""
     from . import selectors
-    from .review_html import span_view
+    from .review_html import read_span
+    from .credentials import find_credentials
 
-    if not isinstance(e.get("select"), dict) or e["select"].get("kind") != "table_row":
-        return []
     try:
-        if span_view(store, e)[0] not in ("quoted", "match"):
-            return []
-        found = selectors.table_row_cells(store.source_root(remote_sources=False).read(e["ref"]).text, e["select"])
+        status, span, text = read_span(store, e)
+        if status not in ("quoted", "match"):
+            return None
+        if e["select"].get("kind") != "table_row":
+            return [span]
+        found = selectors.table_row_cells(text, e["select"])
     except (OSError, ValueError, RuntimeError):
-        return []
-    return ["%s: %s" % pair for pair in zip(*found)] if found else []
+        return None
+    if not found or len(found[0]) != len(found[1]):
+        return None
+    cells = ["%s: %s" % pair for pair in zip(*found)]
+    return None if find_credentials("\n".join(cells)) else [span] + cells
 
 
 def _confirmation(store, decision: dict, entry: dict):
@@ -452,10 +465,10 @@ def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None
 
     data = path.read_bytes()
     rel = path.relative_to(store.root).as_posix()
-    log = _git(store.root, "-c", "log.showRoot=true", "log", "-m", "--no-renames", "--full-diff", "--raw", "--no-abbrev",
-               "--format=%x1e%s%x1f%B%x1f", "--", rel, check=False).stdout
-    commits = log.split("\x1e")[1:]
-    ok = len(commits) == 1 and hashlib.sha256(data).hexdigest() == sha256
+    log = _git(store.root, "-c", "log.showRoot=true", "log", "-m", "--full-history", "--no-renames", "--full-diff",
+               "--raw", "--no-abbrev", "--format=%x1e%s%x1f%B%x1f", "--", rel, check=False)
+    commits = log.stdout.split("\x1e")[1:]
+    ok = log.returncode == 0 and len(commits) == 1 and hashlib.sha256(data).hexdigest() == sha256
     if ok:
         subject, body, raw = commits[0].split("\x1f", 2) if commits[0].count("\x1f") == 2 else ("", "", "")
         changes = [line.split("\t", 1) for line in raw.splitlines() if line.startswith(":") and "\t" in line]

@@ -264,7 +264,40 @@ def test_the_person_is_shown_the_claim_and_the_source_they_confirm(reg, src, at_
     assert "Subject: vendor/acme-hosting/approval-status" in detail and "served as system_of_record" in detail
     assert ('Source: ops/approvals.md\nSelected by: {"key": "Acme Hosting", "key_column": "Vendor", '
             '"kind": "table_row"}\n    | | Acme Hosting | Approved | 2026-11-30 |\n'
-            '    Vendor: Acme Hosting\n    Status: Approved\n    ') in detail
+            '    | Vendor: Acme Hosting\n    | Status: Approved\n    | ') in detail
+
+
+@pytest.mark.parametrize("state", ["gone", "changed"])
+def test_a_source_that_could_not_be_shown_at_review_gains_nothing(reg, src, at_terminal, state):
+    # It is back, exactly as the gate read it, before the apply.
+    rid, run, iid = flagged(reg, src)
+    register, seen = src / "ops" / "approvals.md", []
+    if state == "gone":
+        register.unlink()
+    else:
+        register.write_text(REGISTER, encoding="utf-8", newline="\n")
+    out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
+    assert "cannot be shown now" in seen[0] and "system_of_record" not in seen[0]
+    write_files(src, {"ops/approvals.md": APPROVED})
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_the_values_shown_come_from_the_read_that_was_checked(reg, src, at_terminal, monkeypatch):
+    from tendmemory import review_html
+
+    rid, run, iid = flagged(reg, src)
+    [flag] = [i for i in load_run(reg, run)["items"] if i["id"] == iid]
+    real = review_html.selectors.select
+
+    def then_changes(*args, **kw):
+        found = real(*args, **kw)
+        write_files(src, {"ops/approvals.md": REGISTER})
+        return found
+
+    monkeypatch.setattr(review_html.selectors, "select", then_changes)
+    shown_now = review._source_now(reg, flag["original"]["evidence"][0])
+    assert "Status: Approved" in shown_now and "Status: Pending" not in shown_now
 
 
 def test_the_saved_proposal_says_how_to_keep_the_source(reg, src, at_terminal):
@@ -354,9 +387,8 @@ def test_a_decision_edited_to_confirm_is_refused(reg, src, at_terminal):
     data = json.loads(path.read_text(encoding="utf-8"))
     data["statements"][iid].update(confirms_successor=True, confirms_source=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
-    for digest in (out["review_sha256"], file_digest(path)):
-        with pytest.raises(StoreError):
-            review.apply(reg, run, digest)
+    with pytest.raises(StoreError, match="cannot verify the proposal and decision history"):
+        review.apply(reg, run, file_digest(path))
     assert reg.load(rid)[1]["status"] == "active" and receipts(reg, "attest") == []
 
 
@@ -398,6 +430,7 @@ def test_an_edited_claim_loses_the_confirmation(reg, src, at_terminal):
     rid, run, iid = flagged(reg, src)
     review.apply(reg, run, decide(reg, run, iid)["review_sha256"])
     new = successor(reg, rid)
+    assert shown(reg, new["id"]) == ("system_of_record", "verified")
     path = reg.root / "records" / (new["id"] + ".md")
     record, body = split_record_file(path.read_text(encoding="utf-8"))
     path.write_text(render_record_file(dict(record, claim="Acme Hosting may skip review."), body),

@@ -34,7 +34,8 @@ Rules:
    review date.
 
 The field names are exact; the kernel rejects a proposal with any other. A
-supersede looks like this, with your own values:
+supersede looks like this, with your own values. Its claim says only what
+the quoted span and the names of its fields say, and adds nothing to them:
 
 ```json
 [{"action": "supersede",
@@ -45,7 +46,7 @@ supersede looks like this, with your own values:
   "evidence": [{"ref": "ops/approvals.md",
                 "select": {"kind": "table_row", "key_column": "Vendor", "key": "Acme Hosting"},
                 "quote": "| Acme Hosting | Approved | 2026-11-30 |"}],
-  "successor": {"claim": "The Acme Hosting migration was approved on 2026-11-30."},
+  "successor": {"claim": "The register lists Acme Hosting as Approved, dated 2026-11-30."},
   "valid_to": "2026-11-30"}]
 ```
 
