@@ -169,14 +169,16 @@ class PassReads:
     """The files one curation pass reads, for its selection and then for the
     gate, each once under any spelling. The selection keeps to its own
     allowance. From `limited` on, a new file is read only within
-    `curation.source_reads`, which every file read so far counts against."""
+    `curation.source_reads`, which every file read so far counts against. A
+    flag due a recheck is selected ahead of that budget (choice 87), so its
+    reads can pass it, and then the gate reads no new file."""
 
     def __init__(self, store):
-        self.store, self.root, self.limit = store, store.source_root(), None
+        self.store, self.reader, self.limit = store, store.source_root(), None
         self.kept, self.names = {}, {}
 
     def __getattr__(self, name):
-        return getattr(self.root, name)
+        return getattr(self.reader, name)
 
     def limited(self, limit) -> PassReads:
         self.limit = limit
@@ -188,10 +190,13 @@ class PassReads:
 
     def _name(self, ref):
         if ref not in self.names:
+            self.names[ref] = ref
             try:
-                self.names[ref] = _canonical_ref(self.store, ref)
+                name = _canonical_ref(self.store, ref)
+                if name != ref and _same_file(self.root / ref, self.root / name):
+                    self.names[ref] = name
             except (OSError, ValueError, RuntimeError):
-                self.names[ref] = ref
+                pass
         return self.names[ref]
 
     def fits(self, refs) -> bool:
@@ -199,13 +204,19 @@ class PassReads:
 
     def read(self, ref, subject=None):
         if not is_local_ref(ref):  # a pass is offline: nothing is read
-            return self.root.read(ref, subject)
+            return self.reader.read(ref, subject)
         name = self._name(ref)
         if name not in self.kept:
             if self.limit is not None and self.spent >= self.limit:
                 return Read(None, BUDGET_SPENT)
-            self.kept[name] = self.root.read(ref, subject)
+            self.kept[name] = self.reader.read(ref, subject)
         return self.kept[name]
+
+
+def _same_file(a, b) -> bool:
+    """One file on this file system: where case counts, a respelled name is
+    another file, or none (that raises)."""
+    return os.path.samefile(a, b)
 
 
 @dataclass

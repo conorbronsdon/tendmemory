@@ -1520,7 +1520,8 @@ Numbered after export and restore's 40 to 52.
     local file once, under any spelling of its name, so one the selection
     read costs nothing more and the gate sees the same text. A proposal
     whose evidence and pointer need more reads than are left is rejected
-    before any of them is read. The receipt's `counts.reads` is the files
+    before any of them is read. A flag due a recheck stays ahead of the
+    budget (choice 87), and the gate then reads no new file. The receipt's `counts.reads` is the files
     read; `inputs.json` keeps the selection's own number, which counts each
     source of a selected record. Raising a cap loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate

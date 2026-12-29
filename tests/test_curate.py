@@ -325,17 +325,19 @@ def test_evidence_the_selection_already_read_costs_nothing_more(sstore, src, cou
 
 
 def test_a_file_read_for_a_record_that_did_not_fit_is_counted(sstore, src, counted):
-    rid = sstore.capture(selected_input()).id
-    other = sstore.capture(basic_input()).id
-    write_files(src, {"notes/other.md": "# Note\n\nText.\n"})
-    sstore.config_change("curation.source_reads", "1")
-    size = curate._tokens(curate.select(sstore, "rot")["selected"][0])
+    sstore.capture(selected_input())
+    kernel = sstore._shared_root = gate.PassReads(sstore)
+    try:
+        chosen = curate.select(sstore, "rot", 0)
+    finally:
+        sstore._shared_root = None
+    assert not chosen["selected"] and chosen["reads"] == 0
+    assert counted == ["ops/approvals.md"] and kernel.spent == 1
+    assert not kernel.limited(1).fits({"notes/other.md"}) and not kernel.read("notes/other.md").ok
+    assert kernel.read("ops/approvals.md").ok and counted == ["ops/approvals.md"]
     counted.clear()
-    curate.curate(sstore, "rot", budget_tokens=0, proposals=[
-        {"action": "flag", "target": x, "base_sha256": record_digest(sstore, x), "reasoning": "Another file.",
-         "evidence": [{"ref": "notes/other.md", "select": {"kind": "heading", "heading": "Note"}}]}
-        for x in (rid, other)])
-    assert size and len(counted) <= 1 and pass_receipts(sstore)[-1]["counts"]["reads"] == len(counted)
+    curate.curate(sstore, "rot", budget_tokens=0)
+    assert counted == ["ops/approvals.md"] and pass_receipts(sstore)[-1]["counts"]["reads"] == 1
 
 
 def test_a_successors_pointer_is_reserved_with_the_evidence():
@@ -348,8 +350,26 @@ def test_a_successors_pointer_is_reserved_with_the_evidence():
 
 def test_two_spellings_of_one_file_are_one_read(sstore, monkeypatch, counted):
     monkeypatch.setattr(gate, "_canonical_ref", lambda store, ref: ref.casefold())
+    monkeypatch.setattr(gate, "_same_file", lambda a, b: True)
     reads = gate.PassReads(sstore).limited(1)
     assert reads.fits({"Ops/Approvals.md", "ops/approvals.md"}) and not reads.fits({"ops/approvals.md", "b.md"})
     first = reads.read("ops/approvals.md")
     assert first.ok and reads.read("Ops/Approvals.md") is first and counted == ["ops/approvals.md"]
     assert not reads.read("b.md").ok and reads.spent == 1 and counted == ["ops/approvals.md"]
+
+
+@pytest.mark.parametrize("first", ["ops/approvals.md", "Ops/Approvals.md"])
+def test_a_respelled_name_that_is_no_file_keeps_its_own_read(sstore, monkeypatch, first):
+    """As where case counts: only one of the two names opens."""
+    from tendmemory.reader import Read, SourceRoot
+
+    def missing(a, b):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(gate, "_canonical_ref", lambda store, ref: "ops/approvals.md")
+    monkeypatch.setattr(gate, "_same_file", missing)
+    monkeypatch.setattr(SourceRoot, "read", lambda self, ref, subject=None: Read("text") if ref.islower() else Read(
+        None, "not found"))
+    reads = gate.PassReads(sstore)
+    for ref in (first, "ops/approvals.md", "Ops/Approvals.md"):
+        assert reads.read(ref).ok == ref.islower()
