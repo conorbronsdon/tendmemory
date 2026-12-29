@@ -838,7 +838,10 @@ def test_an_ambiguous_spelling_keeps_the_ref_as_given(pstore, src, monkeypatch):
     from tendmemory import gate
 
     # Resolve as POSIX does (case kept), and list a second name equal under casefold.
+    # `locate` is stood in for, so the listing is reached where the respelled file does not exist too.
     monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(gate.os.path.abspath(self)))
+    monkeypatch.setattr(gate, "locate", lambda store, ref: ("ok", None, (src / ref).resolve()))
+    assert gate._canonical_ref(pstore, "NOTES/Session-A.md") == "notes/session-a.md"  # one match is taken
     real = gate.os.listdir
     monkeypatch.setattr(gate.os, "listdir", lambda d: real(d) + (["SESSION-A.md"] if str(d).endswith("notes") else []))
     assert gate._canonical_ref(pstore, "notes/Session-A.md") == "notes/Session-A.md"
@@ -1096,7 +1099,7 @@ def registered(pstore):
 def test_evidence_authority_is_classified_on_the_stored_spelling(registered, src, spelled):
     from conftest import ACME_ROW
 
-    if not (src / "OPS" / "Approvals.md").exists():
+    if not (src / spelled).exists():
         pytest.skip("this file system is case-sensitive")
     row = {"ref": spelled, "select": dict(ACME_ROW), "quote": "| Acme Hosting | Pending | 2026-10-05 |"}
     # The claim lies in a structured field of the registered row.
@@ -1420,3 +1423,92 @@ def test_an_add_that_needs_more_reads_than_the_budget_is_refused_unread(pstore, 
     result = curate.curate(pstore, "pattern", proposals=[add()])
     assert not result.items and "curation.source_reads" in result.rejected[0]["reasons"][0]
     assert calls == []
+
+
+# ------------------------------------------------------------ what a refusal tells the runtime (issue 74)
+
+
+def _covered(store, how):
+    if how == "sensitive":
+        from test_store_sensitive import sensitive_input
+
+        store.capture(sensitive_input(subject=SUBJECT))
+    elif how == "readers":
+        store.capture(basic_input(id="held", subject=SUBJECT, readers=["agent:ops"]))
+    elif how == "retracted-readers":
+        _retracted(store, readers=["agent:ops"])
+    else:
+        from test_store_sensitive import sensitive_input
+
+        rid = store.capture(sensitive_input(claim=CLAIM)).id
+        store.erase(rid, block_recapture=True, confirm_as_person=True)
+
+
+def _retracted(store, id="held", **extra):
+    rid = store.capture(basic_input(id=id, claim=CLAIM, **extra)).id
+    run = curate.retract(store, rid, "withdrawn")
+    item = run.items[0]["id"]
+    out = review.decide(store, run.run, accept=[item], statements={item: "I no longer want this."},
+                        confirm_as_person=True)
+    assert review.apply(store, run.run, out["review_sha256"]).applied == [item]
+
+
+@pytest.mark.parametrize("how", ["sensitive", "readers", "retracted-readers", "erased"])
+def test_a_refusal_does_not_say_which_hidden_thing_covers_an_add(pstore, how):
+    _covered(pstore, how)
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert not result.items and result.rejected[0]["reasons"] == [pattern.COVERED]
+    # A person applying one is told which it is.
+    assert pattern.holder_problem(pstore, add()["record"]) not in (None, pattern.COVERED)
+
+
+@pytest.mark.parametrize("how", [None, "sensitive", "readers"])
+def test_a_reason_the_runtime_may_read_hides_that_something_else_covers_the_add(pstore, how):
+    _retracted(pstore, **({} if how is None else {"subject": "other/place"}))
+    if how:
+        pstore.capture(_hidden_holder(how))
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert result.rejected[0]["reasons"] == ["a retracted record held this claim; it is not added again"]
+
+
+@pytest.mark.parametrize("hidden", ["a-hidden", "z-hidden"])
+def test_a_hidden_retraction_does_not_change_the_reason_a_readable_one_gives(pstore, hidden):
+    from tendmemory.recordfile import render_record_file, split_record_file
+
+    _retracted(pstore)
+    path = pstore.root / "history" / "held.md"
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record.update(id=hidden, subject="other/place", access={"readers": ["agent:ops"]})
+    (path.parent / (hidden + ".md")).write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    assert sorted(rid for rid, _ in pstore.retracted_claims(CLAIM)) == sorted(["held", hidden])
+    assert pattern.holder_problem(pstore, add()["record"], for_runtime=True).startswith("a retracted record held")
+
+
+def test_a_readable_file_with_the_same_id_does_not_vouch_for_a_hidden_retraction(pstore):
+    _covered(pstore, "retracted-readers")
+    from conftest import hand_write
+
+    hand_write(pstore, "records", dict(pstore.load(pstore.capture(basic_input(id="plain", subject="x/plain")).id)[1],
+                                       id="held", subject="x/held"))
+    assert pattern.holder_problem(pstore, add()["record"], for_runtime=True) == pattern.COVERED
+
+
+def _hidden_holder(how):
+    from test_store_sensitive import sensitive_input
+
+    return sensitive_input(subject=SUBJECT) if how == "sensitive" else basic_input(
+        id="holder", subject=SUBJECT, readers=["agent:ops"])
+
+
+def test_a_refusal_still_names_a_record_the_runtime_can_read(pstore):
+    _retracted(pstore)
+    result = curate.curate(pstore, "pattern", proposals=[add()])
+    assert "a retracted record held this claim" in result.rejected[0]["reasons"][0]
+
+
+def test_an_applied_add_names_the_runtime_that_proposed_it(pstore):
+    run = curate.curate(pstore, "pattern", proposals=[add()])
+    applier = type(pstore)(pstore.root, clock=pstore.clock, runtime="person-cli")
+    assert accept_and_apply(applier, run.run).applied == ["pattern-001"]
+    record = applier._parent(run.items[0]["target"])
+    assert record["created_by"]["runtime"] == "test-runtime" and record["created_by"]["run_id"] == run.run

@@ -2137,7 +2137,13 @@ Numbered after slice C's 71 to 93.
     strict profile's required reader list, which an add never sets
     (the curator is refused there up front). An add a person accepted holds its subject
     until a counted apply receipt records an outcome (as the review queue
-    derives it). After a stale or refused apply a later pass may propose it
+    derives it). A pass tells the runtime why the store already covers an add
+    only when the reason is a record the runtime may read. A sensitive or
+    reader-restricted holder and an erased claim get one shared reason
+    (`pattern.COVERED`, issue 74), so a guess does not say which it was.
+    The refusal itself still says something does. The record an apply writes
+    names the runtime of the pass that proposed it, not the one that applied
+    it. After a stale or refused apply a later pass may propose it
     again from fresh spans; after an applied one the record and the holder
     check govern the subject, so a retracted record frees it. A pass
     verifies receipts only for a pattern run with an accepted add whose

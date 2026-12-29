@@ -740,7 +740,8 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         if personal_data_shapes(rid) or find_credentials(rid):
             raise _Reject("the record id generated from the subject would hold personal data; reword the subject")
         base = pattern.add_digest(payload)
-    problem = pattern.holder_problem(store, payload)
+    # A pass hands its refusals back to the runtime. At apply a person decided.
+    problem = pattern.holder_problem(store, payload, for_runtime=ctx.phase == "curate")
     if problem:
         raise _Reject(problem)
     item.update(target=rid, base_sha256=base, record=payload, reasoning=reasoning)
