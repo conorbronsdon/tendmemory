@@ -682,6 +682,8 @@ def test_by_note_shows_a_type_given_as_a_list(sstore, src, monkeypatch, capsys, 
 @pytest.mark.parametrize("given, shown", [
     ("[]", "[]"),
     ("[project, project, project, project, project, feedback]", "[project, project, project, project, project, ...]"),
+    ("[%s, user]" % ("a" * 501), "[%s..., user]" % ("a" * 497)),
+    ("[%s, user]" % ("a" * 500), "[%s, user]" % ("a" * 500)),
 ])
 def test_by_note_never_sorts_by_part_of_a_list(sstore, src, given, shown):
     (src / "memory").mkdir()

@@ -373,9 +373,10 @@ def _mapping(node):
 
 
 def _string(node):
-    """A string scalar on one line, or None."""
+    """A string scalar on one line, or None. One that is cut ends in "..."."""
     if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:str":
-        return " ".join(node.value.split())[:_MAX_TEXT] or None
+        text = " ".join(node.value.split())
+        return (text if len(text) <= _MAX_TEXT else text[:_MAX_TEXT - 3] + "...") or None
     return None
 
 
