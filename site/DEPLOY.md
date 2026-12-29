@@ -24,7 +24,9 @@ the bare domain as canonical. To go back to an earlier version, run
 
 After a deploy, check that the home page loads and that
 `https://tendmemory.com/schema/record-schema.json` returns the same bytes as
-`docs/record-schema.json`.
+`docs/record-schema.json`. Then check that an address that does not exist
+returns 404, and read `https://tendmemory.com/robots.txt`: Cloudflare can add
+its own lines to that file.
 
 ## Read the site locally
 
@@ -48,6 +50,7 @@ Source files on GitHub and other external references require a connection.
 
 ```
 index.html              from site/landing.html
+<name>.html, 404.html   from site/pages/<name>.html
 overview.html           from README.md
 SECURITY.html           from SECURITY.md
 docs/<NAME>.html        from docs/<NAME>.md
@@ -56,9 +59,21 @@ eval/RULES.html         from eval/RULES.md
 npm/RELEASING.html      from npm/RELEASING.md
 schema/*.json           every JSON file whose $id starts with https://tendmemory.com/
 style.css, landing.css, favicon.svg, explorer.png, _headers
+pages.css, favicon.ico, apple-touch-icon.png, robots.txt   from site/static/
+sitemap.xml             every page except the 404 page
 explorer/*              the recorded explorer screens
-art/*                   the home page's pictures, made with an image model
+art/*                   the pictures, made with an image model
 ```
+
+`site/shell.py` holds the header, footer and head tags of every page. The home
+page carries its own copy of the header and footer, and `site/test_site.py`
+fails when the copies differ. A page in `site/pages/` starts with a comment
+that gives its title and description. Add new ones to `SITE_NAV` in
+`site/shell.py`.
+
+An address with no page returns status 404. To check that and the headers
+before a deploy, build the site and run
+`npx wrangler dev --config site/wrangler.jsonc`, which needs no sign-in.
 
 Add a guide to `GUIDES` in `site/build_site.py` to choose its navigation
 group and link text. New top-level Markdown files in `docs/` appear in

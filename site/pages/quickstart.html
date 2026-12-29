@@ -1,0 +1,87 @@
+<!--
+title: Quickstart: save your first checked memory | tendmemory
+description: Run the tendmemory demo, install the command, save one fact with its source, then change the source and watch a fresh recall hold the old answer back.
+-->
+<section class="top">
+  <div>
+    <h1>Save a fact, then catch it going stale</h1>
+    <p class="lead">You need Git and Python 3.10 or newer. Nothing here needs a model or an API key.</p>
+  </div>
+  <img src="art/tie.webp" width="960" height="720" alt="A seedling whose tag is tied to an open book among its roots">
+</section>
+
+<section class="guide">
+  <nav aria-label="Steps">
+    <ol>
+      <li><a href="#demo">Look at the demo</a></li>
+      <li><a href="#install">Install the command</a></li>
+      <li><a href="#store">Create a store</a></li>
+      <li><a href="#save">Save a fact</a></li>
+      <li><a href="#change">Change the source</a></li>
+      <li><a href="#project">Use your own project</a></li>
+    </ol>
+  </nav>
+  <div class="prose">
+    <section id="demo">
+      <h2>1. Look at the demo</h2>
+      <p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> installed, one command opens the memory explorer on made-up data. It uses a temporary store and cleans up when you press Ctrl-C.</p>
+      <pre tabindex="0" aria-label="Demo command"><code>uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo</code></pre>
+      <p>Open the address it prints and select <strong>Source changed</strong>. Prefer not to install anything? <a href="explorer/index.html">Click through a recorded copy</a>.</p>
+    </section>
+
+    <section id="install">
+      <h2>2. Install the command</h2>
+      <p>Use uv or <a href="https://pipx.pypa.io/stable/installation/">pipx</a>. Both install from GitHub.</p>
+      <pre tabindex="0" aria-label="Install with uv"><code>uv tool install git+https://github.com/conorbronsdon/tendmemory</code></pre>
+      <pre tabindex="0" aria-label="Install with pipx"><code>pipx install git+https://github.com/conorbronsdon/tendmemory</code></pre>
+      <p>Check it with <code>tendmem --version</code>. If the command isn’t found, run <code>uv tool update-shell</code> or <code>pipx ensurepath</code> and open a new terminal. <a href="docs/INSTALL.html">The install guide</a> covers virtual environments and pinning a version.</p>
+    </section>
+
+    <section id="store">
+      <h2>3. Create a store</h2>
+      <p>A store is its own Git repository, so start in a new folder outside any other repository. Git needs your name and email configured. On Windows, run these steps in Git Bash.</p>
+      <pre tabindex="0" aria-label="Create a store"><code data-run="store">mkdir project
+echo 'Build with make.' &gt; project/build.txt
+tendmem init memory --source-root ../project</code></pre>
+      <p>You now have a small project with one fact in it, and a store called <code>memory</code> beside it.</p>
+    </section>
+
+    <section id="save">
+      <h2>4. Save a fact</h2>
+      <p>Give the claim a subject, and say which line of which file supports it.</p>
+      <pre tabindex="0" aria-label="Save and recall a fact"><code data-run="save">tendmem --store memory capture --subject build/command \
+  --claim 'Build with make.' --source build.txt --quote 'Build with make.' \
+  --select '{"kind":"lines","from":1,"to":1}' \
+  --invalidated-if 'source_changed:The build instructions change.'
+tendmem --store memory recall build</code></pre>
+      <p>Recall reads the line again and tells you it still matches.</p>
+      <pre class="answer-back" tabindex="0" aria-label="Recall output"><code data-output="save">[memory build-command | FACT | agent_report | verified]
+Build with make.</code></pre>
+    </section>
+
+    <section id="change">
+      <h2>5. Change the source</h2>
+      <p>Now edit the file as if the project had moved on, and ask for a fresh answer.</p>
+      <pre tabindex="0" aria-label="Change the source and recall"><code data-run="change">echo 'Build with ninja.' &gt; project/build.txt
+tendmem --store memory recall --fresh build</code></pre>
+      <p>The old answer is held back. An agent asking the same question is told to go and look.</p>
+      <pre class="answer-back" tabindex="0" aria-label="Fresh recall output"><code data-output="change">[recall | 1 withheld for lack of fresh evidence | Check the current source or ask before acting.]</code></pre>
+      <p>To see the saved claim beside the new line, run <code>tendmem --store memory ui</code>. <a href="how-it-works.html#correct">How a correction gets made</a></p>
+    </section>
+
+    <section id="project">
+      <h2>6. Use your own project</h2>
+      <p>Create a second store beside a real project and let the guided capture help you find the source.</p>
+      <pre tabindex="0" aria-label="Create a store for your project"><code>tendmem init my-memory --source-root ../my-project
+tendmem --store my-memory suggest --capture</code></pre>
+      <p>Then pick what fits:</p>
+      <ul class="ruled">
+        <li><a href="docs/AGENT_SETUP.html">Have a coding agent do the setup</a><span>It asks before each step and leaves confirmations to you.</span></li>
+        <li><a href="docs/MCP.html">Connect an agent over MCP</a><span>Four read tools for one store, started by your client.</span></li>
+        <li><a href="adapters/index.html">Add session commands to Claude Code or Codex</a><span>Load reminders at the start and propose captures at the end.</span></li>
+        <li><a href="docs/ADAPTERS.html">Add skills to Cursor, Copilot CLI or OpenCode</a><span>Five project skills that call the same command.</span></li>
+        <li><a href="docs/IMPORT.html">Bring in notes you already have</a><span>Preview them, stage a few, and approve each one.</span></li>
+      </ul>
+    </section>
+  </div>
+</section>
