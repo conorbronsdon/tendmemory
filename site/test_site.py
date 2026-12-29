@@ -28,10 +28,12 @@ REPO_ROOT = build_site.REPO_ROOT
 
 
 def pictures(page: str) -> set[str]:
-    """Every address in the home page that names a file in an art/ folder, as
-    a path from the top of the site."""
-    return {urljoin(build_site.SITE_ORIGIN, address).removeprefix(build_site.SITE_ORIGIN)
-            for address in re.findall(r'[^\s",]*\bart/[^\s",]+', page)}
+    """Every picture the home page names, each srcset choice included, as a
+    path from the top of the site."""
+    found = re.findall(r'\bsrc="([^"]+)"', page)
+    found += [choice.split()[0] for choices in re.findall(r'\bsrcset="([^"]+)"', page) for choice in choices.split(",")]
+    found += re.findall(r'\bcontent="(%s[^"]+\.(?:jpg|png|webp))"' % re.escape(build_site.SITE_ORIGIN), page)
+    return {urljoin(build_site.SITE_ORIGIN, address).removeprefix(build_site.SITE_ORIGIN) for address in found}
 
 
 def linked_screens(page: str) -> list[str]:
@@ -166,9 +168,12 @@ class RealRepoBuild(unittest.TestCase):
         # Every screen is one tap from another, also on a phone, where an open
         # memory hides the filters and the list.
         css = (self.out / "explorer/explorer.css").read_text(encoding="utf-8")
-        phone = css.split("@media(max-width:800px){", 1)[1].split("\n}", 1)[0]
-        self.assertIn("body.reading .list,body.reading #filters,body.reading h1 {display:none}", phone)
-        self.assertIn("  article {display:none}", phone)
+        # on_a_phone drops what these rules hide. A new one must be added there.
+        self.assertEqual([" ".join(rule.split()) for rule in re.findall(r"([^{}]*)\{[^{}]*display:\s*none", css)],
+                         ["[hidden]", "#results .result-pages", "#back", ".local", "article",
+                          "body.reading .list,body.reading #filters,body.reading h1", ".excerpt",
+                          ".actions #settings [data-icon]", ".result-pages :is(button,a) span"])
+        self.assertIn("  body.reading article {display:block}", css)
         for narrow in (False, True):
             found, todo = set(), ["index.html"]
             while todo:
@@ -201,11 +206,11 @@ class RealRepoBuild(unittest.TestCase):
         # Every picture the page names is served, and every picture served is used.
         art = REPO_ROOT / "site/art"
         served = {"art/" + p.relative_to(art).as_posix() for p in art.rglob("*") if p.is_file()}
-        self.assertEqual(pictures(home), served)
-        self.assertTrue(all((self.out / name).is_file() for name in served))
-        self.assertEqual(pictures('<img src="/missing/art/a.jpg" srcset="art/b.jpg 1x, ./art/c.jpg 2x">'
+        self.assertEqual(pictures(home), served | {"explorer.png"})
+        self.assertTrue(all((self.out / name).is_file() for name in pictures(home)))
+        self.assertEqual(pictures('<img src="/missing/art/a.jpg" srcset="missing.webp 1x, ./art/c.jpg 2x">'
                                   '<meta content="https://tendmemory.com/art/d.jpg">'),
-                         {"missing/art/a.jpg", "art/b.jpg", "art/c.jpg", "art/d.jpg"})
+                         {"missing/art/a.jpg", "missing.webp", "art/c.jpg", "art/d.jpg"})
 
     def test_pictures_are_added_to_a_folder_a_schema_already_made(self):
         with tempfile.TemporaryDirectory() as tmp:
