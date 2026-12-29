@@ -95,12 +95,14 @@ under `metadata`). Rules come first. It writes and stages nothing.
 |---|---|
 | `rule` | Type `feedback`, and `AGENTS.md` or `CLAUDE.md`. Plain `import` holds back the two instruction files but not `feedback` notes. Keep rules in an instruction file, or have a person confirm each one. |
 | `fact` | Types `project`, `reference` and `user`. |
-| `untyped` | No frontmatter, or any other type. |
-| `index` | `MEMORY.md`, a list of links to the other notes. Counted and skipped. |
-| `withheld` | A symbolic link or a hard-linked file, a file over 2 MiB or not UTF-8, one whose frontmatter never closes, is not valid YAML or is too large to check, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
+| `untyped` | No frontmatter, or any other type. A list, such as `[feedback]`, is shown but not sorted. |
+| `index` | `MEMORY.md`, a list of links to the other notes. Counted and never read. |
+| `withheld` | A symbolic link, a Windows junction or a hard-linked file (every name it has, the first one too), a file over 2 MiB or not UTF-8, one with a code block that never closes, one whose frontmatter never closes, is not valid YAML or is too large to check, or one whose file name or text matches a credential, email address or phone number check. Only counted: neither its name nor its text is shown. |
 
 A folder whose own path matches one of those checks is refused, without
-repeating the path. The limit is 2,000 files and 16 MiB. Another program
+repeating the path. The limit is 2,000 files and 16 MiB. The index, links and
+files over 2 MiB are never read, so their size does not count. A folder whose
+frontmatter would take too long to check is refused as well. Another program
 changing the files during the run is [out of scope](../SECURITY.md), as it is
 for plain `import`.
 

@@ -7,6 +7,7 @@
 <meta name="description" content="Open source agent memory that reads the source before it answers. Try the browser demo with one command, no model or API key.">
 <link rel="canonical" href="https://tendmemory.com/">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="tendmemory">
 <meta property="og:url" content="https://tendmemory.com/">
 <meta property="og:title" content="tendmemory: agent memory that checks its sources">
 <meta property="og:description" content="Open source agent memory that reads the source before it answers, and expires what it cannot check.">
@@ -15,7 +16,9 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A gardener checks the tag on one wilted plant in a bed of healthy ones">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="favicon.svg">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="landing.css">
 </head>
@@ -23,15 +26,19 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
   <div class="bar">
-    <a class="brand" href="#main">
+    <a class="brand" href="index.html">
       <svg aria-hidden="true" width="29" height="29" viewBox="0 0 36 36" fill="currentColor">
         <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"/>
       </svg>
       tendmemory
     </a>
-    <nav aria-label="Site">
-      <a href="overview.html">Docs</a>
-      <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> GitHub</a>
+    <button class="menu" type="button" popovertarget="site-nav">Menu</button>
+    <nav id="site-nav" aria-label="Site" popover>
+      <a href="how-it-works.html">How it works</a>
+      <a href="quickstart.html">Quickstart</a>
+      <a href="faq.html">Questions</a>
+      <a href="guides.html">Docs</a>
+      <a href="https://github.com/conorbronsdon/tendmemory">GitHub</a>
     </nav>
   </div>
 </header>
@@ -40,7 +47,7 @@
     <div>
       <h1>Agent memory that reads the source before it answers</h1>
       <p class="lead">Saving a memory is easy. Keeping it true is harder. tendmemory ties a saved fact to the source it came from. A fresh recall checks that source again and holds the fact back if the source has changed. Facts it can’t check come up for review and expire.</p>
-      <p class="actions"><a class="primary" href="#play">Try it here</a> <a href="#try">Run the demo</a> <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> View on GitHub</a></p>
+      <p class="actions"><a class="primary" href="#play">Try it here</a> <a class="second" href="quickstart.html">Quickstart</a> <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> View on GitHub</a></p>
       <p class="fine">Open source under Apache-2.0. Pre-release, so expect rough edges.</p>
     </div>
     <picture>
@@ -50,16 +57,23 @@
   </section>
 
   <section id="how">
-    <h2>A fact needs tending</h2>
-    <ul class="steps">
-      <li><img src="art/tie.webp" width="960" height="720" alt="A seedling whose tag is tied to an open book among its roots"><h3>Tie it to a source</h3><p>Link a saved fact to the line, table row or field it came from.</p></li>
-      <li><img src="art/check.webp" width="960" height="720" alt="A magnifying glass over a green plant finds one withered leaf"><h3>Check it before use</h3><p>A fresh recall reads that source again. If it changed, the old answer is held back.</p></li>
-      <li><img src="art/prune.webp" width="960" height="720" alt="Secateurs cut a withered stem away from new growth"><h3>Let old facts go</h3><p>Facts that can’t be checked expire. Corrections are drafted for a person to accept or reject.</p></li>
-    </ul>
+    <div class="split">
+      <div class="lede">
+        <h2>A fact needs tending</h2>
+        <p>An agent notes that a vendor is waiting for approval. The vendor gets approved, and the note still says it is waiting. Nothing broke. Nobody went back to look.</p>
+        <p>tendmemory goes back to look.</p>
+        <p><a href="how-it-works.html">Follow one fact from saving to correction</a></p>
+      </div>
+      <ol class="steps">
+        <li><img src="art/tie.webp" width="960" height="720" alt="A seedling whose tag is tied to an open book among its roots"><div><h3>Tie it to a source</h3><p>Link a saved fact to the line, table row or field it came from.</p></div></li>
+        <li><img src="art/check.webp" width="960" height="720" alt="A magnifying glass over a green plant finds one withered leaf"><div><h3>Check it before use</h3><p>A fresh recall reads that source again. If it changed, the old answer is held back.</p></div></li>
+        <li><img src="art/prune.webp" width="960" height="720" alt="Secateurs cut a withered stem away from new growth"><div><h3>Let old facts go</h3><p>Facts that can’t be checked expire. Corrections are drafted for a person to accept or reject.</p></div></li>
+      </ol>
+    </div>
     <figure class="check">
       <figcaption>Should the agent remind the board to approve Corvane Hosting?</figcaption>
       <dl>
-        <div><dt>The agent saved, Oct 5</dt><dd><s>The Corvane Hosting migration is pending approval.</s></dd></div>
+        <div><dt>The agent saved</dt><dd><s>The Corvane Hosting migration is pending approval.</s></dd></div>
         <div><dt>The register says now</dt><dd><mark>Approved</mark>, 2026-11-18</dd></div>
         <div class="result"><dt>Fresh recall</dt><dd>Saved claim withheld: the source changed. Check the current source before acting.</dd></div>
       </dl>
@@ -202,6 +216,9 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
 
   <section id="try">
     <h2>Try it in a minute</h2>
+    <div class="routes">
+    <div>
+    <h3>Run the demo yourself</h3>
     <p><a href="https://docs.astral.sh/uv/getting-started/installation/">Install uv</a> first if you don’t have it. You also need Git and Python 3.10 or newer. The demo uses made-up data in a temporary store. It runs on your computer, with no model or API key.</p>
     <pre tabindex="0" aria-label="Demo command"><code>uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo</code></pre>
     <ol>
@@ -209,19 +226,41 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
       <li>Select <strong>Source changed</strong> to see why the saved claim no longer holds.</li>
       <li>Open <strong>Pending review</strong> to see the memory flagged for a person.</li>
     </ol>
+    </div>
+    <div>
+    <h3 id="agent">Or have your agent set it up</h3>
+    <p>Paste this into a coding agent from the project you want it to remember. It follows <a href="docs/AGENT_SETUP.html">a short guide</a>, and leaves every confirmation to you.</p>
+    <pre class="paste" tabindex="0" aria-label="Prompt for your agent"><code>Set up tendmemory for this project by following https://tendmemory.com/docs/AGENT_SETUP. Ask me before you install anything, create the store, save a memory or change your own settings.</code></pre>
+    <p>Then <a href="quickstart.html">install it and save your first memory</a>, <a href="docs/IMPORT.html">bring in notes you already have</a>, or <a href="docs/MCP.html">connect an agent over MCP</a>.</p>
+    </div>
+    </div>
     <figure class="shot">
       <img src="explorer.png" width="2200" height="1440" alt="The memory explorer. A saved claim that Corvane Hosting is pending is marked Source changed, above the captured quote.">
       <figcaption>The demo’s memory explorer. The saved claim is flagged because the register changed. <a href="explorer/index.html">Click through a recorded copy</a>.</figcaption>
     </figure>
-    <h3 id="agent">Or have your agent set it up</h3>
-    <p>Paste this into a coding agent from the project you want it to remember. It follows <a href="docs/AGENT_SETUP.html">a short guide</a>, and leaves every confirmation to you.</p>
-    <pre class="paste" tabindex="0" aria-label="Prompt for your agent"><code>Set up tendmemory for this project by following https://tendmemory.com/docs/AGENT_SETUP. Ask me before you install anything, create the store, save a memory or change your own settings.</code></pre>
-    <p>Then <a href="docs/INSTALL.html">install it and save your first memory</a>, <a href="docs/IMPORT.html">bring in notes you already have</a>, or <a href="docs/MCP.html">connect an agent over MCP</a>.</p>
+  </section>
+
+  <section id="uses" class="band">
+    <h2>What to tie down</h2>
+    <p>The best facts to save are the ones an agent will act on. Most have one place that settles them.</p>
+    <table>
+      <thead><tr><th scope="col">The agent needs to know</th><th scope="col">Tie it to</th><th scope="col">Then recall can</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Is this vendor approved?</th><td>Its row in <code>ops/approvals.md</code></td><td>Read the row now, <a href="docs/SELECTORS.html">through a pointer</a>. There is no saved copy to go stale.</td></tr>
+        <tr><th scope="row">Which command runs the quick tests?</th><td>The test script in <code>package.json</code>, or a Makefile target</td><td>Warn you when that script changes, and stay quiet when another one does.</td></tr>
+        <tr><th scope="row">Is that issue still open?</th><td>The GitHub or GitLab issue</td><td>Read its state through a <a href="docs/MODULES.html#5-source-registry">reader you approve</a>.</td></tr>
+        <tr><th scope="row">Why did we pass on that library?</th><td>The session where you decided. No file can confirm it.</td><td>Return it until its review date, then stop until someone looks again.</td></tr>
+      </tbody>
+    </table>
   </section>
 
   <section id="why">
+    <div class="split">
+    <div class="lede">
     <h2>Why it works this way</h2>
     <p>I’m Conor Bronsdon. I host the Chain of Thought podcast and write about how agent memory goes wrong. These cover the problem tendmemory is built for. If you’re here from my agent memory class, start with the first one.</p>
+    <p><a href="https://chainofthought.show/topics/agent-memory/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Everything on agent memory from Chain of Thought</a></p>
+    </div>
     <ul class="reading">
       <li><a href="https://newsletter.chainofthought.show/p/the-state-of-agent-memory-how-it?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Your AI Agent Remembers Everything. That’s the Problem.</a><span>Essay: capturing memories is easy, keeping them true is the hard part</span></li>
       <li><a href="https://read.technically.dev/p/what-is-agent-memory?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">What is agent memory?</a><span>Essay for Technically: the basics, explained from the start</span></li>
@@ -230,7 +269,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
       <li><a href="https://chainofthought.show/podcast/53-agent-memory-the-last-battleground-in-the-ai-stack-richmond-alake-oracle/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Agent memory with Richmond Alake</a><span>Podcast: agent memory as the last battleground in the AI stack</span></li>
       <li><a href="https://chainofthought.show/podcast/52-context-poisoning-is-killing-your-ai-agents-how-to-stop-it/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Context poisoning with Michel Tricot</a><span>Podcast: how bad context breaks agents, and how to stop it</span></li>
     </ul>
-    <p><a href="https://chainofthought.show/topics/agent-memory/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Everything on agent memory from Chain of Thought</a></p>
+    </div>
   </section>
 
   <section id="build">
@@ -240,10 +279,15 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
   </section>
 </main>
 <footer class="site-foot">
-  <a href="overview.html">Docs</a>
-  <a href="SECURITY.html">Security</a>
-  <a href="https://chainofthought.show/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Chain of Thought</a>
-  <a href="https://x.com/ConorBronsdon">Conor on X</a>
+  <div class="beds">
+    <div>
+      <p class="sign">tendmemory</p>
+      <p>Agent memory that reads the source before it answers. Open source under Apache-2.0, by <a href="https://x.com/ConorBronsdon">Conor Bronsdon</a>, host of <a href="https://chainofthought.show/?utm_source=tendmemory&amp;utm_medium=referral&amp;utm_campaign=landing">Chain of Thought</a>.</p>
+    </div>
+    <div><h2>Start</h2><ul><li><a href="quickstart.html">Quickstart</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="explorer/index.html">Recorded explorer</a></li><li><a href="faq.html">Questions</a></li></ul></div>
+    <div><h2>Read</h2><ul><li><a href="guides.html">All guides</a></li><li><a href="docs/COMMANDS.html">Commands</a></li><li><a href="docs/SPEC.html">Record format</a></li><li><a href="docs/DESIGN.html">Design</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/conorbronsdon/tendmemory">GitHub</a></li><li><a href="docs/ROADMAP.html">Roadmap</a></li><li><a href="SECURITY.html">Security</a></li><li><a href="https://github.com/conorbronsdon/tendmemory/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></div>
+  </div>
 </footer>
 </body>
 </html>

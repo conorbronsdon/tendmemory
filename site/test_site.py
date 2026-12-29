@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_site  # noqa: E402
+import shell  # noqa: E402
 
 REPO_ROOT = build_site.REPO_ROOT
 
@@ -108,6 +109,7 @@ class RealRepoBuild(unittest.TestCase):
             "adapters/codex/index.html", "sdk/typescript/index.html", "examples/index.html",
             "npm/index.html", "npm/RELEASING.html", "conformance/index.html", "eval/index.html",
             "eval/RULES.html",
+            "how-it-works.html", "quickstart.html", "faq.html", "guides.html", "404.html",
         } | {
             f"docs/{p.stem}.html" for p in (REPO_ROOT / "docs").glob("*.md")
         }
@@ -488,6 +490,150 @@ class Slugs(unittest.TestCase):
         }
         for text, slug in cases.items():
             self.assertEqual(build_site.github_slug(text), slug)
+
+
+class Page(HTMLParser):
+    """The parts of a built page that the tests below read."""
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.meta: dict[str, str] = {}
+        self.canonical = self.title = ""
+        self.headings: list[int] = []
+        self.links: list[str] = []
+        self.images: list[dict] = []
+        self.ids: list[str] = []
+        self._title = False
+        self.text = path.read_text(encoding="utf-8")
+        self.feed(self.text)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "meta" and "content" in a:
+            self.meta[a.get("name") or a.get("property")] = a["content"]
+        if tag == "link" and a.get("rel") == "canonical":
+            self.canonical = a["href"]
+        if re.fullmatch("h[1-6]", tag):
+            self.headings.append(int(tag[1]))
+        if tag == "img":
+            self.images.append(a)
+        if "id" in a:
+            self.ids.append(a["id"])
+        self.links += [a[name] for name in ("href", "src") if a.get(name)]
+        self._title = tag == "title"
+
+    def handle_endtag(self, tag):
+        self._title = False
+
+    def handle_data(self, data):
+        if self._title:
+            self.title += data
+
+
+class WholeSite(unittest.TestCase):
+    """What every page has, and what the hand-written pages may say."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.tmp.name) / "site"
+        cls.site = build_site.build(cls.out)
+        cls.pages = {p.relative_to(cls.out).as_posix(): Page(p) for p in cls.out.rglob("*.html")}
+        cls.written = {p.name for p in (REPO_ROOT / "site/pages").glob("*.html")}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_every_page_says_what_it_is(self):
+        titles = {}
+        for name, page in self.pages.items():
+            with self.subTest(page=name):
+                self.assertTrue(page.title.strip())
+                if name == "404.html":
+                    self.assertEqual(page.meta["robots"], "noindex")
+                    self.assertEqual(page.canonical, "")
+                    continue
+                # The recorded explorer is one tool shown on many screens.
+                address = shell.address("explorer/index.html" if name.startswith("explorer/") else name)
+                self.assertEqual(page.canonical, address)
+                self.assertEqual(page.meta["og:url"], address)
+                for key in ("description", "og:title", "og:description", "og:image:alt"):
+                    self.assertTrue(page.meta[key].strip(), key)
+                self.assertLessEqual(len(page.meta["description"]), 200)
+                self.assertEqual(page.meta["og:image"], shell.ORIGIN + "art/social.jpg")
+                self.assertEqual(page.meta["twitter:card"], "summary_large_image")
+                if not name.startswith("explorer/"):
+                    self.assertNotIn(page.title, titles, f"same title as {titles.get(page.title)}")
+                    titles[page.title] = name
+
+    def test_headings_images_and_ids(self):
+        for name, page in self.pages.items():
+            if name.startswith("explorer/"):
+                continue
+            with self.subTest(page=name):
+                self.assertEqual(active_markup(page.text), [])
+                self.assertEqual(len(page.ids), len(set(page.ids)))
+                for image in page.images:
+                    self.assertIn("alt", image)
+                if name in self.written | {"index.html"}:
+                    self.assertEqual((page.headings[0], page.headings.count(1)), (1, 1))
+                    for before, after in zip(page.headings, page.headings[1:]):
+                        self.assertLessEqual(after, before + 1, "a heading level is skipped")
+
+    def test_home_page_has_the_shared_header_and_footer(self):
+        home = (REPO_ROOT / "site/landing.html").read_text(encoding="utf-8")
+        self.assertIn(shell.header(here="index.html"), home)
+        self.assertIn(shell.footer(), home)
+
+    def test_hand_written_pages_are_linked_from_home_and_every_header(self):
+        wanted = self.written - {"404.html"}
+        self.assertEqual(wanted, set(shell.SITE_NAV))
+        for name, page in self.pages.items():
+            if name.startswith("explorer/"):
+                continue
+            with self.subTest(page=name):
+                up = "/" if name == "404.html" else "../" * name.count("/")
+                self.assertLessEqual({up + w for w in wanted}, set(page.links))
+                self.assertEqual(page.text.count("popovertarget="), 1)
+
+    def test_lost_page_works_at_any_depth(self):
+        for link in self.pages["404.html"].links:
+            self.assertRegex(link, r"\A(?:/(?!/)|https://|#)")
+
+    def test_pictures_come_from_the_art_folder(self):
+        art = {"art/" + p.name for p in (REPO_ROOT / "site/art").iterdir()}
+        used = {src["src"].lstrip("/") for name in self.written for src in self.pages[name].images}
+        self.assertTrue(used)
+        self.assertLessEqual(used, art)
+
+    def test_hand_written_pages_say_nothing_they_should_not(self):
+        for name in self.written | {"index.html"}:
+            with self.subTest(page=name):
+                self.assertNotRegex(self.pages[name].text, r"(?i)pip3? install tendmem|npx tendmem|uvx tendmem|[a-z]:\\|/users/|/home/")
+        quick = self.pages["quickstart.html"].text
+        guide = (REPO_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
+        for tool in ("uv", "pipx"):
+            command = quick.split(f'aria-label="Install with {tool}"><code>', 1)[1].split("</code>", 1)[0]
+            self.assertIn(command, guide)
+        self.assertIn(quick.split('aria-label="Demo command"><code>', 1)[1].split("</code>", 1)[0],
+                      (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_how_it_works_repeats_the_playground_answers(self):
+        """tests/test_playground.py checks the home page's copies against the CLI."""
+        home, how = self.pages["index.html"].text, self.pages["how-it-works.html"].text
+        shown = re.findall(r'<code data-frame="([a-z-]+)">(.*?)</code>', how, re.S)
+        self.assertEqual([name for name, _ in shown], ["approved-recall", "approved-fresh", "approved-pointer"])
+        for name, text in shown:
+            self.assertEqual(text, home.split(f'id="out-{name}"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0])
+
+    def test_files_for_crawlers(self):
+        listed = re.findall("<loc>(.*?)</loc>", (self.out / "sitemap.xml").read_text(encoding="utf-8"))
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), {p.canonical for p in self.pages.values() if p.canonical})
+        self.assertIn(f"Sitemap: {shell.ORIGIN}sitemap.xml\n", (self.out / "robots.txt").read_text(encoding="utf-8"))
+        for name in ("favicon.ico", "favicon.svg", "apple-touch-icon.png"):
+            self.assertTrue((self.out / name).is_file())
 
 
 if __name__ == "__main__":
