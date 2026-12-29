@@ -158,7 +158,9 @@ The `tendmem` command can:
 | Review a correction or print evidence | [Offline review](docs/REVIEW.md) |
 | Approve a new memory from an agent | [Capture inbox](docs/INBOX.md) |
 | See which sessions loaded a claim | [Local read receipts](docs/READ_RECEIPTS.md) |
+| Use Claude Code or Codex | [Claude Code adapter](adapters/claude-code/README.md) or [Codex adapter](adapters/codex/README.md) |
 | Use Cursor, Copilot CLI or OpenCode | [Runtime skills](docs/ADAPTERS.md) |
+| Read a store from OpenClaw or Hermes | [OpenClaw MCP entry](adapters/openclaw/README.md) or [Hermes memory provider](adapters/hermes/README.md) |
 | Build an integration | [Python](docs/PYTHON.md) or [TypeScript](sdk/typescript/README.md) |
 | Try it privately for a month | [Four-week pilot and support report](docs/PILOT.md) |
 | Verify a release candidate | [Release evidence](docs/RELEASE.md) and [deprecation policy](docs/DEPRECATION.md) |
@@ -169,7 +171,8 @@ The `tendmem` command can:
 - sensitive records with erase and break-glass scrub;
 - store migration between spec versions;
 - one-file export and restore;
-- adapters for Claude Code and Codex;
+- adapters for Claude Code and Codex, and read-only access from OpenClaw and
+  Hermes;
 - the correction-eval harness and the attack-suite runner;
 - an `npx` launcher, built and tested but not yet published to npm.
 
