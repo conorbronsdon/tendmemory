@@ -1,0 +1,66 @@
+<!--
+title: Questions about tendmemory
+description: Whether tendmemory is ready to use, where memories are kept, which agents and sources it works with, what verified means, and how to correct or erase a memory.
+-->
+<section class="top">
+  <div>
+    <h1>Questions people ask first</h1>
+    <p class="lead">Short answers, with links to the guides behind them.</p>
+  </div>
+  <img src="art/check.webp" width="960" height="720" alt="A magnifying glass over a green plant finds one withered leaf">
+</section>
+
+<section class="answers" id="start">
+  <h2>Getting going</h2>
+  <div>
+    <h3>Is it ready to use?</h3>
+    <p>It is a pre-release. The local store, command line, review tools and explorer work today and install from GitHub. Commands, settings and the Python and TypeScript clients may still change. <a href="docs/RELEASE.html">What is left before 1.0</a></p>
+    <h3>Does it need a model or an API key?</h3>
+    <p>No. Saving, searching, checking and reviewing run on your computer without calling a model. If you connect an agent, that agent brings its own.</p>
+    <h3>Which agents does it work with?</h3>
+    <p>Anything that can run a command or start an MCP server. There are setup files for <a href="adapters/claude-code/index.html">Claude Code</a> and <a href="adapters/codex/index.html">Codex</a>, and project skills for <a href="docs/ADAPTERS.html">Cursor, Copilot CLI and OpenCode</a>. <a href="https://github.com/conorbronsdon/tendmemory/tree/main/adapters/openclaw">OpenClaw</a> and <a href="https://github.com/conorbronsdon/tendmemory/tree/main/adapters/hermes">Hermes</a> can read a store too.</p>
+    <h3>Does it run on Windows?</h3>
+    <p>Yes. The tests run on Windows, macOS and Linux. Many examples in the guides are written for a POSIX shell such as Git Bash.</p>
+    <h3>Can I bring notes I already have?</h3>
+    <p>Yes. <a href="docs/IMPORT.html">Import</a> previews Markdown and JSON files and stages the ones you pick as drafts. For a large agent memory, read <a href="docs/EXISTING_MEMORY.html">how to move it over</a> first.</p>
+  </div>
+</section>
+
+<section class="answers band" id="trust">
+  <h2>Checking and trust</h2>
+  <div>
+    <h3>What can it check a fact against?</h3>
+    <p>Files in your project, down to a table row, a heading, a line range or a JSON or YAML field. With a reader you approve, also GitHub issues, pull requests and files, and GitLab issues and merge requests. <a href="docs/SELECTORS.html">Choosing a source</a></p>
+    <h3>Does “verified” mean the fact is true?</h3>
+    <p>It means the source still reads the way it did when the fact was saved. It doesn’t prove that the claim follows from the source, or that the source is right. <a href="docs/SEARCH.html#check-a-value-just-before-acting">What a check covers</a></p>
+    <h3>What about facts with no source?</h3>
+    <p>They can still be saved, for example with the session they came from. Recall labels them unverifiable, and they stop being returned at their review date unless someone looks again.</p>
+    <h3>Can an agent change its own memory?</h3>
+    <p>An agent with command line access can save a new memory. If you create the store with <code class="whole">--writers several</code>, its captures wait in <a href="docs/INBOX.html">an inbox</a> for you. The curator that finds stale facts can only propose changes. The MCP server doesn’t add or change memories. You can let it submit requests, and a person still approves them.</p>
+    <h3>Does search understand what I mean?</h3>
+    <p>It matches words, not meaning. Put a few likely alternatives in the same search, or have the agent add them. <a href="docs/SEARCH.html#ask-in-other-words">Asking in other words</a></p>
+    <h3>Should I put my agent’s rules in here?</h3>
+    <p>Keep rules that must always apply in your project’s instruction files. A memory can expire, and an agent can miss a reminder.</p>
+  </div>
+</section>
+
+<section class="answers" id="data">
+  <h2>Your data</h2>
+  <div>
+    <h3>Where are memories kept?</h3>
+    <p>In plain files in a Git repository on your computer, separate from your project. An agent you connect can pass what it reads to its model provider, so connect only one you trust with the store.</p>
+    <h3>Can I save something private?</h3>
+    <p>A memory captured with <code>--sensitive</code> keeps its text encrypted outside Git. Passwords and keys don’t belong in a store at all. Capture refuses text that looks like one, and those checks can miss some. <a href="docs/EXISTING_MEMORY.html#capture-a-private-fact-by-hand">Capturing a private fact</a></p>
+    <h3>Can I delete a memory?</h3>
+    <p>You can withdraw any memory, which removes it from recall and keeps it in the history. Only a memory that was marked sensitive when you saved it can be erased, by destroying its key on your computer. A backup may still hold a copy.</p>
+    <h3>Can a team share one store?</h3>
+    <p>It is built for one developer today. Anyone who can open the store’s files can read its ordinary memories, so keep separate audiences in separate stores. A database for teams is <a href="docs/ROADMAP.html">on the roadmap</a>.</p>
+    <h3>How do I remove it?</h3>
+    <p>Take the entry out of your agent’s settings, delete the store folder, then run <code>uv tool uninstall tendmemory</code> or <code>pipx uninstall tendmemory</code>.</p>
+  </div>
+</section>
+
+<section class="onward">
+  <h2>Didn’t find yours?</h2>
+  <p>Ask it in <a href="https://github.com/conorbronsdon/tendmemory/issues/new/choose">an issue</a>, or look through <a href="guides.html">all the guides</a>.</p>
+</section>

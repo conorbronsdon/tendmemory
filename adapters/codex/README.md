@@ -4,8 +4,10 @@ An instruction file and custom prompts over the `tendmem` CLI.
 
 ## Install
 
-1. Install the CLI (`pipx install tendmemory`) and create a store outside
-   your project's repository (`tendmem init ~/memory/myproject --scope project`).
+1. [Install the CLI](../../docs/INSTALL.md)
+   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
+   a store outside your project's repository
+   (`tendmem init ~/memory/myproject --scope project`).
 2. Set `TENDMEM_STORE` to the store's path, and `TENDMEM_RUNTIME=codex`, in
    the environment Codex runs shell commands in (for example
    `shell_environment_policy.set` in `~/.codex/config.toml`).
