@@ -27,6 +27,6 @@ def test_quickstart_shows_what_the_commands_answer(tmp_path):
         proc = subprocess.run([bash(), "-e", "-c", script], cwd=str(tmp_path), env=tendmem_on_path(os.environ),
                               capture_output=True, text=True, encoding="utf-8", timeout=600)
         assert proc.returncode == 0, proc.stderr
-        for line in shown.get(name, "").splitlines():
-            assert line in proc.stdout.splitlines()
+        if name in shown:
+            assert shown[name].strip() and shown[name] in proc.stdout
     assert "Build with make." not in proc.stdout
