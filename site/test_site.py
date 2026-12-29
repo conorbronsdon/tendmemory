@@ -44,7 +44,7 @@ def on_a_phone(page: str) -> str:
     """The part of a recorded screen that shows at 800 pixels or less."""
     hidden = [("<article", "</article>")]
     if '<body class="reading">' in page:
-        hidden = [('<nav id="filters"', "</nav>"), ('<section class="list"', "</section>")]
+        hidden = [('<nav id="filters"', "</nav>"), ('<section class="list"', "</section>"), ("<h1", "</h1>")]
     for start, end in hidden:
         page = re.sub(re.escape(start) + ".*?" + re.escape(end), "", page, count=1, flags=re.S)
     return page
