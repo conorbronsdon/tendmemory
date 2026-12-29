@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tendmemory import person, remotes, review, scrub, storelock
+from tendmemory import person, proposals, remotes, review, scrub, storelock
 from tendmemory import curate as cur
 from tendmemory.cli import main
 from tendmemory.store import Store, StoreError
@@ -192,6 +192,16 @@ def test_a_half_finished_write_is_named_and_stays_refused_until_it_is_dealt_with
     path.unlink()
     assert writes(standard)
     assert not lock_file(standard).exists()
+
+
+def test_a_failed_write_is_not_blamed_on_an_older_one_that_had_finished(standard):
+    left_by(standard)  # killed after its commit, before it removed its file
+    path = standard.root / "receipts" / "half.json"
+    with pytest.raises(RuntimeError):
+        with standard._lock():
+            path.write_text("{}", encoding="utf-8")
+            raise RuntimeError("this write fails")
+    assert not lock_file(standard).exists()  # as after any write that failed by itself
 
 
 def test_a_lock_git_left_behind_is_named_and_never_deleted(standard):
@@ -510,6 +520,8 @@ def test_a_review_given_iterators_still_records_after_the_question(standard, at_
     run = cur.retract(standard, rid, "withdrawn")
     review.decide(standard, run.run, reject=(i["id"] for i in run.items), confirm_as_person=True)
     assert at_prompt["asked"] == 1
+    data = proposals.load_run(standard, run.run)
+    assert proposals.decided(standard, run.run, data) == {run.items[0]["id"]: "rejected"}
 
 
 def test_another_write_goes_ahead_while_a_review_waits_for_its_answer(standard, at_prompt):
