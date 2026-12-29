@@ -117,6 +117,14 @@ def test_source_drift_or_unreadable_suppresses_entire_family(graph, src):
         write_files(src, {"ops/approvals.md": "No table here."})
 
 
+def test_a_pass_counts_what_its_selection_read(graph):
+    add(graph, "base", selected=True)
+    add(graph, "summary", "base")
+    curate.curate(graph, "lineage")
+    receipt = json.loads(sorted((graph.root / "receipts").glob("*-pass.json"))[-1].read_text(encoding="utf-8"))
+    assert receipt["counts"]["selected"] == 2 and receipt["counts"]["reads"] == 1
+
+
 def test_no_sensitive_loads_or_denied_expired_or_missing_claims(graph, monkeypatch):
     graph.capture(basic_input(sensitive=True))
     add(graph, "base")

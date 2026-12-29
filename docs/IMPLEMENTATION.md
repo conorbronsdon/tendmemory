@@ -1520,7 +1520,22 @@ Numbered after export and restore's 40 to 52.
     a cap and lists the rest as not reached; it never skips ahead to a
     cheaper one. Tokens are estimated as a quarter of the JSON length of
     what the pass hands a model. Proposals over the cap are kept in the
-    run's rejected list with the reason. Raising a cap loosens protection and needs a person, like any loosening. So does a
+    run's rejected list with the reason. The gate's evidence reads count
+    against `source_reads` too (`gate.PassReads`, issue 73). A pass reads each
+    local file once, under any spelling of its name, so one the selection
+    read costs nothing more and the gate sees the same text. A proposal
+    whose evidence and pointer need more reads than are left is rejected
+    before any of them is read. What the gate has left is
+    the budget less the files read so far, so two memories that rest on one
+    file use one read, though the selection counts two against its own
+    allowance. A flag due a recheck stays ahead of the budget (choice 87);
+    once the files read reach the budget, the gate reads no new file. The receipt's `counts.reads` is the files
+    read for the selection's sources and the evidence. For `contradiction`
+    and `pattern`, whose selection reads no source, it leaves out a
+    registered source that is read again only to judge whether a memory is
+    eligible, as any read does: counting those could leave the gate no
+    reads in a store with many. `inputs.json` keeps the selection's own number, which counts each
+    source of a selected record. Raising a cap loosens protection and needs a person, like any loosening. So does a
     one-pass `--budget` above `curation.tokens` (`curate` and `curate
     --plan` take `--confirm-as-person` for it). Curators never select a
     sensitive record: every pool leaves it out (`rot` and `lint` read
