@@ -683,6 +683,15 @@ def test_a_change_applied_at_the_terminal_is_no_longer_listed(mstore, src):
     assert _waiting(server) == []
 
 
+def test_a_change_decided_again_at_the_terminal_is_no_longer_listed(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    _accepted(server, mstore, run, sid)
+    assert len(_waiting(server)) == 1
+    review.decide(mstore, run, reject=[sid], person=lambda *a: None)
+    assert _waiting(server) == []
+
+
 def test_a_change_an_apply_left_out_is_still_reported(mstore, src):
     rid, run, sid = supersede_run(mstore, src)
     server = server_for(mstore)

@@ -262,10 +262,24 @@ class _Handler(BaseHTTPRequestHandler):
         record, cited records and survivor are all eligible to show."""
         return explorer.listed(self.server.store, run, item)
 
+    def _replaced(self, run, digest, item) -> bool:
+        """Whether a later decision, made at the terminal, covers this item:
+        nothing can apply the one made here then."""
+        from . import proposals
+
+        observed = {}
+        try:
+            rows = proposals.load_run(self.server.store, run, observed=observed)["decisions"]
+        except (StoreError, proposals.ProposalError):
+            return False
+        mine = [seq for seq, path, _ in rows if observed[path] == digest]
+        return bool(mine) and any(seq > mine[0] and item in {
+            *d["acknowledged"], *d["rejected"], *(e["id"] for e in d["accepted"])} for seq, _, d in rows)
+
     def _waiting(self) -> tuple:
         """(changes accepted in this session and not applied yet, those an
         apply left out), so a page that never got a reply still says both."""
-        accepted = self._approval().to_apply()
+        accepted = [row for row in self._approval().to_apply() if not self._replaced(*row)]
         applies = {(data.get("run"), data.get("review_sha256")): data["applied"]
                    for _, data in (self.server.store.counted_receipts()[0] if accepted else [])
                    if isinstance(data, dict) and data.get("kind") == "apply"}
