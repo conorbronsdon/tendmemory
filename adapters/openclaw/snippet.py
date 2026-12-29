@@ -7,9 +7,12 @@ from pathlib import PurePosixPath, PureWindowsPath
 def path_style(value):
     """Validate pasted local paths for the Gateway host, including WSL."""
     if (not value or value.strip() != value or not value.isprintable()
-            or value.startswith(("//", "\\\\")) or "${" in value):
+            or value[:2].replace("\\", "/") == "//" or "${" in value):
         raise ValueError("use literal local paths without control characters or substitutions")
     path = PurePosixPath(value) if value.startswith("/") else PureWindowsPath(value)
+    if isinstance(path, PureWindowsPath) and not (
+            len(path.drive) == 2 and path.drive[0].isascii() and path.drive[0].isalpha()):
+        raise ValueError("use a local drive path on Windows")
     if not path.is_absolute() or ".." in path.parts or not path.name:
         raise ValueError("use absolute paths without parent segments")
     return type(path)
@@ -18,7 +21,8 @@ def path_style(value):
 def snippet(executable, store):
     if path_style(executable) is not path_style(store):
         raise ValueError("both paths must use the Gateway host's path style")
-    if executable.endswith(("/", "\\")) or PureWindowsPath(executable).suffix.lower() in {".bat", ".cmd"}:
+    leaf = executable.replace("\\", "/").rsplit("/", 1)[-1]
+    if not leaf.rstrip(". ") or leaf.rstrip(". ").lower().endswith((".bat", ".cmd")):
         raise ValueError("use the tendmem executable directly")
     return {"mcp": {"servers": {"tendmemory": {
         "command": executable,

@@ -46,6 +46,11 @@ def test_snippet_keeps_arguments_separate(tmp_path, executable, store):
     ("/bin/tendmem", "/store/../other"),
     ("/bin/tendmem", "/store/${NAME}"),
     (r"\\server\share\tendmem.exe", r"C:\store"),
+    (r"\/server\share\tendmem.exe", r"C:\store"),
+    (r"C:\bin\tendmem.exe", r"\/server\share\store"),
+    (r"/\server\share\tendmem.exe", r"/\server\share\store"),
+    (r"C:\bin\.", r"C:\store"),
+    ("/opt/bin/.", "/store"),
     (r"C:\bin\tendmem.cmd", r"C:\store"),
     ("/bin/", "/store"),
 ])
