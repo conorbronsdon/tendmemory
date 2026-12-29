@@ -544,3 +544,18 @@ def test_an_error_between_questions_names_the_ones_left(chat, monkeypatch):
     said = chat.click(questions)
     assert "Applied 1 accepted change." in said and "a bug" in said
     assert [("Not reached: %s in %s." % (row.id, row.run)) in said for row in rows] == [False, True, True]
+
+
+def test_an_error_in_the_first_question_names_every_one_clicked(chat, monkeypatch):
+    [retraction(chat.store, n) for n in range(3)]
+    monkeypatch.setattr(review_chat, "MAX_TEXT", len(chat.choose("--accept", "1")["question"]) + 45)
+    questions = chat.choose("--accept", "1-3")
+    rows, before = review_batch.waiting(chat.store).rows, head(chat.store)
+
+    def a_bug(*args, **kwargs):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(review_chat, "record", a_bug)
+    said = chat.click(questions)
+    assert "a bug" in said and head(chat.store) == before
+    assert all(("Not reached: %s in %s." % (row.id, row.run)) in said for row in rows)

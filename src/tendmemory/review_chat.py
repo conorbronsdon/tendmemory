@@ -298,7 +298,8 @@ def after(store, data) -> str:
                 chosen += accept + reject
                 record(store, accept, reject, question["options"][0]["label"], (), out, via="chat")
     except Exception as exc:
-        if not out.problems and not out.through:
+        # With one question answered, "nothing was recorded" says it all.
+        if not out.problems and not out.through and sum(clicked) == 1:
             raise
         out.failed.append(("this answer", "stopped", str(exc) or type(exc).__name__))
         # Clicked, and in a question the error came before.

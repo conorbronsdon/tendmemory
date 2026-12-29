@@ -476,3 +476,22 @@ def test_a_warning_shown_for_another_item_does_not_count(standard, terminal, mon
 @pytest.mark.parametrize("text,numbers", [("", []), ("1 3-5, 7", [1, 3, 4, 5, 7]), (" 2,1 ", [1, 2])])
 def test_numbers(text, numbers):
     assert review_batch.parse_numbers(text, 8) == numbers
+
+
+def test_a_hidden_memory_that_cannot_be_read_is_not_decided(standard, terminal, monkeypatch):
+    """It could change and look the same both times."""
+    rid, _ = retraction(standard, 1)
+    _, path = standard._record_path(rid)
+    with monkeypatch.context() as patch:
+        patch.setattr(review, "preview_record", lambda *a, **k: None)
+        real = type(path).read_bytes
+
+        def denied(self):
+            if self.name == path.name:
+                raise PermissionError("denied")
+            return real(self)
+
+        patch.setattr(type(path), "read_bytes", denied)
+        [row] = review_batch.waiting(standard).rows
+        assert row.record is None and row.state == review_batch.UNREADABLE
+        assert review_batch._changed(standard, row)

@@ -106,13 +106,18 @@ def waiting(store, passed=()) -> Waiting:
 # ------------------------------------------------------------ what is shown
 
 
+UNREADABLE = "unreadable"
+
+
 def _file_state(store, rid) -> str | None:
-    """A digest of a record's file, or None when it cannot be read."""
+    """A digest of a record's file, None when there is no file, or UNREADABLE."""
     path = proposals.record_file(store, rid)[1]
     try:
         return None if path is None else hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError:
+        return UNREADABLE
 
 
 def read_row(store, run, item, digest) -> Row:
@@ -126,8 +131,9 @@ def read_row(store, run, item, digest) -> Row:
 
 
 def _changed(store, row) -> bool:
-    """Whether the memory a row is about differs from when it was read."""
-    if row.record is None and row.state != _file_state(store, row.item["target"]):
+    """Whether the memory a row is about differs from when it was read, or may:
+    a file that cannot be read can have changed unseen."""
+    if row.record is None and (row.state == UNREADABLE or row.state != _file_state(store, row.item["target"])):
         return True
     return row.record != review.preview_record(store, row.item["target"], row.item.get("base_sha256"))
 
