@@ -577,6 +577,12 @@ class WholeSite(unittest.TestCase):
                 self.assertIn('tabindex="0"', tag, name)
         self.assertGreater(found["pre"], 100)
         self.assertGreater(found["table"], 20)
+        # Focus is only useful while the shared styles let these blocks scroll.
+        css = (REPO_ROOT / "site/style.css").read_text(encoding="utf-8")
+        for kind in found:
+            rules = re.findall(rf"^{kind} \{{([^}}]*)\}}", css, re.M)
+            self.assertEqual(len(rules), 1, kind)
+            self.assertIn("overflow-x: auto;", rules[0], kind)
 
     def test_headings_images_and_ids(self):
         for name, page in self.pages.items():
