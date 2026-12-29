@@ -699,6 +699,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         rctx = gt.GateContext.for_curate(store, curator, selection=selection)
         rctx.memory = ctx.memory
         ctx.sources = rctx.sources = reads.limited(chosen["budget"]["source_reads"])
+        store._shared_root = gt.PassSnapshot(reads)  # _offline puts back the caller's
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
         adding, rctx.reserved, holding = _pending_adds(store) if curator == "pattern" else ({}, set(), [])

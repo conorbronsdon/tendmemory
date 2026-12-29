@@ -569,3 +569,20 @@ def test_a_later_change_to_the_source_is_labelled(reg, src, at_terminal):
     new = successor(reg, rid)
     [entry] = [e for e in recall(reg, "Acme Hosting approval").entries if e["id"] == new["id"]]
     assert (entry["class"], entry["read_state"]) == ("agent_report", "source changed")
+
+
+def test_a_pass_reads_a_registered_source_once(reg, src, monkeypatch):
+    from tendmemory import authority
+    from tendmemory.reader import SourceRoot
+
+    rid = reg.capture(selected_input()).id
+    write_files(src, {"ops/approvals.md": APPROVED})
+    calls, real = [], SourceRoot.read
+    monkeypatch.setattr(SourceRoot, "read", lambda self, ref, subject=None: calls.append(ref) or real(self, ref, subject))
+    checked, verify = [], authority._verify
+    monkeypatch.setattr(authority, "_verify", lambda *a: checked.append(verify(*a)) or checked[-1])
+    curate.curate(reg, "rot", proposals=[sup(reg, rid)])
+    # The selection, the evidence and the check of its registration share it.
+    assert calls == ["ops/approvals.md"]
+    assert checked[-1].registry_match
+    assert reg._shared_root is None

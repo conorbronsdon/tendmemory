@@ -220,6 +220,22 @@ class PassReads:
         return self.kept[name]
 
 
+class PassSnapshot:
+    """The source root for the other reads of a pass, such as a registered
+    source's check: a file the pass has read is not read again, and one it
+    has not is read as anywhere else, outside the budget."""
+
+    def __init__(self, reads):
+        self.reads = reads
+
+    def __getattr__(self, name):
+        return getattr(self.reads, name)
+
+    def read(self, ref, subject=None):
+        kept = self.reads.kept.get(self.reads._name(ref)) if is_local_ref(ref) else None
+        return self.reads.reader.read(ref, subject) if kept is None else kept
+
+
 def _same_file(a, b) -> bool:
     """One file on this file system: where case counts, a respelled name is
     another file, or none (that raises)."""
