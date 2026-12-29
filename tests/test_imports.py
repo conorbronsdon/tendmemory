@@ -1,6 +1,8 @@
 """Preview first. Imported values enter through the normal inbox gates."""
 import json
+import os
 import random
+import subprocess
 import sys
 from pathlib import Path
 import pytest
@@ -394,7 +396,6 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("mail.md", note("user", body="Write to dana@example.com.")),
     ("escaped.md", note("user", description='"dana\\u0040example.com"')),
     ("elsewhere.md", '---\nname: a\nowner:\n  - "dana\\u0040example.com"\n---\nText.\n'),
-    ("MEMORY.md", note(description='"dana\\u0040example.com"')),
     ("repeated.md", '---\nname: "dana\\u0040example.com"\nname: Safe\n---\nText.\n'),
     ("equal.md", '---\ntrue: "dana\\u0040example.com"\nyes: safe\n---\nText.\n'),
     ("nested.md", '---\nname: a\nx:\n  "pass\\u0077ord": longpassword\n  password: {}\n---\nText.\n'),
@@ -412,6 +413,7 @@ def test_by_note_counts_rules_and_facts_past_the_import_limit(sstore, src, monke
     ("bytes.md", b"\xff\xfe"),
     ("broken.md", '---\nname: "dana\\u0040example.com"\ntype: feedback\nx: [\n---\nText.\n'),
     ("open.md", "---\nname: a\ntype: feedback\nText.\n"),
+    ("fence.md", note("feedback", body="```sh\nmake\n")),
 ])
 def test_by_note_counts_a_withheld_note_without_naming_it(sstore, src, monkeypatch, capsys, name, content):
     folder = src / "memory"
@@ -538,14 +540,14 @@ def test_by_note_pairs_every_kind_of_key_with_every_value_beneath_it():
     for n in range(1500):
         front = _buried(rng, n)
         with pytest.raises(StoreError, match="credential"):
-            imports._front("---\n%s---\n" % front)
+            imports._front("---\n%s---\n" % front, imports._Work())
             pytest.fail("not withheld:\n" + front)
         # The same shape with an ordinary key is read, so it is the pair that is refused.
         plain = front.replace("pass\\u0077ord", "colour").replace("password}", "colour}")
         for word, other in ((" password", " colour"), ("[password", "[colour"), ("{password", "{colour"),
                             ("api", "red"), ("key", "blue")):
             plain = plain.replace(word, other)
-        assert "deep" in imports._front("---\n%s---\n" % plain), plain
+        assert "deep" in imports._front("---\n%s---\n" % plain, imports._Work()), plain
 
 
 _EMPTY = ",".join(["[]"] * 500)
@@ -622,7 +624,8 @@ def test_by_note_follows_no_link_and_bounds_the_folder(sstore, src, tmp_path, mo
     folder.mkdir()
     (folder / "one.md").write_text(note("project"), encoding="utf-8")
     link(folder / "two.md", folder / "one.md")
-    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 2
+    report = imports.survey(sstore, "memory")  # the first name is withheld too, not only the added one
+    assert report["counts"]["withheld"] == 2 and {n["source"] for n in report["notes"]} == {None}
     for ref in ("../memory", "memory/one.md", str(folder)):
         with pytest.raises(StoreError):
             imports.survey(sstore, ref)
@@ -647,3 +650,72 @@ def test_no_contradiction_notice_when_the_curator_is_on_or_nothing_is_staged(sst
     assert cli.main([*args, "--stage", sha, "--json"]) == 0
     out, err = capsys.readouterr()
     assert "contradiction_checks" not in json.loads(out) and "Contradiction" not in err
+
+
+@pytest.mark.parametrize("text", [
+    "- [Dana](dana@example.com.md)\n",
+    note(description='"dana\\u0040example.com"'),
+    "---\nname: a\n",
+    "```\nopen\n",
+])
+def test_by_note_counts_the_index_whatever_it_holds(sstore, src, monkeypatch, capsys, text):
+    (src / "memory").mkdir()
+    (src / "memory" / "MEMORY.md").write_text(text, encoding="utf-8")
+    report = run(sstore, monkeypatch, capsys, "memory", "--by-note")
+    assert report["counts"]["index"] == 1 and report["counts"]["withheld"] == 0
+    assert report["notes"] == [{"source": "memory/MEMORY.md", "kind": "index", "type": None, "name": None,
+                                "description": None}]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_by_note_shows_a_type_given_as_a_list(sstore, src, monkeypatch, capsys, nested):
+    (src / "memory").mkdir()
+    (src / "memory" / "one.md").write_text(note("[feedback, user, {a: b}]", nested=nested), encoding="utf-8")
+    (row,) = run(sstore, monkeypatch, capsys, "memory", "--by-note")["notes"]
+    assert (row["kind"], row["type"]) == ("untyped", "[feedback, user, ?]")
+    assert cli.main(["import", "memory", "--by-note"]) == 0
+    assert "untyped  [feedback, user, ?] memory/one.md" in capsys.readouterr().out
+
+
+def test_by_note_counts_a_junction_named_like_a_note_as_withheld(sstore, src, tmp_path):
+    folder, outside = src / "memory", tmp_path / "outside"
+    folder.mkdir()
+    outside.mkdir()
+    if os.name != "nt":
+        pytest.skip("directory junctions are Windows-only")
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(folder / "archive.md"), str(outside)], capture_output=True)
+    if made.returncode:
+        pytest.skip("mklink /J failed here")
+    assert imports.survey(sstore, "memory")["counts"]["withheld"] == 1
+
+
+def test_by_note_counts_only_the_bytes_it_reads_toward_its_limit(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    (folder / "one.md").write_text(note("project"), encoding="utf-8")
+    (folder / "large.md").write_text("x" * 3000, encoding="utf-8")
+    (folder / "dana@example.com.md").write_text("z" * 900, encoding="utf-8")
+    (folder / "linked.md").write_text("y" * 900, encoding="utf-8")
+    link(folder / "again.md", folder / "linked.md")
+    monkeypatch.setattr(imports, "MAX_BYTES", 1000)
+    monkeypatch.setattr(imports, "_MAX_NOTES_BYTES", 200)
+    counts = imports.survey(sstore, "memory")["counts"]
+    assert (counts["fact"], counts["withheld"]) == (1, 4)
+    (folder / "two.md").write_text(note("project", body="x" * 200), encoding="utf-8")
+    with pytest.raises(StoreError, match="MiB in total"):
+        imports.survey(sstore, "memory")
+
+
+def test_by_note_bounds_the_work_of_a_whole_folder(sstore, src, monkeypatch):
+    folder = src / "memory"
+    folder.mkdir()
+    front = "v: &v [%s]\n" % ",".join(["ab"] * 40) + "".join("a%d: *v\n" % n for n in range(10))
+    for n in range(5):
+        (folder / ("n%d.md" % n)).write_text("---\n%s---\nText.\n" % front, encoding="utf-8")
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 5
+    monkeypatch.setattr(imports, "_MAX_SURVEY_WORK", 10000)  # each note passes alone, all five do not
+    with pytest.raises(StoreError, match="too large to check together"):
+        imports.survey(sstore, "memory")
+    for n in range(1, 5):
+        (folder / ("n%d.md" % n)).unlink()
+    assert imports.survey(sstore, "memory")["counts"]["untyped"] == 1
