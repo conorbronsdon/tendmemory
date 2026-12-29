@@ -268,7 +268,11 @@ def lint(store, report) -> None:
 def doctor(store, report) -> None:
     from .store import _git
 
-    tracked = _git(store.root, "ls-files", "--", sidecar.SIDECAR_DIR, check=False).stdout.split()
+    listed = _git(store.root, "ls-files", "-z", "--", sidecar.SIDECAR_DIR, check=False)
+    tracked = [name for name in listed.stdout.split("\0") if name]
+    if listed.returncode:
+        report.errors.append("git cannot say whether it tracks %s/; sensitive text must never enter git"
+                             % sidecar.SIDECAR_DIR)
     if tracked:
         report.errors.append("%s/ is tracked by git (%d files); sensitive text must never enter git"
                              % (sidecar.SIDECAR_DIR, len(tracked)))

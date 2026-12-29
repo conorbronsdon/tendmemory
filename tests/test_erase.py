@@ -403,3 +403,40 @@ def test_erase_never_opens_a_linked_cleanup_input(standard, person, monkeypatch,
     with pytest.raises(StoreError, match="link"):
         standard.erase(rid, confirm_as_person=True)
     assert not person and sidecar.entry_path(standard.root, rid).exists()
+
+
+@pytest.mark.parametrize("script, erased", [
+    ('if [ $n -le 1 ]; then cat; else sed "s/erased/active/"; fi', True),  # right when staged, wrong if read again
+    ('sed "s/erased/active/"', False),
+])
+def test_a_filter_cannot_change_what_an_erase_commits(standard, person, script, erased):
+    rid = standard.capture(sensitive_input()).id
+    folder = standard.root / ".git" / "info"
+    folder.mkdir(exist_ok=True)
+    count, path = folder / "calls", folder / "clean.sh"
+    count.write_text("0\n", encoding="utf-8", newline="\n")
+    path.write_text('n=$(($(cat "%s") + 1)); echo $n > "%s"\n%s\n' % (count.as_posix(), count.as_posix(), script),
+                    encoding="utf-8", newline="\n")
+    (folder / "attributes").write_text("history/*.md filter=test\n", encoding="utf-8")
+    git(standard.root, "config", "filter.test.clean", 'sh "%s"' % path.as_posix())
+    head = git(standard.root, "rev-parse", "HEAD")
+    if not erased:
+        with pytest.raises(StoreError, match="is not the bytes erase recorded"):
+            standard.erase(rid, confirm_as_person=True)
+        assert git(standard.root, "rev-parse", "HEAD") == head
+        git(standard.root, "config", "--remove-section", "filter.test")
+        (folder / "attributes").unlink()
+    standard.erase(rid, confirm_as_person=True)
+    stub, _ = split_record_file(git(standard.root, "show", "HEAD:history/%s.md" % rid))
+    assert stub["status"] == "erased"
+    assert git(standard.root, "rev-parse", "HEAD^") == head
+    assert git(standard.root, "ls-files", "--", "records/%s.md" % rid).strip() == ""
+
+
+def test_an_erase_leaves_other_staged_files_staged(standard, person):
+    rid = standard.capture(sensitive_input()).id
+    (standard.root / "other.txt").write_text("other\n", encoding="utf-8")
+    git(standard.root, "add", "other.txt")
+    standard.erase(rid, confirm_as_person=True)
+    assert git(standard.root, "diff", "--cached", "--name-only").split() == ["other.txt"]
+    assert "other.txt" not in git(standard.root, "ls-tree", "-r", "--name-only", "HEAD")

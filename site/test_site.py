@@ -567,6 +567,23 @@ class WholeSite(unittest.TestCase):
                     self.assertNotIn(page.title, titles, f"same title as {titles.get(page.title)}")
                     titles[page.title] = name
 
+    def test_wide_blocks_can_be_scrolled_by_keyboard(self):
+        found = {"pre": 0, "table": 0}
+        for name, page in self.pages.items():
+            # Tables on hand-written pages fit; those pages carry their own markup.
+            tags = "pre" if name in self.written | {"index.html"} else "pre|table"
+            for tag, kind in re.findall(rf"(<({tags})\b[^>]*>)", page.text):
+                found[kind] += 1
+                self.assertIn('tabindex="0"', tag, name)
+        self.assertGreater(found["pre"], 100)
+        self.assertGreater(found["table"], 20)
+        # Focus is only useful while the shared styles let these blocks scroll.
+        css = (REPO_ROOT / "site/style.css").read_text(encoding="utf-8")
+        for kind in found:
+            rules = re.findall(rf"^{kind} \{{([^}}]*)\}}", css, re.M)
+            self.assertEqual(len(rules), 1, kind)
+            self.assertIn("overflow-x: auto;", rules[0], kind)
+
     def test_headings_images_and_ids(self):
         for name, page in self.pages.items():
             if name.startswith("explorer/"):
