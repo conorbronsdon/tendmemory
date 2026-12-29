@@ -277,11 +277,13 @@ def check_budget(store, budget_tokens, confirm_as_person=False) -> None:
 def _offline(fn):
     """A curator pass reads offline, as lint does (choice 101): every read
     it makes, the verifier's included, goes through one root with no remote
-    reader, so a remote source reads as not requested."""
+    reader, so a remote source reads as not requested. Inside a pass that
+    root is the pass's own, which counts what is read."""
     @functools.wraps(fn)
     def wrapper(store, *args, **kwargs):
         previous = store._shared_root
-        store._shared_root = store.source_root(remote_sources=False)
+        if not isinstance(previous, gt.PassReads):
+            store._shared_root = store.source_root(remote_sources=False)
         try:
             return fn(store, *args, **kwargs)
         finally:
@@ -451,6 +453,20 @@ def _lint_proposals(store) -> list:
                 out.append({"action": "flag", "target": rid, "base_sha256": d,
                             "cites": [{"id": rid, "sha256": d}], "reasoning": msg})
     return out
+
+
+def _evidence_refs(p) -> set:
+    """The locators the gate may read for a proposal, its evidence and its
+    successor's pointer, before any shape check. An evidence list the gate
+    refuses for its length needs no read, nor does an item with no selector."""
+    if not isinstance(p, dict):
+        return set()
+    raw, successor = p.get("evidence"), p.get("successor")
+    named = [e for e in raw if isinstance(e, dict) and isinstance(e.get("select"), dict)] if (
+        isinstance(raw, list) and len(raw) <= gt.MAX_EVIDENCE) else []
+    if isinstance(successor, dict):
+        named = [*named, successor.get("pointer")]
+    return {e["ref"] for e in named if isinstance(e, dict) and isinstance(e.get("ref"), str)}
 
 
 def _rejection_summary(origin, n, p) -> dict:
@@ -654,7 +670,16 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         # Every read of this pass is guarded like Store.load: refused mid-restore,
         # and refused at the end if a restore ran while it read.
         epoch = store._read_begin()
-        chosen = select(store, curator, budget_tokens)
+        # The selection's reads and the gate's come out of one budget. rot and
+        # lineage are the curators whose selection reads sources. For the
+        # others, a registered source read to judge eligibility isn't counted.
+        reads, offline = gt.PassReads(store), store._shared_root
+        if curator in ("rot", "lineage"):
+            store._shared_root = reads
+        try:
+            chosen = select(store, curator, budget_tokens)
+        finally:
+            store._shared_root = offline
         limited = flag_only(store, curator)
         if conflict_gone is not None or plan_id is not None:
             if curator != "contradiction" or proposals is not None or not conflict_gone:
@@ -673,6 +698,8 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
         ctx = gt.GateContext.for_curate(store, curator, selection=None)
         rctx = gt.GateContext.for_curate(store, curator, selection=selection)
         rctx.memory = ctx.memory
+        ctx.sources = rctx.sources = reads.limited(chosen["budget"]["source_reads"])
+        store._shared_root = gt.PassSnapshot(reads)  # _offline puts back the caller's
         cap = cfg.curation(store.config)["proposals"]
         already = {_flag_key(item) for flags in open_flags(store).values() for _, item in flags}
         adding, rctx.reserved, holding = _pending_adds(store) if curator == "pattern" else ({}, set(), [])
@@ -685,8 +712,13 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                     # refused, so a pass gate-checks at most `cap` runtime
                     # proposals. A respelled ref is checked again under its
                     # canonical name, so at most 2 x cap x MAX_EVIDENCE
-                    # evidence checks (#73).
+                    # evidence checks.
                     rejected.append(dict(summary, reasons=["over the pass cap of %d proposals" % cap]))
+                    continue
+                if not reads.fits(_evidence_refs(p)):
+                    rejected.append(dict(summary, reasons=[
+                        "its evidence was not read: this pass may read %d sources (curation.source_reads), and "
+                        "this proposal needs more than are left. Propose it in another pass" % reads.limit]))
                     continue
                 result = gt.check(store, p, c)
                 if result.outcome == gt.REJECT:
@@ -759,7 +791,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
                                              "rechecks": rechecks})
         files = [rdir / "inputs.json", rdir / "proposals.json"]
         counts = {"selected": len(chosen["selected"]), "not_reached": len(chosen["not_reached"]),
-                  "reads": chosen["reads"], "proposed": len(kernel) + len(proposals or []) + int(bool(report)),
+                  "reads": reads.spent, "proposed": len(kernel) + len(proposals or []) + int(bool(report)),
                   "kept": len(items), "flags": sum(1 for i in items if i["action"] == "flag"),
                   "rejected": len(rejected), "already_open": skipped,
                   "rechecks_pending": sum(1 for r in rechecks if r["outcome"] == "pending")}

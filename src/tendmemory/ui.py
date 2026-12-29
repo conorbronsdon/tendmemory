@@ -69,17 +69,23 @@ class _Approval:
         self._used = False
         self._ended = False
         self._started = self._seen = None
-        # (run, review_sha256) of decisions this session recorded: the only
-        # ones its apply may run.
-        self._recorded = set()
+        # {(run, review_sha256): item} of decisions this session recorded: the
+        # only ones its apply may run. The item is None when there is nothing
+        # to apply.
+        self._recorded = {}
         self._lock = threading.Lock()
         # Held for a whole decide or apply, and by end(): a write that started
         # before sign-out finishes first, and none starts after it.
         self._write = threading.Lock()
 
-    def recorded(self, run, digest):
+    def recorded(self, run, digest, item=None):
         with self._lock:
-            self._recorded.add((run, digest))
+            self._recorded[(run, digest)] = item
+
+    def to_apply(self) -> list:
+        """(run, review_sha256, item) of each change accepted here, in order."""
+        with self._lock:
+            return [(run, digest, item) for (run, digest), item in self._recorded.items() if item is not None]
 
     def recorded_here(self, run, digest) -> bool:
         with self._lock:
@@ -223,6 +229,8 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path == "/api/snapshot":
                 # A copy: never write into what the explorer returned.
                 payload = {**explorer.snapshot(self.server.store), "approve": self._signed_in()}
+                if payload["approve"]:
+                    payload["waiting"], payload["left_out"] = self._waiting()
             elif self.path.startswith("/api/history/"):
                 rid = self.path.removeprefix("/api/history/")
                 if not valid_id(rid) or unsafe_id(rid):
@@ -252,9 +260,24 @@ class _Handler(BaseHTTPRequestHandler):
     def _visible_item(self, run, item) -> bool:
         """Whether the explorer itself would list this pending item: its
         record, cited records and survivor are all eligible to show."""
-        snap = explorer.snapshot(self.server.store)
-        return any(r.get("run") == run and r.get("id") == item
-                   for record in snap.get("records", []) for r in record.get("reviews", []))
+        return explorer.listed(self.server.store, run, item)
+
+    def _waiting(self) -> tuple:
+        """(changes accepted in this session and not applied yet, those an
+        apply left out), so a page that never got a reply still says both."""
+        accepted = self._approval().to_apply()
+        applies = {(data.get("run"), data.get("review_sha256")): data["applied"]
+                   for _, data in (self.server.store.counted_receipts()[0] if accepted else [])
+                   if isinstance(data, dict) and data.get("kind") == "apply"}
+        return ([self._to_apply(run, digest, item) for run, digest, item in accepted if (run, digest) not in applies],
+                [{"run": run, "item": item, "review_sha256": digest} for run, digest, item in accepted
+                 if item not in applies.get((run, digest), [item])])
+
+    def _to_apply(self, run, digest, item) -> dict:
+        # The path is shown as text, never quoted into a command for a shell
+        # we cannot know.
+        return {"run": run, "item": item, "review_sha256": digest, "store": visible(str(self.server.store.root)),
+                "apply_command": "tendmem apply %s --confirm %s" % (run, digest)}
 
     def _show_item(self, rest):
         from . import proposals, review
@@ -357,13 +380,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": visible(str(exc))})
         except Exception:
             return self.send_error(500)
-        self._approval().recorded(run, out["review_sha256"])
-        # The path is shown as text, never quoted into a command for a shell
-        # we cannot know.
-        return self._json(200, {"seq": out["seq"], "review_sha256": out["review_sha256"],
-                                "report": bool(out.get("report")),
-                                "store": visible(str(self.server.store.root)),
-                                "apply_command": "tendmem apply %s --confirm %s" % (run, out["review_sha256"])})
+        report = bool(out.get("report"))
+        self._approval().recorded(run, out["review_sha256"], item if choice == "accept" and not report else None)
+        return self._json(200, {"seq": out["seq"], "report": report,
+                                **self._to_apply(run, out["review_sha256"], item)})
 
     def _apply(self, body):
         from . import proposals, review

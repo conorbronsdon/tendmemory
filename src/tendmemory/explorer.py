@@ -6,6 +6,7 @@ allowlist of fields, never sidecar content, raw files or a source root.
 from __future__ import annotations
 
 from collections import Counter
+import os
 
 from . import authority, checks, config, history, inbox, proposals, reader, selectors
 from .eligibility import deadline
@@ -119,41 +120,75 @@ def _summary(found, root, context, today):
     }
 
 
-def _pending_reviews(view, records):
-    """Expose identifiers and actions only, never stored proposal text.
+class _Public:
+    """The records the explorer shows, judged one at a time as they are asked
+    for: the same answer as snapshot's, without reading the whole store."""
+
+    def __init__(self, view):
+        self.view, self.judged = view, {}
+
+    def __contains__(self, rid):
+        if rid not in self.judged:
+            self.judged[rid] = self._judge(rid)
+        return self.judged[rid]
+
+    def _judge(self, rid):
+        if not isinstance(rid, str) or not valid_id(rid) or unsafe_id(rid):
+            return False
+        paths = [p for p in (self.view.root / d / (rid + ".md") for d in RECORD_DIRS) if os.path.lexists(p)]
+        if len(paths) != 1:
+            return False
+        found = self.view.eligible(rid, paths[0])
+        return found.eligible and not credential_findings(found.record)
+
+
+def _run_reviews(view, run, public):
+    """(record id, row) for each undecided item of a run whose record, cited
+    records and survivor are all in `public`. Identifiers and actions only,
+    never stored proposal text.
 
     The evidence panel independently checks current local sources. Proposal
     text and decisions go through the terminal, the static review document,
-    or the signed-in page of `ui --approve` (ui.py), never this snapshot.
+    or the signed-in page of `ui --approve` (ui.py), never the snapshot.
     """
+    if not proposals.RUN_RE.fullmatch(run) or not view._is_plain_file(view.root / "proposals" / run / "proposals.json"):
+        return
+    try:
+        if any(not view._is_plain_file(p) for _, p in proposals.decision_files(view, run)):
+            return
+        data = proposals.load_run(view, run)
+    except (OSError, ValueError):
+        return
+    decided = proposals.decided(view, run, data)
+    for item in data["items"]:
+        rid = item["target"]
+        if item["id"] in decided or not proposals.ITEM_RE.fullmatch(item["id"]) or rid not in public:
+            continue
+        if any(c["id"] not in public for c in item.get("cites", [])):
+            continue
+        if item.get("survivor", rid) not in public:
+            continue
+        if item["action"] == "flag" and proposals.flag_state(view, run, item, attempts={})[0] == "closed":
+            continue
+        yield rid, {"run": run, "id": item["id"], "action": item["action"],
+                    **({"report": True} if "report_for" in item else {})}
+
+
+def _pending_reviews(view, records):
     queue = {r["id"]: [] for r in records}
     for run in proposals.iter_runs(view):
-        if not proposals.RUN_RE.fullmatch(run):
-            continue
-        folder = view.root / "proposals" / run
-        if not view._is_plain_file(folder / "proposals.json"):
-            continue
-        try:
-            if any(not view._is_plain_file(p) for _, p in proposals.decision_files(view, run)):
-                continue
-            data = proposals.load_run(view, run)
-        except (OSError, ValueError):
-            continue
-        decided = proposals.decided(view, run, data)
-        for item in data["items"]:
-            rid = item["target"]
-            if rid not in queue or item["id"] in decided or not proposals.ITEM_RE.fullmatch(item["id"]):
-                continue
-            if any(c["id"] not in queue for c in item.get("cites", [])):
-                continue
-            if item.get("survivor", rid) not in queue:
-                continue
-            if item["action"] == "flag" and proposals.flag_state(view, run, item, attempts={})[0] == "closed":
-                continue
-            queue[rid].append({"run": run, "id": item["id"], "action": item["action"],
-                               **({"report": True} if "report_for" in item else {})})
+        for rid, row in _run_reviews(view, run, queue):
+            queue[rid].append(row)
     for record in records:
         record["reviews"] = queue[record["id"]]
+
+
+@refuses_unfinished_restore
+def listed(store: Store, run: str, item: str) -> bool:
+    """Whether snapshot lists this pending item. Reads its run and the
+    records it names, and no other."""
+    view = _ExplorerStore(store)
+    return any(row["id"] == item for _, row in _run_reviews(view, run, _Public(view)))
 
 
 @refuses_unfinished_restore

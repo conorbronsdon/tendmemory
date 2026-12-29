@@ -19,7 +19,7 @@ from tendmemory import curate, explorer, person, review, ui
 from tendmemory.person import PersonRequired
 from tendmemory.proposals import digest, load_run, record_digest
 
-from conftest import ACME_ROW, REGISTER, selected_input, store_on, write_files
+from conftest import ACME_ROW, REGISTER, git, selected_input, store_on, write_files
 
 PORT = 46123
 HOST = "127.0.0.1:%d" % PORT
@@ -471,8 +471,8 @@ def test_the_page_reads_and_decides_only_items_the_explorer_lists(mstore, src, m
     run, (shown_rid, shown), (hidden_rid, hidden) = two_item_run(mstore, src)
     # The explorer lists only the first record's item, as it would when the
     # second record is withheld (sensitive, ineligible or restricted).
-    monkeypatch.setattr(explorer, "snapshot", lambda store: {"records": [
-        {"id": shown_rid, "reviews": [{"run": run, "id": shown, "action": "supersede"}]}]})
+    real = explorer._Public._judge
+    monkeypatch.setattr(explorer._Public, "_judge", lambda self, rid: rid != hidden_rid and real(self, rid))
     server = server_for(mstore)
     cookie = sign_in_token(server)
     ok, data = call("/api/review/%s/%s" % (run, shown), API, SAME, cookie, server=server)
@@ -642,3 +642,100 @@ def test_a_write_after_the_session_expires_does_not_run():
     assert approval.redeem(approval.code)
     now[0] = ui.IDLE_SECONDS + 1
     assert approval.write(lambda: "late") is None
+
+
+# ------------------------------------------------------------ after the reply (issue 106)
+
+
+def _accepted(server, store, run, sid):
+    body = as_read(store, run, sid, "accept", statement="The register shows it approved.")
+    _, ask = post(server, "/api/decide", body)
+    status, done = post(server, "/api/decide", dict(body, confirm=run, detail_sha256=ask["detail_sha256"]))
+    assert status == 200
+    return done
+
+
+def _waiting(server):
+    _, data = call("/api/snapshot", API, SAME, sign_in_token(server), server=server)
+    return json.loads(data).get("waiting")
+
+
+def test_an_accepted_change_is_listed_until_it_is_applied(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    assert _waiting(server) == []
+    done = _accepted(server, mstore, run, sid)
+    [row] = _waiting(server)
+    assert row == {"run": run, "item": sid, "review_sha256": done["review_sha256"], "store": str(mstore.root),
+                   "apply_command": done["apply_command"]}
+    # Only the signed-in page is told.
+    _, data = call("/api/snapshot", API, SAME, server=server)
+    assert "waiting" not in json.loads(data)
+    status, out = post(server, "/api/apply", {"run": run, "review_sha256": row["review_sha256"]})
+    assert status == 200 and out["applied"] == [sid] and _waiting(server) == []
+
+
+def test_a_change_applied_at_the_terminal_is_no_longer_listed(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    done = _accepted(server, mstore, run, sid)
+    assert review.apply(mstore, run, done["review_sha256"]).applied == [sid]
+    assert _waiting(server) == []
+
+
+def test_a_change_an_apply_left_out_is_still_reported(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    done = _accepted(server, mstore, run, sid)
+    path = mstore.root / "records" / (rid + ".md")
+    path.write_text(path.read_text(encoding="utf-8") + "\nAn edit.\n", encoding="utf-8", newline="\n")
+    git(mstore.root, "commit", "-qam", "test: edit")
+    # The page never gets this reply.
+    status, out = post(server, "/api/apply", {"run": run, "review_sha256": done["review_sha256"]})
+    assert status == 200 and out["applied"] == []
+    assert _waiting(server) == []
+    _, data = call("/api/snapshot", API, SAME, sign_in_token(server), server=server)
+    assert json.loads(data)["left_out"] == [{"run": run, "item": sid, "review_sha256": done["review_sha256"]}]
+
+
+def test_a_rejection_leaves_nothing_to_apply(mstore, src):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    body = as_read(mstore, run, sid, "reject")
+    status, ask = post(server, "/api/decide", body)
+    if status == 409:
+        status, _ = post(server, "/api/decide", dict(body, confirm=ask["phrase"], detail_sha256=ask["detail_sha256"]))
+    assert status == 200 and _waiting(server) == []
+
+
+def test_a_decision_does_not_read_the_whole_store(mstore, src, monkeypatch):
+    rid, run, sid = supersede_run(mstore, src)
+    server = server_for(mstore)
+    monkeypatch.setattr(explorer, "snapshot", Mock(side_effect=AssertionError("the whole store was read")))
+    response, _ = call("/api/review/%s/%s" % (run, sid), API, SAME, sign_in_token(server), server=server)
+    assert response.status == 200
+    _accepted(server, mstore, run, sid)
+
+
+def test_one_item_is_listed_exactly_when_the_snapshot_lists_it(mstore, src):
+    run, (first_rid, first), (second_rid, second) = two_item_run(mstore, src)
+
+    def both():
+        rows = {(r["run"], r["id"]) for record in explorer.snapshot(mstore)["records"] for r in record["reviews"]}
+        ids = [item["id"] for item in load_run(mstore, run)["items"]] + ["rot-999"]
+        assert {i for i in ids if explorer.listed(mstore, run, i)} == {i for _, i in rows}
+        return {i for _, i in rows} & {first, second}  # the kernel's own flags are in the run too
+
+    assert both() == {first, second}
+    path = mstore.root / "records" / (second_rid + ".md")
+    path.rename(mstore.root / "history" / path.name)
+    moved = both()
+    (mstore.root / "records" / path.name).write_bytes((mstore.root / "history" / path.name).read_bytes())
+    assert both() == {first} and first in moved  # the same id twice is shown nowhere
+    copy = mstore.root / "review" / (first_rid + ".md")
+    text = (mstore.root / "records" / copy.name).read_text(encoding="utf-8")
+    copy.write_text(text.replace("---\n", "---\nsensitive: true\n", 1), encoding="utf-8")
+    assert first not in both()  # nor when one of the two is withheld
+    copy.unlink()
+    review.decide(mstore, run, reject=[first], person=lambda *a: None)
+    assert both() == set()
