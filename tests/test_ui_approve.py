@@ -707,8 +707,9 @@ def test_one_item_is_listed_exactly_when_the_snapshot_lists_it(mstore, src):
 
     def both():
         rows = {(r["run"], r["id"]) for record in explorer.snapshot(mstore)["records"] for r in record["reviews"]}
-        assert {i for i in (first, second, "rot-999") if explorer.listed(mstore, run, i)} == {i for _, i in rows}
-        return {i for _, i in rows}
+        ids = [item["id"] for item in load_run(mstore, run)["items"]] + ["rot-999"]
+        assert {i for i in ids if explorer.listed(mstore, run, i)} == {i for _, i in rows}
+        return {i for _, i in rows} & {first, second}  # the kernel's own flags are in the run too
 
     assert both() == {first, second}
     path = mstore.root / "records" / (second_rid + ".md")

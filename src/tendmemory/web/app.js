@@ -661,10 +661,19 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
   }
   // If this page closes before Apply now, the decision stays recorded and
   // the same apply runs from a terminal.
-  wrap.replaceChildren(element("p","","Recorded your decision."), ...applying(data, wrap, status));
+  wrap.replaceChildren(element("p","","Recorded your decision."), ...applying(data, status));
+  // Listed at the top at once, so leaving this memory does not lose it.
+  if (store) {
+    store.waiting = [...(store.waiting || []), data];
+    renderWaiting();
+  }
 }
 
-function applying(data, wrap, status) {
+// What the last apply did. It stays at the top through the refresh that
+// follows, until it is dismissed or another change is applied.
+let applyResult = null;
+
+function applying(data, status) {
   const apply = button("", async () => {
     apply.disabled = true;
     status.textContent = "";
@@ -675,9 +684,9 @@ function applying(data, wrap, status) {
       return;
     }
     const notes = [...(result.stale || []), ...(result.refused || [])];
-    wrap.replaceChildren(element("p","",(result.applied || []).length ?
-      "Applied " + result.applied.join(", ") + "." : "Nothing was applied."),
-      ...notes.map(n => element("p","muted",n)));
+    applyResult = [(result.applied || []).length ? "Applied " + result.applied.join(", ") + " in " + data.run + "." :
+      "Nothing was applied from " + data.run + ".", ...notes];
+    renderWaiting();
     refresh();
   }, "Apply now");
   return [apply,
@@ -688,13 +697,15 @@ function applying(data, wrap, status) {
 // Changes accepted in this session and not applied, whether or not the page
 // got the reply that said so.
 function renderWaiting() {
-  const waiting = store.waiting || [];
-  $("waiting").hidden = !waiting.length;
-  $("waiting").replaceChildren(...(waiting.length ? [element("h2","","Accepted, not applied yet")] : []),
+  const waiting = store?.waiting || [];
+  $("waiting").hidden = !waiting.length && !applyResult;
+  const done = applyResult ? [element("div","approval",...applyResult.map((line, n) => element("p",n ? "muted" : "",line)),
+    element("div","actions",button("", () => { applyResult = null; renderWaiting(); }, "Dismiss")))] : [];
+  $("waiting").replaceChildren(...done, ...(waiting.length ? [element("h2","","Accepted, not applied yet")] : []),
     ...waiting.map(data => {
       const wrap = element("div","decide"), status = element("p","muted");
       status.setAttribute("aria-live","polite");
-      wrap.append(element("strong","",data.item + " in " + data.run), ...applying(data, wrap, status));
+      wrap.append(element("strong","",data.item + " in " + data.run), ...applying(data, status));
       return element("div","approval",wrap,status);
     }));
 }
