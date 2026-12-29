@@ -1,0 +1,3 @@
+name: tendmemory
+version: 0.1.0
+description: Explicit, fresh recall and lookup for one local Hermes CLI profile.
