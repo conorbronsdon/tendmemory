@@ -665,7 +665,7 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
   if (store && !store.approve) return;
   wrap.replaceChildren(element("p","","Recorded your decision."), ...applying(data, status));
   // Listed at the top at once, so leaving this memory does not lose it.
-  if (store) {
+  if (store && !(store.waiting || []).some(w => w.run === data.run && w.review_sha256 === data.review_sha256)) {
     store.waiting = [...(store.waiting || []), data];
     renderWaiting();
   }
