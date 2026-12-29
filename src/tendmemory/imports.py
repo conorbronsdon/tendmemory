@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import stat
 import sys
 
 import yaml
@@ -22,7 +23,7 @@ from .recordfile import split_record_file
 from .session import CaptureOff
 from .sidecar import personal_data_shapes
 from .spans import span_digest
-from .store import CONTRADICTION_ON, CONTRADICTION_RUN, CaptureInput, SourceInput, Store, StoreError, refuses_unfinished_restore
+from .store import CONTRADICTION_ON, CONTRADICTION_RUN, CaptureInput, SourceInput, Store, StoreError, _is_junction, refuses_unfinished_restore
 from .textsafe import fold, line
 
 _MAX_FILES = 50
@@ -39,6 +40,8 @@ _MAX_NOTES_BYTES = 16 * 1024 * 1024
 # and each character of the text and of the key and value pairs checked. Longer
 # frontmatter is not parsed at all: parsing it is slower than any check here.
 _MAX_WORK = 256 * 1024
+# The same for every note in one survey together.
+_MAX_SURVEY_WORK = 32 * _MAX_WORK
 _INDEX_FILE = "memory.md"
 _NOTE_KINDS = {"feedback": "rule", "project": "fact", "reference": "fact", "user": "fact"}
 _HELD = {"split": "split into shorter, non-empty notes",
@@ -277,11 +280,22 @@ def _preview(store, ref):
     return report
 
 
-def _front(text):
+class _Work:
+    """What one survey may still spend on checking frontmatter."""
+    def __init__(self):
+        self.left = _MAX_SURVEY_WORK
+
+
+class _OverWork(Exception):
+    """The notes' frontmatter takes more checking than one survey does."""
+
+
+def _front(text, work):
     """The frontmatter's {key: node}, once every scalar in it passes the
     text checks, alone and beside the text of every key it sits under. Reads
     the parsed nodes and never loads them: loading expands merge keys without
-    limit and drops all but the last value of a repeated key."""
+    limit and drops all but the last value of a repeated key. Parsing and
+    checking are both spent from `work`."""
     lines = text.split("\n")
     if lines[0].strip() != "---":
         return {}
@@ -292,6 +306,9 @@ def _front(text):
     front = "\n".join(lines[1:end])
     if len(front) > _MAX_WORK:
         raise StoreError("import withheld: frontmatter is too large to check")
+    work.left -= len(front)
+    if work.left < 0:
+        raise _OverWork
     try:
         root = yaml.compose(front, yaml.SafeLoader)
     except yaml.YAMLError:
@@ -303,9 +320,10 @@ def _front(text):
 
     def spend(amount=1):
         nonlocal left
+        work.left -= amount
         left -= amount
-        if left < 0:
-            raise StoreError("import withheld: frontmatter is too large to check")
+        if left < 0 or work.left < 0:
+            raise _OverWork if work.left < 0 else StoreError("import withheld: frontmatter is too large to check")
 
     for node in _nodes(root, spend):
         if isinstance(node, yaml.ScalarNode):
@@ -355,10 +373,36 @@ def _mapping(node):
 
 
 def _string(node):
-    """A string scalar on one line, or None."""
+    """A string scalar on one line, or None. One that is cut ends in "..."."""
     if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:str":
-        return " ".join(node.value.split())[:_MAX_TEXT] or None
+        text = " ".join(node.value.split())
+        return (text if len(text) <= _MAX_TEXT else text[:_MAX_TEXT - 3] + "...") or None
     return None
+
+
+def _type(node):
+    """A note's type as text. A list, an empty one too, is shown as one, so it
+    matches no known type. Past five entries it says it goes on."""
+    if isinstance(node, yaml.SequenceNode):
+        shown = [_string(item) or "?" for item in node.value[:5]]
+        return "[%s]" % ", ".join(shown + ["..."] * (len(node.value) > 5))
+    return _string(node)
+
+
+def _size(path, name):
+    """How many bytes the survey reads of this file: none of the index, a
+    link, a hard-linked file, one over the reader's limit or one whose name is
+    withheld, which it only counts."""
+    try:
+        _check_text(name)
+    except (StoreError, ValueError):
+        return 0
+    info = path.lstat()
+    if path.name.casefold() == _INDEX_FILE:
+        return 0
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
+        return 0
+    return info.st_size
 
 
 def _shown(note):
@@ -372,7 +416,7 @@ class _OverBudget(Exception):
     """The notes hold more than one survey reads."""
 
 
-def _note(store, root, name, budget):
+def _note(store, root, name, budget, work):
     """One row of the survey. The file's own name and its text are shown only
     when the name and the whole file pass the importer's checks, decoded
     frontmatter included. Any failure below, the name's included, returns the
@@ -386,19 +430,26 @@ def _note(store, root, name, budget):
         info = path.stat()
         if not path.is_file() or info.st_nlink != 1:
             return withheld, size
+        row = dict(withheld, source=name, kind="untyped")
+        folded = path.name.casefold()
+        if folded == _INDEX_FILE:  # only counted, so it is not even read
+            return dict(row, kind="index"), size
+        if info.st_size > MAX_BYTES:
+            return withheld, size
         read = root.read(name)
         size = max(info.st_size, len(read.text.encode("utf-8")) if read.ok else 0)
         if size > budget:  # it can have grown since the folder was listed
             raise _OverBudget
-        if not read.ok or gate._history_class(read.text):
+        if not read.ok:
+            return withheld, size
+        if gate._history_class(read.text):
             return withheld, size
         _check_text(read.text)
-        row = dict(withheld, source=name, kind="untyped")
-        folded = path.name.casefold()
-        front = _front(selectors.normalize_newlines(read.text))
-        if folded == _INDEX_FILE:
-            return dict(row, kind="index"), size
-        kind = _string(front.get("type")) or _string(_mapping(front.get("metadata")).get("type"))
+        text = selectors.normalize_newlines(read.text)
+        front = _front(text, work)
+        for _ in _markdown(text):  # plain import refuses a code fence that never closes
+            pass
+        kind = _type(front.get("type")) or _type(_mapping(front.get("metadata")).get("type"))
         row.update(type=kind, kind="rule" if folded in _RULE_FILES else _NOTE_KINDS.get(kind, "untyped"),
                    name=_string(front.get("name")), description=_string(front.get("description")))
         _check_text(_shown(row))
@@ -421,20 +472,25 @@ def _survey(store, ref):
     for child in folder.iterdir():
         if child.suffix.lower() != ".md" or child.name.startswith("."):
             continue
-        if child.is_dir() and not child.is_symlink():  # a link is counted as withheld
+        # A link to a folder, or a Windows junction, is counted as withheld.
+        if child.is_dir() and not child.is_symlink() and not _is_junction(child):
             continue
-        total += child.lstat().st_size
+        total += _size(child, ref + "/" + child.name)
         found.append(child.name)
         if len(found) > _MAX_NOTES or total > _MAX_NOTES_BYTES:
             raise StoreError(too_much)
     if not found:
         raise StoreError("no Markdown files in this directory")
+    work = _Work()
     notes, budget = [], _MAX_NOTES_BYTES  # counted again as read: a file can grow after its size was taken
     for name in sorted(found):
         try:
-            note, size = _note(store, root, ref + "/" + name, budget)
+            note, size = _note(store, root, ref + "/" + name, budget, work)
         except _OverBudget:
             raise StoreError(too_much) from None
+        except _OverWork:
+            raise StoreError("the frontmatter in this folder is too large to check together. "
+                             "Sort the notes in smaller folders") from None
         budget -= size
         notes.append(note)
     kinds = ("rule", "fact", "untyped", "index", "withheld")
@@ -522,7 +578,8 @@ def _command(args):
         print("{rule} rules, {fact} facts, {untyped} with no known type. {index} index files skipped, "
               "{withheld} withheld.".format(**report["counts"]))
         if report["counts"]["withheld"]:
-            print("Withheld files are unreadable, links, over 2 MiB, have broken frontmatter, or have a "
+            print("Withheld files are unreadable, links, over 2 MiB, have frontmatter or a code block that "
+                  "never closes or cannot be checked, or have a "
                   "name or text that looks like personal data or a credential. Their names are not shown.")
         print("Types come from each note and prove nothing. Nothing was staged.")
         return 0
