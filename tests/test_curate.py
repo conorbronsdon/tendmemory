@@ -353,9 +353,10 @@ def test_a_file_read_for_a_record_that_did_not_fit_is_counted(sstore, src, count
 
 
 def test_a_successors_pointer_is_reserved_with_the_evidence():
-    named = {"evidence": [{"ref": "a.md"}], "successor": {"pointer": {"ref": "b.md"}}}
+    item = {"ref": "a.md", "select": {"kind": "whole"}}
+    named = {"evidence": [item, {"ref": "c.md"}], "successor": {"pointer": {"ref": "b.md"}}}
     assert curate._evidence_refs(named) == {"a.md", "b.md"}
-    assert curate._evidence_refs(dict(named, evidence=[{"ref": "a.md"}] * (gate.MAX_EVIDENCE + 1))) == {"b.md"}
+    assert curate._evidence_refs(dict(named, evidence=[item] * (gate.MAX_EVIDENCE + 1))) == {"b.md"}
     for odd in (None, [], {"successor": []}, {"successor": {"pointer": "b.md"}}, {"evidence": [{"ref": 1}, 2]}):
         assert curate._evidence_refs(odd) == set()
 
