@@ -219,6 +219,20 @@ def test_lint_flags_a_plain_record_derived_from_a_sensitive_one(standard):
     assert any("derives from the sensitive record %s" % rid in e for e in report.errors)
 
 
+def test_doctor_fails_when_git_cannot_say_if_the_sidecar_is_tracked(standard, monkeypatch):
+    import tendmemory.store as st
+
+    real = st._git
+
+    def broken(root, *args, **kw):
+        if args[0] == "ls-files" and ".sidecar" in args:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: index file corrupt")
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(st, "_git", broken)
+    assert any("cannot say whether it tracks .sidecar/" in e for e in standard.doctor().errors)
+
+
 def test_doctor_fails_when_the_sidecar_is_tracked(standard):
     rid = standard.capture(sensitive_input()).id
     subprocess.run(["git", "-C", str(standard.root), "add", "-f", ".sidecar/%s.enc" % rid], check=True)

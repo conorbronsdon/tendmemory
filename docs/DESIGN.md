@@ -1039,8 +1039,8 @@ every scrubbed path, and a fetch from it brings them back. Removing a remote
 before scrubbing does not make its copy disappear from the record.
 
 **The ledger is not every place the store was pushed.** It reads one `url` per
-remote from git's config, when `tendmem remote`, `doctor` or `scrub` runs. It
-does not record push URLs, files in `.git/remotes` or `.git/branches`, a push
+remote from git's config (the last, when a remote has several), when `tendmem
+remote`, `doctor` or `scrub` runs. It does not record push URLs, files in `.git/remotes` or `.git/branches`, a push
 straight to a URL, or a remote that came and went between those runs. The
 receipt's residue list says so.
 
