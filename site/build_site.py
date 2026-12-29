@@ -455,7 +455,8 @@ def render_page(site: Site, page: Page) -> str:
         extension_configs={"tables": {"use_align_attribute": True}},
         output_format="html",
     )
-    body = md.convert(text)
+    # Wide code blocks and tables scroll sideways, so the keyboard must reach them.
+    body = re.sub(r"<(pre|table)>", r'<\1 tabindex="0">', md.convert(text))
     m = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
     page.title = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else page.nav_label
     page.summary = summary(body) or page.title
