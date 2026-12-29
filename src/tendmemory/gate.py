@@ -40,7 +40,8 @@ from . import authority as auth
 from . import selectors as sel
 from .credentials import credential_findings
 from .proposals import ACTIONS, REVIEW_REF_RE, hot_change, record_digest, record_file, repeats_rejection
-from .reader import EXCLUDED_DIRS, is_local_ref
+from .checks import BUDGET_SPENT
+from .reader import EXCLUDED_DIRS, Read, is_local_ref
 from .recordfile import RecordFileError, read_text, split_record_file
 from .spans import span_digest
 
@@ -164,6 +165,84 @@ class MemoryIndex:
 # ------------------------------------------------------------ context
 
 
+class PassReads:
+    """The files one curation pass reads, for its selection and then for the
+    gate, each once under any spelling. The selection keeps to its own
+    allowance. From `limited` on, a new file is read only within
+    `curation.source_reads`, which every file read so far counts against. A
+    flag due a recheck is selected ahead of that budget (choice 87), so its
+    reads can pass it. Once the files read reach it, the gate reads no new
+    file."""
+
+    def __init__(self, store):
+        self.store, self.reader, self.limit = store, store.source_root(), None
+        self.kept, self.names = {}, {}
+
+    def __getattr__(self, name):
+        return getattr(self.reader, name)
+
+    def limited(self, limit) -> PassReads:
+        self.limit = limit
+        return self
+
+    @property
+    def spent(self) -> int:
+        return len(self.kept)
+
+    def _name(self, ref):
+        if ref not in self.names:
+            self.names[ref] = ref
+            try:
+                name = _canonical_ref(self.store, ref)
+                if name != ref and _same_file(self.root / ref, self.root / name):
+                    self.names[ref] = name
+            except (OSError, ValueError, RuntimeError):
+                pass
+        return self.names[ref]
+
+    def _opens(self, ref) -> bool:
+        """False for a locator the gate refuses without a read."""
+        try:
+            return is_local_ref(ref) and locate(self.store, ref)[0] == "ok"
+        except (OSError, ValueError, RuntimeError):
+            return True
+
+    def fits(self, refs) -> bool:
+        return len(self.kept.keys() | {self._name(r) for r in refs if self._opens(r)}) <= max(self.limit, self.spent)
+
+    def read(self, ref, subject=None):
+        if not is_local_ref(ref):  # a pass is offline: nothing is read
+            return self.reader.read(ref, subject)
+        name = self._name(ref)
+        if name not in self.kept:
+            if self.limit is not None and self.spent >= self.limit:
+                return Read(None, BUDGET_SPENT)
+            self.kept[name] = self.reader.read(ref, subject)
+        return self.kept[name]
+
+
+class PassSnapshot:
+    """The source root for the other reads of a pass, such as a registered
+    source's check: a file the pass has read is not read again, and one it
+    has not is read as anywhere else, outside the budget."""
+
+    def __init__(self, reads):
+        self.reads = reads
+
+    def __getattr__(self, name):
+        return getattr(self.reads, name)
+
+    def read(self, ref, subject=None):
+        kept = self.reads.kept.get(self.reads._name(ref)) if is_local_ref(ref) else None
+        return self.reads.reader.read(ref, subject) if kept is None else kept
+
+
+def _same_file(a, b) -> bool:
+    """One file on this file system: where case counts, a respelled name is
+    another file, or none (that raises)."""
+    return os.path.samefile(a, b)
+
+
 @dataclass
 class GateContext:
     curator: str
@@ -175,6 +254,10 @@ class GateContext:
     reserved: set | None = None      # at curate: ids open adds already hold (pattern)
     applied: list | None = None      # at apply: (run, item, digests) of applied adds, loaded once
     respelled: dict = field(default_factory=dict)   # rejected adds under their files' current names
+    sources: PassReads | None = None  # in a curation pass: its bounded source reads
+
+    def root(self, store):
+        return store.source_root() if self.sources is None else self.sources
 
     @classmethod
     def for_curate(cls, store, curator, selection=None):
@@ -657,7 +740,8 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
         if personal_data_shapes(rid) or find_credentials(rid):
             raise _Reject("the record id generated from the subject would hold personal data; reword the subject")
         base = pattern.add_digest(payload)
-    problem = pattern.holder_problem(store, payload)
+    # A pass hands its refusals back to the runtime. At apply a person decided.
+    problem = pattern.holder_problem(store, payload, for_runtime=ctx.phase == "curate")
     if problem:
         raise _Reject(problem)
     item.update(target=rid, base_sha256=base, record=payload, reasoning=reasoning)
@@ -934,7 +1018,7 @@ def _params(store, proposal, action, target, item, ctx) -> None:
             from .store import CaptureRejected
 
             try:
-                store._capture_pointer(succ["pointer"], store.source_root(), succ["claim"])
+                store._capture_pointer(succ["pointer"], ctx.root(store), succ["claim"])
             except CaptureRejected as exc:
                 raise _Reject("the successor's pointer: %s" % exc) from None
         if target.get("type") == "procedural":
@@ -1057,7 +1141,7 @@ def _evidence(store, e, n, claim, own, ctx, target, authority):
     problem = sel.validate(selector)
     if problem:
         raise _Reject("evidence %d: the selector cannot run: %s" % (n, problem))
-    read = store.source_root().read(ref)
+    read = ctx.root(store).read(ref)
     if not read.ok:
         return _unread(norm, n, read.reason, ctx)
     if _history_class(read.text):
