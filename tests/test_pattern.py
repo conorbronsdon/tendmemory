@@ -1432,8 +1432,8 @@ def _covered(store, how):
         store.erase(rid, block_recapture=True, confirm_as_person=True)
 
 
-def _retracted(store, **extra):
-    rid = store.capture(basic_input(id="held", claim=CLAIM, **extra)).id
+def _retracted(store, id="held", **extra):
+    rid = store.capture(basic_input(id=id, claim=CLAIM, **extra)).id
     run = curate.retract(store, rid, "withdrawn")
     item = run.items[0]["id"]
     out = review.decide(store, run.run, accept=[item], statements={item: "I no longer want this."},
@@ -1457,6 +1457,20 @@ def test_a_reason_the_runtime_may_read_hides_that_something_else_covers_the_add(
         pstore.capture(_hidden_holder(how))
     result = curate.curate(pstore, "pattern", proposals=[add()])
     assert result.rejected[0]["reasons"] == ["a retracted record held this claim; it is not added again"]
+
+
+@pytest.mark.parametrize("hidden", ["a-hidden", "z-hidden"])
+def test_a_hidden_retraction_does_not_change_the_reason_a_readable_one_gives(pstore, hidden):
+    from tendmemory.recordfile import render_record_file, split_record_file
+
+    _retracted(pstore)
+    path = pstore.root / "history" / "held.md"
+    record, body = split_record_file(path.read_text(encoding="utf-8"))
+    record.update(id=hidden, subject="other/place", access={"readers": ["agent:ops"]})
+    (path.parent / (hidden + ".md")).write_text(render_record_file(record, body), encoding="utf-8", newline="\n")
+    assert sorted(pstore.retracted_claims(CLAIM)) == sorted(["held", hidden])
+    assert not pattern._may_read(pstore, hidden) and pattern._may_read(pstore, "held")
+    assert pattern.holder_problem(pstore, add()["record"], for_runtime=True).startswith("a retracted record held")
 
 
 def _hidden_holder(how):
