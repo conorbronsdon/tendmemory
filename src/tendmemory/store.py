@@ -1822,12 +1822,14 @@ class Store:
                            "time, or HEAD is locked; nothing was committed")
         if self._commit_place()[1] != branch:
             raise StoreError("another program switched the store to another branch; nothing was committed")
-        # The branch by name: one with the same commit can become HEAD at any moment.
-        ref = [branch] if branch else ["--no-deref", "HEAD"]
-        if _git(root, "update-ref", "-m", "commit: " + message.split("\n")[0], *ref, made, base,
+        # The branch by name: one with the same commit can become HEAD at any
+        # moment. With no branch, HEAD itself: one that becomes HEAD now and
+        # is at the same commit gets this one, and is never replaced.
+        if _git(root, "update-ref", "-m", "commit: " + message.split("\n")[0], branch or "HEAD", made, base,
                 check=False).returncode:
             raise moved
-        if self._commit_place()[1] != branch:
+        if (self._commit_place()[1] != branch if branch else
+                _git(root, "merge-base", "--is-ancestor", made, "HEAD", check=False).returncode):
             raise StoreError("another program switched the store to another branch while this was committed to %s, so "
                              "the store does not hold it now. Switch back to that branch to have it"
                              % (branch.removeprefix("refs/heads/") if branch else "no branch"))

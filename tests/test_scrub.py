@@ -469,6 +469,34 @@ def test_a_branch_switched_to_during_a_removal_does_not_get_it(standard, monkeyp
         assert git(root, "rev-parse", first).strip() == head
 
 
+@pytest.mark.parametrize("moment", ["update-ref", "merge-base"])
+def test_a_branch_switched_to_from_no_branch_is_not_replaced(standard, monkeypatch, capsys, moment):
+    from tendmemory import store as st
+
+    run, root = three_remotes(standard), standard.root
+    head = git(root, "rev-parse", "HEAD").strip()
+    git(root, "branch", "other")
+    git(root, "checkout", "-q", "--detach")
+    real, done = st._git, []
+
+    def switch(at, *args, **kw):
+        if args[0] == moment and not done:
+            done.append(1)
+            git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+        return real(at, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(st, "_git", switch)
+        code = main(run)
+    assert done and git(root, "symbolic-ref", "HEAD").strip() == "refs/heads/other"
+    if moment == "update-ref":  # it was at the same commit, so it has the removal
+        assert code == 0 and git(root, "rev-parse", "other^").strip() == head
+        assert committed_names(standard) == THREE + [("removed", "two")]
+    else:
+        assert code != 0 and git(root, "rev-parse", "other").strip() == head
+        assert "switched the store to another branch" in capsys.readouterr().err
+
+
 def test_an_address_changed_during_a_removal_is_kept(standard, monkeypatch, capsys):
     run, root, real = three_remotes(standard), standard.root, remotes._record
 
