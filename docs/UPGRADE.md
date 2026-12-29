@@ -13,6 +13,18 @@ ignores it, even if it looks valid. To opt in after upgrading, run
 Tend stores this new choice as `curation.flag_only_floor`. See
 [review and reset](REVIEW.md#slow-down-an-overactive-curator).
 
+## Line endings in older stores
+
+New stores keep `proposals/` byte exact. In an older store, a clone that
+converts line endings can refuse a valid review. Add these lines to the
+store's `.gitattributes`, commit it, then make a fresh clone:
+
+```text
+proposals/** -text
+rejections.jsonl -text
+remotes.jsonl -text
+```
+
 ## Before upgrading
 
 1. Keep a private backup of your store including its Git history,
