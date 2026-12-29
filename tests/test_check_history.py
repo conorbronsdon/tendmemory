@@ -254,7 +254,11 @@ def test_28_valid_at_and_believed_at_return_different_records(sstore, clock):
         path.unlink()
     assert [r["id"] for r in history(sstore, believed_dec[0], believed_at_date="2026-12-08")["records"]] == [believed_dec[0]]
     # And for a day before it was held: nothing, which is not an unknown id.
-    assert history(sstore, believed_dec[0], believed_at_date="2026-11-15")["records"] == []
+    gone = history(sstore, believed_dec[0], believed_at_date="2026-11-15")
+    assert gone["records"] == []
+    # Its links went with the file, so the empty answer says what it left out.
+    assert gone["notes"][-1].startswith("%s was not active on 2026-11-15. Its file is no longer" % believed_dec[0])
+    assert "that replaced it" in gone["notes"][-1]
     with pytest.raises(StoreError, match="no record"):
         history(sstore, believed_dec[0], valid_at_date="2026-11-15")
     for day in ("2026-12-08", "2026-11-15"):

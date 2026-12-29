@@ -183,10 +183,13 @@ def history(store: Store, rid=None, valid_at_date=None, believed_at_date=None) -
         chain = {r.get("id") for r in _chain(store, rid)}
         if not chain and rid in {r.get("id") for r in records}:
             chain = {rid}   # held that day, and its file is gone since
-        # A mistyped id is not an answer about that day. One whose file is gone
-        # and was not held yet that day is: the answer is nothing.
-        if not chain and not (believed_at_date is not None and _was_held(store, rid)):
-            raise NoRecord("no record %s" % rid)
+        if not chain:
+            # A mistyped id is not an answer about that day. One whose file is
+            # gone is: that day held nothing under it.
+            if believed_at_date is None or not _was_held(store, rid):
+                raise NoRecord("no record %s" % rid)
+            notes.append("%s was not active on %s. Its file is no longer in the store, so records that replaced it, "
+                         "or that it replaced, are not looked for here" % (rid, believed_at_date))
         records = [r for r in records if r.get("id") in chain]
     return {"class": "history", "evidence": False, "notice": NOT_EVIDENCE,
             "query": {"id": rid, "valid_at": valid_at_date, "believed_at": believed_at_date},
