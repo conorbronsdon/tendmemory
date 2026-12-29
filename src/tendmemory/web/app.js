@@ -667,6 +667,8 @@ async function decide(item, decision, statement, wrap, status, confirm, wording)
     store.waiting = [...(store.waiting || []), data];
     renderWaiting();
   }
+  // One already on its way can be older than this decision.
+  if (snapshotRequest) refresh();
 }
 
 // What the last apply did. It stays at the top through the refresh that
@@ -945,7 +947,7 @@ $("signout").addEventListener("click", signOut);
 
 window.addEventListener("pagehide", () => {
   snapshotRequest?.abort();
-  snapshotRequest = null;
+  snapshotRequest = applyResult = null;
   clearSnapshot();
 });
 window.addEventListener("pageshow", event => {
@@ -965,6 +967,7 @@ async function refresh() {
     const data = await request("snapshot",current.signal);
     if (snapshotRequest !== current) return;
     store = data;
+    if (!store.approve) applyResult = null;  // signed out
     sourceCounts.clear();
     for (const r of store.records) {
       for (const ref of new Set(r.sources.map(s => s.ref)))
