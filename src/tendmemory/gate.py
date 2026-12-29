@@ -171,7 +171,8 @@ class PassReads:
     allowance. From `limited` on, a new file is read only within
     `curation.source_reads`, which every file read so far counts against. A
     flag due a recheck is selected ahead of that budget (choice 87), so its
-    reads can pass it, and then the gate reads no new file."""
+    reads can pass it. Once the files read reach it, the gate reads no new
+    file."""
 
     def __init__(self, store):
         self.store, self.reader, self.limit = store, store.source_root(), None

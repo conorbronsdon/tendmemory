@@ -1525,8 +1525,11 @@ Numbered after export and restore's 40 to 52.
     local file once, under any spelling of its name, so one the selection
     read costs nothing more and the gate sees the same text. A proposal
     whose evidence and pointer need more reads than are left is rejected
-    before any of them is read. A flag due a recheck stays ahead of the
-    budget (choice 87), and the gate then reads no new file. The receipt's `counts.reads` is the files
+    before any of them is read. What the gate has left is
+    the budget less the files read so far, so two memories that rest on one
+    file use one read, though the selection counts two against its own
+    allowance. A flag due a recheck stays ahead of the budget (choice 87);
+    once the files read reach the budget, the gate reads no new file. The receipt's `counts.reads` is the files
     read for the selection's sources and the evidence. For `contradiction`
     and `pattern`, whose selection reads no source, it leaves out a
     registered source that is read again only to judge whether a memory is
