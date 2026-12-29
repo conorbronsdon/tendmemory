@@ -693,6 +693,7 @@ function applying(data, status) {
     told.add(data.review_sha256);
     applyResult = [(result.applied || []).length ? "Applied " + result.applied.join(", ") + " in " + data.run + "." :
       "Nothing was applied from " + data.run + ".", ...notes];
+    if (store) store.waiting = (store.waiting || []).filter(w => w.review_sha256 !== data.review_sha256);
     renderWaiting();
     refresh();
   }, "Apply now");
