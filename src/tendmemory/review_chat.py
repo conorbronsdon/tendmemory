@@ -303,7 +303,7 @@ def after(store, data) -> str:
             raise
         out.failed.append(("this answer", "stopped", str(exc) or type(exc).__name__))
         # Clicked, and in a question the error came before.
-        told = {entry[:2] for name in ("applied", "rejected", "failed", "unsure", "unapplied", "not_reached")
+        told = {entry[:2] for name in ("applied", "rejected", "failed", "unsure", "unapplied", "unclear", "not_reached")
                 for entry in getattr(out, name)}
         out.not_reached += [(row.run, row.id) for yes, group in zip(clicked, groups) if yes for rows in group
                             for row in rows if (row.run, row.id) not in told]

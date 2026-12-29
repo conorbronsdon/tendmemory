@@ -290,6 +290,7 @@ class Outcome:
     failed: list = field(default_factory=list)    # (run, item, why)
     unsure: list = field(default_factory=list)    # the decision may or may not be recorded: (run, item, why)
     unapplied: list = field(default_factory=list)  # accepted and recorded, not applied: (run, item, why)
+    unclear: list = field(default_factory=list)    # accepted, and it may or may not be applied: (run, item, why)
     not_reached: list = field(default_factory=list)
     partial: bool = False  # some runs could not be checked, so there may be more
 
@@ -299,7 +300,7 @@ class Outcome:
 
     @property
     def problems(self) -> int:
-        return len(self.failed) + len(self.unsure) + len(self.unapplied) + len(self.not_reached)
+        return len(self.failed) + len(self.unsure) + len(self.unapplied) + len(self.unclear) + len(self.not_reached)
 
 
 def _why(exc) -> str:
@@ -325,21 +326,21 @@ def _apply(store, run, sha, ids, out: Outcome) -> None:
     try:
         result = review.apply(store, run, sha)
     except BaseException as exc:
-        known = None
-        if isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
-            try:
-                known = _applied_already(store, run, sha, ids)
-            except (StoreError, OSError, ValueError, KeyError, TypeError):
-                pass  # not known, so what is reported is the error above
+        try:
+            known = _applied_already(store, run, sha, ids)
+        except (StoreError, OSError, ValueError, KeyError, TypeError):
+            # The apply can have been committed before its error.
+            out.unclear += [(run, iid, _why(exc)) for iid in ids]
+        else:
             if known is None:
                 out.unapplied += [(run, iid, _why(exc)) for iid in ids]
             else:
                 out.applied += [(run, iid) for iid in known[0]]
                 out.failed += [(run, iid, "it was applied by another process, which left this one out. See tendmem "
                                           "review %s --outcomes" % run) for iid in known[1]]
-            return
-        out.unapplied += [(run, iid, _why(exc)) for iid in ids]
-        raise
+        if not isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
+            raise
+        return
     out.applied += [(run, iid) for iid in result.applied]
     out.failed += [(run, r["id"], "; ".join(r["reasons"])) for r in result.stale + result.refused]
 
@@ -423,9 +424,12 @@ def report(out: Outcome, again="tendmem review --batch") -> list:
         lines.append("May or may not be recorded: %s in %s. %s" % (iid, run, why))
     for run, iid, why in out.unapplied:
         lines.append("Accepted, not applied yet: %s in %s. %s" % (iid, run, why))
+    for run, iid, why in out.unclear:
+        lines.append("Accepted, but it may or may not be applied: %s in %s. %s Check with tendmem review %s --outcomes."
+                     % (iid, run, why, run))
     for run, iid in out.not_reached:
         lines.append("Not reached: %s in %s." % (iid, run))
-    if out.unsure or out.unapplied or out.not_reached:
+    if out.unsure or out.unapplied or out.unclear or out.not_reached:
         lines.append("Run %s again to finish. It will not ask again about what is already done." % again)
     return lines
 

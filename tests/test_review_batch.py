@@ -495,3 +495,28 @@ def test_a_hidden_memory_that_cannot_be_read_is_not_decided(standard, terminal, 
         [row] = review_batch.waiting(standard).rows
         assert row.record is None and row.state == review_batch.UNREADABLE
         assert review_batch._changed(standard, row)
+
+
+@pytest.mark.parametrize("error", [OSError("the disk went away"), RuntimeError("a bug")])
+def test_an_apply_whose_outcome_cannot_be_read_is_not_called_unapplied(standard, terminal, monkeypatch, error):
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real, out = review.apply, review_batch.Outcome()
+
+    def committed_then_failed(store, run, sha):
+        real(store, run, sha)
+        monkeypatch.setattr(review_batch, "_applied_already", unreadable)
+        raise error
+
+    def unreadable(*args):
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(review, "apply", committed_then_failed)
+    if isinstance(error, OSError):
+        review_batch.record(standard, [row], [], WHY, out=out)
+    else:
+        with pytest.raises(RuntimeError):
+            review_batch.record(standard, [row], [], WHY, out=out)
+    assert not active(standard, rid) and not out.unapplied and out.problems == 1
+    said = " ".join(review_batch.report(out))
+    assert "may or may not be applied: %s in %s" % (row.id, row.run) in said and "not applied yet" not in said
