@@ -520,3 +520,20 @@ def test_an_apply_whose_outcome_cannot_be_read_is_not_called_unapplied(standard,
     assert not active(standard, rid) and not out.unapplied and out.problems == 1
     said = " ".join(review_batch.report(out))
     assert "may or may not be applied: %s in %s" % (row.id, row.run) in said and "not applied yet" not in said
+
+
+def test_an_apply_whose_receipt_does_not_count_is_not_called_unapplied(standard, terminal, monkeypatch):
+    rid, _ = retraction(standard, 1)
+    [row] = review_batch.waiting(standard).rows
+    real, out, before = review.apply, review_batch.Outcome(), set(standard._receipt_paths())
+
+    def committed_then_damaged(store, run, sha):
+        before.update(store._receipt_paths())
+        real(store, run, sha)
+        [made] = set(store._receipt_paths()) - before
+        made.write_bytes(made.read_bytes() + b" ")
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(review, "apply", committed_then_damaged)
+    review_batch.record(standard, [row], [], WHY, out=out)
+    assert not active(standard, rid) and not out.unapplied and [e[1] for e in out.unclear] == [row.id]

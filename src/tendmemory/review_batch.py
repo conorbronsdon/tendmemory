@@ -309,12 +309,16 @@ def _why(exc) -> str:
 
 def _applied_already(store, run, sha, ids):
     """(applied, failed) for a review that a counted receipt says was applied,
-    or None. Another process can apply it while the person answers."""
-    for _, data in store.counted_receipts()[0]:
+    or None. Another process can apply it while the person answers. A
+    receipt that does not count can be that one, so then this raises."""
+    counted, problems = store.counted_receipts()
+    for _, data in counted:
         if (isinstance(data, dict) and data.get("kind") == "apply" and data.get("run") == run
                 and data.get("review_sha256") == sha):
             applied = [iid for iid in ids if iid in data["applied"]]
             return applied, [iid for iid in ids if iid not in applied]
+    if problems:
+        raise ValueError("a receipt that does not count can be the one for this review")
     return None
 
 
