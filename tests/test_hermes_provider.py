@@ -44,10 +44,22 @@ def test_fresh_reads_withhold_changed_evidence(plugin, sstore, src):
     assert "error" in call(provider, "tendmemory_get", id=rid, fresh=False)
     assert "error" in call(provider, "tendmemory_capture", claim="unsafe")
     write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
-    assert "error" in call(provider, "tendmemory_get", id=rid)
-    assert "pending approval" not in str(call(provider, "tendmemory_recall", query="Acme"))
+    assert call(provider, "tendmemory_get", id=rid) == {"error": "No verified result available"}
+    search = call(provider, "tendmemory_recall", query="Acme")["result"]
+    assert "1 withheld" in search and "pending" not in search and rid not in search
     provider.shutdown()
     assert "error" in call(provider, "tendmemory_recall", query="Acme")
+
+
+def test_invalid_arguments_never_open_store(plugin, monkeypatch):
+    provider, init = plugin
+    provider.initialize("local", **init)
+    monkeypatch.setattr("tendmemory.store.Store", lambda *a, **kw: pytest.fail("store opened"))
+    for schema in provider.get_tool_schemas():
+        field, = schema["parameters"]["required"]
+        limit = schema["parameters"]["properties"][field]["maxLength"]
+        for bad in (None, 2, [], "", "x" * (limit + 1)):
+            assert call(provider, schema["name"], **{field: bad}) == {"error": "Unknown tool or arguments"}
 
 
 def test_no_cross_profile_or_background_access(plugin, tmp_path):
@@ -63,6 +75,8 @@ def test_no_cross_profile_or_background_access(plugin, tmp_path):
 
 @pytest.mark.parametrize("name,value", [
     ("TENDMEMORY_HERMES_STORE", "relative"),
+    ("TENDMEMORY_HERMES_STORE", r"\/server\share\store"),
+    ("TENDMEMORY_HERMES_STORE", r"/\server\share\store"),
     ("TENDMEM_REMOTE_OFFLINE", "0"),
     ("TENDMEMORY_HERMES_SINGLE_USER", ""),
 ])
