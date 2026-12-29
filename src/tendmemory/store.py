@@ -526,6 +526,7 @@ _RECEIPT_AUDITS = {}
 GITATTRIBUTES = (
     "# tendmem: store files are compared byte for byte; never convert line endings.\n"
     "receipts/** -text\nrecords/** -text\nreview/** -text\nhistory/** -text\n"
+    "proposals/** -text\nrejections.jsonl -text\nremotes.jsonl -text\n"
     "config.yaml -text\nsources.yaml -text\n"
 )
 
@@ -690,7 +691,7 @@ RECEIPT_KINDS = {"init": {"config"}, "config": {"config"}, "capture": {"witness"
                  "attest": {"attest", "witness"}, "erase": {"erase"}, "scrub": {"scrub"},
                  # Slice C (choice 92).
                  "curate": {"pass"}, "retract": {"proposal"}, "propose": {"proposal"},
-                 "apply": {"apply", "witness"},
+                 "apply": {"apply", "attest", "witness"},
                  "review": {"review"}, "budget": {"flag-only-reset"},
                  "decline": {"decline"}}
 
@@ -1324,6 +1325,14 @@ class Store:
                 audit[rel] = (blob, "is a %s receipt in a %s commit, which does not write that kind" % (
                     kind if isinstance(kind, str) else "malformed", operation))
                 continue
+            if operation == "apply" and kind == "attest":
+                # An apply confirms only a correction it writes (choice 107):
+                # never a record it did not add, and never a session quote.
+                data = parse_receipt(blobs[blob])
+                if data.get("statements") != [] or ("A", "records/%s.md" % data.get("id")) not in {
+                        c[:2] for c in changes}:
+                    audit[rel] = (blob, "is an attest receipt in an apply commit that did not add its record")
+                    continue
             audit[rel] = (blob, None)
         return audit
 

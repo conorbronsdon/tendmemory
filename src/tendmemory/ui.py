@@ -330,6 +330,8 @@ class _Handler(BaseHTTPRequestHandler):
                 or statement is not None and not isinstance(statement, str)
                 or not isinstance(wording, bool)):
             return self.send_error(400)
+        if wording and choice == "accept" and not statement:
+            return self._json(400, {"error": "write a statement in your own words to confirm the wording"})
         check = browser_person(body.get("confirm"), body.get("detail_sha256"))
         try:
             # Only an item the explorer itself lists: a decision's warnings

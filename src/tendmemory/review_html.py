@@ -61,32 +61,38 @@ def _text(value):
 
 
 def span_view(store, evidence):
-    """(status, span) for a selected local span, re-read now. The span comes
-    back only when it still matches the gated digest; status is one of
-    unavailable, legacy, changed, quoted, withheld or match. Shared by the
-    HTML viewer and the terminal review of an add."""
+    """`read_span` without the text the span was read from."""
+    return read_span(store, evidence)[:2]
+
+
+def read_span(store, evidence):
+    """(status, span, text) for a selected local span, re-read now, and the
+    source text of that one read. Both come back only when the span still
+    matches the gated digest; status is one of unavailable, legacy, changed,
+    quoted, withheld or match. Shared by the HTML viewer and the terminal
+    review."""
     ref, selector = evidence["ref"], evidence.get("select")
     if not _SELECTOR.is_valid(selector) or not evidence.get("sha256") or "unverified" in evidence:
-        return "unavailable", None
+        return "unavailable", None, None
     root = store.source_root(remote_sources=False)
     if (gate.locate(store, ref)[0] != "ok" or root.link_problem(ref)
             or selectors.validate(selector)):
-        return "unavailable", None
+        return "unavailable", None, None
     read = root.read(ref)
     selected = selectors.select(read.text, selector, ref) if read.ok else None
     if not selected or not selected.ok:
-        return "unavailable", None
+        return "unavailable", None, None
     if selected.legacy_digest(evidence["sha256"]):
-        return "legacy", None
+        return "legacy", None, None
     if (selected.sha256 != evidence["sha256"]
             or ("quote" in evidence and selected.span != evidence["quote"])):
-        return "changed", None
+        return "changed", None, None
     if "quote" in evidence:
-        return "quoted", selected.span
+        return "quoted", selected.span, read.text
     if selector.get("kind") == "whole" or len(selected.span) > 2000 or find_credentials(selected.span):
         # Withheld text still reports its size, never its content.
-        return "withheld", selected.span
-    return "match", selected.span
+        return "withheld", selected.span, read.text
+    return "match", selected.span, read.text
 
 
 def _span(store, evidence):

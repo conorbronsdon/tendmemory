@@ -22,9 +22,11 @@ commit with ids and counts, and emit a receipt, even when nothing applied.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
 from . import authority as auth
@@ -32,7 +34,7 @@ from . import gate as gt
 from .credentials import credential_findings
 from .proposals import (
     RESOLUTIONS, append_rejection, decided, decision_files, digest, file_digest, flag_record_ids,
-    flag_ref, flag_state, hot_change, load_run, matches_saved_change, original_change,
+    flag_ref, flag_state, hot_change, json_text, load_run, matches_saved_change, original_change,
     recheck_attempts, record_digest, record_file, run_dir, write_json,
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
@@ -235,6 +237,10 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
             succ = (resolved.get(iid) or items.get(iid) or {}).get("successor")
             if iid not in accept + list(resolve) or not isinstance(succ, dict):
                 raise _err("--confirm-successor names an item you accept or resolve that has a successor (%s)" % iid)
+            if iid not in statements:
+                # Kept with the statement: without one it would be lost silently.
+                raise _err("--confirm-successor %s needs your statement in your own words (--statement %s=TEXT)" % (
+                    iid, iid))
         for iid in accept + list(resolve):
             item = resolved.get(iid) or items[iid]
             if not item.get("held_for_person"):
@@ -253,6 +259,9 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
         ancestors = startup_ancestors(store, accepted_items)
         notices = [delivery_warning(store, item, ancestors=ancestors) for item in accepted_items]
         notices.extend("Close conflict " + items[i]["report_for"] for i in reports)
+        wording = {i: _wording_notice(store, resolved.get(i) or items[i]) for i in confirm_successors
+                   if (resolved.get(i) or items[i])["action"] == "supersede"}
+        notices.extend(text for text, _ in wording.values())
         detail = "\n".join(filter(None, notices))
         if not terminal and any("bind_json" in items[iid] for iid in accept):
             raise _err("a JSON value type is confirmed at the terminal: run tendmem review there")
@@ -278,6 +287,11 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
                 said[iid] = {"by": by, "at": now, "text": statements[iid]}
                 if iid in confirm_successors:
                     said[iid]["confirms_successor"] = True
+                    if wording.get(iid, ("", None))[1]:
+                        # Set only here, after the person saw the claim beside
+                        # its sources: `confirms_successor` alone, as older
+                        # decisions hold it, never meant that (choice 107).
+                        said[iid]["confirms_source"] = wording[iid][1]
             if needs:
                 claim, confirmed = gt.supported_claim(item, _target_record(store, item))
                 item["review_source"] = {
@@ -296,9 +310,14 @@ def _decide(store, run, accept, reject, acknowledge, resolve, statements, succes
         store._read_end(epoch)
         write_json(path, record)
         paths = [path]
-        sha = file_digest(path)
+        written = json_text(record).encode("utf-8")
+        sha = hashlib.sha256(written).hexdigest()
         receipts = []
         try:
+            # The digest names what the person decided, not what a file holds
+            # by the time it is read back.
+            if path.read_bytes() != written:
+                raise _err("the decision record changed while it was being written; nothing was recorded")
             from .config import accept_floor
             if reports or accept_floor(store.config):
                 store._write_receipt({"kind": "review", "run": run, "review_seq": seq, "review_sha256": sha},
@@ -368,6 +387,174 @@ def _as_source(e: dict) -> dict:
     return src
 
 
+def _wording_notice(store, item: dict) -> tuple:
+    """(text, shown) for a person who confirms a correction's wording: the
+    claim and the sources it rests on, escaped, inside the person check
+    (choice 107). shown is the digest of what they saw (_shown_digest), or
+    None unless every source has a saved quote and could be read now and the
+    memory is the one the proposal names, so only then may the confirmation
+    count for more than the wording. A person's own correction has no
+    source."""
+    from .store import claim_block
+    from .textsafe import line
+
+    claim = claim_block(item["successor"].get("claim"))
+    if not item.get("evidence"):
+        return "You confirm this wording (%s). It rests on your statement.\n%s" % (item["id"], claim), None
+    target = preview_record(store, item["target"], item["base_sha256"])
+    texts = [_source_now(store, e) for e in item["evidence"]]
+    out, shown = [], _shown_digest(item, texts) if target else None
+    for e, text in zip(item["evidence"], texts):
+        out.append("Source: " + line(str(e.get("ref"))))
+        if e.get("select") is not None:
+            out.append("Selected by: " + line(json.dumps(e["select"], sort_keys=True, ensure_ascii=False)))
+        if text is None:
+            out.append("    (cannot be shown now)")
+            text = [str(e["quote"])] if e.get("quote") else []
+        elif not e.get("quote"):
+            out.append("    (no saved quote)")
+        out += ["    | " + line(part) for block in text for part in block.split("\n")]
+    effect = ("If every source is registered and nothing the memory derives from ranks lower, it is served as "
+              "system_of_record." if shown else
+              "The memory or a source cannot be shown now, or has no saved quote, so this confirms the wording "
+              "only and does not raise its class.")
+    return "\n".join(["You confirm that this claim says what its source says (%s). %s" % (item["id"], effect),
+                      "Subject: " + (line(str(target.get("subject"))) if target else
+                                     "(the memory changed or cannot be shown)"), claim] + out), shown
+
+
+def _shown_digest(item: dict, texts: list):
+    """The digest of a claim beside its sources as a person sees them, or
+    None when one is missing or has no saved quote. It covers the column
+    names, which a row's own digest does not."""
+    if any(text is None or not e.get("quote") for e, text in zip(item["evidence"], texts)):
+        return None
+    return digest([item["successor"]["claim"], item["evidence"], texts])
+
+
+def _still_shown(store, item: dict, shown) -> bool:
+    """Whether the sources would be shown now as the person saw them."""
+    return _shown_digest(item, [_source_now(store, e) for e in item["evidence"]]) == shown
+
+
+def _source_now(store, e: dict):
+    """The span the gate read and, for a table row, each value under its
+    column's name, since the row alone does not say which approval is which.
+    All from one read. None unless that read still matches and can be shown."""
+    from . import selectors
+    from .review_html import read_span
+    from .credentials import find_credentials
+
+    try:
+        status, span, text = read_span(store, e)
+        if status not in ("quoted", "match"):
+            return None
+        if e["select"].get("kind") != "table_row":
+            return [span]
+        found = selectors.table_row_cells(text, e["select"])
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not found or len(found[0]) != len(found[1]):
+        return None
+    cells = ["%s: %s" % pair for pair in zip(*found)]
+    return None if find_credentials("\n".join(cells)) else [span] + cells
+
+
+def _confirmation(store, decision: dict, entry: dict):
+    """The confirmation a decision gives a proposed correction, or None
+    (choice 107): one accepted, or resolved with its saved proposal. A
+    `supersede` resolution rests on the statement alone, so it has none.
+    Only `confirms_source` counts, which a review writes after showing the
+    claim beside its sources: a claim that merely appears in a statement may
+    be denied or doubted there."""
+    item, st = entry["item"], (decision.get("statements") or {}).get(entry["id"])
+    if (entry.get("resolution") not in (None, "original") or item.get("action") != "supersede"
+            or not isinstance(st, dict) or not st.get("confirms_source")
+            or not st.get("by") == decision.get("by") == store.config["principal"]):
+        return None
+    return {"by": st["by"], "at": st["at"]}
+
+
+def _require_recorded_here(store, run: str, seq: int, path, sha256: str) -> None:
+    """A confirmation raises a class, so the decision holding it must be the
+    file `tendmem review` committed: added, with these bytes, by one commit
+    with that command's subject, naming this file's digest, touching nothing
+    outside a review's own files, and never changed since. The same tripwire
+    as choice 66 puts on an attest receipt, not a seal (SECURITY.md)."""
+    from .store import _REGULAR_MODES, _blob_id, _git
+
+    data = path.read_bytes()
+    rel = path.relative_to(store.root).as_posix()
+    log = _git(store.root, "-c", "log.showRoot=true", "log", "-m", "--full-history", "--no-renames", "--full-diff",
+               "--raw", "--no-abbrev", "--format=%x1e%s%x1f%B%x1f", "--", rel, check=False)
+    commits = log.stdout.split("\x1e")[1:]
+    ok = log.returncode == 0 and len(commits) == 1 and hashlib.sha256(data).hexdigest() == sha256
+    if ok:
+        subject, body, raw = commits[0].split("\x1f", 2) if commits[0].count("\x1f") == 2 else ("", "", "")
+        changes = [line.split("\t", 1) for line in raw.splitlines() if line.startswith(":") and "\t" in line]
+        added = [m.split() for m, p in changes if p == rel]
+        ok = (subject == "tendmem review: run %s decision %d" % (run, seq)
+              and body.splitlines().count("review-sha256: " + sha256) == 1
+              and len(added) == 1 and added[0][4] == "A" and added[0][1] in _REGULAR_MODES
+              and added[0][3] == _blob_id(data, added[0][3])
+              and all(p in (rel, "rejections.jsonl") or p.startswith("receipts/") and m.split()[4] == "A"
+                      for m, p in changes))
+    if not ok:
+        raise _err("cannot verify that `tendmem review` recorded the confirmation in review %d of run %s; "
+                   "nothing was applied. Run the curator again and review the new proposal" % (seq, run))
+
+
+def _confirmed_record(store, record: dict, confirmation: dict):
+    """The record with the person's confirmation, or None unless every source
+    is a registered span the kernel reads now, so that the confirmation makes
+    it system_of_record. It can lift nothing else: an unregistered, unread or
+    changed source keeps the class it has. A claim the source already carries
+    verbatim needs no confirmation, as with `attest` (choice 60)."""
+    from .store import CaptureRejected
+
+    context = store._authority()
+    try:
+        if not context or store.stamp_authority(record)["authority"] == "system_of_record":
+            return None
+        record = dict(record, confirmation=dict(confirmation))
+        verified = {i: replace(auth._verify(context, record, i, s), claim_confirmed=True)
+                    for i, s in enumerate(record["sources"])}
+        stamped = store.stamp_authority(record, verified)
+    except CaptureRejected as exc:
+        raise Refused(str(exc)) from None
+    if stamped["authority"] != "system_of_record":
+        return None
+    first = stamped["sources"][0]
+    stamped["review"] = dict(record["review"], last_verified={
+        "at": record["recorded_at"], "source_ref": first["ref"], "authority": first["authority"], "basis": "live"})
+    return stamped, verified
+
+
+def _bind_confirmations(store, confirmed, created) -> None:
+    """Write the attest receipt that binds each confirmed record, then read
+    its class back through the verifier every read uses. `confirmed` holds
+    the (path, text) this apply planned from a person's decision, with the
+    item and the digest of what they were shown, and the receipt comes from
+    that text, never from the file. A file that differs, a source that would
+    be shown differently now, or a record that does not recompute to its
+    stored class, stops the apply."""
+    from .verify import ATTEST_KIND, claim_digest
+
+    for path, text, item, shown in confirmed:
+        record = split_record_file(text)[0]
+        if path.read_bytes() != text.encode("utf-8"):
+            raise _err("record %s changed while it was being written; nothing was applied" % record["id"])
+        store._write_receipt({"kind": ATTEST_KIND, "by": store.config["principal"], "id": record["id"],
+                              "statements": [], "claim_sha256": claim_digest(record["claim"]),
+                              "confirmation": dict(record["confirmation"])}, created=created)
+        with store._counting(created):
+            ok = store._authority().verify(record, 0, record["sources"][0]).claim_confirmed
+            same = ok and store.stamp_authority(dict(record, authority="untrusted"))
+        if (not same or same["authority"] != record["authority"] or same["sources"] != record["sources"]
+                or not _still_shown(store, item, shown)):
+            raise _err("a source changed while the correction was being applied; nothing was applied, run it again")
+
+
 def _statement_source(statement: dict) -> dict:
     """A person's review statement as a source: its quote is its span."""
     from .spans import span_digest
@@ -376,14 +563,14 @@ def _statement_source(statement: dict) -> dict:
             "quote": statement["quote"], "sha256": span_digest(statement["quote"])}
 
 
-def _check_record(store, record: dict, body: str, active=True) -> dict:
+def _check_record(store, record: dict, body: str, active=True, verifications=None) -> dict:
     from .store import CaptureRejected, impossible_dates, policy_findings
 
     if credential_findings(record, body):
         raise Refused("the result would hold credential-shaped content")
     if active:
         try:
-            record = store.stamp_authority(record)
+            record = store.stamp_authority(record, verifications)
         except CaptureRejected as exc:
             raise Refused(str(exc)) from None
     errors = store._validate_for_profile(record) + impossible_dates(record)
@@ -444,8 +631,9 @@ def _new_read(store, rids) -> list:
 
 
 @refuses_unfinished_restore
-def plan_writes(store, item: dict, shown: dict, run: str) -> list:
+def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> list:
     """[(path, new text or None)] that applying one gated item would write.
+    `confirmation` is the person's confirmation of a successor's wording.
     Raises Refused when the result could not be written."""
     from .store import RECORD_DIRS
 
@@ -455,7 +643,16 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
     d, path = record_file(store, rid)
     if path is None:
         raise Refused("no record %s that is a regular file reached through no link" % rid)
-    record, body = split_record_file(read_text(path))
+    if confirmation:
+        # The successor takes its subject, scope and ancestry from this read,
+        # so it must be the memory the person and the gate saw (choice 107).
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["base_sha256"]:
+            raise Refused("the memory changed while its correction was being applied; run the curator again and "
+                          "review the new proposal")
+        record, body = split_record_file(data.decode("utf-8"))
+    else:
+        record, body = split_record_file(read_text(path))
     now = store.clock()
     today, at = now.date(), _ts(store)
     statement = shown.get("review_source")
@@ -517,7 +714,7 @@ def plan_writes(store, item: dict, shown: dict, run: str) -> list:
         if problem:
             raise Refused(problem)
         end, _ = gt.successor_dates(record, item, today)
-        succ_id, succ_text = _successor(store, item, record, statement, run, today, at)
+        succ_id, succ_text = _successor(store, item, record, statement, run, today, at, confirmation)
         retired = _retire(store, record, body, {"status": "superseded", "superseded_by": succ_id, "valid_to": end})
         out += [(path, None), (history, render_record_file(retired, body)),
                 (store.root / "records" / (succ_id + ".md"), succ_text)]
@@ -563,7 +760,7 @@ def _add_writes(store, item, run) -> list:
     return [(path, render_record_file(_check_record(store, record, body), body))]
 
 
-def _successor(store, item, record, statement, run, today, at) -> tuple:
+def _successor(store, item, record, statement, run, today, at, confirmation=None) -> tuple:
     from .store import CaptureRejected
 
     succ = item["successor"]
@@ -607,7 +804,9 @@ def _successor(store, item, record, statement, run, today, at) -> tuple:
         except CaptureRejected as exc:
             raise Refused("the successor's pointer: %s" % exc) from None
     body = succ.get("body") or ""
-    return rid, render_record_file(_check_record(store, new, body), body)
+    found = _confirmed_record(store, new, confirmation) if confirmation else None
+    new, verified = found or (new, None)
+    return rid, render_record_file(_check_record(store, new, body, verifications=verified), body)
 
 
 # ------------------------------------------------------------ apply
@@ -690,10 +889,12 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                 _require_verified(store, run, data)
         if any(e.get("resolution") == "original" for e in decision["accepted"]):
             _require_verified(store, run, data)
+        if any(_confirmation(store, decision, e) for e in decision["accepted"]):
+            _require_recorded_here(store, run, seq, dpath, confirm)
         ctx = gt.GateContext.for_apply(store, data.get("curator", ""), {
             "run": run, "seq": seq, "by": decision.get("by"), "statements": decision.get("statements") or {}})
         result = ApplyResult(run)
-        before, created = {}, []
+        before, created, confirmed = {}, [], []
         try:
             for entry in decision["accepted"]:
                 iid, item = entry["id"], entry["item"]
@@ -726,7 +927,13 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     result.refused.append({"id": iid, "reasons": gated.reasons})
                     continue
                 try:
-                    writes = plan_writes(store, gated.item, item, run)
+                    confirmation = _confirmation(store, decision, entry)
+                    shown = decision["statements"][iid]["confirms_source"] if confirmation else None
+                    if confirmation and not _still_shown(store, item, shown):
+                        raise Refused("a source no longer reads as it was shown when its wording was confirmed "
+                                      "(a column renamed, say); run the curator again and review the new "
+                                      "proposal")
+                    writes = plan_writes(store, gated.item, item, run, confirmation)
                 except (Refused, RecordFileError, OSError) as exc:
                     result.refused.append({"id": iid, "reasons": [str(exc)]})
                     continue
@@ -746,6 +953,9 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                     else:
                         p.parent.mkdir(parents=True, exist_ok=True)
                         replace_file(p, text.encode("utf-8"))
+                        if (confirmation and p.parent == store.root / "records" and before[p] is None
+                                and split_record_file(text)[0].get("confirmation") == confirmation):
+                            confirmed.append((p, text, item, shown))
                 result.applied.append(iid)
                 if item.get("action") == "add" and ctx.applied is not None:
                     # A later add in this apply compares with this one too.
@@ -763,6 +973,7 @@ def apply(store, run: str, confirm: str) -> ApplyResult:
                           for p in paths},
             }, created=created)
             result.receipt = receipt
+            _bind_confirmations(store, confirmed, created)
             # A new record resting on a registered span the kernel read live
             # gets the witness capture writes, in the same commit, so a later
             # change to that span serves it labelled (choice 57, DESIGN test 23).
@@ -983,6 +1194,9 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
             as_diff = False
         else:
             lines.append("  Saved proposal: use --resolve %s=original with your own statement." % item["id"])
+            if item["action"] == "supersede":
+                lines.append("  If the claim says what its source says, add --confirm-successor %s: a registered "
+                             "source then keeps its standing. A supersede resolution drops the source." % item["id"])
     succ = item.get("successor")
     if "bind_json" in item:
         from .bind_json import summary
