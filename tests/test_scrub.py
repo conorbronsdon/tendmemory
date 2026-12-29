@@ -488,6 +488,24 @@ def test_an_address_changed_during_a_removal_is_kept(standard, monkeypatch, caps
     assert main(run) == 0 and "two" not in git(root, "remote").split()
 
 
+def test_an_address_changed_before_it_was_ever_recorded_is_kept(standard, monkeypatch, capsys):
+    git(standard.root, "remote", "add", "two", "https://example.com/two.git")  # by git, so the ledger lacks it
+    real, calls = remotes._baseline, []
+
+    def then_changed(store, *args):
+        calls.append(1)
+        if len(calls) == 1:
+            git(store.root, "remote", "set-url", "two", "https://example.com/moved.git")
+        return real(store, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(remotes, "_baseline", then_changed)
+        assert main(["--store", str(standard.root), "remote", "remove", "two"]) != 0
+    assert "changed the URL of the remote two" in capsys.readouterr().err
+    state = [(e["url"], e["removed_at"] is None) for e in remotes.ledger_state(standard)]
+    assert state == [("https://example.com/two.git", False), ("https://example.com/moved.git", True)]
+
+
 def test_a_staged_mode_change_is_not_lost(standard, capsys):
     run = three_remotes(standard)
     git(standard.root, "update-index", "--chmod=+x", "remotes.jsonl")

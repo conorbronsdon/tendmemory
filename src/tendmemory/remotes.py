@@ -367,8 +367,16 @@ def _record(store, name: str, removing: str | None = None) -> list:
     place, text, head, staged = _baseline(store)
     new = [e for e in differences(store, "tendmem", text or "") if e["name"] == name]
     if removing is not None:
-        new.append({"event": "removed", "name": name, "url": sanitize_url(removing),
-                    "at": _ts(store.clock()), "via": "tendmem"})
+        event = {"name": name, "url": sanitize_url(removing), "at": _ts(store.clock()), "via": "tendmem"}
+
+        def held(pending):
+            return any((e["name"], e["url"], e["removed_at"]) == (name, event["url"], None)
+                       for e in ledger_state(store, pending, text or ""))
+
+        if held(new):
+            new.append(dict(event, event="removed"))
+        elif not held(()):  # git's address changed before the ledger had this one
+            new = [dict(event, event="added"), *new, dict(event, event="removed")]
     if text is None and not new:
         return []
     return _commit_events(store, (place, text, head, staged), new,
