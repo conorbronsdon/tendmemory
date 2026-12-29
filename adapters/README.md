@@ -32,3 +32,5 @@ Point every call at the store with `TENDMEM_STORE` (or `--store`).
 
 For read-only tool access from [OpenClaw](openclaw/), generate an MCP
 entry for one explicit store. It has no session hooks or capture tools.
+For fresh recall and lookup from a single-user [Hermes](hermes/) CLI
+profile, install the optional memory provider.
