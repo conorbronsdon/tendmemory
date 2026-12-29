@@ -86,13 +86,13 @@ The Corvane Hosting vendor migration is pending approval in the approvals regist
       <div class="say">
         <h2>Corrected by a person</h2>
         <p>A curator reads the changed row and drafts a proposal with its evidence. It can’t edit memory, and it can’t cite its own summaries.</p>
-        <p>You read the old claim beside the new source, then accept or reject. A separate step applies what you accepted and checks the evidence once more. The old claim stays in the history. <a href="docs/REVIEW.html">Reviewing corrections</a></p>
+        <p>You read the old claim beside the new source, then accept or reject. tendmemory reads the evidence once more before it applies a change, and the old claim stays in the history. <a href="docs/REVIEW.html">Reviewing corrections</a></p>
         <p><a href="explorer/pending-corvane.html">See this memory waiting for review</a> in the recorded explorer.</p>
       </div>
       <ol class="hands">
         <li><strong>The curator proposes</strong><code>tendmem curate rot</code></li>
         <li><strong>A person decides</strong><code>tendmem review RUN</code></li>
-        <li><strong>The change is applied</strong><span>with the command the review prints, and committed to Git</span></li>
+        <li><strong>The change is applied</strong><code>tendmem apply</code></li>
       </ol>
     </li>
   </ol>

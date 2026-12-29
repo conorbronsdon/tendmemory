@@ -88,7 +88,6 @@
 .hands li:nth-child(2) { border: 2px solid var(--accent); background: var(--tint); }
 .hands strong { display: block; font: 400 1.25rem/1.4 var(--serif); }
 .hands li:nth-child(2) code { background: var(--card); }
-.hands span { color: var(--muted); }
 
 .landing.sub .band.split > pre { align-self: center; }
 .onward { border-top: 1px solid var(--line); }
