@@ -16,7 +16,9 @@ import tempfile
 import textwrap
 import unittest
 from html.parser import HTMLParser
+from unittest import mock
 from pathlib import Path
+from urllib.parse import urljoin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -24,6 +26,29 @@ import build_site  # noqa: E402
 import shell  # noqa: E402
 
 REPO_ROOT = build_site.REPO_ROOT
+
+
+def pictures(page: str) -> set[str]:
+    """Every picture the home page names, each srcset choice included, as a
+    path from the top of the site."""
+    found = re.findall(r'\bsrc="([^"]+)"', page)
+    found += [choice.split()[0] for choices in re.findall(r'\bsrcset="([^"]+)"', page) for choice in choices.split(",")]
+    found += re.findall(r'\bcontent="(%s[^"]+\.(?:jpg|png|webp))"' % re.escape(build_site.SITE_ORIGIN), page)
+    return {urljoin(build_site.SITE_ORIGIN, address).removeprefix(build_site.SITE_ORIGIN) for address in found}
+
+
+def linked_screens(page: str) -> list[str]:
+    return re.findall(r'href="([a-z-]+\.html)', page)
+
+
+def on_a_phone(page: str) -> str:
+    """The part of a recorded screen that shows at 800 pixels or less."""
+    hidden = [("<article", "</article>")]
+    if '<body class="reading">' in page:
+        hidden = [('<nav id="filters"', "</nav>"), ('<section class="list"', "</section>"), ("<h1", "</h1>")]
+    for start, end in hidden:
+        page = re.sub(re.escape(start) + ".*?" + re.escape(end), "", page, count=1, flags=re.S)
+    return page
 
 
 def repo_ids() -> dict[str, list[Path]]:
@@ -139,13 +164,29 @@ class RealRepoBuild(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertEqual(active_markup(page), [])
                 self.assertIn("<strong>Recorded copy.</strong>", page)
-        found, todo = set(), ["index.html"]
-        while todo:
-            name = todo.pop()
-            if name not in found:
-                found.add(name)
-                todo += re.findall(r'href="([a-z-]+\.html)', pages[name])
-        self.assertEqual(found, set(pages))
+                # A hidden link would count below as a way to a screen.
+                self.assertNotRegex(page, r"<[^>]*\shidden[\s=>]")
+        # The home page's picture of the explorer opens the first screen.
+        self.assertIn('<a href="explorer/index.html"><img src="explorer.png"',
+                      (self.out / "index.html").read_text(encoding="utf-8"))
+        # Every screen is one tap from another, also on a phone, where an open
+        # memory hides the filters and the list.
+        css = (self.out / "explorer/explorer.css").read_text(encoding="utf-8")
+        # on_a_phone drops what these rules hide. A new one must be added there.
+        self.assertEqual([" ".join(rule.split()) for rule in re.findall(r"([^{}]*)\{[^{}]*display:\s*none", css)],
+                         ["[hidden]", "#results .result-pages", "#back", ".local", "article",
+                          "body.reading .list,body.reading #filters,body.reading h1", ".excerpt",
+                          ".actions #settings [data-icon]", ".result-pages :is(button,a) span"])
+        self.assertIn("  body.reading article {display:block}", css)
+        for narrow in (False, True):
+            found, todo = set(), ["index.html"]
+            while todo:
+                name = todo.pop()
+                if name not in found:
+                    found.add(name)
+                    todo += linked_screens(on_a_phone(pages[name]) if narrow else pages[name])
+            with self.subTest(narrow=narrow):
+                self.assertEqual(found, set(pages))
 
     def test_landing_page_is_the_home_page_and_runs_nothing(self):
         home = (self.out / "index.html").read_text(encoding="utf-8")
@@ -167,8 +208,32 @@ class RealRepoBuild(unittest.TestCase):
         for name in ("landing.css", "favicon.svg", "explorer.png", "_headers"):
             self.assertTrue((self.out / name).is_file())
         # Every picture the page names is served, and every picture served is used.
-        self.assertEqual(set(re.findall(r'\bart/[^\s",]+', home)),
-                         {"art/" + p.name for p in (self.out / "art").iterdir()})
+        art = REPO_ROOT / "site/art"
+        served = {"art/" + p.relative_to(art).as_posix() for p in art.rglob("*") if p.is_file()}
+        self.assertEqual(pictures(home), served | {"explorer.png"})
+        self.assertTrue(all((self.out / name).is_file() for name in pictures(home)))
+        self.assertEqual(pictures('<img src="/missing/art/a.jpg" srcset="missing.webp 1x, ./art/c.jpg 2x">'
+                                  '<meta content="https://tendmemory.com/art/d.jpg">'),
+                         {"missing/art/a.jpg", "missing.webp", "art/c.jpg", "art/d.jpg"})
+
+    def test_pictures_are_added_to_a_folder_a_schema_already_made(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dest = Path(tmp) / "art", Path(tmp) / "out/art"
+            for name in ("new.jpg", "deep/new.jpg", "taken.jpg", "file/new.jpg"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text("picture", encoding="utf-8")
+            dest.mkdir(parents=True)
+            for name in ("schema.json", "taken.jpg", "file"):
+                (dest / name).write_text("schema", encoding="utf-8")
+            site = build_site.Site(root=Path(tmp))
+            with mock.patch.object(build_site, "SITE_DIR", Path(tmp)):
+                build_site.copy_new(site, source, dest)
+            self.assertEqual(site.errors, ["site/art/file/new.jpg needs a folder where the output already has a file",
+                                           "site/art/taken.jpg would replace a file already in the output"])
+            self.assertEqual({p.relative_to(dest).as_posix(): p.read_text(encoding="utf-8")
+                              for p in dest.rglob("*") if p.is_file()},
+                             {"schema.json": "schema", "taken.jpg": "schema", "file": "schema",
+                              "new.jpg": "picture", "deep/new.jpg": "picture"})
 
     def test_home_guides_and_runtime_walkthroughs(self):
         home = (self.out / "overview.html").read_text(encoding="utf-8")
