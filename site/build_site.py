@@ -9,8 +9,10 @@ https://tendmemory.com/ are copied to the path their `$id` names, so the
 
 site/landing.html is the home page, copied as it is; the README is then the
 docs overview at overview.html. site/explorer/ holds the recorded explorer
-screens, also copied as they are. Without a landing page the README is the
-home page. site/_headers sets the response headers on Cloudflare.
+screens. site/pages/ holds the other hand-written pages and site/static/ the
+files copied beside them. site/shell.py has the header, footer and head tags
+they share. Without a landing page the README is the home page and none of
+these are built. site/_headers sets the response headers on Cloudflare.
 
 Links between pages are rewritten to the built pages. A link to a schema
 points at its published copy. A link to any other file in the repository
@@ -40,6 +42,8 @@ import markdown
 from markdown.extensions import Extension
 from markdown.treeprocessors import Treeprocessor
 
+import shell
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_DIR = Path(__file__).resolve().parent
 SITE_ORIGIN = "https://tendmemory.com/"
@@ -56,6 +60,7 @@ GUIDES = {
     "Get started": {
         "README.md": "Overview",
         "docs/INSTALL.md": "Installation",
+        "docs/AGENT_SETUP.md": "Set up with an agent",
         "docs/UPGRADE.md": "Existing stores",
         "docs/COMMANDS.md": "Command guide",
         "docs/PILOT.md": "Four-week pilot",
@@ -66,15 +71,18 @@ GUIDES = {
     },
     "Work with memory": {
         "docs/SEARCH.md": "Search and recall",
+        "docs/TURNS.md": "Find the original words",
         "docs/INDEX.md": "Batch search",
         "docs/HOT.md": "Session startup budget",
         "docs/SELECTORS.md": "Select evidence",
+        "docs/SELECTOR_HINTS.md": "Definitions in a subproject",
         "docs/STRUCTURED_SOURCES.md": "JSON and YAML",
         "docs/INBOX.md": "Review the inbox",
         "docs/REVIEW.md": "Review corrections",
         "docs/DEPENDENCIES.md": "Retraction impact",
         "docs/SUBJECTS.md": "Overlapping memories",
         "docs/READ_RECEIPTS.md": "Read receipts",
+        "docs/INTERVALS.md": "Review intervals",
         "docs/COSTS.md": "Cost estimates",
     },
     "Connect tools": {
@@ -117,6 +125,16 @@ GUIDES = {
         "docs/DEPRECATION.md": "Deprecation policy",
         "npm/RELEASING.md": "Releasing the launcher",
     },
+    "Experiments": {
+        "docs/HISTORY_EVIDENCE.md": "Stale reminder rehearsal",
+        "docs/HISTORY_METRICS.md": "Does checking help?",
+        "docs/STARTUP_PAIR.md": "Session-start cue",
+        "docs/BUILD_PLAN.md": "From pilot to team store",
+        "docs/BACKEND_PARITY.md": "Storage parity",
+        "docs/SQLITE_SNAPSHOT.md": "SQLite reads",
+        "docs/SQLITE_PROPOSALS.md": "SQLite proposals",
+        "docs/SQLITE_RESTORE.md": "SQLite restore",
+    },
 }
 
 
@@ -133,6 +151,7 @@ class Page:
     title: str = ""
     nav_label: str = ""
     group: str = "More guides"
+    summary: str = ""
     sections: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -432,58 +451,46 @@ def render_page(site: Site, page: Page) -> str:
     text = "\n".join(reindent_lists(lines))
     md = markdown.Markdown(
         extensions=["tables", "fenced_code", "sane_lists", SiteExtension(site, page)],
+        # The site's policy blocks inline styles, so align cells by attribute.
+        extension_configs={"tables": {"use_align_attribute": True}},
         output_format="html",
     )
     body = md.convert(text)
     m = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
     page.title = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else page.nav_label
+    page.summary = summary(body) or page.title
     page.sections = [(anchor, html.unescape(re.sub(r"<[^>]+>", "", text)).strip())
                      for anchor, text in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body, re.S)]
     return body
 
 
-TEMPLATE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<link rel="stylesheet" href="{css}">
-{icon_link}</head>
-<body>
-<a class="skip" href="#doc-main">Skip to content</a>
-<header>
-  <div class="bar">
-    <a class="brand" href="{home}">
-      <svg aria-hidden="true" width="29" height="29" viewBox="0 0 36 36" fill="currentColor">
-        <path d="M17 33C16 22 3 28 2 13c11 0 16 6 15 20M19 33C20 22 33 28 34 13c-11 0-16 6-15 20M18 18Q9 9 18 1Q27 9 18 18"/>
-      </svg>
-      tendmemory <span>Docs</span>
-    </a>
-    <a class="browse" href="#doc-guides">Browse guides</a>
-    <a class="repo" href="{github}">GitHub <span aria-hidden="true">→</span></a>
-  </div>
-</header>
-<div class="layout">
+def summary(body: str, limit: int = 160) -> str:
+    """The first paragraph of text as a description, cut between words."""
+    for part in re.findall(r"<p>(.*?)</p>", body, re.S):
+        if 'class="badge"' in part:
+            continue
+        text = " ".join(html.unescape(re.sub(r"<[^>]+>", "", part)).split())
+        if len(text) > limit:
+            text = text[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:(") + "…"
+        return text
+    return ""
+
+
+DOC_BODY = """<div class="layout">
   <nav id="doc-guides" aria-label="Guides" tabindex="-1">
     <a class="close" href="#doc-main">Close guides</a>
     {nav}
   </nav>
   <main id="doc-main" tabindex="-1">
-    <div class="tools"><span>{group}</span>{outline}</div>
+    <div class="tools"><a class="browse" href="#doc-guides">Browse guides</a><span>{group}</span>{outline}</div>
     <article>
     {body}
     </article>
-    <footer>
-      <a href="#doc-main">Back to top ↑</a>
-      <a href="{source_url}">View source on GitHub</a>
-      <span>Apache-2.0</span>
-    </footer>
+    {next}
+    <p class="source"><a href="#doc-main">Back to top</a> <a href="{source_url}">View source on GitHub</a></p>
   </main>
-</div>
-</body>
-</html>
-"""
+  {rail}
+</div>"""
 
 
 def navigation(site: Site, page: Page) -> str:
@@ -493,16 +500,32 @@ def navigation(site: Site, page: Page) -> str:
         current = ' aria-current="page"' if dest is page else ""
         label = html.escape(dest.nav_label)
         groups.setdefault(dest.group, []).append(f'<li><a href="{href}"{current}>{label}</a></li>')
-    return "".join(f'<h2>{html.escape(group)}</h2><ul>{"".join(items)}</ul>' for group, items in groups.items())
+    # Only the group being read is open, so the guide you are on is in view.
+    return "".join(f'<details{" open" if group == page.group else ""}><summary>{html.escape(group)}</summary>'
+                   f'<ul>{"".join(items)}</ul></details>' for group, items in groups.items())
 
 
-def outline(page: Page) -> str:
+def outline(page: Page) -> tuple[str, str]:
+    """The page's sections twice: folded above the text, and beside it where
+    the window is wide enough. The stylesheet shows one of them."""
     if len(page.sections) < 2:
-        return ""
+        return "", ""
     items = "".join(f'<li><a href="#{html.escape(anchor)}">{html.escape(label)}</a></li>'
                     for anchor, label in page.sections)
     return ('<details><summary>On this page</summary>'
-            f'<nav aria-label="On this page"><ul>{items}</ul></nav></details>')
+            f'<nav aria-label="On this page"><ul>{items}</ul></nav></details>',
+            f'<nav class="rail" aria-label="On this page"><p>On this page</p><ul>{items}</ul></nav>')
+
+
+def neighbours(site: Site, page: Page) -> str:
+    """Links to the guides before and after this one in the same group."""
+    group = [p for p in site.pages.values() if p.group == page.group]
+    at = group.index(page)
+    links = [f'<a class="{name}" href="{html.escape(rel_url(page.output, group[i].output))}">'
+             f'<span>{label}</span> {html.escape(group[i].nav_label)}</a>'
+             for i, name, label in ((at - 1, "before", "Previous"), (at + 1, "after", "Next"))
+             if 0 <= i < len(group)]
+    return f'<nav class="turn" aria-label="More in {html.escape(page.group)}">{"".join(links)}</nav>' if links else ""
 
 
 def shortcuts(site: Site, page: Page) -> str:
@@ -524,20 +547,57 @@ def page_html(site: Site, page: Page, body: str) -> str:
     if page.source == "README.md":
         first, sep, rest = body.partition("<h2 ")
         body = first + shortcuts(site, page) + sep + rest
-    title = page.title if page.source == "README.md" else f"{page.title} | tendmemory"
-    return TEMPLATE.format(
-        title=html.escape(title),
-        css=html.escape(rel_url(page.output, "style.css")),
-        home=html.escape(rel_url(page.output, "index.html")),
-        icon_link=(f'<link rel="icon" href="{html.escape(rel_url(page.output, "favicon.svg"))}">\n'
-                   if (site.root / LANDING).is_file() else ""),
-        github=GITHUB_BASE,
-        group=html.escape(page.group),
-        nav=navigation(site, page),
-        outline=outline(page),
-        body=body,
-        source_url=html.escape(f"{GITHUB_BASE}/blob/{GITHUB_REF}/{page.source}"),
-    )
+    title = "Overview | tendmemory" if page.output == "overview.html" else (
+        page.title if page.source == "README.md" else f"{page.title} | tendmemory")
+    folded, rail = outline(page)
+    text = DOC_BODY.format(
+        group=html.escape(page.group), nav=navigation(site, page), outline=folded, rail=rail, body=body,
+        next=neighbours(site, page), source_url=html.escape(f"{GITHUB_BASE}/blob/{GITHUB_REF}/{page.source}"))
+    return shell.document(title, page.summary, page.output, text, up=up_from(page.output),
+                          body_class="docs", skip="#doc-main", whole=(site.root / LANDING).is_file())
+
+
+def up_from(output: str) -> str:
+    """The way from a built file to the top of the site: "", "../", "../../"."""
+    return "../" * output.count("/")
+
+
+def guide_list(site: Site) -> str:
+    """Every guide by group, with its title where that says more than its
+    link text. It fills the page guides.html."""
+    beds = []
+    for group in dict.fromkeys(p.group for p in site.pages.values()):
+        rows = []
+        for page in (p for p in site.pages.values() if p.group == group):
+            title = "" if page.title.lower() in (page.nav_label.lower(), "tendmemory") else f"<span>{html.escape(page.title)}</span>"
+            rows.append(f'<li><a href="{html.escape(page.output)}">{html.escape(page.nav_label)}</a>{title}</li>')
+        beds.append(f'<section><h2>{html.escape(group)}</h2><ul>{"".join(rows)}</ul></section>')
+    return "\n".join(beds)
+
+
+def write_front(site: Site, out: Path) -> None:
+    """The hand-written pages, the list of guides and the files for crawlers."""
+    def write(name: str, text: str) -> None:
+        if (out / name).exists():
+            site.errors.append(f"{name} would replace a file already in the output")
+            return
+        (out / name).write_text(text, encoding="utf-8", newline="\n")
+
+    pages = sorted((SITE_DIR / "pages").glob("*.html"))
+    for path in pages:
+        write(path.name, shell.hand_written(path).replace("<!-- guides -->", guide_list(site)))
+    for path in sorted((SITE_DIR / "static").iterdir()):
+        shutil.copyfile(path, out / path.name)
+    # The recorded screens differ only by what is selected, so they share one address.
+    tags = shell.head("Memory explorer, recorded copy | tendmemory",
+                      "Click through the tendmemory explorer with made-up data: a saved claim, the quote it came from and the source as it reads now.",
+                      "explorer/index.html")
+    for path in (out / "explorer").glob("*.html"):
+        text = re.sub(r"<title>.*?</title>", lambda _: tags, path.read_text(encoding="utf-8"), count=1)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    listed = ["index.html", *(p.name for p in pages if p.name != "404.html"), "explorer/index.html",
+              *(p.output for p in site.pages.values())]
+    write("sitemap.xml", shell.sitemap(listed))
 
 
 # ---------------------------------------------------------------- link check
@@ -585,9 +645,13 @@ def check_links(out: Path) -> list[str]:
                 # This site by absolute URL: check it like a relative link.
                 path = posixpath.normpath("/" + unquote(parts.path)).lstrip("/")
                 target = path or "index.html"
+                if (out / f"{target}.html").is_file():
+                    target += ".html"  # the short address Cloudflare serves
             elif parts.path:
+                # An address that starts at the top of the site, as on the 404 page.
                 target = posixpath.normpath(
-                    posixpath.join(posixpath.dirname(src), unquote(parts.path))
+                    posixpath.join("" if parts.path.startswith("/") else posixpath.dirname(src),
+                                   unquote(parts.path).lstrip("/"))
                 )
                 if target == ".." or target.startswith("../"):
                     errors.append(f"{src}: link {url!r} leaves the site")
@@ -670,6 +734,7 @@ def build(out: Path, root: Path = REPO_ROOT) -> Site:
         (out / "explorer").mkdir(exist_ok=True)
         for path in [*(SITE_DIR / "explorer").glob("*.html"), SITE_DIR / "explorer/explorer.css"]:
             shutil.copyfile(path, out / "explorer" / path.name)
+        write_front(site, out)
 
     site.errors.extend(check_links(out))
     if site.errors:
