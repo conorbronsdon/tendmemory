@@ -336,7 +336,7 @@ def _apply(store, run, sha, ids, out: Outcome) -> None:
                 out.unapplied += [(run, iid, _why(exc)) for iid in ids]
             else:
                 out.applied += [(run, iid) for iid in known[0]]
-                out.failed += [(run, iid, "it was applied by another process, which left this one out. See tendmem "
+                out.failed += [(run, iid, "the recorded apply left this one out. See tendmem "
                                           "review %s --outcomes" % run) for iid in known[1]]
         if not isinstance(exc, (StoreError, proposals.ProposalError, OSError)):
             raise
