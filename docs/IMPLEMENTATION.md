@@ -2232,9 +2232,9 @@ Numbered after slice C's 71 to 93.
     person check shows the subject, the claim, and each source with its
     selector and quote, a table row's values under their column names, all
     from one read that still matches what the gate read. Only when every
-    source was shown that way does the decision record hold
-    `confirms_source`; otherwise the flag confirms the wording and raises
-    nothing. A decision made before this choice holds only
+    source has a saved quote and was shown that way does the decision record
+    hold `confirms_source`; otherwise the flag confirms the wording and
+    raises nothing. A decision made before this choice holds only
     `confirms_successor` and keeps its old effect. The flag without a
     statement is refused, where it used to be dropped silently. A
     `supersede` resolution in the person's own words still rests on the
@@ -2252,8 +2252,12 @@ Numbered after slice C's 71 to 93.
     sources edited by hand to another registered span for the same subject
     keep the confirmation. Column names are shown but not bound: as for
     every table source, a heading renamed later while the row stays the same
-    is not noticed. A confirmation that no longer qualifies at apply is not
-    reported; the correction is applied with the class its sources give it.
+    is not noticed. At apply, a source whose span changed makes the
+    correction stale and nothing of it is applied. Where the spans still
+    match but no longer qualify, because the registry or the principal
+    changed, the correction is applied with the class its sources give it,
+    and the result does not say so. A source that changes while the apply
+    runs rolls the apply back.
 
 ## CLI surface choices (lane cli)
 

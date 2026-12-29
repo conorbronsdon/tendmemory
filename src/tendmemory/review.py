@@ -390,9 +390,9 @@ def _as_source(e: dict) -> dict:
 def _wording_notice(store, item: dict) -> tuple:
     """(text, shown) for a person who confirms a correction's wording: the
     claim and the sources it rests on, escaped, inside the person check
-    (choice 107). shown is True only when every source could be read now and
-    was put in front of them, so only then may the confirmation count for
-    more than the wording. A person's own correction has no source."""
+    (choice 107). shown is True only when every source has a saved quote,
+    could be read now and was put in front of them, so only then may the
+    confirmation count for more than the wording. A person's own correction has no source."""
     from .store import claim_block
     from .textsafe import line
 
@@ -409,10 +409,14 @@ def _wording_notice(store, item: dict) -> tuple:
             shown = False
             out.append("    (cannot be shown now)")
             text = [str(e["quote"])] if e.get("quote") else []
+        elif not e.get("quote"):
+            shown = False
+            out.append("    (no saved quote)")
         out += ["    | " + line(part) for block in text for part in block.split("\n")]
     effect = ("If every source is registered and nothing the memory derives from ranks lower, it is served as "
               "system_of_record." if shown else
-              "A source cannot be shown now, so this confirms the wording only and does not raise its class.")
+              "A source cannot be shown now or has no saved quote, so this confirms the wording only and does "
+              "not raise its class.")
     return "\n".join(["You confirm that this claim says what its source says (%s). %s" % (item["id"], effect),
                       "Subject: " + line(str(_target_record(store, item).get("subject"))), claim] + out), shown
 

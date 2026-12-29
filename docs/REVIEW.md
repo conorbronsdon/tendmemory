@@ -194,7 +194,7 @@ the same at apply, the corrected memory is served as `system_of_record`,
 unless a memory it derives from ranks lower. Otherwise it keeps the class its sources give it without
 you: `agent_report` at most, unless one structured field of the source
 already contains the claim's text. If a source cannot be shown when you
-review, the flag confirms the wording only. A resolution in your own words (`--resolve
+review, or was proposed without a quote, the flag confirms the wording only. A resolution in your own words (`--resolve
 ITEM=supersede`) rests on your statement and drops the source.
 
 The original evidence and base digest still have to pass the gate. If the

@@ -283,6 +283,23 @@ def test_a_source_that_could_not_be_shown_at_review_gains_nothing(reg, src, at_t
     unlifted(reg, rid)
 
 
+def test_a_source_that_comes_back_while_the_person_reads_is_asked_again(reg, src, at_terminal, monkeypatch):
+    # The terminal asks between two attempts: what the second would record
+    # must be what the person read.
+    rid, run, iid = flagged(reg, src)
+    (src / "ops" / "approvals.md").unlink()
+    real = person.ask
+
+    def reads(prompt):
+        write_files(src, {"ops/approvals.md": APPROVED})
+        return real(prompt)
+
+    monkeypatch.setattr(person, "ask", reads)
+    with pytest.raises(person.PersonRequired, match="changed while you were asked"):
+        decide(reg, run, iid)
+    assert load_run(reg, run)["decisions"] == []
+
+
 def test_the_values_shown_come_from_the_read_that_was_checked(reg, src, at_terminal, monkeypatch):
     from tendmemory import review_html
 
@@ -324,8 +341,21 @@ def test_one_unregistered_source_among_several_gains_nothing(reg, src, at_termin
     write_files(src, {"notes.md": "# Log\n\nAcme was approved.\n"})
     rid, run, iid = flagged(reg, src, evidence=[
         {"ref": "ops/approvals.md", "select": dict(ACME_ROW), "quote": "| Acme Hosting | Approved | 2026-11-30 |"},
-        {"ref": "notes.md", "select": {"kind": "heading", "heading": "Log"}}])
-    out = decide(reg, run, iid)
+        {"ref": "notes.md", "select": {"kind": "heading", "heading": "Log"}, "quote": "Acme was approved."}])
+    seen = []
+    out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
+    # Shown and quoted, so only its missing registration holds it back.
+    assert "cannot be shown" not in seen[0]
+    assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
+    unlifted(reg, rid)
+
+
+def test_a_source_without_a_saved_quote_is_not_promised_anything(reg, src, at_terminal):
+    row = {"ref": "ops/approvals.md", "select": dict(ACME_ROW)}
+    rid, run, iid = flagged(reg, src, evidence=[dict(row, quote="| Acme Hosting | Approved | 2026-11-30 |"), row])
+    seen = []
+    out = decide(reg, run, iid, person=lambda phrase, what, detail=None, **k: seen.append(detail))
+    assert "(no saved quote)" in seen[0] and "system_of_record" not in seen[0]
     assert review.apply(reg, run, out["review_sha256"]).applied == [iid]
     unlifted(reg, rid)
 
