@@ -848,6 +848,54 @@ def test_an_ambiguous_spelling_keeps_the_ref_as_given(pstore, src, monkeypatch):
     assert gate._canonical_ref(pstore, "notes/session-a.md") == "notes/session-a.md"
 
 
+@pytest.mark.parametrize("on_disk, given, expected", [
+    ("cafe\u0301.md", "caf\u00e9.md", "cafe\u0301.md"),            # composed name for a decomposed file
+    ("caf\u00e9.md", "cafe\u0301.md", "caf\u00e9.md"),            # and the reverse
+    ("Cafe\u0301.md", "CAF\u00c9.md", "Cafe\u0301.md"),           # case and Unicode spelling at once
+    ("cafe.md", "caf\u00e9.md", "caf\u00e9.md"),                  # an accent is a different name
+])
+def test_a_unicode_respelling_takes_the_name_on_disk(pstore, src, monkeypatch, on_disk, given, expected):
+    import pathlib
+
+    from tendmemory import gate
+
+    # The listing is stood in for: some file systems store one Unicode form whatever name they are given.
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(gate.os.path.abspath(self)))
+    monkeypatch.setattr(gate, "locate", lambda store, ref: ("ok", None, (src / ref).resolve()))
+    names = [on_disk]
+    real = gate.os.listdir
+    monkeypatch.setattr(gate.os, "listdir", lambda d: names if str(d).endswith("notes") else real(d))
+    assert gate._canonical_ref(pstore, "notes/" + given) == "notes/" + expected
+    names.append(given)  # an exact name wins
+    assert gate._canonical_ref(pstore, "notes/" + given) == "notes/" + given
+
+
+def test_two_unicode_spellings_on_disk_keep_the_ref_as_given(pstore, src, monkeypatch):
+    import pathlib
+
+    from tendmemory import gate
+
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(gate.os.path.abspath(self)))
+    monkeypatch.setattr(gate, "locate", lambda store, ref: ("ok", None, (src / ref).resolve()))
+    real = gate.os.listdir
+    monkeypatch.setattr(gate.os, "listdir", lambda d: ["caf\u00e9.md", "cafe\u0301.md"]
+                        if str(d).endswith("notes") else real(d))
+    assert gate._canonical_ref(pstore, "notes/CAF\u00c9.md") == "notes/CAF\u00c9.md"
+
+
+@pytest.mark.parametrize("before, after", [("caf\u00e9", "cafe\u0301"), ("cafe\u0301", "caf\u00e9")])
+def test_a_unicode_only_rename_does_not_evade_a_rejection(pstore, src, before, after):
+    commit_files(src, {"notes/%s-%s.md" % (before, n): NOTES["notes/session-%s.md" % n] for n in "ab"})
+    run = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/%s-%s.md" % (before, n)) for n in "ab"])]).run
+    review.decide(pstore, run, reject=["pattern-001"], confirm_as_person=True)
+    for n in "ab":
+        (src / "notes" / ("%s-%s.md" % (before, n))).rename(src / "notes" / ("%s-%s.md" % (after, n)))
+    result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
+        heading("notes/%s-%s.md" % (after, n)) for n in "ab"])])
+    assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
 def test_subjects_that_slug_alike_get_distinct_ids(pstore):
     # Each add cites its own spans: the same spans under another subject
     # would be one change (#76).
