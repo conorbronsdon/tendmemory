@@ -231,6 +231,13 @@ def claude_code_start(store_factory, args) -> int:
     if isinstance(path, str) and path and "\n" not in path:
         values["TENDMEM_TRANSCRIPT"] = path
         values["TENDMEM_TRANSCRIPT_FORMAT"] = "claude-code"
+    # The plugin names the store in the hook's own arguments. Later shell
+    # calls have to use that store too, whatever the shell started with.
+    chosen = getattr(args, "store", None)
+    if isinstance(chosen, str) and chosen and "\n" not in chosen:
+        values["TENDMEM_STORE"] = os.path.abspath(chosen)
+        if getattr(args, "runtime", None):
+            values["TENDMEM_RUNTIME"] = args.runtime
     _export(values)
     try:
         store = store_factory(args)

@@ -23,7 +23,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   wording with `--confirm-successor`. The flag needs a `--statement`; without
   one it is now refused, where it used to be ignored.
 - A local browser view, a demo with made-up data and an MCP server.
-- Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode.
+- Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode, and
+  plugins for Claude Code and Codex.
 - Sensitive memories kept encrypted outside Git, with erase. They can be
   captured from a file, so the text stays out of shell history.
 - Import previews, export and restore.

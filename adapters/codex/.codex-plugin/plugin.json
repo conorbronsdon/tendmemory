@@ -1,0 +1,30 @@
+{
+  "name": "tendmemory",
+  "description": "Local agent memory that rereads its sources and flags the ones that changed. Needs the tendmem command.",
+  "version": "0.1.0-alpha.1",
+  "author": {
+    "name": "Conor Bronsdon",
+    "url": "https://github.com/conorbronsdon"
+  },
+  "homepage": "https://tendmemory.com",
+  "repository": "https://github.com/conorbronsdon/tendmemory",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "agent-memory",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "tendmemory",
+    "shortDescription": "Memory that checks its sources",
+    "longDescription": "Loads a local memory store, rereads the source behind a memory before the agent relies on it, and proposes new memories for you to confirm. Needs the tendmem command and a store.",
+    "developerName": "Conor Bronsdon",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://tendmemory.com"
+  }
+}

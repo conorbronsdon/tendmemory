@@ -33,7 +33,9 @@ def commands(path):
 
 
 def adapter_files(name):
-    return sorted((ADAPTERS / name).rglob("*.md"))
+    # The Codex plugin's skills have their own checks in test_plugins.py.
+    root = ADAPTERS / name
+    return sorted(p for p in root.rglob("*.md") if "skills" not in p.relative_to(root).parts)
 
 
 FILLS = {"CLAIM": "The adapter test suite runs with pytest -q.", "SOURCE": "session:adapter-test/turn-1",

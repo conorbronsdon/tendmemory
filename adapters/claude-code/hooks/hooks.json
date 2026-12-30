@@ -1,0 +1,62 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tendmem",
+            "args": [
+              "--runtime",
+              "claude-code",
+              "--store",
+              "${user_config.store}",
+              "adapter",
+              "claude-code-start"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tendmem",
+            "args": [
+              "--runtime",
+              "claude-code",
+              "--store",
+              "${user_config.store}",
+              "adapter",
+              "claude-code-question"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tendmem",
+            "args": [
+              "--runtime",
+              "claude-code",
+              "--store",
+              "${user_config.store}",
+              "adapter",
+              "claude-code-question"
+            ],
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

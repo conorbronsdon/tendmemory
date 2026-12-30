@@ -1,0 +1,25 @@
+{
+  "name": "tendmemory",
+  "description": "Local agent memory that rereads its sources and flags the ones that changed. Needs the tendmem command.",
+  "version": "0.1.0-alpha.1",
+  "author": {
+    "name": "Conor Bronsdon",
+    "url": "https://github.com/conorbronsdon"
+  },
+  "homepage": "https://tendmemory.com",
+  "repository": "https://github.com/conorbronsdon/tendmemory",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "agent-memory",
+    "mcp"
+  ],
+  "userConfig": {
+    "store": {
+      "type": "directory",
+      "title": "Memory store",
+      "description": "Absolute path to a store you made with tendmem init. Keep it outside your project's repository.",
+      "required": true
+    }
+  }
+}
