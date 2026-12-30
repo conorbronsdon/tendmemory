@@ -243,9 +243,14 @@ def claude_code_start(store_factory, args) -> int:
             values["TENDMEM_RUNTIME"] = args.runtime
     exported = _export(values)
     if "TENDMEM_STORE" in values and not exported:
-        # Without this a later call could write to whatever store the shell names.
-        print('[tendmem | later shell calls do not carry this store. Add --store "%s" right after '
-              "tendmem in every command this session.]" % line(values["TENDMEM_STORE"]))
+        # Without these a later call could write to whatever store the shell
+        # names, and a capture could not be checked against the transcript.
+        note = ("[tendmem | later shell calls carry neither this store nor the transcript. Right after "
+                "tendmem, add --store %s" % shlex.quote(line(values["TENDMEM_STORE"])))
+        if "TENDMEM_TRANSCRIPT" in values:
+            note += (" and after tendmem capture add --transcript %s --transcript-format claude-code"
+                     % shlex.quote(line(values["TENDMEM_TRANSCRIPT"])))
+        print(note + ". Do this in every command this session.]")
     try:
         store = store_factory(args)
     except (StoreError, ConfigError, OSError, ValueError, RuntimeError):

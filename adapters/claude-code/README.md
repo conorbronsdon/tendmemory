@@ -29,6 +29,7 @@ The plugin adds the hooks and commands described below, and the four
 carry the plugin's name, such as `/tendmemory:tendmem-start`. It uses one
 store for every project where it is on, and each command names that store.
 Claude Code asks you before it runs one, unless your own rules allow it.
+Choose a store path without an apostrophe, which would break those commands.
 
 A plugin cannot set a permission rule. To keep the agent's Read tool out of
 retired records, add the `permissions.deny` rule from
@@ -105,4 +106,4 @@ shell output included.
 |---|---|
 | `/tendmem-start` | Reloads the hot set, for example after a reviewed change was applied mid-session |
 | `/tendmem-close` | Proposes captures at session close, with the transcript |
-| `/tendmem-off` | Turns capture off for the rest of this session |
+| `/tendmem-off` | Turns capture off for this store until a person deletes the switch file |

@@ -11,6 +11,7 @@ import pytest
 
 from tendmemory import demo as dm
 from tendmemory.cli import build_parser, main
+from test_transcripts import RESTATED, claude_code_sample
 
 REPO = Path(__file__).resolve().parents[1]
 CLAUDE = REPO / "adapters" / "claude-code"
@@ -92,14 +93,34 @@ def test_claude_start_hook_says_when_later_calls_would_use_another_store(tmp_pat
     monkeypatch.setenv("TENDMEM_STORE", str(tmp_path / "another"))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s-1"})))
     assert main(["--store", str(demo.store.root), "adapter", "claude-code-start"]) == 0
-    assert 'Add --store "%s" right after tendmem' % demo.store.root in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Right after tendmem, add --store %s. Do this" % shlex.quote(str(demo.store.root)) in out
+
+
+def test_claude_capture_without_an_env_file_still_sees_a_restated_page(tmp_path, monkeypatch, capsys):
+    """The options the start hook prints give a later capture its trust check."""
+    demo = dm.build(tmp_path / "a $HOME `demo`")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(claude_code_sample(), encoding="utf-8")
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    monkeypatch.setenv("TENDMEM_STORE", str(tmp_path / "another"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s-1",
+                                                             "transcript_path": str(transcript)})))
+    assert main(["--store", str(demo.store.root), "adapter", "claude-code-start"]) == 0
+    out = capsys.readouterr().out
+    store = shlex.split(re.search(r"add (--store .+?) and after tendmem capture", out)[1])
+    extra = shlex.split(re.search(r"tendmem capture add (--transcript .+?)\. Do this", out)[1])
+    assert main([*store, "capture", *extra, "--claim", RESTATED, "--subject", "project/infra/ttl",
+                 "--source", "session:x", "--invalidated-if", "event:It changes."]) == 0
+    assert demo.store.get("project-infra-ttl").record["authority"] == "untrusted"
 
 
 def test_claude_plugin_commands_name_their_store():
     """The manual commands, with the store in every call: a shell that never
     got the hook's exports still uses the store chosen in the plugin. Claude
-    Code does not fill in options in `allowed-tools`, so that line is left out."""
-    prefix = 'tendmem --runtime claude-code --store "%s" ' % STORE_OPTION
+    Code does not fill in options in `allowed-tools`, so that line is left out. Single quotes
+    keep a `$` or a backtick in the path literal."""
+    prefix = "tendmem --runtime claude-code --store '%s' " % STORE_OPTION
     assert load(CLAUDE / ".claude-plugin/plugin.json")["commands"] == "./plugin-commands/"
     manual = {p.name: re.sub(r"^allowed-tools: .*\n", "", p.read_text(encoding="utf-8"), flags=re.M)
               for p in (CLAUDE / "commands").iterdir()}

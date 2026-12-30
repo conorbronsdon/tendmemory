@@ -41,6 +41,8 @@ Session close for tendmem memory.
    came from a web page, another party's tool or another agent.
 
 The session hook hands the kernel this session's transcript, so a claim
-that restates a page the session read is stamped `untrusted`. If capture is
+that restates a page the session read is stamped `untrusted`. If the hook
+said at the start that later calls do not carry the transcript, add the
+options it gave to every capture. If capture is
 refused, show the user the reason; do not rephrase the claim to get around
 it.
