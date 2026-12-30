@@ -47,7 +47,7 @@ tendmemory = "tendmemory.cli:main"
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4" # upload tools do not accept 2.5 yet
 include = ["/src", "/tests", "/conformance", "/eval", "/examples", "/docs", "/ci",
-  "/CHANGELOG.md", "/PYPI.md", "/README.md", "/SECURITY.md", "/CONTRIBUTING.md", "/LICENSE", "/NOTICE"]
+  "/CHANGELOG.md", "/PYPI.md", "/server.json", "/README.md", "/SECURITY.md", "/CONTRIBUTING.md", "/LICENSE", "/NOTICE"]
 
 [tool.hatch.build.targets.wheel]
 core-metadata-version = "2.4" # upload tools do not accept 2.5 yet
