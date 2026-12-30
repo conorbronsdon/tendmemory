@@ -79,7 +79,7 @@ def test_cli_with_a_relative_store_path(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("profile, given, flags", [
-    ("standard", [], ["--invalidated-if", "source_changed:The cited span changes."]),
+    ("standard", [], ["--invalidated-if", "event:The make target is renamed."]),
     ("standard", ["--type", "episodic", "--invalidated-if", "event:The trial ends."], ["--event-stage", "done"]),
     ("standard", ["--mode", "pointer", "--invalidated-if", "event:The file moves."],
      ["--pointer", "https://example.com/limits", "--pointer-select", '{"kind": "heading", "heading": "Limits"}']),
@@ -95,10 +95,28 @@ def test_a_refused_capture_names_the_flag_to_pass(tmp_path, capsys, profile, giv
     assert run(*command) == 1
     err = capsys.readouterr().err
     assert ("is missing" in err or "needs" in err) and all(f in err for f in flags if f.startswith("--")), err
-    if "source_changed" in flags[1]:
+    if not given:
         assert ' '.join([flags[0], '"%s"' % flags[1]]) in err
     # Following the message works.
     assert run(*command, *flags) == 0, capsys.readouterr().err
+
+
+def test_a_cited_span_is_offered_source_changed(tmp_path, capsys):
+    """Only a source with a selector is compared, so only it gets that condition as the example."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "limits.md").write_text("Limit: 60\n", encoding="utf-8")
+    store = str(tmp_path / "mem")
+    assert run("init", store, "--source-root", str(tmp_path / "src")) == 0
+    command = ["--store", store, "capture", "--claim", "The limit is 60.", "--subject", "vendor/x/limit",
+               "--source", "limits.md"]
+    capsys.readouterr()
+    assert run(*command) == 1
+    assert "source_changed" not in capsys.readouterr().err
+    command += ["--select", '{"kind": "lines", "from": 1, "to": 1}']
+    assert run(*command) == 1
+    assert '--invalidated-if "source_changed:The cited span changes."' in capsys.readouterr().err
+    assert run(*command, "--invalidated-if", "source_changed:The cited span changes.") == 0
+    assert "warning" not in capsys.readouterr().err
 
 
 def test_a_format_left_in_the_environment_names_both_variables(tmp_path, capsys, monkeypatch):

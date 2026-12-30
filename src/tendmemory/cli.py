@@ -291,8 +291,7 @@ def cmd_capture(args) -> int:
 
 # The capture flag for each record field a refusal can call missing.
 _CAPTURE_FLAGS = {
-    "invalidated_if": 'say when the claim stops holding, for example '
-                      '--invalidated-if "source_changed:The cited span changes."',
+    "invalidated_if": 'say when the claim stops holding, for example --invalidated-if "%s"',
     "access": "name who may read it with --reader NAME",
     "event_stage": "add --event-stage considered, planned, done or cancelled",
 }
@@ -312,6 +311,10 @@ def _save_capture(store, inp, **kwargs):
         hints = [hint for field, hint in _CAPTURE_FLAGS.items() if field in missing]
         if not hints:
             raise
+        # Only a source with a selector is compared again.
+        example = ("source_changed:The cited span changes." if any(s.select for s in inp.sources)
+                   else "event:The make target is renamed.")
+        hints = [hint.replace("%s", example) for hint in hints]
         raise CaptureRejected("%s. To fix it, %s" % (exc, "; ".join(hints))) from None
     for w in result.warnings:
         print("warning: " + w, file=sys.stderr)
