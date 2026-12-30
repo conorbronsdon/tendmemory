@@ -682,6 +682,9 @@ class WholeSite(unittest.TestCase):
     def test_lost_page_works_at_any_depth(self):
         for link in self.pages["404.html"].links:
             self.assertRegex(link, r"\A(?:/(?!/)|https://|#)")
+        text = (REPO_ROOT / "site/wrangler.jsonc").read_text(encoding="utf-8")
+        config = json.loads(re.sub(r"(?m)^\s*//.*$", "", text))
+        self.assertEqual(config["assets"]["not_found_handling"], "404-page")
 
     def test_pictures_come_from_the_art_folder(self):
         art = {"art/" + p.name for p in (REPO_ROOT / "site/art").iterdir()}
