@@ -2191,21 +2191,22 @@ Numbered after slice C's 71 to 93.
     receipt walk) and adds each add it writes to it. Each kept evidence ref is rewritten to
     the resolved path under the source root with every part matched
     against its directory listing (an exact name, else the one name equal
-    under casefold; none or several keep the ref as given), because
-    `Path.resolve` keeps the given case on POSIX. A case respelling then
-    binds the rejection on Windows and macOS alike. Inode and device are
+    after NFC normalization and casefold; none or several keep the ref as
+    given), because `Path.resolve` keeps the given spelling on POSIX. A case
+    respelling then binds the rejection on Windows and macOS alike, and so
+    does another Unicode spelling of an accent on macOS (issue 145). Inode and device are
     never used: the rejection log is in git and they do not survive a
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape
     is not stored; the ref stays as given.
     Stored refs keep the spelling of their day, so before comparing, open,
     applied and rejected adds are put under their files' current names by
-    the same rule (issue 78): renaming a file by case only does not make its
-    passages new. The log holds digests only, so a rejected add's names come
+    the same rule (issue 78): renaming a file only by case or Unicode
+    spelling does not make its passages new. The log holds digests only, so a rejected add's names come
     from its run, and only while the run's item still has the digests the
     log recorded. If the run is gone or was edited, the logged digests
     alone decide. On a case-sensitive file system where two current names
-    differ only by case, neither is taken for the renamed file, so that
+    differ only that way, neither is taken for the renamed file, so that
     rename does count as a new path.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
