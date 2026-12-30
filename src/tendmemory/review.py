@@ -387,6 +387,46 @@ def _as_source(e: dict) -> dict:
     return src
 
 
+def moved_source(store, record: dict, sources: list, src: dict):
+    """The index of the one source whose file is gone and whose cited text
+    src now holds elsewhere, or None. The stored digest has to match, so
+    different text is always an added source. A pointer keeps the target it
+    reads; `repoint` changes that."""
+    root = store.source_root(remote_sources=False)
+    pointer = record.get("pointer") if isinstance(record.get("pointer"), dict) else {}
+    found = []
+    for i, old in enumerate(sources):
+        if old.get("sha256") != src["sha256"] or old.get("ref") in (src["ref"], pointer.get("ref")):
+            continue
+        path, _ = root.path_for(old.get("ref"))
+        if path is not None and not os.path.lexists(path):
+            found.append(i)
+    return found[0] if len(found) == 1 else None
+
+
+def _follow_move(record: dict, was: str, now: str, sources: list) -> dict:
+    """Conditions that name the old file name the new one, once no source
+    cites the old file any more."""
+    conditions = record.get("invalidated_if")
+    if any(s.get("ref") == was for s in sources) or not isinstance(conditions, list):
+        return record
+    return dict(record, invalidated_if=[
+        dict(c, ref=now) if isinstance(c, dict) and c.get("ref") == was else c for c in conditions])
+
+
+def move_preview(store, record: dict, item: dict) -> list:
+    """(old file, new file) for each source an amend would replace now."""
+    moves = []
+    sources = record.get("sources") or []
+    for e in item.get("evidence") or []:
+        if not isinstance(e.get("sha256"), str) or any(s.get("ref") == e["ref"] for s in sources):
+            continue
+        i = moved_source(store, record, sources, e)
+        if i is not None:
+            moves.append((sources[i]["ref"], e["ref"]))
+    return moves
+
+
 def _wording_notice(store, item: dict) -> tuple:
     """(text, shown) for a person who confirms a correction's wording: the
     claim and the sources it rests on, escaped, inside the person check
@@ -698,17 +738,22 @@ def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> 
             updated.pop("depends_on", None)
         out.append((path, render_record_file(_check_record(store, updated, body), body)))
     elif action == "amend":
+        updated = dict(record)
         sources = [dict(s) for s in record.get("sources") or []]
         for e in item.get("evidence") or []:
             src = _as_source(e)
             same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
             if any(sources[i].get("select") == src.get("select") for i in same):
                 continue
+            moved = None if same else moved_source(store, record, sources, src)
             if same:
                 sources[same[0]] = src     # a repaired selector on the same locator
+            elif moved is not None:
+                was, sources[moved] = sources[moved]["ref"], src
+                updated = _follow_move(updated, was, src["ref"], sources)
             else:
                 sources.append(src)
-        out.append((path, render_record_file(_check_record(store, dict(record, sources=sources), body), body)))
+        out.append((path, render_record_file(_check_record(store, dict(updated, sources=sources), body), body)))
     elif action in ("supersede", "repoint"):
         problem = gt.successor_dates_problem(record, item, today)
         if problem:

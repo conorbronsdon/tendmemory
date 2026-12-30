@@ -15,6 +15,11 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
 - Memories tied to a place in a file, a GitHub issue or pull request, or a
   GitLab issue or merge request. Recall rereads the source and says whether
   it changed.
+- Recall names the file and place to check when a source changed or can't be
+  read. `recall --path FILE` lists the memories that cite a file.
+- Capture warns when a claim was already replaced by a newer memory. An
+  approved repair replaces the old path of a file that moved.
+- Search finds a word inside Chinese, Japanese and Korean text.
 - Proposed corrections that a person reviews before anything is applied, in
   the terminal or with `tendmem ui --approve`. `tendmem review --batch` goes
   through several at once and asks you to confirm once. With `chat_approval`

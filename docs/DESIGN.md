@@ -680,7 +680,7 @@ for.
 | Action | Meaning | Changes what the store believes |
 |---|---|---|
 | `confirm` | Checked against a qualifying source and still true. Updates `last_verified`. | No |
-| `amend` | Fixes form without changing meaning: a date format, a typo, an added source, a repaired selector. Narrowing a pointer record's source span inside the place it points to needs no proposal: the kernel does it at tier 0 (decision 52). | No |
+| `amend` | Fixes form without changing meaning: a date format, a typo, an added source, a repaired selector, or the same text at a new path when the cited file is gone. Narrowing a pointer record's source span inside the place it points to needs no proposal: the kernel does it at tier 0 (decision 52). | No |
 | `supersede` | The claim was true and stopped being true. Writes a successor and closes the validity window. | Yes |
 | `retract` | The claim was never true, or a principal withdrew it | Yes |
 | `repoint` | A supersede whose successor is a `pointer` to the system of record | Yes |

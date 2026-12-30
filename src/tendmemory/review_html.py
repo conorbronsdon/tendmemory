@@ -131,7 +131,7 @@ def _evidence(store, evidence):
     return "".join(lines)
 
 
-def _after(item, records):
+def _after(store, item, records):
     """Summarize the intended change. Only apply assigns final IDs and dates."""
     action = item["action"]
     if "report_for" in item:
@@ -151,7 +151,10 @@ def _after(item, records):
     if action == "amend" and "depends_on" in item:
         return _text(review.dependency_preview(records[item["target"]], item))
     if action == "amend":
-        return "Keep this claim and update its sources using the evidence below."
+        moves = review.move_preview(store, records[item["target"]], item)
+        return "Keep this claim and update its sources using the evidence below." + "".join(
+            f" <code>{_text(old)}</code> is gone, so <code>{_text(new)}</code> replaces it."
+            for old, new in moves)
     if action == "retract":
         return f'Retract this claim ({_text(item["kind"])}).'
     if action == "merge":
@@ -208,7 +211,7 @@ def _item(store, item, decision, ancestors):
         lines.append(f'<p>Curator confidence · {_text(item["confidence"])}</p>')
     lines.append(f'<div class="grid"><section><h3>Before</h3><blockquote>{_text(before["claim"])}</blockquote>'
                  f'<small>{_text(before["subject"])}</small></section>'
-                 f'<section><h3>Proposed result</h3>{_after(proposed, records)}</section></div>')
+                 f'<section><h3>Proposed result</h3>{_after(store, proposed, records)}</section></div>')
     for cite in item.get("cites", []):
         rid = cite["id"]
         if rid != item["target"]:

@@ -23,8 +23,8 @@ Rules:
    and `valid_to`), `repoint` (a supersede whose successor is a pointer),
    `retract` (never true, with `kind` and `reason`), `merge` (with
    `survivor` and `survivor_sha256`, its `base_sha256` in the plan),
-   `down_weight` (with `factor` and `reason`), `amend` (an added source or a
-   repaired selector), or `flag` (something looks wrong and the evidence is
+   `down_weight` (with `factor` and `reason`), `amend` (an added source, a
+   repaired selector, or the same text at its new path when the file moved), or `flag` (something looks wrong and the evidence is
    ambiguous). `valid_to` is a date, `YYYY-MM-DD`, with no time: today or
    earlier, and not before the record's own `valid_from`.
 4. Every proposal names `target` and the `base_sha256` from the plan, gives

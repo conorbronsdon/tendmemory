@@ -224,6 +224,9 @@ def _plan(store, name):
         plan["parents"] = {pid: record_digest(store, pid) for pid in record["derived_from"]}
         if not all(plan["parents"].values()):
             raise StoreError("a derivation parent is unavailable")
+    note = store.superseded_claim_note(record["claim"])
+    if note:
+        plan["warning"] = note
     plan["review_sha256"] = digest(plan)
     return plan, text
 
