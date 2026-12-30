@@ -27,7 +27,8 @@ restatement of what the session read from outside.
 The plugin adds the hooks and commands described below, and the four
 [read-only MCP tools](../../docs/MCP.md) with remote checks off. Its commands
 carry the plugin's name, such as `/tendmemory:tendmem-start`. It uses one
-store for every project where it is on.
+store for every project where it is on, and each command names that store.
+Claude Code asks you before it runs one, unless your own rules allow it.
 
 A plugin cannot set a permission rule. To keep the agent's Read tool out of
 retired records, add the `permissions.deny` rule from

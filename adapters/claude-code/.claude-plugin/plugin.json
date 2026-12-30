@@ -14,6 +14,7 @@
     "agent-memory",
     "mcp"
   ],
+  "commands": "./plugin-commands/",
   "userConfig": {
     "store": {
       "type": "directory",

@@ -34,6 +34,7 @@ from .credentials import find_credentials
 from .read_receipts import _local_only
 from .recordfile import replace_file
 from .store import RECORD_ID_RE, StoreError
+from .textsafe import line
 
 
 MAX_SOURCE_READS = 32
@@ -183,18 +184,18 @@ def _hook_input() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _export(values: dict) -> None:
+def _export(values: dict) -> bool:
     """Append the exports for every later shell call. Claude Code sets
     CLAUDE_ENV_FILE for hooks when its shell is bash; a missing file, or one
     that cannot be written, is reported on stderr and the session goes on
-    without the exports."""
+    without the exports. Returns whether later calls will carry them."""
     if not values:
-        return
+        return True
     target = os.environ.get("CLAUDE_ENV_FILE")
     if not target:
         print("tendmem: CLAUDE_ENV_FILE is not set, so later calls in this session carry no session "
               "id or transcript: restatement matching is unavailable", file=sys.stderr)
-        return
+        return False
     try:
         with open(target, "a", encoding="utf-8", newline="\n") as fh:
             for key, value in values.items():
@@ -202,6 +203,8 @@ def _export(values: dict) -> None:
     except OSError as exc:
         print("tendmem: could not write CLAUDE_ENV_FILE (%s); later calls in this session carry no "
               "session id or transcript" % type(exc).__name__, file=sys.stderr)
+        return False
+    return True
 
 
 def claude_code_question(store_factory, args) -> int:
@@ -238,7 +241,11 @@ def claude_code_start(store_factory, args) -> int:
         values["TENDMEM_STORE"] = os.path.abspath(chosen)
         if getattr(args, "runtime", None):
             values["TENDMEM_RUNTIME"] = args.runtime
-    _export(values)
+    exported = _export(values)
+    if "TENDMEM_STORE" in values and not exported:
+        # Without this a later call could write to whatever store the shell names.
+        print('[tendmem | later shell calls do not carry this store. Add --store "%s" right after '
+              "tendmem in every command this session.]" % line(values["TENDMEM_STORE"]))
     try:
         store = store_factory(args)
     except (StoreError, ConfigError, OSError, ValueError, RuntimeError):

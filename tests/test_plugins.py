@@ -83,6 +83,33 @@ def test_claude_start_hook_hands_its_store_to_later_calls(tmp_path, monkeypatch,
                         "TENDMEM_RUNTIME": "claude-code"}
 
 
+@pytest.mark.parametrize("env_file", [None, "a directory"])
+def test_claude_start_hook_says_when_later_calls_would_use_another_store(tmp_path, monkeypatch, capsys, env_file):
+    demo = dm.build(tmp_path / "demo")
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    if env_file:  # it cannot be written
+        monkeypatch.setenv("CLAUDE_ENV_FILE", str(tmp_path))
+    monkeypatch.setenv("TENDMEM_STORE", str(tmp_path / "another"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s-1"})))
+    assert main(["--store", str(demo.store.root), "adapter", "claude-code-start"]) == 0
+    assert 'Add --store "%s" right after tendmem' % demo.store.root in capsys.readouterr().out
+
+
+def test_claude_plugin_commands_name_their_store():
+    """The manual commands, with the store in every call: a shell that never
+    got the hook's exports still uses the store chosen in the plugin. Claude
+    Code does not fill in options in `allowed-tools`, so that line is left out."""
+    prefix = 'tendmem --runtime claude-code --store "%s" ' % STORE_OPTION
+    assert load(CLAUDE / ".claude-plugin/plugin.json")["commands"] == "./plugin-commands/"
+    manual = {p.name: re.sub(r"^allowed-tools: .*\n", "", p.read_text(encoding="utf-8"), flags=re.M)
+              for p in (CLAUDE / "commands").iterdir()}
+    plugin = {p.name: p.read_text(encoding="utf-8") for p in (CLAUDE / "plugin-commands").iterdir()}
+    assert {name: text.replace(prefix, "tendmem ") for name, text in plugin.items()} == manual
+    for text in plugin.values():
+        calls = re.findall(r"(?:^ *|`)(tendmem [^\n]*)", text, re.M)
+        assert calls and all(call.startswith(prefix) for call in calls)
+
+
 def test_codex_skills_match_the_packaged_ones():
     assert sorted(p.name for p in (CODEX / "skills").iterdir()) == sorted("tendmem-" + n for n in SKILLS)
     for name in SKILLS:
