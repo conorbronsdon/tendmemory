@@ -18,9 +18,10 @@ not claim any of the 1.0 gates below.
 **For each release**
 
 1. In a pull request, set the version in `pyproject.toml`,
-   `src/tendmemory/__init__.py` and `npm/package.json`
-   (`python npm/check_version.py` checks them) and replace
-   "unreleased" in the [changelog](../CHANGELOG.md) with the date.
+   `src/tendmemory/__init__.py`, `npm/package.json`
+   (`python npm/check_version.py` checks them) and, in both places,
+   [`server.json`](../server.json) (`pytest` checks it). Put the release
+   date in the [changelog](../CHANGELOG.md).
 2. After it merges and CI passes on `main`, tag that commit `v` plus the
    version, such as `v0.1.0a1`, and push the tag.
 3. The [publish workflow](../.github/workflows/publish.yml) builds the
@@ -28,6 +29,10 @@ not claim any of the 1.0 gates below.
    checks. It then waits for the maintainer to approve the upload.
 4. Install the published version on a clean machine, then create the GitHub
    release from the tag, marked as a pre-release.
+5. List that version in the [MCP registry](https://modelcontextprotocol.io/registry/quickstart):
+   run `mcp-publisher login github`, then `mcp-publisher publish` beside
+   `server.json`. The registry checks the `mcp-name` line in
+   [PYPI.md](../PYPI.md) on PyPI, so this works only after the upload.
 
 PyPI never accepts the same version twice. If a release is broken, yank it
 and publish the next number.
