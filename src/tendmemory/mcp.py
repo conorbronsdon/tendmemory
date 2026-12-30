@@ -43,6 +43,9 @@ TOOLS = {
                "subject": {"type": "string", "minLength": 1,
                            "maxLength": RECORD_SCHEMA["properties"]["subject"]["maxLength"] + 1,
                            "description": "Limit to an ASCII subject path and its descendants, e.g. vendor/acme."},
+               "path": {"type": "string", "minLength": 1, "maxLength": 1024,
+                        "description": "Limit to memories that cite this file, e.g. docs/setup.md. "
+                        "Use it with an empty query before editing a file."},
                "match": {"type": "string", "enum": ["any", "all"], "default": "any",
                          "description": "Require any or all query words across subject, entities and claim."},
                "resolve": _RESOLVE, "fresh": _FRESH}, ["query"]),
@@ -60,7 +63,7 @@ TOOLS = {
 }
 TOOLS["recall"]["inputSchema"].update({
     "if": {"properties": {"query": {"const": ""}}},
-    "then": {"required": ["subject"]},
+    "then": {"anyOf": [{"required": ["subject"]}, {"required": ["path"]}]},
 })
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 1000}
 _SOURCE = {"ref": _TEXT, "select": {"type": "object"}, "quote": _TEXT}
@@ -173,9 +176,9 @@ def _call(base, name, args, allow_requests=False):
     if name == "recall":
         query = args["query"]
         if query and not words(query):
-            return _result("Include at least one word or use an empty query with a subject.", True)
+            return _result("Include at least one word or use an empty query with a subject or path.", True)
         result = recall(store, query, resolve_pointers=resolve, fresh=args.get("fresh", False),
-                        subject=args.get("subject"), match=args.get("match", "any"))
+                        subject=args.get("subject"), match=args.get("match", "any"), path=args.get("path"))
         return _result(render_result(result))
     if name == "get":
         fresh = args.get("fresh", False)

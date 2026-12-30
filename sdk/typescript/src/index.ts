@@ -20,6 +20,8 @@ export interface MemoryOptions {
 export interface RecallOptions {
   /** Exact subject or a parent path. Pass an empty query to browse it. */
   subject?: string;
+  /** Only memories that cite this file, given from the source root or as an absolute path. */
+  path?: string;
   /** Require any (default) or all query words in each result. */
   match?: "any" | "all";
   resolve?: boolean;
@@ -56,6 +58,7 @@ function searchArgs(query: string | null, options: RecallOptions, json: boolean)
   const args = ["recall"];
   if (json) args.push("--json");
   if (options.subject !== undefined) args.push("--subject=" + options.subject);
+  if (options.path !== undefined) args.push("--path=" + options.path);
   if (options.match !== undefined) args.push("--match=" + options.match);
   if (options.resolve) args.push("--resolve");
   if (options.fresh) args.push("--fresh");

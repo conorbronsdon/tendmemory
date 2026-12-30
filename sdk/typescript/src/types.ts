@@ -26,6 +26,8 @@ export type Entry = {
   labels: string[];
   claim: string;
   confirmed?: string;
+  /** Sources this read could not match, present only when there are some. */
+  unmatched_sources?: { ref: string; where: string; outcome: string; reason: string | null }[];
   reported_sources?: { ref: string; quote: string }[];
 } & (
   | { mode: "value"; claim_role: "claim" }

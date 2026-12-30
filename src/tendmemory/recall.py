@@ -20,9 +20,12 @@ own class).
 from __future__ import annotations
 
 import math
+import os
+import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import checks as chk
 from . import dependencies
@@ -35,6 +38,7 @@ from .schema import RECORD_SCHEMA
 from .store import Store, _ts, refuses_unfinished_restore
 
 DEFAULT_TOKEN_BUDGET = 2000   # DESIGN section 12, recall per query
+MAX_NAMED_SOURCES = 3   # sources a frame names when they did not match
 RESOLVED_CLASS = "untrusted"  # unless the approved registry declares every returned field structured (stage 2)
 
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
@@ -54,8 +58,29 @@ _WHOLE = frozenset(("news", "evening"))
 _SHORT_ROOT = re.compile(r"[^aeiouy]*[aeiouy][^aeiouwxy]")
 
 
+# Han, kana and Hangul: scripts written without a space at every word break.
+_UNSPACED = re.compile("[\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
+                       "\uac00-\ud7a3\uf900-\ufaff\U00020000-\U0003ffff]+")
+
+
+def _pieces(run: str) -> list[str]:
+    """Split one run at the edges of unspaced script, and that script into
+    overlapping pairs, so a word inside a sentence can be found with no
+    dictionary. A single character stays whole."""
+    out, end = [], 0
+    for found in _UNSPACED.finditer(run):
+        if found.start() > end:
+            out.append(run[end:found.start()])
+        text, end = found.group(), found.end()
+        out += [text[i:i + 2] for i in range(len(text) - 1)] or [text]
+    if end < len(run):
+        out.append(run[end:])
+    return out
+
+
 def words(text) -> list[str]:
-    """Match whole alphanumeric runs, keeping marks attached to their word."""
+    """Match whole alphanumeric runs, keeping marks attached to their word.
+    Han, kana and Hangul runs become overlapping pairs of characters."""
     if not isinstance(text, str):
         return []
     if text.isascii():
@@ -69,10 +94,10 @@ def words(text) -> list[str]:
             if start is None:
                 start = i
         elif start is not None and not unicodedata.category(char).startswith("M"):
-            result.append(text[start:i])
+            result += _pieces(text[start:i])
             start = None
     if start is not None:
-        result.append(text[start:])
+        result += _pieces(text[start:])
     return result
 
 
@@ -103,7 +128,11 @@ def forms(word: str) -> set[str]:
 
 
 def word_forms(text) -> set[str]:
-    return {form for word in words(text) for form in forms(word)}
+    found = {form for word in words(text) for form in forms(word)}
+    if isinstance(text, str) and not text.isascii():
+        # A one-character query also finds that character inside a longer run.
+        found.update([char for word in found for char in word if _UNSPACED.fullmatch(char)])
+    return found
 
 
 def _subject_prefix(subject: str | None) -> str | None:
@@ -116,14 +145,40 @@ def _subject_prefix(subject: str | None) -> str | None:
     raise ValueError("recall needs a valid subject path or prefix, such as vendor/acme")
 
 
+def source_locator(root: SourceRoot, path) -> str:
+    """A path as a record would cite it: relative to the source root, with
+    forward slashes. Another kind of locator, such as an issue, is kept."""
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        raise ValueError("path needs a file, such as docs/setup.md")
+    if Path(path).is_absolute():
+        if root.root is None:
+            raise ValueError("this store has no source root, so give the path as the record cites it")
+        # Accept the root as configured too: either spelling can pass a link.
+        for base, target in ((root.given, Path(os.path.abspath(path))), (root.root, Path(path).resolve())):
+            try:
+                return target.relative_to(base).as_posix()
+            except ValueError:
+                continue
+        raise ValueError("that file is outside the store's source root")
+    if ":" in path:
+        return path
+    return posixpath.normpath(path.replace("\\", "/") if os.name == "nt" else path)
+
+
+def _cites(record: dict, ref: str) -> bool:
+    places = [record.get("pointer"), *(record.get("sources") or [])]
+    return any(isinstance(p, dict) and p.get("ref") == ref for p in places)
+
+
 class _Search:
     """Compile a query once per recall. No index or retained query history."""
 
-    def __init__(self, query: str, subject: str | None = None, match: str = "any"):
+    def __init__(self, query: str, subject: str | None = None, match: str = "any", source: str | None = None):
         if match not in ("any", "all"):
             raise ValueError("match must be 'any' or 'all'")
         self.query = query
         self.subject = _subject_prefix(subject)
+        self.source = source
         self.all_terms = match == "all"
         typed = words(query)
         path = query.strip().lower()
@@ -137,11 +192,13 @@ class _Search:
 
     def score(self, record: dict) -> int:
         subject = record.get("subject") or ""
+        if self.source is not None and not _cites(record, self.source):
+            return 0
         if self.subject is not None:
             if subject != self.subject and not subject.startswith(self.subject + "/"):
                 return 0
-            if not self.terms:
-                return 1  # Browsing a subtree. Use the usual tie breakers.
+        if not self.terms and (self.subject is not None or self.source is not None):
+            return 1  # Browsing a subtree or a file. Use the usual tie breakers.
         key = self._found(word_forms(subject))
         found = key | self._found(word_forms(record.get("claim")).union(
             *map(word_forms, record.get("entities") or [])))
@@ -312,6 +369,12 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
         # A pointer's claim is a label, never the value (DESIGN section 4).
         "claim_role": "label" if record.get("mode") == "pointer" else "claim",
     }
+    unmatched = [
+        {"ref": s.ref, "where": sel.describe(record["sources"][s.index]["select"]),
+         "outcome": s.outcome, "reason": s.reason}
+        for s in state.sources if s.outcome != chk.VERIFIED]
+    if unmatched:
+        entry["unmatched_sources"] = unmatched
     texts = [record.get("claim")] + [s.get("quote") for s in record.get("sources") or [] if isinstance(s, dict)]
     if any(invisible_characters(t) for t in texts):
         # DESIGN test 34: flagged, rendered escaped, stored unchanged.
@@ -339,6 +402,18 @@ def build_entry(store: Store, rid: str, found, state: chk.ReadState, resolve_poi
     return entry
 
 
+def _unmatched_lines(sources: list) -> list:
+    """Say which source to open and what this read found there. Locators and
+    reasons only: the source's current text never reaches this line."""
+    lines = []
+    for s in sources[:MAX_NAMED_SOURCES]:
+        what = "Changed source" if s["outcome"] == chk.CHANGED else "Could not check"
+        lines.append(inline("%s: %s, %s (%s)" % (what, s["ref"], s["where"], s["reason"])))
+    if len(sources) > MAX_NAMED_SOURCES:
+        lines.append("%d more sources did not match. Run tendmem why with this ID." % (len(sources) - MAX_NAMED_SOURCES))
+    return lines
+
+
 def render(entry: dict) -> str:
     """One record's frame, as text."""
     head = ["memory " + entry["id"], entry["kind"]]
@@ -358,6 +433,7 @@ def render(entry: dict) -> str:
     if not entry.get("pointer"):
         if entry["read_state"] == chk.CHANGED:
             lines.append("Stored claim may be stale. Check the current source before answering or acting.")
+        lines += _unmatched_lines(entry.get("unmatched_sources") or [])
         lines += _content(entry["claim"] or "")
     if entry["kind"] == "REPORTED, UNTRUSTED SOURCE":
         for s in entry.get("reported_sources") or []:
@@ -392,24 +468,31 @@ def render(entry: dict) -> str:
 
 def recall(store: Store, query: str = "", resolve_pointers: bool = False,
            token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET,
-           *, subject: str | None = None, match: str = "any", fresh: bool = False) -> RecallResult:
-    """Search eligible memories or browse a subject subtree with an empty query."""
-    search = _compile(query, subject, match)
+           *, subject: str | None = None, match: str = "any", fresh: bool = False,
+           path: str | None = None) -> RecallResult:
+    """Search eligible memories, or browse a subject subtree or the records
+    that cite one file with an empty query."""
+    search = _compile(query, subject, match, _source(store, path))
     return _run_searches(store, [search], resolve_pointers, token_budget, read_budget, fresh)[0]
 
 
-def _compile(query, subject, match):
+def _source(store, path):
+    return None if path is None else source_locator(store.source_root(), path)
+
+
+def _compile(query, subject, match, source=None):
     if not isinstance(query, str):
         raise ValueError("recall needs text with at least one word or a subject to browse")
-    search = _Search(query, subject, match)
-    if not search.terms and (subject is None or query != ""):
+    search = _Search(query, subject, match, source)
+    if not search.terms and (subject is None and source is None or query != ""):
         raise ValueError("recall needs a query with at least one word or a subject to browse")
     return search
 
 
 def recall_many(store: Store, queries: list[str], resolve_pointers: bool = False,
                 token_budget: int = DEFAULT_TOKEN_BUDGET, read_budget: int = chk.DEFAULT_READ_BUDGET,
-                *, subject: str | None = None, match: str = "any", fresh: bool = False) -> list[RecallResult]:
+                *, subject: str | None = None, match: str = "any", fresh: bool = False,
+                path: str | None = None) -> list[RecallResult]:
     """Read up to 32 queries against one eligibility scan. Budgets cover the whole batch."""
     if not isinstance(queries, list) or not 1 <= len(queries) <= 32:
         raise ValueError("provide a JSON list of 1 to 32 queries")
@@ -419,7 +502,8 @@ def recall_many(store: Store, queries: list[str], resolve_pointers: bool = False
         raise ValueError("batch budgets must be non-negative integers")
     for query in queries:
         query.encode("utf-8")
-    searches = [_compile(q, subject, match) for q in queries]
+    source = _source(store, path)
+    searches = [_compile(q, subject, match, source) for q in queries]
     return _run_searches(store, searches, resolve_pointers, token_budget, read_budget, fresh)
 
 

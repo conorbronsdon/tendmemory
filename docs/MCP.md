@@ -69,7 +69,7 @@ tracked files or settings.
 
 | Tool | Arguments | What the agent receives |
 | --- | --- | --- |
-| `recall` | `query` (the question plus likely synonyms), optional `subject`, `match` and booleans `resolve` and `fresh` | Eligible matches in the kernel's ranked frames with authority and current read states. |
+| `recall` | `query` (the question plus likely synonyms), optional `subject`, `path`, `match` and booleans `resolve` and `fresh` | Eligible matches in the kernel's ranked frames with authority and current read states. |
 | `get` | `id`, optional booleans `resolve` and `fresh` | One current frame, following supersession to an eligible successor. |
 | `why` | `id` | Eligibility, source comparisons, dependencies and lineage. |
 | `history` | An `id`, one date, or both | A chain, records valid on `valid_at`, or records held at the end of `believed_at` in UTC. Use YYYY-MM-DD. |
@@ -107,6 +107,13 @@ string and a valid subject. Whitespace or punctuation alone is invalid.
 
 ```json
 {"query": "", "subject": "projects/paris"}
+```
+
+Before editing a file, send its path the same way to see which memories
+cite it. Give it as the memory does, from the source root.
+
+```json
+{"query": "", "path": "ops/approvals.md"}
 ```
 
 The subject filter includes `projects/paris` and `projects/paris/access`
