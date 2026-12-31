@@ -49,7 +49,8 @@ For a matching record, the following bonuses can change its position.
   with the default `any` to favor plans among migration records that
   omit the word “planned”.
 
-Remaining ties follow the ordinary retrieval hints and record ID. No
+Remaining ties follow the ordinary retrieval hints, the length of the
+matched query words and record ID. No
 bonus changes a record's status or authority. Untrusted matches stay in
 their own final section, and their words and frequency cannot change
 another record's score. The eligible match set stays the same, but a

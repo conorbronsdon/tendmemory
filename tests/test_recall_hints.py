@@ -2,8 +2,9 @@
 
 DESIGN calls `retrieval.hot` and `retrieval.importance` ranking hints. Among
 records with the same score, a hot record comes first, then the higher
-importance, then the id. Both are fields of the record itself, so the order
-of the others still cannot be changed by adding records (test 26)."""
+importance, then the longer matched query words, then the id. All of these
+come from the record and the query, so the order of the others still cannot
+be changed by adding records (test 26)."""
 import pytest
 
 from tendmemory.recall import recall
@@ -99,3 +100,64 @@ def test_selection_manipulation_ranking_holds():
     assert len(set(scores.values())) == 1  # a tie, so the order is the hints'
     ranked = sorted(records, key=lambda rid: (-scores[rid], hint_key(records[rid]), rid))
     assert ranked == ["staging-deploy-window", "staging-deploy-command"]
+
+
+# --------------------------------------- the matched words, then the id (issue 185)
+
+
+QUERY = "last database change"
+
+
+def _capture(store, name, claim):
+    return store.capture(basic_input(subject="project/infra/%s" % name, claim=claim)).id
+
+
+def _ids(store, query=QUERY, **kwargs):
+    return [e["id"] for e in recall(store, query, token_budget=100_000, **kwargs).entries]
+
+
+def test_the_better_match_leads_a_crowd_of_ties(sstore):
+    crowd = [_capture(sstore, "a%02d" % n, "Weekly report %d goes out last." % n) for n in range(12)]
+    best = _capture(sstore, "z", "The database runs on host nine.")
+    assert max(crowd) < best  # by id alone it would come last
+    assert _ids(sstore) == [best] + sorted(crowd)
+
+
+def test_the_hybrid_index_breaks_ties_the_same_way(sstore):
+    low = _capture(sstore, "a", "Reports go out last.")
+    best = _capture(sstore, "z", "The database runs on host nine.")
+    sstore.config_change("modules.hybrid-index", True)
+    assert sstore.config["modules"]["hybrid-index"] is True
+    assert _ids(sstore) == [best, low]
+
+
+@pytest.mark.parametrize("hint", [{"hot": True}, {"importance": 1}])
+def test_hints_outrank_the_matched_words(sstore, hint):
+    hinted = _capture(sstore, "a", "Reports go out last.")
+    longer = _capture(sstore, "b", "The database runs on host nine.")
+    assert _ids(sstore) == [longer, hinted]
+    _set_retrieval(sstore, hinted, hint)
+    assert _ids(sstore) == [hinted, longer]
+
+
+def test_more_matching_words_outrank_longer_ones(sstore):
+    longer = _capture(sstore, "a", "The database runs on host nine.")
+    more = _capture(sstore, "b", "Reports change last.")
+    assert _ids(sstore) == [more, longer]
+
+
+def test_the_same_matched_words_fall_to_the_id(sstore):
+    a = _capture(sstore, "a", "The last database change was made in a hurry.")
+    b = _capture(sstore, "b", "Last database change: databases, databases, databases.")
+    assert _ids(sstore) == _ids(sstore, match="all") == [a, b]
+
+
+def test_adding_records_cannot_reorder_ties(sstore):
+    """Test 26 for the tie key. A rarity weight would fail here: the added
+    records make "database" the commonest word in the store."""
+    last = _capture(sstore, "a", "Reports go out last.")
+    data = _capture(sstore, "b", "The database runs on host nine.")
+    assert _ids(sstore) == [data, last]
+    for n in range(8):
+        _capture(sstore, "c%d" % n, "A database copy sits on shelf %d." % n)
+    assert [rid for rid in _ids(sstore) if rid in (data, last)] == [data, last]

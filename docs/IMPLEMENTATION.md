@@ -2715,12 +2715,22 @@ N+4 (lane iss). **A schema error never echoes the rejected value.**
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then
     `retrieval.hot` (hot first), then `retrieval.importance` (higher
-    first), then id. A missing or malformed hint counts as none: not hot,
-    and below importance 1, so any stated importance ranks above none.
+    first), then the matched query words (next paragraph), then id. A
+    missing or malformed hint counts as none: not hot, and below importance
+    1, so any stated importance ranks above none.
     The hints never outrank the score. Both are fields of the record
     itself, so adding records still cannot reorder the others (test 26).
     The selection-manipulation fixture's two trusted records tie on score,
     and its pinned order follows their hints.
+
+    **Records level on all of that go by the total length of the distinct
+    query words they match, longest first (issue 185).** In a large store
+    many records match the same number of words, and the id says nothing
+    about the question. Longer words tend to carry the topic. A rarity
+    weight would say so more directly, but it counts other records, so
+    adding one could reorder the rest. The length comes from the query and
+    the record alone. It is a stand-in: a short name can matter more than a
+    long common word. It is worked out only for records that are level.
 
 N+5 (lane iss). **`restore_fixture` keeps a fixture's declared classes
     without loosening the byte pin (issue 26).** Restore re-renders a record
