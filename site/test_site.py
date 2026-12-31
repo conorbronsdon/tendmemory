@@ -695,7 +695,7 @@ class WholeSite(unittest.TestCase):
     def test_hand_written_pages_say_nothing_they_should_not(self):
         for name in self.written | {"index.html"}:
             with self.subTest(page=name):
-                self.assertNotRegex(self.pages[name].text, r"(?i)pip3? install tendmem|npx tendmem|uvx tendmem|[a-z]:\\|/users/|/home/")
+                self.assertNotRegex(self.pages[name].text, r"(?i)pip3? install tendmem|npx tendmem|uvx tendmem\b|[a-z]:\\|/users/|/home/")
         quick = self.pages["quickstart.html"].text
         guide = (REPO_ROOT / "docs/INSTALL.md").read_text(encoding="utf-8")
         for tool in ("uv", "pipx"):

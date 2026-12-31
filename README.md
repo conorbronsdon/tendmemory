@@ -15,7 +15,8 @@ cannot check.
 these docs.
 
 **Pre-release.** The local file store, CLI, review tools and explorer
-work today and install from GitHub. Nothing is on PyPI or npm yet, and the
+work today. The first alpha is on
+[PyPI](https://pypi.org/project/tendmemory/); nothing is on npm yet, and the
 Python and TypeScript clients are provisional. CI runs the suite on Linux,
 macOS and Windows. See the [release checklist](docs/RELEASE.md) for the
 remaining 1.0 gates. Already have a store?
@@ -27,16 +28,16 @@ You'll need Python 3.10 or newer and Git. With
 [uv](https://docs.astral.sh/uv/) installed, you can skip the clone:
 
 ```sh
-uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo
+uvx tendmemory ui --demo
 ```
 
 That runs the browser demo once without putting `tendmem` on your PATH
 (uv keeps a download cache). The guides and the commands below expect
 `tendmem` on your PATH. To keep it without a clone, run
-`pipx install git+https://github.com/conorbronsdon/tendmemory` or
-`uv tool install git+https://github.com/conorbronsdon/tendmemory`. These
-URLs follow `main`; [the install guide](docs/INSTALL.md#quick-start-without-a-checkout)
-shows how to pin a commit and what to do if the command is not found.
+`uv tool install tendmemory` or `pipx install tendmemory`.
+[The install guide](docs/INSTALL.md#quick-start-without-a-checkout) shows how
+to pin a version, how to follow `main` and what to do if the command is not
+found.
 Or clone the repository and install it into a virtual environment:
 
 ```sh
@@ -187,7 +188,7 @@ Local imports create untrusted drafts for review. Decisions happen in
 the terminal. File access is the read boundary, including for strict
 stores. Keep audiences in separate stores and keep permanent operating
 rules in your runtime instructions. A memory can expire or become
-ineligible. Nothing is published to a package registry yet.
+ineligible.
 
 [ROADMAP.md](docs/ROADMAP.md) has the build list and
 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
