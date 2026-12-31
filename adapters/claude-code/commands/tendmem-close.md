@@ -34,11 +34,12 @@ Session close for tendmem memory.
    ```
 
    CONDITION is what would make the claim false, such as
-   `event:The make target is renamed`; the standard profile needs one. Add
-   `--quote "QUOTE"` after a source to quote it, and
-   `--select '{"kind": "heading", "heading": "Status"}'` to point at a span
-   the kernel reads and digests. Use `--external-source` for anything that
-   came from a web page, another party's tool or another agent.
+   `event:The make target is renamed`; the standard profile needs one. When
+   SOURCE is a file, always add a selector for the part that supports the
+   claim, such as `--select '{"kind": "heading", "heading": "Status"}'`.
+   Without one, tendmem cannot tell when the file changes. Add
+   `--quote "QUOTE"` after a source to quote it. Use `--external-source` for
+   anything that came from a web page, another party's tool or another agent.
 
 The session hook hands the kernel this session's transcript, so a claim
 that restates a page the session read is stamped `untrusted`. If capture is

@@ -845,6 +845,9 @@ def locator_digest(ref: str) -> str:
 # The earlier name, kept for callers; it no longer shows any of the locator.
 redact_locator = locator_digest
 
+# Names the source by number: its locator can be private.
+NO_SELECTOR = ("source %d is a file cited without a selector, so Tend cannot tell when it changes. "
+               "tendmem suggest --claim CLAIM --source FILE can find one to pass with --select")
 POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
 POINTER_UNREADABLE_NOW = ("pointer target %s cannot be read now (%s); recall returns the instruction and no value "
                           "until it can")
@@ -2132,6 +2135,8 @@ class Store:
             elif s.quote is not None:
                 src["quote"] = s.quote
                 src["sha256"] = span_digest(s.quote)
+            if s.select is None and inp.pointer is None and is_local_ref(s.ref) and root.read(s.ref).ok:
+                warnings.append(NO_SELECTOR % n)
             sources.append(src)
         for what, text in [("the claim", inp.claim)] + [
                 ("the quote of source %d" % (i + 1), s.get("quote")) for i, s in enumerate(sources)]:

@@ -17,7 +17,8 @@ Session close for tendmem memory.
    repository already records, anything that only mattered in this session,
    or a conclusion from a single unverified observation. Propose at most a
    few records to the user, each with its claim, a subject such as
-   `project/area/topic`, and the source it rests on.
+   `project/area/topic`, and the source it rests on: a file and selector in
+   the working tree where one exists, otherwise this session's turn.
 
 3. Before proposing one, check it is not already held:
 
@@ -34,6 +35,9 @@ Session close for tendmem memory.
 
    CONDITION is what would make the claim false, such as
    `event:The make target is renamed`; the standard profile needs one.
+   When SOURCE is a file, always add a selector for the part that supports
+   the claim, such as `--select '{"kind": "heading", "heading": "Status"}'`.
+   Without one, tendmem cannot tell when the file changes.
    If the capture is refused because no transcript was found, capture
    again without `--transcript-format` and tell the user restatement
    matching was unavailable. Use `--external-source` for anything that came
