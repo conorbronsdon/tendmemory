@@ -2,8 +2,9 @@
 import json
 import os
 import re
+import shutil
 import subprocess
-import sys
+import sysconfig
 from pathlib import Path
 
 from tendmemory import __version__
@@ -33,15 +34,18 @@ def test_the_package_name_is_a_command():
 
 
 def test_the_listed_arguments_start_the_server(standard):
-    # As a client would: the listed arguments and variables, over stdio.
+    # As a client would: the installed command, listed arguments and variables, over stdio.
     package, = ENTRY["packages"]
-    argv = []
+    command = shutil.which(package["identifier"], path=sysconfig.get_path("scripts"))
+    assert command, "install the package first: pip install -e .[test]"
+    argv = [command]
     for arg in package["packageArguments"]:
         argv += [arg["name"], str(standard.root)] if arg["type"] == "named" else [arg["value"]]
     env = {**os.environ, **{v["name"]: v["default"] for v in package["environmentVariables"]}}
-    proc = subprocess.run([sys.executable, "-m", "tendmemory.cli", *argv], env=env,
+    proc = subprocess.run(argv, env=env,
                           input=wire(INIT, READY, request("tools/list")),
                           capture_output=True, check=True, timeout=60)
-    started, listed = [json.loads(row)["result"] for row in proc.stdout.splitlines()]
-    assert started["serverInfo"] == {"name": "tendmemory", "version": __version__}
-    assert [tool["name"] for tool in listed["tools"]] == ["recall", "get", "why", "history"]
+    started, listed = map(json.loads, proc.stdout.splitlines())
+    assert (started["id"], started["result"]["protocolVersion"]) == (INIT["id"], INIT["params"]["protocolVersion"])
+    assert started["result"]["serverInfo"] == {"name": "tendmemory", "version": __version__}
+    assert [tool["name"] for tool in listed["result"]["tools"]] == ["recall", "get", "why", "history"]
