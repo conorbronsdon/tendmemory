@@ -188,7 +188,7 @@ Local imports create untrusted drafts for review. Decisions happen in
 the terminal. File access is the read boundary, including for strict
 stores. Keep audiences in separate stores and keep permanent operating
 rules in your runtime instructions. A memory can expire or become
-ineligible. Nothing is published to a package registry yet.
+ineligible.
 
 [ROADMAP.md](docs/ROADMAP.md) has the build list and
 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md) says what the code covers. Read
