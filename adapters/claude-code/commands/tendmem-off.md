@@ -1,9 +1,13 @@
 ---
-description: Turn tendmem capture off for the rest of this session
+description: Turn tendmem capture off for this store until a person turns it back on
 allowed-tools: Bash(tendmem session capture-off), Bash(tendmem session status)
 ---
 
-Turn memory capture off for the rest of this session:
+This stops capture in every session that uses this store, until a person
+undoes it. If the user wants only this session to stop, do not run it. Capture
+nothing, and tell them to start such a session with `TENDMEM_CAPTURE=off`.
+
+Otherwise, turn capture off:
 
 ```sh
 tendmem session capture-off

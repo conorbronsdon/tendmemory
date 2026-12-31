@@ -1,0 +1,14 @@
+{
+  "name": "tendmemory",
+  "owner": {
+    "name": "Conor Bronsdon"
+  },
+  "description": "The tendmemory plugin for Claude Code.",
+  "plugins": [
+    {
+      "name": "tendmemory",
+      "source": "./adapters/claude-code",
+      "description": "Local agent memory that rereads its sources and flags the ones that changed. Needs the tendmem command."
+    }
+  ]
+}

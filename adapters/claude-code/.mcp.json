@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "tendmemory": {
+      "command": "tendmem",
+      "args": [
+        "--runtime",
+        "claude-code",
+        "--store",
+        "${user_config.store}",
+        "mcp"
+      ],
+      "env": {
+        "TENDMEM_REMOTE_OFFLINE": "1"
+      }
+    }
+  }
+}
