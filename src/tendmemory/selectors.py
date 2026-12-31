@@ -44,6 +44,7 @@ from .schema import fingerprint
 from .spans import span_digest
 
 KINDS = ("regex", "heading", "table_row", "json_path", "lines", "whole")
+UNKNOWN_KIND = "unknown selector kind; the kinds are " + ", ".join(KINDS)
 
 LEGACY_TYPE = "legacy digest has no value type. Inspect with tendmem bind-json ID before changing the record"
 OK = "ok"
@@ -108,7 +109,7 @@ def select(text: str, selector, path_hint: str = "") -> Selection:
     """Apply one selector to text. path_hint (a file name) picks the parser
     for json_path: .yaml and .yml are YAML, anything else is JSON."""
     if not isinstance(selector, dict) or selector.get("kind") not in KINDS:
-        return _invalid("unknown selector kind")
+        return _invalid(UNKNOWN_KIND)
     if not isinstance(text, str):
         return _invalid("source text is not text")
     text = normalize_newlines(text)
@@ -1020,7 +1021,7 @@ def validate(selector) -> str | None:
     """Why a selector cannot be run at all, or None. Shape is the schema's job;
     this checks what the schema cannot."""
     if not isinstance(selector, dict) or selector.get("kind") not in KINDS:
-        return "unknown selector kind"
+        return UNKNOWN_KIND
     kind = selector["kind"]
     if kind == "regex":
         return check_pattern(selector.get("pattern"))

@@ -267,3 +267,10 @@ def test_json_string_digest_reserves_only_normalized_spec_spellings(reserved, or
         found = sel.select(json.dumps({"value": text}), selector)
         assert found.ok and found.span == text
         assert (found.sha256 != span_digest(text)) == (text == reserved)
+
+
+@pytest.mark.parametrize("selector", [{"kind": "make_target", "name": "secret-name"}, {}, None])
+def test_an_unknown_kind_lists_the_kinds_and_echoes_nothing(selector):
+    for message in (sel.validate(selector), sel.select("text", selector).reason):
+        assert all(kind in message for kind in sel.KINDS)
+        assert "make_target" not in message and "secret-name" not in message
