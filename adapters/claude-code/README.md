@@ -40,8 +40,8 @@ hook runs twice.
 ## Install by hand
 
 1. [Install the CLI](../../docs/INSTALL.md)
-   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
-   a store outside your project's repository:
+   (`pipx install tendmemory`) and create a store outside your project's
+   repository:
 
    ```
    tendmem init ~/memory/myproject --scope project

@@ -1,28 +1,33 @@
 # Install Tend and check your first memory
 
 You need Python 3.10 or newer and Git. The Python package is `tendmemory`.
-The command it installs is **`tendmem`**. Nothing is published to PyPI
-yet, so every route installs from GitHub or from a checkout.
+The command it installs is **`tendmem`**; `tendmemory` runs the same
+program. Releases are on [PyPI](https://pypi.org/project/tendmemory/).
 
 To have a coding agent do the setup and ask you at each step, give it
 [this prompt](AGENT_SETUP.md).
 
 ## Quick start without a checkout
 
-With pipx, install the command straight from GitHub.
+With pipx:
 
 ```sh
-pipx install git+https://github.com/conorbronsdon/tendmemory
+pipx install tendmemory
 tendmem --version
 ```
 
-With uv, `uv tool install git+https://github.com/conorbronsdon/tendmemory`
-does the same. If `tendmem` is not found afterwards, run `pipx ensurepath`
-or `uv tool update-shell` and open a new terminal. For a one-off run that
-leaves nothing on your PATH, use
-`uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo`.
-All three follow `main`. To pin a revision, add `@` and a commit after the
-URL. The rest of this guide uses a checkout of
+With uv, `uv tool install tendmemory` does the same. If `tendmem` is not
+found afterwards, run `pipx ensurepath` or `uv tool update-shell` and open a
+new terminal. For a one-off run that leaves nothing on your PATH, use
+`uvx tendmemory ui --demo`.
+
+To pin a version, add it to the name, as in `tendmemory==0.1.0a1`. To follow
+unreleased work on `main`, install
+`git+https://github.com/conorbronsdon/tendmemory` instead. Add `@` and a commit
+to that URL to pin a revision. If you already installed Tend from GitHub,
+[switch to the released package](UPGRADE.md#switch-from-github-to-pypi).
+
+The rest of this guide uses a checkout of
 [tendmemory](https://github.com/conorbronsdon/tendmemory).
 
 ```sh

@@ -5,6 +5,20 @@ the last release number, so for those record the Git revision or wheel
 checksum too. What changed is in the [changelog](../CHANGELOG.md). The record spec remains
 `1.0`. That number is independent of the software release.
 
+## Switch from GitHub to PyPI
+
+If you installed from GitHub before the first alpha, uv keeps using that copy
+because the version number is the same, and `uvx tendmemory` can fail with
+"An executable named `tendmemory` is not provided". Your stores are separate
+from the program, so replacing it leaves them alone.
+
+```sh
+uv tool uninstall tendmemory
+uv tool install tendmemory
+```
+
+With pipx, run `pipx uninstall tendmemory`, then `pipx install tendmemory`.
+
 ## Curator settings
 
 Older stores may have a retired `curation.accept_floor` value. Tend

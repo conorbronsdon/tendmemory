@@ -32,8 +32,8 @@ because a Codex plugin cannot ask where your store is. To add the MCP tools, fol
 ## Install by hand
 
 1. [Install the CLI](../../docs/INSTALL.md)
-   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
-   a store outside your project's repository
+   (`pipx install tendmemory`) and create a store outside your project's
+   repository
    (`tendmem init ~/memory/myproject --scope project`).
 2. Set `TENDMEM_STORE` to the store's path, and `TENDMEM_RUNTIME=codex`, in
    the environment Codex runs shell commands in (for example
