@@ -29,6 +29,11 @@ literal argument, never as executable shell text.
 tendmem --runtime RUNTIME_NAME capture --claim "CLAIM" --subject "SUBJECT" --source "SOURCE" --invalidated-if "event:CONDITION"
 ```
 
+When SOURCE is a file, always add `--select` with a JSON selector for the
+part that supports the claim, such as
+`{"kind": "heading", "heading": "Status"}`. Without one, Tend cannot tell
+when the file changes.
+
 For an external page, another agent or external tool, use the following
 template instead, including the verbatim quote.
 

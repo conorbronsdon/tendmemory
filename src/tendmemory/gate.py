@@ -32,6 +32,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -821,11 +822,18 @@ def _check_add(store, proposal, ctx: GateContext) -> GateResult:
     return GateResult(PASS, [], item)
 
 
+def _fold_name(name: str) -> str:
+    """A file name for comparison: case and Unicode spelling do not count, as
+    on macOS, where an accented letter opens the same file whether it is
+    written as one character or as a letter and a mark."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
 def _canonical_ref(store, ref):
     """A local ref as the resolved path under the source root, each part in
     its on-disk spelling. Path.resolve keeps the given case on POSIX, so
     every part is matched against its directory listing: an exact name
-    wins, else the one name equal under casefold; none or several keep the
+    wins, else the one name equal under _fold_name; none or several keep the
     ref as given. Never keyed on inode or device: the rejection log is in
     git, and those do not survive a clone. Hard links have no portable
     canonical name; within one proposal, file identity catches them."""
@@ -839,7 +847,8 @@ def _canonical_ref(store, ref):
         for part in parts:
             names = os.listdir(here)
             if part not in names:
-                folded = [n for n in names if n.casefold() == part.casefold()]
+                wanted = _fold_name(part)
+                folded = [n for n in names if _fold_name(n) == wanted]
                 if len(folded) != 1:
                     return ref
                 part = folded[0]
@@ -864,7 +873,8 @@ def _stored_ref(store, ref):
 def respell(store, item: dict) -> dict:
     """A stored add with each evidence ref in the spelling a new add would
     store now. An add's span digests bind the file name, so a file renamed
-    only by case would otherwise no longer match itself (issue 78). For
+    only by case or Unicode spelling would otherwise no longer match itself
+    (issues 78 and 145). For
     comparison keys only; the stored item and its digests never change."""
     if item.get("action") != "add":
         return item
@@ -874,9 +884,9 @@ def respell(store, item: dict) -> dict:
             current = _stored_ref(store, ref)
         except ValueError:  # a name this file system cannot encode
             return ref
-        # Case only: a link put at the old name leads to another file, which
-        # the earlier add never cited.
-        return current if current.casefold() == ref.casefold() else ref
+        # Spelling only: a link put at the old name leads to another file,
+        # which the earlier add never cited.
+        return current if _fold_name(current) == _fold_name(ref) else ref
 
     return dict(item, evidence=[dict(e, ref=now(e["ref"])) for e in item["evidence"]])
 

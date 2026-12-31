@@ -90,6 +90,11 @@ script leaves this check unchanged. Changing the test script makes recall
 show **source changed**. With several writers, capture first creates an
 [inbox draft](INBOX.md).
 
+Always pass `--select` when the source is a file. A quote on its own is kept
+as text and never compared with the file, so the memory stays
+**unverifiable** and recall cannot say that the file changed. Capture warns
+when this happens. If you want any edit to count, use `{"kind":"whole"}`.
+
 ## What Tend recognizes
 
 | Mention in the claim | Suggested span |
