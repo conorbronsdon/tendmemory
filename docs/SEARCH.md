@@ -170,9 +170,11 @@ produce a receipt for each time the frame was served.
 By default, each distinct matching word scores 2 points, plus 1 if it is in
 the subject. A slash-containing query that prefixes the subject adds 10.
 Repeating a word never adds points. Ties use down-weight,
-hot status, importance and finally the record ID. Browsing a subtree gives
-every match the same score. Untrusted records always follow the others
-within each result.
+hot status and importance. If records are still level, the one matching
+longer query words comes first: for `last database change`, a match on
+"database" goes ahead of a match on "last". Record ID settles the rest.
+Browsing a subtree gives every match the same score. Untrusted records
+always follow the others within each result.
 
 To favor complete entity names and contiguous phrases, enable the
 [temporary search index](INDEX.md) with
