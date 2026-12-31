@@ -3,7 +3,7 @@
 Versions follow Python's [version format](https://packaging.python.org/en/latest/specifications/version-specifiers/).
 The record format has its own version, described in [the spec](docs/SPEC.md).
 
-## 0.1.0a1 (unreleased)
+## 0.1.0a1 (2026-12-30)
 
 The first alpha. Commands, settings and the Python and TypeScript clients may
 still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).

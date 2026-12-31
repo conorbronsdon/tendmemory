@@ -1,5 +1,7 @@
 # tendmemory
 
+<!-- mcp-name: io.github.conorbronsdon/tendmemory -->
+
 Agent memory that reads the source before it answers, and expires what it
 cannot check.
 
@@ -15,16 +17,16 @@ before you upgrade.
 
 ## Try it
 
-You need Python 3.10 or newer, Git and [uv](https://docs.astral.sh/uv/). The
-package is `tendmemory`; the command it installs is `tendmem`.
+You need Python 3.10 or newer, Git and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uvx --from tendmemory tendmem ui --demo
+uvx tendmemory ui --demo
 ```
 
 That opens a local demo with made-up data. It needs no model, API key or
-account. To keep the command, run `uv tool install tendmemory`. Without
-uv, use `pipx install tendmemory` and then `tendmem ui --demo`.
+account. To keep it, run `uv tool install tendmemory`, or `pipx install
+tendmemory` without uv. The guides call the installed command `tendmem`;
+`tendmemory` runs the same program.
 
 ## Next steps
 
