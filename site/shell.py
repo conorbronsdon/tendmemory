@@ -18,6 +18,7 @@ from pathlib import Path
 
 ORIGIN = "https://tendmemory.com/"
 GITHUB = "https://github.com/conorbronsdon/tendmemory"
+PYPI = "https://pypi.org/project/tendmemory/"
 SOCIAL = "A gardener checks the tag on one wilted plant in a bed of healthy ones"
 
 # The pages in the header, in order: the built file and its link text.
@@ -42,6 +43,7 @@ FOOTER = {
     },
     "Project": {
         GITHUB: "GitHub",
+        PYPI: "PyPI",
         "docs/ROADMAP.html": "Roadmap",
         "SECURITY.html": "Security",
         GITHUB + "/blob/main/CONTRIBUTING.md": "Contribute",
