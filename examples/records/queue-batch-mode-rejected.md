@@ -63,7 +63,8 @@ say "never use batch mode". That would outlive its reason.
 **What reopens it.** The reason belongs to one version of the client, so the
 second source is the line that pins it. Once that line changes, recall says
 the source changed, and the reader knows to check again before relying on the
-old result.
+old result. It also reopens if uploads become safe to repeat. Nothing in a
+file shows that, so it is an event for a person to notice.
 
 **Evidence.** The first source is the written result of the trial. Without
 one, cite the session where it happened, and expect recall to say it cannot

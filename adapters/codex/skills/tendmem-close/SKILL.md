@@ -23,8 +23,10 @@ Session close for tendmem memory.
    the working tree where one exists, otherwise this session's turn.
    An approach the session tried and rejected counts, if the code does not
    show it. Say what was tried, where, and why it failed, never a bare
-   "don't". Cite the version or setting the reason depends on when there is
-   one, and make CONDITION what would reopen the question.
+   "don't". Its condition in step 4 is what would reopen the question. When
+   the reason depends on a version or setting, add that line as a second
+   `--source` with its own `--select`, and write the condition as
+   `source_changed:WHAT CHANGES` instead of `event:`.
 
 3. Before proposing one, check it is not already held:
 

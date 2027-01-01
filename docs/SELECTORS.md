@@ -102,16 +102,18 @@ show it. Written loosely, it turns into a permanent "don't" that outlives its
 reason. Say these four things:
 
 1. **What was tried, and where.** Name the project part, not the whole idea.
-2. **Why it failed.** Cite the written result if there is one.
+2. **Why it failed.** Cite the written result, or the session if there is
+   none.
 3. **What would reopen it,** as `--invalidated-if`.
 4. **The version or setting it depends on.** When there is one, cite that line
-   too. An upgrade then marks the memory as changed.
+   too. After an upgrade, recall says the source changed, so the reader knows
+   to check again.
 
 ```sh
-tendmem --store PATH capture --subject project/worker/queue-batch-mode \
+tendmem --store PATH capture --subject project/infra/upload-worker/queue-batch-mode \
   --claim 'Batch mode in the upload worker was tried and rejected: a restart lost files.' \
   --source docs/trials/queue-batch-mode.md --select '{"kind":"heading","heading":"Result"}' \
-  --source package.json --select '{"kind":"json_path","path":"$.dependencies.acme-queue"}' \
+  --source worker/package.json --select '{"kind":"json_path","path":"$.dependencies.acme-queue"}' \
   --invalidated-if 'source_changed:The queue client is upgraded.'
 ```
 
