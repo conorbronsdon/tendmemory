@@ -24,22 +24,25 @@ Once conformance, npm-launcher and site pass on that `main` commit, the
 2. uploads it to PyPI, then installs that version and runs the packaged checks
    on Linux and Windows;
 3. creates the GitHub release, marked as a pre-release for an alpha, beta or
-   release candidate;
-4. lists the version in the [MCP registry](https://modelcontextprotocol.io/registry/quickstart);
-5. starts the [npm workflow](../npm/RELEASING.md).
+   release candidate, and starts the [npm workflow](../npm/RELEASING.md);
+4. at the same time, lists the version in the
+   [MCP registry](https://modelcontextprotocol.io/registry/quickstart).
 
 No step uses a stored token. PyPI, npm and the registry each check that the
 request came from this repository's workflow.
 
 **If it stops partway,** fix the cause and start the publish workflow again on
-the same tag. It skips whatever is already published:
+its tag. It skips whatever is already published:
 
 ```sh
-gh workflow run publish.yml --ref v0.1.0a2
+gh workflow run publish.yml --ref vX.Y.Z
 ```
 
+This works for versions after 0.1.0a2. If the release workflow itself failed,
+rerun its failed jobs.
+
 If a check failed on `main` by chance, rerun it. The release starts when it
-passes.
+passes, unless `main` has moved on to another version by then.
 
 **Settings this needs (done).** On PyPI, a
 [trusted publisher](https://docs.pypi.org/trusted-publishers/) for owner

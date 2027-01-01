@@ -29,6 +29,14 @@ def test_a_dated_version_is_released_with_only_its_own_notes(tmp_path):
         "(https://github.com/conorbronsdon/tendmemory/compare/v0.1.0...v0.2.0b1)")
 
 
+def test_the_compare_link_skips_a_version_that_was_not_released(tmp_path):
+    log = LOG.replace("## 0.2.0b1 (2027-02-01)", "## 0.3.0 (2027-03-01)\n\nNewer.\n\n## 0.2.0b1")
+    assert project(tmp_path, "0.3.0", log) == (
+        "0.3.0",
+        "Newer.\n\n[All changes since 0.1.0]"
+        "(https://github.com/conorbronsdon/tendmemory/compare/v0.1.0...v0.3.0)")
+
+
 def test_the_oldest_version_has_no_compare_link(tmp_path):
     assert project(tmp_path, "0.1.0") == ("0.1.0", "Old.")
 

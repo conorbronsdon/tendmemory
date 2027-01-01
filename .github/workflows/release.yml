@@ -52,6 +52,14 @@ jobs:
             echo "v$version is already tagged."
             exit 0
           fi
+          # Checks can pass late, after main has moved on to a newer version.
+          git fetch -q --depth=1 origin main
+          git show FETCH_HEAD:pyproject.toml > "$RUNNER_TEMP/main.toml"
+          latest=$(python -c "import sys, tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['project']['version'])" "$RUNNER_TEMP/main.toml")
+          if [ "$latest" != "$version" ]; then
+            echo "main is now at $latest, so $version is not released."
+            exit 0
+          fi
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&event=push&branch=main&per_page=100" \
             --jq '.workflow_runs[] | [.name, (.conclusion // .status)] | @tsv')
           echo "$runs"
@@ -78,6 +86,14 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           TAG: v${{ needs.plan.outputs.version }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" --silent
+          # Rerunning this job after a failure finds its own tag and carries on.
+          tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [ -z "$tagged" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" --silent
+          elif [ "$tagged" != "$SHA" ]; then
+            echo "$TAG already names $tagged."
+            exit 1
+          fi
           # A tag made with this token does not start workflows by itself.
           gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

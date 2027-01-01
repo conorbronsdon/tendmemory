@@ -9,7 +9,7 @@ workflow starts it on the release tag. It refuses any other branch or tag, and
 a version that is not on PyPI. To run it again on its own:
 
 ```sh
-gh workflow run npm-publish.yml --ref v0.1.0a2
+gh workflow run npm-publish.yml --ref vX.Y.Z
 ```
 
 In `npm/package.json`, set `tendmemory.pythonVersion` to the Python version and

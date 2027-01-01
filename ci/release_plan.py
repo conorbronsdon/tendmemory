@@ -40,9 +40,11 @@ def plan(root: Path) -> tuple[str, str]:
         notes = text[heading.end():later.start() if later else len(text)].strip()
         if not notes:
             return "", f"CHANGELOG.md says nothing about {version}"
-        if later:
-            notes += (f"\n\n[All changes since {later[1]}]"
-                      f"({REPO}/compare/v{later[1]}...v{version})")
+        # An entry without a date was never released, so it has no tag.
+        previous = next((h[1] for h in headings[i + 1:] if h[2]), None)
+        if previous:
+            notes += (f"\n\n[All changes since {previous}]"
+                      f"({REPO}/compare/v{previous}...v{version})")
         return version, notes
     return "", f"CHANGELOG.md has no entry for {version}"
 
