@@ -3,16 +3,18 @@
 Versions follow Python's [version format](https://packaging.python.org/en/latest/specifications/version-specifiers/).
 The record format has its own version, described in [the spec](docs/SPEC.md).
 
-## 0.1.0a2 (2027-01-01)
-
-A security fix. Upgrade with `pipx upgrade tendmemory` or
-`uv tool upgrade tendmemory`.
+## Unreleased
 
 ### Added
 
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
+
+## 0.1.0a2 (2027-01-01)
+
+A security fix. Upgrade with `pipx upgrade tendmemory` or
+`uv tool upgrade tendmemory`.
 
 ### Security
 

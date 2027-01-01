@@ -47,10 +47,19 @@ jobs:
         run: |
           version=$(python ci/release_plan.py version)
           [ -n "$version" ] || exit 0
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
-          if grep -qxF "refs/tags/v$version" <<< "$tags"; then
-            echo "v$version is already tagged."
-            exit 0
+          tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" \
+            --jq ".[] | select(.ref == \"refs/tags/v$version\") | .object.sha")
+          if [ -n "$tagged" ]; then
+            if [ "$tagged" != "$SHA" ]; then
+              echo "v$version is already tagged."
+              exit 0
+            fi
+            # This commit has the tag. Carry on only if publishing never started.
+            started=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs?branch=v$version&per_page=1" --jq .total_count)
+            if [ "$started" != 0 ]; then
+              echo "v$version is already tagged, and publishing has started."
+              exit 0
+            fi
           fi
           # Checks can pass late, after main has moved on to a newer version.
           git fetch -q --depth=1 origin main

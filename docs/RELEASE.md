@@ -39,7 +39,7 @@ gh workflow run publish.yml --ref vX.Y.Z
 ```
 
 This works for versions after 0.1.0a2. If the release workflow itself failed,
-rerun its failed jobs.
+rerun it. If it had already made the tag, it starts publishing from there.
 
 If a check failed on `main` by chance, rerun it. The release starts when it
 passes, unless `main` has moved on to another version by then.
