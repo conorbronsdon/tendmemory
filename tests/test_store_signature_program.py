@@ -27,7 +27,7 @@ def marked(request, standard, tmp_path):
     standard.config_change("profile", "minimal")
     _sign(root, FORMATS[request.param])
     _name_program(root, request.param, tmp_path, ran)
-    git(root, "log", "-1", "--", "receipts")
+    _plain_log(root, "--", "receipts")
     assert ran.exists(), "the program does not run even for plain git, so this proves nothing"
     ran.unlink()
     store_module._RECEIPT_AUDITS.clear()
@@ -42,9 +42,16 @@ def _sign(root, signature):
     git(root, "update-ref", "HEAD", made)
 
 
+def _plain_log(root, *args):
+    subprocess.run(["git", "-C", str(root), "log", "-1", *args], stdin=subprocess.DEVNULL,
+                   capture_output=True, check=True)
+
+
 def _name_program(root, setting, tmp_path, ran):
     program = tmp_path / "program.sh"
-    program.write_text('#!/bin/sh\necho ran >> "%s"\n' % ran.as_posix(), encoding="utf-8", newline="\n")
+    # It reads its input to the end: git can die of a broken pipe otherwise.
+    program.write_text('#!/bin/sh\necho ran >> "%s"\ncat > /dev/null\n' % ran.as_posix(),
+                       encoding="utf-8", newline="\n")
     program.chmod(0o755)
     signers = tmp_path / "signers"
     signers.write_text("x", encoding="utf-8")
@@ -83,7 +90,7 @@ def test_a_store_without_its_own_git_folder_runs_none_from_the_repository_around
     git(outer, "-c", "user.name=someone", "-c", "user.email=someone@example.invalid", "commit", "-qm", "all")
     _sign(outer, FORMATS["gpg.program"])
     _name_program(outer, "gpg.program", tmp_path, ran)
-    git(root, "log", "-1")
+    _plain_log(root)
     assert ran.exists()
     ran.unlink()
     store_module._RECEIPT_AUDITS.clear()
@@ -103,7 +110,7 @@ def test_looking_through_a_sources_history_runs_no_signature_program(gstore, goa
     _grow(goals)
     _sign(goals, FORMATS["gpg.program"])
     _name_program(goals, "gpg.program", tmp_path, ran)
-    git(goals, "log", "-1")
+    _plain_log(goals)
     assert ran.exists()
     ran.unlink()
     assert gstore.recite(rid, "goals.md", dict(LABEL))["id"] == rid
