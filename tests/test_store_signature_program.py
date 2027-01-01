@@ -92,7 +92,7 @@ def test_a_store_without_its_own_git_folder_runs_none_from_the_repository_around
     assert not ran.exists()
 
 
-def test_every_git_call_on_a_store_turns_signature_checks_off(standard):
+def test_the_shared_git_call_turns_signature_checks_off(standard):
     asked = store_module._git(standard.root, "config", "--type=bool", "--get", "log.showSignature")
     assert asked.stdout.strip() == "false"
 

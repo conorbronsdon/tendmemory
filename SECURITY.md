@@ -130,7 +130,9 @@ constrained" and avoids "enforced" for that reason.
   config (.git/config or .git/config.worktree), or a file either includes,
   declares hooks (`hook.<name>.*`), and `doctor` reports them. The kernel
   turns off git's signature display, so no signature program the config
-  names runs when a store is read. Filters configured in the store's own
+  names runs when a store is read. If the config asks for signed commits
+  (`commit.gpgSign`), the signing program it names does run when a change is
+  committed. Filters configured in the store's own
   git config or .gitattributes still run when records are added, and when
   `doctor` or another command asks git what has changed, so never open a
   store directory you did not create.
