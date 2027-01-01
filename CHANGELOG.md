@@ -3,6 +3,14 @@
 Versions follow Python's [version format](https://packaging.python.org/en/latest/specifications/version-specifiers/).
 The record format has its own version, described in [the spec](docs/SPEC.md).
 
+## Unreleased
+
+### Security
+
+- Reading a store, or the history of a registered source, no longer runs a
+  signature program named in Git's configuration. Before this, `git log` could
+  run one when `log.showSignature` was on and a commit was signed.
+
 ## 0.1.0a1 (2026-12-31)
 
 The first alpha. Commands, settings and the Python and TypeScript clients may
