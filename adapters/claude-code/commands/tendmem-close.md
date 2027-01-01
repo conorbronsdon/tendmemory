@@ -20,6 +20,9 @@ Session close for tendmem memory.
    few records to the user, each with its claim, a subject such as
    `project/area/topic`, and the source it rests on: a file and selector in
    the working tree where one exists, otherwise this session's turn.
+   An approach the session tried and rejected counts, if the code does not
+   show it. Say what was tried, where, and why it failed, never a bare
+   "don't".
 
 3. Before proposing one, check it is not already held:
 
@@ -34,7 +37,11 @@ Session close for tendmem memory.
    ```
 
    CONDITION is what would make the claim false, such as
-   `event:The make target is renamed`; the standard profile needs one. When
+   `event:The make target is renamed`; the standard profile needs one. For a
+   rejected approach, CONDITION is what would reopen the question. If the
+   reason depends on a version or setting, also add, before the other source,
+   `--source "FILE" --select '{"kind": "json_path", "path": "$.KEY"}' --invalidated-if "source_changed:WHAT CHANGES"`,
+   with a selector for that line. An upgrade then shows at recall. When
    SOURCE is a file, always add a selector for the part that supports the
    claim, such as `--select '{"kind": "heading", "heading": "Status"}'`.
    Without one, tendmem cannot tell when the file changes. Add
