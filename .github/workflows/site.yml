@@ -26,6 +26,8 @@ jobs:
       - run: pip install --require-hashes -r site/requirements.txt
       - name: Site tests
         run: python site/test_site.py
+      - name: Browser tests
+        run: python site/test_browser.py
       - name: Build and check links
         run: python site/build_site.py --out site/_build
       # The built site is kept as an artifact only. Nothing here deploys it;
