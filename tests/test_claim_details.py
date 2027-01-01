@@ -34,6 +34,9 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("CI needs v3.", "python-version: 3.11", []),
     ("Allow 3 retries.", "python-version: 3.11", ["3"]),
     ("The limit is 60.", "limit: 60.0", []),
+    ("Allow 3 retries.", "Requires package 3.0.0.", ["3"]),
+    ("Use UTF-8.", "Save logs as utf8.", []),
+    ("Use SHA-512.", "Digests are sha256.", ["512"]),
     ("CI runs Python 3.11.", "image: python3.11", []),
     ("Pin v2.10.", "version: 2.1", ["v2.10"]),
     ("Pin v2.10.", "version: 2.10", []),
@@ -157,6 +160,13 @@ def test_the_inbox_shows_it_and_the_review_digest_covers_it(tmp_path, clock, src
     assert plan["claim_details"] == LEAD + "40. Check them against the source"
     bare = {k: v for k, v in plan.items() if k not in ("claim_details", "review_sha256")}
     assert inbox.digest(bare) != plan["review_sha256"]
+
+
+def test_the_inbox_does_not_count_a_default_date_either(tmp_path, clock, src):
+    several = store_on(tmp_path, clock, src, writers="several")
+    today = several.today().isoformat()
+    draft = several.capture(selected_input(claim="The Acme Hosting migration stopped on %s." % today))
+    assert details(draft.warnings) == [inbox.show(several, draft.path.name)["claim_details"]]
 
 
 def _superseded(store, claim):

@@ -127,9 +127,13 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
             out.append(said)
     for match in _NUMBER.finditer(rest):
         number = _number(match)
+        before = rest[max(0, match.start(1) - 20):match.start(1)]
+        name = re.search(r"([a-z]+)-\Z", before, re.I)
+        if name and re.search(r"(?<!\w)" + name.group(1).casefold() + number + r"(?!\w)", whole):
+            continue   # UTF-8 for utf8
         # 60 is 60.0. Version 3 is also 3.11, but three retries are not.
-        version = _VERSION.search(rest[max(0, match.start(1) - 20):match.start(1)])
-        if not any(n == number or n.startswith(number + ".") and (version or not n[len(number):].strip(".0"))
+        version = _VERSION.search(before)
+        if not any(n == number or n.startswith(number + ".") and (version or re.fullmatch(r"\.0+", n[len(number):]))
                    for n in numbers):
             out.append(match.group())
     return list(dict.fromkeys(out))

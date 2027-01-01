@@ -225,8 +225,9 @@ def _plan(store, name):
         if not all(plan["parents"].values()):
             raise StoreError("a derivation parent is unavailable")
     from .claim_details import note
-    detail = note(record["claim"], [(span, s["ref"], s["select"]) for span, s in zip(spans, record["sources"])],
-                  record["valid_from"])
+    # Capture's default start date is the day it ran. That is no evidence.
+    given = record["valid_from"] if record["valid_from"] != record["recorded_at"][:10] else None
+    detail = note(record["claim"], [(span, s["ref"], s["select"]) for span, s in zip(spans, record["sources"])], given)
     if detail:
         plan["claim_details"] = detail
     plan["review_sha256"] = digest(plan)
