@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from tendmemory.claim_details import note  # noqa: E402
 from tendmemory.recordfile import RecordFileError, split_record_file  # noqa: E402
+from tendmemory.textsafe import line  # noqa: E402
 
 
 def measure():
@@ -40,7 +41,7 @@ def measure():
 def main() -> int:
     named, compared = measure()
     for row in named:
-        print("%s\n  claim: %s\n  %s" % row)
+        print("%s\n  claim: %s\n  %s" % tuple(line(text) for text in row))
     print("%d of %d records with quoted sources get a note" % (len(named), compared))
     return 0
 

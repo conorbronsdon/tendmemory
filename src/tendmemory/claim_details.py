@@ -29,19 +29,19 @@ _DATES = [re.compile(p, re.I) for p in (
     r"\b" + _MONTH + r"\s+" + _DAY + r"\b" + _YEAR + r"\b",
     r"\b" + _DAY + r"\s+(?:of\s+)?" + _MONTH + _YEAR + r"\b")]
 _CODE = re.compile(r"`([^`]+)`")
+# Written so that no run of characters can be split two ways: long input must
+# not make the search slow.
 _NAMES = re.compile(
     r"https?://[^\s`<>\"']+"
     r"|(?<![\w-])--[A-Za-z][\w-]*"                                 # --flag
-    r"|(?<![\w./-])[\w./-]*\w{2,}\.[a-z]{2,5}(?![\w/])"            # file.py, docs/file.md, example.com
-    r"|\b\w*[A-Za-z0-9]_\w*[A-Za-z0-9]\b"                          # snake_case, UPPER_CASE
-    r"|\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b")                 # camelCase
+    r"|(?<![\w./-])[\w./-]{0,200}\w{2}\.[a-z]{2,5}(?![\w/])"       # file.py, docs/file.md, example.com
+    r"|\b_*[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)+_*\b"                    # snake_case, UPPER_CASE
+    r"|\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")                 # camelCase
 _NUMBER = re.compile(r"(?<![\w.])[vV]?(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
 _ANY_NUMBER = re.compile(r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
 _BARE_NO = re.compile(r"no:", re.I)
-_WORDS = {word: str(n) for n, words in enumerate((
-    "zero no none", "one once first single", "two twice second", "three third", "four fourth", "five fifth",
-    "six sixth", "seven seventh", "eight eighth", "nine ninth", "ten tenth", "eleven eleventh",
-    "twelve twelfth")) for word in words.split()}
+_WORDS = {word: str(n) for n, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())} | {"twice": "2"}
 
 
 def _plain(text: str) -> str:
@@ -95,11 +95,13 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
     texts = []
     for text, ref, select in cited:
         texts += [_plain(text), _plain(ref), *(_plain(s) for s in _strings(select))]
-    if valid_from:
+    if isinstance(valid_from, str):
         texts.append(valid_from)
     whole = "\n".join(texts).casefold()
-    dates = [d[1:] for d in _dates(whole)[1]]
-    numbers = {_number(m) for m in _ANY_NUMBER.finditer(whole)}
+    undated, dates = _dates(whole)
+    dates = [d[1:] for d in dates]
+    # A date's month and day are not evidence for another number. Its year is.
+    numbers = {_number(m) for m in _ANY_NUMBER.finditer(undated)} | {str(y) for y, _, _ in dates if y}
     numbers |= {_WORDS[w] for w in re.findall(r"[a-z]+", whole) if w in _WORDS}
 
     out = []
@@ -107,15 +109,18 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
 
     def name(match):
         said = match.group(1) if match.re is _CODE else match.group().rstrip(".,;:)")
-        if said.strip().casefold() not in whole:
-            out.append(said.strip())
+        said = said.strip()
+        # Whole names only: `read` is not in read_config, nor test in test-fast.
+        if said and not re.search(r"(?<![\w-])" + re.escape(said.casefold()) + r"(?![\w-])", whole):
+            out.append(said)
         return " "
 
     rest = _CODE.sub(name, rest)
     rest = _NAMES.sub(name, rest)
     rest, said_dates = _dates(rest)
     for said, year, month, day in said_dates:
-        if not any((m, d) == (month, day) and (year is None or y is None or y == year) for y, m, d in dates):
+        if not any((m, d) == (month, day) and (year is None or y == year or (y is None and str(year) in numbers))
+                   for y, m, d in dates):
             out.append(said)
     for match in _NUMBER.finditer(rest):
         number = _number(match)

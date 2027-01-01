@@ -1167,7 +1167,10 @@ def claim_note(store, item) -> str | None:
         text = e.get("quote")
         if text is None:
             try:
-                text = span_view(store, e)[1]
+                # Nothing about a span the viewer withholds: a note, or its
+                # absence, would say what the hidden text contains.
+                status, text = span_view(store, e)
+                text = text if status == "match" else None
             except (OSError, ValueError, RuntimeError):
                 text = None
         cited.append((text, e.get("ref") or "", e.get("select")))

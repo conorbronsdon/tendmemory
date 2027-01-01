@@ -1,5 +1,6 @@
 """A note names what a claim states that its cited text does not contain
 (claim_details.py). It informs a person; it never refuses."""
+import time
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,19 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("The freeze starts on 2026-10-06.", "Freeze: Oct 5, 2026", ["2026-10-06"]),
     ("The freeze starts on October 5.", "Freeze: 2026-10-05", []),
     ("The freeze starts on 5 October 2027.", "Freeze: 2026-10-05", ["5 October 2027"]),
+    ("The freeze starts on October 5, 2026.", "Freeze: October 5", ["October 5, 2026"]),
+    ("The freeze starts on October 5, 2026.", "2026 plan. Freeze: October 5", []),
+    ("The freeze starts in 2026.", "Freeze: 2026-10-05", []),
+    # a word or a date is not evidence for another number
+    ("Keep 2 backups.", "Store the second copy offline.", ["2"]),
+    ("Allow 1 retry.", "Retry once the queue drains.", ["1"]),
+    ("Retry 10 times.", "Freeze starts 2026-10-05.", ["10"]),
     # names from code
+    ("Call `read`.", "def read_config():", ["read"]),
+    ("Set `CACHE` to 90.", "CACHE_TTL: 90", ["CACHE"]),
+    ("Run `make test`.", "make test-fast", ["make test"]),
+    ("Edit deploy.yaml.", "See conf/deploy.yaml.", []),
+    ("Override __init_sub__ here.", "class A:", ["__init_sub__"]),
     ("Set `CACHE_TTL` to 90.", "CACHE_TTL: 90", []),
     ("Set MAX_ROWS to 90.", "CACHE_TTL: 90", ["MAX_ROWS"]),
     ("Run `make test-fast`.", "Run make test.", ["make test-fast"]),
@@ -74,13 +87,16 @@ def test_the_note_is_short_and_printable():
     assert text.startswith(LEAD) and "and 6 more" in text and text.isprintable() and len(text) < 300
 
 
-def test_long_input_is_quick():
-    import time
-
-    claim = " ".join(["a_b" * 300, "1,000" * 300, "x." * 2000, "9" * 3000, "a/" * 2000, "_" * 3000, "aB" * 1500])
+@pytest.mark.parametrize("unit", ["x", "a_", "x.", "a/", "9", "1,000", "aB", "_", "1.", "http://", "--a", "May "])
+def test_long_input_is_quick(unit):
+    claim = unit * (100_000 // len(unit))
     start = time.perf_counter()
     gap(claim, claim[::-1])
-    assert time.perf_counter() - start < 2
+    assert time.perf_counter() - start < 5
+
+
+def test_a_date_that_is_not_text_is_left_to_the_validator():
+    assert note("The limit is 60.", [("limit 60", "a.md", None)], 20261005) is None
 
 
 # the Acme row reads: migration, Pending, 2026-10-05
@@ -149,6 +165,19 @@ def test_a_sensitive_note_names_nothing():
     text = claim_details.withheld(LEAD + "600. Check them against the source")
     assert "600" not in text and "withheld" in text
     assert claim_details.withheld("another warning 600") == "another warning 600"
+
+
+def test_review_says_nothing_about_a_span_it_withholds(tmp_path, clock, src):
+    """A note on a hidden span would tell the reader what it contains."""
+    store = store_on(tmp_path, clock, src, "minimal")
+    write_files(src, {"ops/whole.md": "The limit is 600.\n"})
+    evidence = {"ref": "ops/whole.md", "select": {"kind": "whole"}}
+    evidence["sha256"] = store._capture_selection(
+        "source 1", evidence["ref"], evidence["select"], store.source_root()).sha256
+    assert review_html.span_view(store, evidence)[0] == "withheld"
+    for claim in ("The limit is 600.", "The limit is 700."):
+        item = {"action": "supersede", "evidence": [evidence], "successor": {"claim": claim}}
+        assert review.claim_note(store, item) is None
 
 
 @pytest.mark.parametrize("claim, warned", [
