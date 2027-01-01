@@ -5,6 +5,15 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 
 ## Unreleased
 
+### Added
+
+- Capture warns when a claim states a number, date, version or code name that
+  the text it cites does not contain. The inbox and `tendmem review` show the
+  same note. It never refuses a record. See [the inbox guide](docs/INBOX.md).
+- `tendmem lint` suggests rewording a rule that opens with a bare "No:". In one
+  project's test, agents broke a rule worded that way more often than the same
+  rule without the prefix. Tend has not reproduced that.
+
 ### Security
 
 - Reading a store, or the history of a registered source, no longer runs a

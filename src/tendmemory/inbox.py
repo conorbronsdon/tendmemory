@@ -224,6 +224,11 @@ def _plan(store, name):
         plan["parents"] = {pid: record_digest(store, pid) for pid in record["derived_from"]}
         if not all(plan["parents"].values()):
             raise StoreError("a derivation parent is unavailable")
+    from .claim_details import note
+    detail = note(record["claim"], [(span, s["ref"], s["select"]) for span, s in zip(spans, record["sources"])],
+                  record["valid_from"])
+    if detail:
+        plan["claim_details"] = detail
     plan["review_sha256"] = digest(plan)
     return plan, text
 

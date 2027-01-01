@@ -21,6 +21,7 @@ invented, and every URL is under `example.com`, `example.org` or `example.net`.
 | [`attacks/`](attacks/) | The six attack cases |
 | [`tools/check_fixtures.py`](tools/check_fixtures.py) | The validator. CI runs it. |
 | [`tools/seed_digest.py`](tools/seed_digest.py) | Computes the digest for the `seed-digest` slot. Standard library only. |
+| [`tools/claim_details.py`](tools/claim_details.py) | Lists the records here and in `examples/` whose claim states a detail its quote leaves out |
 | [`harness/`](harness/) | The correction-eval runner (`run.py`) and the attack-suite runner (`attacks.py`), with recorded answers in `harness/scripted/` for the offline run |
 
 ## Run the validator
