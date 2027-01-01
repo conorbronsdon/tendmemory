@@ -37,13 +37,13 @@ def _archive(tmp_path, rows):
 
 def test_only_the_pinned_file_is_read(tmp_path, monkeypatch, capsys):
     path, digest = _archive(tmp_path, [_row(RECORDS, ["chat-1:0"])])
-    monkeypatch.setattr(outside_recall.zipfile, "ZipFile", lambda *a: pytest.fail("opened before the check"))
-    with pytest.raises(SystemExit) as stopped:
-        outside_recall.main([str(path)])
+    with monkeypatch.context() as patched:
+        patched.setattr(outside_recall.zipfile, "ZipFile", lambda *a: pytest.fail("opened before the check"))
+        with pytest.raises(SystemExit) as stopped:
+            outside_recall.main([str(path)])
     assert stopped.value.code == 2
     out = capsys.readouterr()
     assert out.out == "" and "not the pinned" in out.err
-    monkeypatch.undo()
     assert outside_recall.load(path, digest) == [_row(RECORDS, ["chat-1:0"])]
 
 
