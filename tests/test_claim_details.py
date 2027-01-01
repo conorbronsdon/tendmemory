@@ -9,6 +9,7 @@ from conftest import ACME_ROW, REGISTER, hand_write, selected_input, store_on, w
 from tendmemory import claim_details, curate, inbox, proposals, review, review_html
 from tendmemory.claim_details import LEAD, missing, note
 from tendmemory.recordfile import split_record_file
+from tendmemory.store import StoreError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,6 +36,9 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("Allow 3 retries.", "python-version: 3.11", ["3"]),
     ("The limit is 60.", "limit: 60.0", []),
     ("Allow 3 retries.", "Requires package 3.0.0.", ["3"]),
+    ("Allow 3.0 retries.", "Requires package 3.0.0.", ["3.0"]),
+    ("The limit is 60.0.", "limit: 60", []),
+    ("Use REV-2.0.", "rev2x0 is required", ["2.0"]),
     ("Use UTF-8.", "Save logs as utf8.", []),
     ("Use SHA-512.", "Digests are sha256.", ["512"]),
     ("CI runs Python 3.11.", "image: python3.11", []),
@@ -151,6 +155,16 @@ def test_a_pointer_is_not_compared(sstore):
         claim="Read the register for the 40 server migration.", mode="pointer",
         pointer={"ref": "ops/approvals.md", "select": dict(ACME_ROW), "deref": "required", "max_tokens": 200}))
     assert not details(result.warnings)
+
+
+def test_the_inbox_shows_no_pointer_draft(tmp_path, clock, src):
+    """So its note has no pointer to skip."""
+    several = store_on(tmp_path, clock, src, writers="several")
+    draft = several.capture(selected_input(
+        claim="Read the register for the 40 server migration.", mode="pointer",
+        pointer={"ref": "ops/approvals.md", "select": dict(ACME_ROW), "deref": "required", "max_tokens": 200}))
+    with pytest.raises(StoreError):
+        inbox.show(several, draft.path.name)
 
 
 def test_the_inbox_shows_it_and_the_review_digest_covers_it(tmp_path, clock, src):

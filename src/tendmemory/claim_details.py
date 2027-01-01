@@ -54,8 +54,9 @@ def _plain(text: str) -> str:
 
 def _number(match) -> str:
     """Digits without thousands separators or leading zeros, and the rest of
-    a decimal or version as written: 2.10 is not 2.1."""
-    return (match.group(1).replace(",", "").lstrip("0") or "0") + match.group(2)
+    a decimal or version as written: 2.10 is not 2.1. But 60.0 is 60."""
+    rest = match.group(2)
+    return (match.group(1).replace(",", "").lstrip("0") or "0") + ("" if re.fullmatch(r"\.0+", rest) else rest)
 
 
 def _dates(text: str):
@@ -129,12 +130,11 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
         number = _number(match)
         before = rest[max(0, match.start(1) - 20):match.start(1)]
         name = re.search(r"([a-z]+)-\Z", before, re.I)
-        if name and re.search(r"(?<!\w)" + name.group(1).casefold() + number + r"(?!\w)", whole):
+        if name and re.search(r"(?<!\w)" + name.group(1).casefold() + re.escape(number) + r"(?!\w)", whole):
             continue   # UTF-8 for utf8
-        # 60 is 60.0. Version 3 is also 3.11, but three retries are not.
+        # Version 3 is also 3.11, but three retries are not.
         version = _VERSION.search(before)
-        if not any(n == number or n.startswith(number + ".") and (version or re.fullmatch(r"\.0+", n[len(number):]))
-                   for n in numbers):
+        if not any(n == number or version and n.startswith(number + ".") for n in numbers):
             out.append(match.group())
     return list(dict.fromkeys(out))
 
