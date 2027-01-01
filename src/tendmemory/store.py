@@ -331,6 +331,8 @@ def _store_git_args(root) -> list:
             # under this absolute path on any OS: no hook can be found there.
             "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
             "-c", "core.fsmonitor=false",
+            # git log checks signatures with a program the configuration names.
+            "-c", "log.showSignature=false",
             # Keep any automatic Git maintenance inside the writer's
             # lifetime. Detached jobs outlive the lock and accumulate in
             # containers whose PID 1 does not collect exited children.
@@ -930,7 +932,8 @@ def _recite_continuity(root, ref, old, text, new_span, new_at, pointer_select):
     repo, name = path.parent, path.name
     # git_env sets GIT_LITERAL_PATHSPECS, so the name is a path, never a
     # pattern (report[1].md does not also match report1.md's history).
-    log = _git(repo, "log", "--format=%H", "-n", str(RECITE_HISTORY), "--", name, check=False, store=False)
+    log = _git(repo, "log", "--no-show-signature", "--format=%H", "-n", str(RECITE_HISTORY), "--", name,
+               check=False, store=False)
     baseline = None
     for commit in log.stdout.split():
         try:

@@ -355,7 +355,8 @@ a capture to supply.
     again on the same path. No absolute path is stored in the repository,
     so the rename leaves git pointing at the store. The store's own `.git/config` and
     `.gitattributes` are still trusted: a filter defined there runs when
-    records are added (SECURITY.md, "What it is not").
+    records are added and when a command asks git what has changed
+    (SECURITY.md, "What it is not").
 
 ## Slice B choices
 

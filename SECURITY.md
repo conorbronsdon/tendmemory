@@ -122,15 +122,18 @@ constrained" and avoids "enforced" for that reason.
   ready-made push command, because git's settings can redirect a push. It does
   not cover a remote's other addresses when it has several, push URLs, files in `.git/remotes` or `.git/branches`, or a push
   straight to a URL.
-- **Not safe to open a store you did not create.** A store's .git
-  directory is trusted as executable configuration. The kernel's git
-  commands set the hooks path to a location under .git/HEAD, which is a
-  file, so no hook file runs, whether it sits in .git/hooks or in a hooks
-  path the store's own config names. The kernel refuses to write while the
-  store's git config (.git/config or .git/config.worktree), or a file either
-  includes, declares hooks (`hook.<name>.*`), and `doctor` reports them. Filters configured in the store's own git
-  config or .gitattributes still run when records are added, so never open
-  a store directory you did not create.
+- **Not safe to open a store you did not create.** A store's .git directory
+  is trusted as executable configuration. The kernel's git commands set the
+  hooks path to a location under .git/HEAD, which is a file, so no hook
+  file runs, whether it sits in .git/hooks or in a hooks path the store's
+  own config names. The kernel refuses to write while the store's git
+  config (.git/config or .git/config.worktree), or a file either includes,
+  declares hooks (`hook.<name>.*`), and `doctor` reports them. The kernel
+  turns off git's signature display, so no signature program the config
+  names runs when a store is read. Filters configured in the store's own
+  git config or .gitattributes still run when records are added, and when
+  `doctor` or another command asks git what has changed, so never open a
+  store directory you did not create.
 - **Not proof that each item in a batch was read.** `tendmem review --batch`
   prints every proposal and takes one typed phrase for up to 20 of them. A
   person can confirm without reading them all, and one reason is saved with
