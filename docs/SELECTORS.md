@@ -104,7 +104,8 @@ reason. Say these four things:
 1. **What was tried, and where.** Name the project part, not the whole idea.
 2. **Why it failed.** Cite the written result, or the session if there is
    none.
-3. **What would reopen it,** as `--invalidated-if`.
+3. **What would reopen it,** as `--invalidated-if`. Repeat it for each reason.
+   Use `event` for one that no file shows.
 4. **The version or setting it depends on.** When there is one, cite that line
    too. After an upgrade, recall says the source changed, so the reader knows
    to check again.
@@ -112,12 +113,14 @@ reason. Say these four things:
 ```sh
 tendmem --store PATH capture --subject project/infra/upload-worker/queue-batch-mode \
   --claim 'Batch mode in the upload worker was tried and rejected: a restart lost files.' \
-  --source docs/trials/queue-batch-mode.md --select '{"kind":"heading","heading":"Result"}' \
   --source worker/package.json --select '{"kind":"json_path","path":"$.dependencies.acme-queue"}' \
-  --invalidated-if 'source_changed:The queue client is upgraded.'
+  --source docs/trials/queue-batch-mode.md --select '{"kind":"heading","heading":"Result"}' \
+  --invalidated-if 'source_changed:The queue client is upgraded.' \
+  --invalidated-if 'event:Uploads become safe to repeat.'
 ```
 
-Write or approve each one yourself. Tend never creates them on its own. See
+Write or approve each one yourself. Tend never creates them on its own.
+`source_changed` is stored with the first source, so put the version first. See
 [a complete example](../examples/records/queue-batch-mode-rejected.md).
 
 ## What Tend recognizes
