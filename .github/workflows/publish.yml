@@ -1,10 +1,13 @@
 name: publish
 
-# Uploads to PyPI. Runs only for a version tag, and the upload waits for a
-# person to approve it in the `pypi` environment. See docs/RELEASE.md.
+# Publishes a version tag to PyPI, GitHub and the MCP registry, then starts
+# npm-publish.yml. release.yml starts it. To finish a release that stopped
+# partway, start it again on the same tag: it skips what is already published.
+# See docs/RELEASE.md.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,7 +29,8 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
           python npm/check_version.py
           version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          test "$(python ci/release_plan.py version)" = "$version"
       - run: python -m pip install build==1.3.0 twine==6.2.0
       - run: python -m build
       - run: python -m twine check --strict dist/*
@@ -55,3 +59,85 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  verify:
+    name: The PyPI version installs and runs
+    needs: upload
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install from PyPI, which can take a few minutes to list a new version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            if python -m pip install --no-cache-dir "tendmemory==$version"; then break; fi
+            if [ "$try" = 10 ]; then exit 1; fi
+            sleep 30
+          done
+          python -I -B ci/installed.py
+
+  github-release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Create the GitHub release and start the npm release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ! grep -qxF "$GITHUB_REF_NAME" <<< "$releases"; then
+            python ci/release_plan.py notes > "$RUNNER_TEMP/notes.md"
+            case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) kind=--prerelease ;; *) kind=--latest ;; esac
+            gh release create "$GITHUB_REF_NAME" --verify-tag "$kind" \
+              --title "tendmemory ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh workflow run npm-publish.yml --ref "$GITHUB_REF_NAME"
+
+  mcp-registry:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the registry checks that this repository sent it
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: List this version in the MCP registry
+        env:
+          TOOL: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.66/mcp-publisher_linux_amd64.tar.gz
+          SHA256: 95ae0e02ec5894227f1fe639bd92d73d0c2e3a396a89f798274f1404c3d4faa0
+        run: |
+          listed=$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.conorbronsdon%2Ftendmemory/versions/${GITHUB_REF_NAME#v}")
+          if [ "$listed" = 200 ]; then
+            echo "Already listed."
+            exit 0
+          fi
+          curl -fsSL "$TOOL" -o "$RUNNER_TEMP/tool.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/tool.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$RUNNER_TEMP" mcp-publisher
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
