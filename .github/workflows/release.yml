@@ -97,6 +97,18 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           TAG: v${{ needs.plan.outputs.version }}
         run: |
+          # "Re-run failed jobs" skips the plan job, so check again here.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/contents/pyproject.toml?ref=main" \
+            -H "Accept: application/vnd.github.raw" | sed -n 's/^version = "\(.*\)"\r*$/\1/p')
+          if [ "v$latest" != "$TAG" ]; then
+            echo "main is now at $latest, so $TAG is not released."
+            exit 1
+          fi
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs?branch=$TAG&per_page=1" --jq .total_count)
+          if [ "$started" != 0 ]; then
+            echo "Publishing $TAG has already started."
+            exit 0
+          fi
           # Rerunning this job after a failure finds its own tag and carries on.
           tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
             --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
