@@ -34,7 +34,8 @@ MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 # For every code block and table wider than its box: can the keyboard reach
 # it, and do the styles the browser settled on let it scroll? Setting
-# scrollLeft proves nothing, since a script can scroll a hidden overflow.
+# scrollLeft proves nothing, since a script can scroll a hidden overflow. No
+# arrow key is pressed: that needs a browser driver, which the site has none of.
 PROBE = """<!doctype html><meta charset="utf-8"><title>probe</title>
 <pre id="result">unfinished</pre><script>
 const pages = %s, found = [];
@@ -42,7 +43,7 @@ async function look(page) {
   const frame = document.createElement("iframe");
   frame.style = "width:%dpx;height:800px;border:0";
   const loaded = new Promise(done => { frame.onload = done; });
-  frame.src = "/" + page;
+  frame.src = "/" + encodeURI(page);
   document.body.append(frame);
   await loaded;
   const doc = frame.contentDocument, view = frame.contentWindow;
@@ -126,24 +127,25 @@ class BrowserTests(unittest.TestCase):
         cls.out = Path(cls.tmp.name) / "site"
         build_site.build(cls.out)
 
-    def test_wide_blocks_can_be_scrolled_by_keyboard(self):
+    def test_wide_blocks_take_focus_and_are_set_to_scroll(self):
         report = probe(self.program, self.out)
         self.assertEqual(len(report["sheets"]), len(report["pages"]))
+        self.assertTrue(all(report["sheets"]), "a page loaded no stylesheet")
         kinds = [box["kind"] for box in report["found"]]
         self.assertGreater(kinds.count("pre"), 20)
         self.assertGreater(kinds.count("table"), 5)
         self.assertEqual(stuck(report), [])
 
     def test_a_later_rule_that_stops_scrolling_is_noticed(self):
-        """The stylesheet test in test_site.py reads only the first rule."""
+        """The stylesheet test in test_site.py reads only the plain `pre` and `table` rules."""
         broken = Path(self.tmp.name) / "broken"
         shutil.copytree(self.out, broken)
         sheets = list(broken.rglob("style*.css"))
         self.assertTrue(sheets)
         for sheet in sheets:
             with sheet.open("a", encoding="utf-8") as out:
-                out.write("\nbody pre { overflow-x: hidden; }\n")
-        self.assertEqual({box["kind"] for box in stuck(probe(self.program, broken))}, {"pre"})
+                out.write("\nbody pre, body table { overflow-x: hidden; }\n")
+        self.assertEqual({box["kind"] for box in stuck(probe(self.program, broken))}, {"pre", "table"})
 
 
 if __name__ == "__main__":
