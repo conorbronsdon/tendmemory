@@ -38,7 +38,10 @@ _NAMES = re.compile(
     r"|\b_*[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)+_*\b"                    # snake_case, UPPER_CASE
     r"|\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")                 # camelCase
 _NUMBER = re.compile(r"(?<![\w.])[vV]?(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
-_ANY_NUMBER = re.compile(r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
+# In cited text. The 3 in s3 is part of a name; the 3.11 in python3.11 is not.
+_CITED_NUMBER = re.compile(r"(?<![\d.])(?:(?<![^\W\d_])|(?<=\bv)|(?=\d+\.\d))"
+                           r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
+_VERSION = re.compile(r"(?:\b(?:version|release)\s+v?|\bv)\Z", re.I)
 _BARE_NO = re.compile(r"no:", re.I)
 _WORDS = {word: str(n) for n, word in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())} | {"twice": "2"}
@@ -101,8 +104,8 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
     undated, dates = _dates(whole)
     dates = [d[1:] for d in dates]
     # A date's month and day are not evidence for another number. Its year is.
-    numbers = {_number(m) for m in _ANY_NUMBER.finditer(undated)} | {str(y) for y, _, _ in dates if y}
-    numbers |= {_WORDS[w] for w in re.findall(r"[a-z]+", whole) if w in _WORDS}
+    numbers = {_number(m) for m in _CITED_NUMBER.finditer(undated)} | {str(y) for y, _, _ in dates if y}
+    numbers |= {_WORDS[w] for w in re.findall(r"[a-z]+", whole.replace("one of", "")) if w in _WORDS}
 
     out = []
     rest = _plain(claim)
@@ -124,7 +127,10 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
             out.append(said)
     for match in _NUMBER.finditer(rest):
         number = _number(match)
-        if not any(n == number or n.startswith(number + ".") for n in numbers):
+        # 60 is 60.0. Version 3 is also 3.11, but three retries are not.
+        version = _VERSION.search(rest[max(0, match.start(1) - 20):match.start(1)])
+        if not any(n == number or n.startswith(number + ".") and (version or not n[len(number):].strip(".0"))
+                   for n in numbers):
             out.append(match.group())
     return list(dict.fromkeys(out))
 

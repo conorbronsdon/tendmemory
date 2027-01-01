@@ -30,7 +30,11 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("Uploads go to s3 as utf8.", "Uploads are stored in a bucket.", []),
     # versions
     ("CI runs Python 3.12.", "python-version: 3.11", ["3.12"]),
-    ("CI runs Python 3.", "python-version: 3.11", []),
+    ("CI needs version 3.", "python-version: 3.11", []),
+    ("CI needs v3.", "python-version: 3.11", []),
+    ("Allow 3 retries.", "python-version: 3.11", ["3"]),
+    ("The limit is 60.", "limit: 60.0", []),
+    ("CI runs Python 3.11.", "image: python3.11", []),
     ("Pin v2.10.", "version: 2.1", ["v2.10"]),
     ("Pin v2.10.", "version: 2.10", []),
     # dates
@@ -45,6 +49,9 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     # a word or a date is not evidence for another number
     ("Keep 2 backups.", "Store the second copy offline.", ["2"]),
     ("Allow 1 retry.", "Retry once the queue drains.", ["1"]),
+    ("Keep 1 replica.", "Use one of the buckets.", ["1"]),
+    ("Keep 3 copies.", "Upload to s3.", ["3"]),
+    ("Use 8 workers.", "Save logs as utf8.", ["8"]),
     ("Retry 10 times.", "Freeze starts 2026-10-05.", ["10"]),
     # names from code
     ("Call `read`.", "def read_config():", ["read"]),
@@ -112,6 +119,15 @@ def test_capture_warns_and_still_writes(sstore):
     assert details(result.warnings) == [LEAD + "40. Check them against the source"]
     assert result.path.exists()
     assert sstore.get(result.id).record["claim"] == WRONG
+
+
+def test_todays_date_by_default_is_not_evidence(sstore):
+    today = sstore.today().isoformat()
+    claim = "The Acme Hosting migration stopped on %s." % today
+    assert details(sstore.capture(selected_input(claim=claim)).warnings) == [
+        LEAD + today + ". Check them against the source"]
+    given = sstore.capture(selected_input(claim=claim, valid_from=today, subject="vendor/other"))
+    assert not details(given.warnings)
 
 
 def test_capture_is_silent_when_the_text_agrees(sstore):

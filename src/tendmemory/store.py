@@ -2184,7 +2184,8 @@ class Store:
                                   % ("/".join(cfg.VOLATILITY), "/".join(cfg.CONSEQUENCE)))
         valid_from = inp.valid_from or today.isoformat()
         if pointer is None:
-            detail = claim_details.note(inp.claim, cited, valid_from)
+            # A date the caller gave, not the default of today.
+            detail = claim_details.note(inp.claim, cited, inp.valid_from)
             if detail:
                 warnings.append(detail)
         days = cfg_["review_days"][volatility][consequence]
