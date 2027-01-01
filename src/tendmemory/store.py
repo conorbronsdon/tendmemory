@@ -322,11 +322,14 @@ def _refuse_config_hooks(root) -> None:
 
 def _store_git_args(root) -> list:
     dot_git = Path(root) / ".git"
+    # A folder without a .git of its own still gets the settings below: git
+    # then uses whatever repository is around it, and that one's configuration.
+    place = ["--git-dir", str(dot_git), "--work-tree", str(root)]
     if not dot_git.exists() and not dot_git.is_symlink():
-        return []
-    if dot_git.is_symlink() or not dot_git.is_dir():
+        place = []
+    elif dot_git.is_symlink() or not dot_git.is_dir():
         raise StoreError("the store's .git is not a directory; refusing to follow it")
-    return ["--git-dir", str(dot_git), "--work-tree", str(root),
+    return [*place,
             # HEAD is always a regular file in a git dir, so nothing can exist
             # under this absolute path on any OS: no hook can be found there.
             "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
@@ -1674,7 +1677,7 @@ class Store:
     def _lock(self, unfinished_restore_ok: bool = False, erases=None):
         """Hold the store's write lock (storelock.py). erases is the id of the
         record an erase is for: it may finish an interrupted erase of it."""
-        if not _store_git_args(self.root):  # refuses a .git that is not a plain folder
+        if "--git-dir" not in _store_git_args(self.root):  # refuses a .git that is not a plain folder
             raise StoreError("the store at %s has no .git folder of its own, so tendmem cannot write to it. "
                              "Put the folder back from a backup" % self.root)
         with contextlib.ExitStack() as stack:

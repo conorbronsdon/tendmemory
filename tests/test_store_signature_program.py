@@ -1,5 +1,6 @@
 """Reading a store runs no program its git configuration names for checking
 signatures (log.showSignature with gpg.program and its relatives)."""
+import shutil
 import subprocess
 
 import pytest
@@ -62,6 +63,30 @@ def test_opening_a_store_runs_no_signature_program(marked):
 @pytest.mark.parametrize("command", [["recall", "suite"], ["status"], ["lint"], ["doctor"]])
 def test_reading_commands_run_no_signature_program(marked, command, capsys):
     root, ran = marked
+    assert main(["--store", str(root), *command]) == 0
+    capsys.readouterr()
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("command", [["recall", "suite"], ["status"], ["lint"], ["doctor"]])
+def test_a_store_without_its_own_git_folder_runs_none_from_the_repository_around_it(
+        standard, command, tmp_path, capsys):
+    """Git walks up to the repository around such a folder, and the named
+    program is that repository's."""
+    standard.capture(basic_input())
+    outer, ran = tmp_path / "outer", tmp_path / "ran"
+    outer.mkdir()
+    root = outer / "memory"
+    shutil.copytree(standard.root, root, ignore=shutil.ignore_patterns(".git"))
+    git(outer, "init", "-q")
+    git(outer, "add", "-A")
+    git(outer, "-c", "user.name=someone", "-c", "user.email=someone@example.invalid", "commit", "-qm", "all")
+    _sign(outer, FORMATS["gpg.program"])
+    _name_program(outer, "gpg.program", tmp_path, ran)
+    git(root, "log", "-1")
+    assert ran.exists()
+    ran.unlink()
+    store_module._RECEIPT_AUDITS.clear()
     main(["--store", str(root), *command])
     capsys.readouterr()
     assert not ran.exists()
