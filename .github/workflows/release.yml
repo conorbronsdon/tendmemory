@@ -62,6 +62,8 @@ jobs:
             fi
           fi
           # Checks can pass late, after main has moved on to a newer version.
+          # Publishing the older one then could make it npm's default, even if
+          # it has its tag, so that is left to a person.
           git fetch -q --depth=1 origin main
           git show FETCH_HEAD:pyproject.toml > "$RUNNER_TEMP/main.toml"
           latest=$(python -c "import sys, tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['project']['version'])" "$RUNNER_TEMP/main.toml")
