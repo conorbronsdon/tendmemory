@@ -16,7 +16,8 @@ these docs.
 
 **Pre-release.** The local file store, CLI, review tools and explorer
 work today. The first alpha is on
-[PyPI](https://pypi.org/project/tendmemory/); nothing is on npm yet, and the
+[PyPI](https://pypi.org/project/tendmemory/), with an
+[npm launcher](https://www.npmjs.com/package/tendmemory) that runs it. The
 Python and TypeScript clients are provisional. CI runs the suite on Linux,
 macOS and Windows. See the [release checklist](docs/RELEASE.md) for the
 remaining 1.0 gates. Already have a store?
@@ -175,7 +176,8 @@ The `tendmem` command can:
 - adapters for Claude Code and Codex, and read-only access from OpenClaw and
   Hermes;
 - the correction-eval harness and the attack-suite runner;
-- an `npx` launcher, built and tested but not yet published to npm.
+- an [`npx` launcher](npm/README.md), which runs the Python package and needs
+  uv: `npx tendmemory ui --demo`.
 
 [The curator loop](docs/REVIEW.md) separates proposing, deciding and applying.
 Run `curate` to prepare corrections, `review` to inspect them and `apply`
