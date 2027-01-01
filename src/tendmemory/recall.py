@@ -443,6 +443,21 @@ def _run_searches(store, searches, resolve_pointers, token_budget, read_budget, 
     return results
 
 
+def _ranked(search, matches) -> list[tuple]:
+    """Order (id, found, score) matches as recall lists them. The recall check
+    on outside data (eval/tools/outside_recall.py) uses this same order."""
+    candidates = []
+    for rid, found, score in matches:
+        if score <= 0:
+            continue
+        down = bool((found.record.get("retrieval") or {}).get("down_weight"))
+        candidates.append((found.authority == "untrusted", -score, down, hint_key(found.record), rid, found))
+    # Only records level on everything else need the tie key.
+    level = Counter(c[:4] for c in candidates)
+    candidates.sort(key=lambda c: (c[:4], -search.tie_key(c[5].record) if level[c[:4]] > 1 else 0, c[4]))
+    return candidates
+
+
 @refuses_unfinished_restore
 def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh) -> tuple:
     eligible = list(store.iter_eligible())
@@ -463,15 +478,7 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
     for position, search in enumerate(searches):
         matches = (index.matches(search, eligible) if index is not None else
                    ((rid, found, search.score(found.record)) for rid, found in eligible))
-        candidates = []
-        for rid, found, score in matches:
-            if score <= 0:
-                continue
-            down = bool((found.record.get("retrieval") or {}).get("down_weight"))
-            candidates.append((found.authority == "untrusted", -score, down, hint_key(found.record), rid, found))
-        # Only records level on everything else need the tie key.
-        level = Counter(c[:4] for c in candidates)
-        candidates.sort(key=lambda c: (c[:4], -search.tie_key(c[5].record) if level[c[:4]] > 1 else 0, c[4]))
+        candidates = _ranked(search, matches)
         # Reserve a fair share for later queries, carrying forward any unused tokens.
         allocation = token_budget // (len(searches) - position)
         result, used = batch.serve(search, candidates, allocation)

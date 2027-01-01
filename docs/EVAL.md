@@ -172,6 +172,10 @@ everything is not a defence.
   version, or the rule, plus the rubric. The seeds are revealed after the run, so
   anyone can check that the rules and fixtures were fixed in advance.
 
+Recall on data we did not write is measured by a
+[separate check](../eval/README.md#recall-on-outside-data). Its numbers are
+not correction-eval results, so report them apart.
+
 ## Running it against other systems
 
 The `eval-adapters` module runs the same fixtures against other memory
