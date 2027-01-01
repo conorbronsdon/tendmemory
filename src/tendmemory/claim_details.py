@@ -114,8 +114,8 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
     def name(match):
         said = match.group(1) if match.re is _CODE else match.group().rstrip(".,;:)")
         said = said.strip()
-        # Whole names only: `read` is not in read_config, nor test in test-fast.
-        if said and not re.search(r"(?<![\w-])" + re.escape(said.casefold()) + r"(?![\w-])", whole):
+        # Whole names only: `read` is not in read_config, nor a.yaml in a.yaml.bak.
+        if said and not re.search(r"(?<![\w-])" + re.escape(said.casefold()) + r"(?![\w-]|\.\w)", whole):
             out.append(said)
         return " "
 

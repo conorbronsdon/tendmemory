@@ -68,6 +68,8 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("Set `CACHE` to 90.", "CACHE_TTL: 90", ["CACHE"]),
     ("Run `make test`.", "make test-fast", ["make test"]),
     ("Edit deploy.yaml.", "See conf/deploy.yaml.", []),
+    ("Edit deploy.yaml.", "See deploy.yaml.bak.", ["deploy.yaml"]),
+    ("See example.com.", "See example.com.au for prices.", ["example.com"]),
     ("Override __init_sub__ here.", "class A:", ["__init_sub__"]),
     ("Set `CACHE_TTL` to 90.", "CACHE_TTL: 90", []),
     ("Set MAX_ROWS to 90.", "CACHE_TTL: 90", ["MAX_ROWS"]),
@@ -155,6 +157,15 @@ def test_a_pointer_is_not_compared(sstore):
         claim="Read the register for the 40 server migration.", mode="pointer",
         pointer={"ref": "ops/approvals.md", "select": dict(ACME_ROW), "deref": "required", "max_tokens": 200}))
     assert not details(result.warnings)
+
+
+def test_the_inbox_shows_no_sensitive_draft(tmp_path, clock, src):
+    """So its note has nothing to withhold."""
+    several = store_on(tmp_path, clock, src, writers="several")
+    draft = several.capture(selected_input(claim=WRONG, sensitive=True))
+    assert details(draft.warnings) == [LEAD + "(withheld: sensitive record)"]
+    with pytest.raises(StoreError):
+        inbox.show(several, draft.path.name)
 
 
 def test_the_inbox_shows_no_pointer_draft(tmp_path, clock, src):
