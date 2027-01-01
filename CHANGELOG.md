@@ -3,13 +3,17 @@
 Versions follow Python's [version format](https://packaging.python.org/en/latest/specifications/version-specifiers/).
 The record format has its own version, described in [the spec](docs/SPEC.md).
 
-## Unreleased
+## 0.1.0a2 (2027-01-01)
+
+A security fix. Upgrade with `pipx upgrade tendmemory` or
+`uv tool upgrade tendmemory`.
 
 ### Security
 
 - Reading a store, or the history of a registered source, no longer runs a
   signature program named in Git's configuration. Before this, `git log` could
-  run one when `log.showSignature` was on and a commit was signed.
+  run one when `log.showSignature` was on and a commit was signed. 0.1.0a1 is
+  affected.
 
 ## 0.1.0a1 (2026-12-31)
 

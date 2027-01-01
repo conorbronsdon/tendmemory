@@ -23,7 +23,7 @@ not claim any of the 1.0 gates below.
    [`server.json`](../server.json) (`pytest` checks it). Put the release
    date in the [changelog](../CHANGELOG.md).
 2. After it merges and CI passes on `main`, tag that commit `v` plus the
-   version, such as `v0.1.0a1`, and push the tag.
+   version, such as `v0.1.0a2`, and push the tag.
 3. The [publish workflow](../.github/workflows/publish.yml) builds the
    package, installs the wheel in a clean environment and runs the packaged
    checks. It then waits for the maintainer to approve the upload.

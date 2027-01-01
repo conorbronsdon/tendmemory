@@ -21,7 +21,7 @@ found afterwards, run `pipx ensurepath` or `uv tool update-shell` and open a
 new terminal. For a one-off run that leaves nothing on your PATH, use
 `uvx tendmemory ui --demo`.
 
-To pin a version, add it to the name, as in `tendmemory==0.1.0a1`. To follow
+To pin a version, add it to the name, as in `tendmemory==0.1.0a2`. To follow
 unreleased work on `main`, install
 `git+https://github.com/conorbronsdon/tendmemory` instead. Add `@` and a commit
 to that URL to pin a revision. If you already installed Tend from GitHub,
