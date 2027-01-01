@@ -39,7 +39,7 @@ _NAMES = re.compile(
     r"|\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")                 # camelCase
 _NUMBER = re.compile(r"(?<![\w.])[vV]?(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
 # In cited text. The 3 in s3 is part of a name; the 3.11 in python3.11 is not.
-_CITED_NUMBER = re.compile(r"(?<![\d.])(?:(?<![^\W\d_])|(?<=\bv)|(?=\d+\.\d))"
+_CITED_NUMBER = re.compile(r"(?<![\d.])(?:(?<![^\W\d])|(?<=\bv)|(?=\d+\.\d))"
                            r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
 _VERSION = re.compile(r"(?:\b(?:version|release)\s+v?|\bv)\Z", re.I)
 _BARE_NO = re.compile(r"no:", re.I)
@@ -105,7 +105,7 @@ def missing(claim: str, cited: list, valid_from: str | None = None) -> list:
     dates = [d[1:] for d in dates]
     # A date's month and day are not evidence for another number. Its year is.
     numbers = {_number(m) for m in _CITED_NUMBER.finditer(undated)} | {str(y) for y, _, _ in dates if y}
-    numbers |= {_WORDS[w] for w in re.findall(r"[a-z]+", whole.replace("one of", "")) if w in _WORDS}
+    numbers |= {_WORDS[w] for w in re.findall(r"\bone of\b|[a-z]+", whole) if w in _WORDS}
 
     out = []
     rest = _plain(claim)
