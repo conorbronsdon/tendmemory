@@ -15,7 +15,7 @@ on PyPI before the launcher that points at it:
    expected value when they differ).
 3. Publish the Python package to PyPI.
 4. Start the npm workflow on the release tag, for example
-   `gh workflow run npm-publish.yml --ref v0.1.0a2`. It refuses any other
+   `gh workflow run npm-publish.yml --ref v0.1.0a1`. It refuses any other
    branch or tag, and a version that is not on PyPI.
 
 ## Trusted publishing with provenance
@@ -53,7 +53,7 @@ It needed npm 11.5.1 or later then, which Node 24 includes.
 
 ## Notes on the workflow
 
-- Prerelease versions such as `0.1.0-alpha.2` go to the `next` tag, so
+- Prerelease versions such as `0.1.0-alpha.1` go to the `next` tag, so
   `npx tendmemory` keeps resolving to the last full release.
 - `npm/LICENSE` and `npm/NOTICE` are copies of the repository's, listed in
   `files`. A launcher test fails if they drift from the root copies, and
