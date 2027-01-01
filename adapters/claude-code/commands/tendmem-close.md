@@ -20,6 +20,10 @@ Session close for tendmem memory.
    few records to the user, each with its claim, a subject such as
    `project/area/topic`, and the source it rests on: a file and selector in
    the working tree where one exists, otherwise this session's turn.
+   An approach the session tried and rejected counts, if the code does not
+   show it. Say what was tried, where, and why it failed, never a bare
+   "don't". Cite the version or setting the reason depends on when there is
+   one, and make CONDITION what would reopen the question.
 
 3. Before proposing one, check it is not already held:
 

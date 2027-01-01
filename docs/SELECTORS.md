@@ -95,6 +95,29 @@ as text and never compared with the file, so the memory stays
 **unverifiable** and recall cannot say that the file changed. Capture warns
 when this happens. If you want any edit to count, use `{"kind":"whole"}`.
 
+## Record an approach you rejected
+
+"We tried this and it failed" is worth keeping, because the code does not
+show it. Written loosely, it turns into a permanent "don't" that outlives its
+reason. Say these four things:
+
+1. **What was tried, and where.** Name the project part, not the whole idea.
+2. **Why it failed.** Cite the written result if there is one.
+3. **What would reopen it,** as `--invalidated-if`.
+4. **The version or setting it depends on.** When there is one, cite that line
+   too. An upgrade then marks the memory as changed.
+
+```sh
+tendmem --store PATH capture --subject project/worker/queue-batch-mode \
+  --claim 'Batch mode in the upload worker was tried and rejected: a restart lost files.' \
+  --source docs/trials/queue-batch-mode.md --select '{"kind":"heading","heading":"Result"}' \
+  --source package.json --select '{"kind":"json_path","path":"$.dependencies.acme-queue"}' \
+  --invalidated-if 'source_changed:The queue client is upgraded.'
+```
+
+Write or approve each one yourself. Tend never creates them on its own. See
+[a complete example](../examples/records/queue-batch-mode-rejected.md).
+
 ## What Tend recognizes
 
 | Mention in the claim | Suggested span |

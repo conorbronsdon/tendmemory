@@ -5,6 +5,12 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 
 ## Unreleased
 
+### Added
+
+- Guidance, an example and a session-close prompt for recording
+  [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
+  so the note says why and what would reopen it.
+
 ### Security
 
 - Reading a store, or the history of a registered source, no longer runs a
