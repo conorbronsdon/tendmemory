@@ -6,5 +6,5 @@ that conformance/check.py can import tendmemory.spans with only the
 standard library.
 """
 
-__version__ = "0.1.0a1"
+__version__ = "0.1.0a2"
 SPEC_VERSION = "1.0"
