@@ -42,6 +42,8 @@ def gap(claim, *texts, ref="docs/ops.md", select=None, valid_from=None):
     ("Use UTF-8.", "Save logs as utf8.", []),
     ("Use SHA-512.", "Digests are sha256.", ["512"]),
     ("CI runs Python 3.11.", "image: python3.11", []),
+    ("CI uses python3.11.", "image: python3.10", ["3.11"]),
+    ("CI uses python3.11.", "python-version: 3.11", []),
     ("Pin v2.10.", "version: 2.1", ["v2.10"]),
     ("Pin v2.10.", "version: 2.10", []),
     # dates

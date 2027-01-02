@@ -37,8 +37,10 @@ _NAMES = re.compile(
     r"|(?<![\w./-])[\w./-]{0,200}\w{2}\.[a-z]{2,5}(?![\w/])"       # file.py, docs/file.md, example.com
     r"|\b_*[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)+_*\b"                    # snake_case, UPPER_CASE
     r"|\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")                 # camelCase
-_NUMBER = re.compile(r"(?<![\w.])[vV]?(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
-# In cited text. The 3 in s3 is part of a name; the 3.11 in python3.11 is not.
+# The 3 in s3 is part of a name; the 3.11 in python3.11 is not.
+_NUMBER = re.compile(r"(?:(?<![\w.])[vV]?|(?<![\d.])(?=\d+\.\d))"
+                     r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
+# The same in cited text, which is lower case.
 _CITED_NUMBER = re.compile(r"(?<![\d.])(?:(?<![^\W\d])|(?<=\bv)|(?=\d+\.\d))"
                            r"(\d+(?:,\d{3})+(?!\d)|\d+)((?:\.\d+)*)")
 _VERSION = re.compile(r"(?:\b(?:version|release)\s+v?|\bv)\Z", re.I)
