@@ -3127,6 +3127,24 @@ The setting is a top-level `chat_approval: true` in `config.yaml`, absent
 when off. Earlier versions ignore the key. `tendmem review RUN` reads how
 each decision was confirmed from its commit message.
 
+## The file hook
+
+`tendmem-file-hook` (`file_hook.py`) is a command of its own, not a `tendmem`
+subcommand. Claude Code treats exit 2 as "block this tool call", and an older
+`tendmem` exits 2 on a subcommand it does not know. The hook always exits 0.
+
+Starting the kernel costs more than a search, and most opened files are cited
+by nothing. So it first looks for the file's name in the raw bytes of the
+record files, using the standard library only. A name YAML might escape or
+quote skips that check. Recall then decides what cites the file, so the check
+can cost time but cannot hide a memory recall would find, except one whose
+source is sealed in a sidecar, which this hook never shows.
+
+What a context was shown is kept as digests in `.local/shown/`, one file per
+session or subagent, apart from read receipts because that module can be off.
+A compaction adds a reset line. If the log cannot be written, nothing is shown,
+since the same text would repeat at every open.
+
 ## Sources that moved and claims that return
 
 A frame names the sources that did not match (`unmatched_sources`: locator,
@@ -3172,21 +3190,3 @@ it in the review plan, inside the digest the person confirms.
 
 `recall --path` filters on the locator a record stores, before scoring, over
 the same eligible records as any other search. It opens no extra file.
-
-## The file hook
-
-`tendmem-file-hook` (`file_hook.py`) is a command of its own, not a `tendmem`
-subcommand. Claude Code treats exit 2 as "block this tool call", and an older
-`tendmem` exits 2 on a subcommand it does not know. The hook always exits 0.
-
-Starting the kernel costs more than a search, and most opened files are cited
-by nothing. So it first looks for the file's name in the raw bytes of the
-record files, using the standard library only. A name YAML might escape or
-quote skips that check. Recall then decides what cites the file, so the check
-can cost time but cannot hide a memory recall would find, except one whose
-source is sealed in a sidecar, which this hook never shows.
-
-What a context was shown is kept as digests in `.local/shown/`, one file per
-session or subagent, apart from read receipts because that module can be off.
-A compaction adds a reset line. If the log cannot be written, nothing is shown,
-since the same text would repeat at every open.
