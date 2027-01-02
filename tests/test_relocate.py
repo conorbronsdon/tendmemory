@@ -273,6 +273,28 @@ def test_surroundings_say_when_the_old_text_is_not_in_git(standard, src):
     assert "not found in the file's recent Git history" in review.show(standard, rot(standard).run)
 
 
+@pytest.mark.parametrize("problem", ["link", "outside"])
+def test_old_text_is_not_read_through_a_link(standard, src, monkeypatch, problem):
+    _, result = moved_guide(standard, src, GUIDE.replace("## Deploy", "## Ship"))
+    root = standard.source_root(remote_sources=False)
+    source = {"ref": "guide.md", "select": heading("Deploy"), "sha256": result.items[0]["evidence"][0]["sha256"]}
+    assert relocate.text_before(root, source) == GUIDE
+    if problem == "link":
+        monkeypatch.setattr(type(root), "link_problem", lambda self, ref: "a link")
+    else:
+        monkeypatch.setattr(type(root), "path_for", lambda self, ref: (None, "outside"))
+    assert relocate.text_before(root, source) is None
+
+
+def test_a_failure_to_place_the_text_never_stops_the_review(standard, src, monkeypatch):
+    _, result = moved_guide(standard, src, GUIDE.replace("## Deploy", "## Ship"))
+
+    def broken(*args):
+        raise KeyError("heading")
+    monkeypatch.setattr(relocate, "surroundings", broken)
+    assert "is now" in review.show(standard, result.run) and "## Ship" in review_html.render(standard, result.run)
+
+
 def test_surroundings_are_for_open_repairs_only(standard, src, at_terminal):
     _, result = moved_guide(standard, src, GUIDE.replace("## Deploy", "## Ship"))
     assert "[the cited text]" in review.show(standard, result.run)

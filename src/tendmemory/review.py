@@ -509,8 +509,8 @@ def moved_text(store, item: dict) -> list:
                 relocate.describe(now["ref"], now["select"]),
                 ["(the source changed or can't be read; run the curator again)"] if text is None else
                 relocate.surroundings(text, now["select"], now["ref"])))
-    except (Refused, OSError, ValueError, RuntimeError):
-        return []
+    except (Refused, OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError):
+        return []   # an aid to the reader: a damaged item still has to be shown
     return out
 
 

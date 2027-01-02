@@ -136,9 +136,12 @@ def describe(ref: str, select: dict) -> str:
 
 def text_before(root, source: dict):
     """The newest committed text of a source's file in which its selector
-    still found the cited text, or None."""
+    still found the cited text, or None. The path passes the checks a read of
+    the current file does, so history is never read through a link."""
+    if root.path_for(source["ref"])[0] is None or root.link_problem(source["ref"]):
+        return None
     folder = _folder(root, source["ref"])
-    if root.ref_problem(source["ref"]) or folder is None:
+    if folder is None:
         return None
     name = (root.root / source["ref"]).relative_to(folder).as_posix()
     log = _git_bytes(folder, "log", "--no-show-signature", "--format=%H", "-n", str(MAX_COMMITS), "--", name)
@@ -163,9 +166,10 @@ def _extent(text: str, select: dict, ref: str):
         lines = text.split("\n")
         want = " ".join(select["heading"].split(None, 1)) if select["heading"].lstrip().startswith("#") else (
             select["heading"].strip())
-        at = next(i for i, level, name in sel._headings(lines) if want in (name, "%s %s" % ("#" * level, name)))
-        start = next(i for i in range(at + 1, len(lines)) if lines[i].strip())
-        return start, start + found.span.count("\n") + 1
+        at = next((i for i, level, name in sel._headings(lines)
+                   if want in (name, "%s %s" % ("#" * level, name))), len(lines))
+        start = next((i for i in range(at + 1, len(lines)) if lines[i].strip()), None)
+        return None if start is None else (start, start + found.span.count("\n") + 1)
     at = text.find(found.span)
     if at < 0 or text.find(found.span, at + 1) >= 0:
         return None
