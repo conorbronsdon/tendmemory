@@ -2195,7 +2195,10 @@ Numbered after slice C's 71 to 93.
     after NFC normalization and casefold; none or several keep the ref as
     given), because `Path.resolve` keeps the given spelling on POSIX. A case
     respelling then binds the rejection on Windows and macOS alike, and so
-    does another Unicode spelling of an accent on macOS (issue 145). Inode and device are
+    does another Unicode spelling of an accent on macOS (issue 145). There an
+    accent is stored as one character, because Git lists it so whatever the
+    disk holds, and `impact` and `check --since` compare with Git's list
+    (issue 184). Inode and device are
     never used: the rejection log is in git and they do not survive a
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape

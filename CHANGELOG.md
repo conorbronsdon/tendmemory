@@ -11,6 +11,11 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
 
+### Fixed
+
+- On macOS, `impact`, `ci report` and `check --since` no longer miss a changed
+  file when its name on disk spells an accent as a letter and a mark.
+
 ## 0.1.0a2 (2027-01-01)
 
 A security fix. Upgrade with `pipx upgrade tendmemory` or

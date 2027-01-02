@@ -829,9 +829,20 @@ def _fold_name(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
+def _composed(folder, name: str) -> str:
+    """The name with each accent as one character, where that opens the same
+    file, as on macOS. Git lists it that way there, whatever the disk holds,
+    and a clone on Linux has only that name. Elsewhere, the name as it is."""
+    composed = unicodedata.normalize("NFC", name)
+    try:
+        return composed if composed != name and _same_file(folder / composed, folder / name) else name
+    except OSError:
+        return name
+
+
 def _canonical_ref(store, ref):
     """A local ref as the resolved path under the source root, each part in
-    its on-disk spelling. Path.resolve keeps the given case on POSIX, so
+    its on-disk spelling, accents as Git lists them (_composed). Path.resolve keeps the given case on POSIX, so
     every part is matched against its directory listing: an exact name
     wins, else the one name equal under _fold_name; none or several keep the
     ref as given. Never keyed on inode or device: the rejection log is in
@@ -852,7 +863,7 @@ def _canonical_ref(store, ref):
                 if len(folded) != 1:
                     return ref
                 part = folded[0]
-            spelled.append(part)
+            spelled.append(_composed(here, part))
             here = here / part
     except (ValueError, OSError, RuntimeError):
         return ref
