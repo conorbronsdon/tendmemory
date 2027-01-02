@@ -29,7 +29,7 @@ from pathlib import Path
 from . import __version__, person, session
 from .install_skills import _exists
 from .read_receipts import _local_only
-from .recordfile import create_file, replace_file
+from .recordfile import replace_file
 from .store import StoreError
 from .textsafe import line
 
@@ -43,6 +43,8 @@ HOOKS = (
     ("PostToolUse", _ASK),
 )
 RECORD_KEYS = {"version", "connected", "store", "files", "env", "hooks", "deny", "made"}
+MADE = {"settings", "commands", ".claude", "env", "hooks", "permissions", "permissions.deny",
+        *("hooks." + event for event, _ in HOOKS)}
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -65,6 +67,10 @@ def _show(value) -> str:
 def template(name: str) -> bytes:
     text = files("tendmemory").joinpath("claude_code", name + ".md").read_text(encoding="utf-8")
     return text.encode("utf-8")
+
+
+def _env(store: str) -> dict:
+    return {"TENDMEM_STORE": store, "TENDMEM_RUNTIME": "claude-code"}
 
 
 def read_rule(store: str) -> str:
@@ -135,8 +141,8 @@ def _parse(raw, name) -> dict:
                        (("permissions", "deny"), list), *((("hooks", event), list) for event, _ in HOOKS)):
         value = data
         for key in path:
-            value = value.get(key) if isinstance(value, dict) else None
-        if value is not None and not isinstance(value, kind):
+            value = value.get(key, kind()) if isinstance(value, dict) else kind()
+        if not isinstance(value, kind):  # null included: removing could not put it back
             raise ConnectError("%s has an unexpected %s, so it was left alone" % (name, ".".join(path)))
     return data
 
@@ -159,12 +165,15 @@ def _load_record(project):
         rec = json.loads(raw.decode("utf-8"))
         ok = (isinstance(rec, dict) and set(rec) == RECORD_KEYS and rec["version"] == 1
               and isinstance(rec["store"], str) and datetime.strptime(rec["connected"], _TIME)
-              # A record can arrive with a cloned project. It may only ever
-              # name the files connect writes.
+              # A record can arrive with a cloned project. It may name only
+              # what connect itself adds, so removing takes nothing else.
+              # read_rule also refuses a store on another machine.
               and isinstance(rec["files"], dict) and set(rec["files"]) <= set(COMMANDS)
-              and isinstance(rec["env"], dict) and isinstance(rec["deny"], list) and isinstance(rec["made"], list)
-              and isinstance(rec["hooks"], list)
-              and all(isinstance(h, list) and len(h) == 2 and isinstance(h[0], str) for h in rec["hooks"]))
+              and isinstance(rec["env"], dict) and rec["env"].items() <= _env(rec["store"]).items()
+              and isinstance(rec["hooks"], list) and all(h in [list(own) for own in HOOKS] for h in rec["hooks"])
+              and isinstance(rec["deny"], list) and read_rule(rec["store"]) and
+              all(rule == read_rule(rec["store"]) for rule in rec["deny"])
+              and isinstance(rec["made"], list) and set(rec["made"]) <= MADE)
     except (ValueError, TypeError):
         ok = False
     if not ok:
@@ -209,10 +218,10 @@ def _already_elsewhere(project, local) -> None:
 def check_command() -> None:
     """The hooks and slash commands run `tendmem` from PATH, and nothing else.
     It has to be this version, which has every subcommand they name."""
-    found = shutil.which("tendmem")
-    # On Windows the search starts in the current directory. A shell's does not.
-    if found and Path(found).resolve().parent == Path.cwd().resolve():
-        found = None
+    # One folder at a time: on Windows a plain search starts in the current
+    # directory, and the shell that runs the hooks does not look there.
+    folders = [f for f in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(f)]
+    found = next(filter(None, (shutil.which(os.path.join(f, "tendmem")) for f in folders)), None)
     if not found:
         raise ConnectError("tendmem is not on your PATH, so the hooks could not run. Install it with "
                            "uv tool install tendmemory or pipx install tendmemory")
@@ -249,11 +258,13 @@ class Plan:
             if there is None:
                 self.files[command] = content
             elif there.replace(b"\r\n", b"\n") != content:
-                raise ConnectError("%s exists and is different. Move it, or if connect put it there, run tendmem "
-                                   "connect claude-code --remove first" % project.name(path))
+                if self.old and self.old["files"].get(command) == _sha(there):
+                    raise ConnectError("%s is from another version of tendmem. Run tendmem connect claude-code "
+                                       "--remove first" % project.name(path))
+                raise ConnectError("%s exists and is different. Move it, then run this again" % project.name(path))
 
         env = self._open(data, "env", {})
-        for key, value in (("TENDMEM_STORE", store), ("TENDMEM_RUNTIME", "claude-code")):
+        for key, value in _env(store).items():
             if key not in env:
                 env[key] = self.env[key] = value
             elif env[key] != value:
@@ -261,12 +272,13 @@ class Plan:
         hooks = self._open(data, "hooks", {})
         for event, group in HOOKS:
             groups = self._open(hooks, event, [], "hooks.")
-            if group in groups:
-                continue
-            if any(_is_ours(c) for c in _commands_in(groups)):
-                raise ConnectError("%s already has a different Tend hook under %s" % (name, event))
-            groups.append(group)
-            self.hooks.append([event, group])
+            if group not in groups:
+                groups.append(group)
+                self.hooks.append([event, group])
+        # Exactly one of each, and nothing of ours under any other event.
+        for event, groups in hooks.items():
+            if sum(map(_is_ours, _commands_in(groups))) != sum(event == own for own, _ in HOOKS):
+                raise ConnectError("%s already has a different Tend hook, or a second one, under %s" % (name, line(event)))
         deny = self._open(self._open(data, "permissions", {}), "deny", [], "permissions.")
         rule = read_rule(store)
         if rule not in deny:
@@ -279,7 +291,7 @@ class Plan:
         self.empty = not (self.edits or self.files)
 
     def _open(self, data, key, default, prefix=""):
-        if data.get(key) is None:
+        if key not in data:
             data[key] = default
             self.made.append(prefix + key)
         return data[key]
@@ -320,12 +332,15 @@ class Plan:
         # knows what may be there.
         project.own.mkdir(parents=True, exist_ok=True)
         if project.read(project.own / ".gitignore") is None:
-            create_file(project.own / ".gitignore", b"*\n")
+            replace_file(project.own / ".gitignore", b"*\n")
         replace_file(project.record, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         project.commands.mkdir(exist_ok=True)
         for command, content in self.files.items():
-            with (project.commands / (command + ".md")).open("xb") as fh:
-                fh.write(content)
+            path = project.commands / (command + ".md")
+            if project.read(path) is not None:
+                raise ConnectError("%s appeared while you were asked. Run tendmem connect claude-code --remove to "
+                                   "undo what was written" % project.name(path))
+            replace_file(path, content)
         if self.edits:
             _edit(project, self.raw, self.after, "before-connect")
 
@@ -338,7 +353,7 @@ def _describe_settings(env, hooks, deny) -> list:
 
 def _edit(project, before, after, label) -> None:
     if before is None:
-        create_file(project.settings, after)
+        replace_file(project.settings, after)
         return
     mode = stat.S_IMODE(project.settings.stat().st_mode)
     replace_file(_backup(project, label), before)
@@ -347,7 +362,13 @@ def _edit(project, before, after, label) -> None:
 
 
 def _backup(project, label) -> Path:
-    return project.own / ("settings.local.json.%s" % label)
+    """A new name each time, so an earlier copy is never overwritten."""
+    path = first = project.own / ("settings.local.json.%s" % label)
+    count = 1
+    while os.path.lexists(path):
+        count += 1
+        path = first.with_name("%s.%d" % (first.name, count))
+    return path
 
 
 class Removal:
@@ -363,7 +384,7 @@ class Removal:
             path = project.commands / (command + ".md")
             there = project.read(path)
             if there is not None and _sha(there) == digest:
-                self.files.append(path)
+                self.files.append((path, there))
             elif there is not None:
                 self.kept.append(project.name(path))
         self.raw = project.read(project.settings)
@@ -398,7 +419,7 @@ class Removal:
 
     def describe(self) -> list:
         project = self.project
-        out = ["Delete %s" % project.name(path) for path in self.files]
+        out = ["Delete %s" % project.name(path) for path, _ in self.files]
         if self.edits:
             out.append("%s %s. Take out:" % ("Delete" if self.delete else "Change", project.name(project.settings)))
             out += _describe_settings(self.env, self.hooks, self.deny)
@@ -415,8 +436,12 @@ class Removal:
             project.settings.unlink()
         elif self.edits:
             _edit(project, self.raw, self.after, "before-remove")
-        for path in self.files:
-            path.unlink(missing_ok=True)
+        for path, there in self.files:
+            now = project.read(path)
+            if now == there:
+                path.unlink()
+            elif now is not None:
+                print("Kept %s, which changed while you were asked" % project.name(path))
         project.record.unlink()
         if [p.name for p in project.own.iterdir()] == [".gitignore"]:
             (project.own / ".gitignore").unlink()

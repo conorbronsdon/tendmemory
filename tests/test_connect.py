@@ -149,6 +149,7 @@ def test_remove_can_be_previewed(place, capsys):
 @pytest.mark.parametrize("raw", [
     b'{"env": {"K": "%s"}, // note\n}' % SECRET.encode(), b'{"env": {}, "env": {"K": "v"}}', b"[]", b"\xff{}",
     b'{"hooks": []}', b'{"permissions": {"deny": "%s"}}' % SECRET.encode(), b'{"a": NaN}',
+    b'{"env": null}', b'{"hooks": null}', b'{"hooks": {"SessionStart": null}}', b'{"permissions": {"deny": null}}',
 ])
 def test_settings_it_cannot_read_exactly_are_left_alone(place, capsys, raw):
     project, _ = place
@@ -191,10 +192,14 @@ def other_hook(command, **extra):
 @pytest.mark.parametrize("name, data, said", [
     (LOCAL, {"env": {"TENDMEM_STORE": SECRET}}, "already sets env.TENDMEM_STORE"),
     (LOCAL, other_hook("tendmem --store x adapter claude-code-start"), "different Tend hook"),
+    (LOCAL, {"hooks": {"SessionStart": [connect.HOOKS[0][1], *other_hook("tendmem --store x adapter "
+                                        "claude-code-start")["hooks"]["SessionStart"]]}}, "different Tend hook"),
+    (LOCAL, {"hooks": {"SessionStart": [connect.HOOKS[0][1]] * 2}}, "different Tend hook"),
+    (LOCAL, {"hooks": {"Stop": [connect.HOOKS[0][1]]}}, "different Tend hook"),
     (".claude/settings.json", other_hook("tendmem", args=["adapter", "claude-code-start"]), "run twice"),
     ("../home/settings.json", other_hook(connect.START), "run twice"),
     ("../home/settings.json", {"enabledPlugins": {"tendmemory@tendmemory": True}}, "plugin is on"),
-    (".claude/commands/tendmem-off.md", b"mine", "exists and is different"),
+    (".claude/commands/tendmem-off.md", b"mine", "Move it"),
 ])
 def test_it_stops_on_a_collision(place, capsys, name, data, said):
     project, _ = place
@@ -296,7 +301,11 @@ def test_a_write_that_fails_partway_can_be_removed(place, monkeypatch, capsys):
     assert tree(project) == original and not (project / ".claude").exists()
 
 
-@pytest.mark.parametrize("change", [{"files": {"../../README": "0" * 64}}, {"version": 2}, {"extra": 1}, {"hooks": [1]}])
+@pytest.mark.parametrize("change", [{"files": {"../../README": "0" * 64}}, {"version": 2}, {"extra": 1}, {"hooks": [1]},
+                                    {"env": {"API_KEY": SECRET}}, {"env": {"TENDMEM_STORE": "/elsewhere"}},
+                                    {"hooks": [["SessionStart", {"hooks": []}]]}, {"deny": ["Read(x)"]},
+                                    {"made": ["permissions.allow"]}, {"made": [["env"]]},
+                                    {"store": "//server/share/m", "env": {}, "deny": []}])
 def test_a_record_it_did_not_write_removes_nothing(place, capsys, change):
     project, _ = place
     (project / "README.md").write_text("hi", encoding="utf-8")
@@ -415,3 +424,84 @@ def test_the_command_on_path_must_be_this_version(tmp_path, monkeypatch, found, 
     else:
         with pytest.raises(connect.ConnectError, match=said):
             connect.check_command()
+
+
+def test_a_command_file_edited_during_the_question_is_kept(place, monkeypatch, capsys):
+    project, _ = place
+    run(place, "--yes")
+    edited = project / ".claude/commands/tendmem-start.md"
+
+    def answer(prompt):
+        edited.write_text("mine", encoding="utf-8")
+        return "y"
+
+    monkeypatch.setattr(person, "is_interactive", lambda: True)
+    monkeypatch.setattr(person, "ask", answer)
+    capsys.readouterr()
+    assert run(place, "--remove") == 0
+    assert edited.read_text(encoding="utf-8") == "mine"
+    assert "Kept .claude/commands/tendmem-start.md" in capsys.readouterr().out
+    assert not (project / ".claude/commands/tendmem-off.md").exists()
+
+
+def test_a_command_file_is_written_whole_or_not_at_all(place, monkeypatch):
+    project, _ = place
+    from tendmemory import recordfile
+
+    write, calls = recordfile._write_fd, []
+
+    def halfway(fd, data):
+        calls.append(data)
+        if data == connect.template("tendmem-close"):
+            write(fd, data[:20])
+            raise PermissionError(13, "no", "x")
+        write(fd, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(recordfile, "_write_fd", halfway)
+        assert run(place, "--yes") == 1
+    assert calls
+    assert run(place, "--remove", "--yes") == 0
+    assert tree(project) == {}
+
+
+def test_a_repair_keeps_the_first_backup(place):
+    project, _ = place
+    put(project, {"env": {"K": "first"}})
+    first = (project / LOCAL).read_bytes()
+    run(place, "--yes")
+    data = settings(project)
+    del data["hooks"]["PostToolUse"]
+    put(project, data)
+    second = (project / LOCAL).read_bytes()
+    run(place, "--yes")
+    own = project / ".claude/tendmem"
+    assert (own / "settings.local.json.before-connect").read_bytes() == first
+    assert (own / "settings.local.json.before-connect.2").read_bytes() == second
+
+
+def test_a_command_from_another_version_can_be_replaced(place, monkeypatch, capsys):
+    project, _ = place
+    run(place, "--yes")
+    template = connect.template
+    monkeypatch.setattr(connect, "template", lambda name: template(name) + b"new\n")
+    assert run(place, "--yes") == 1
+    assert "--remove first" in capsys.readouterr().err
+    assert run(place, "--remove", "--yes") == 0
+    assert run(place, "--yes") == 0
+    (project / ".claude/commands/tendmem-off.md").write_text("mine", encoding="utf-8")
+    capsys.readouterr()
+    assert run(place, "--yes") == 1
+    err = capsys.readouterr().err
+    assert "Move it" in err and "--remove" not in err
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows searches the current directory first")
+def test_a_command_in_the_current_directory_does_not_hide_the_one_on_path(tmp_path, monkeypatch):
+    for folder, text in (("here", "tendmem 9"), ("bin", "tendmem " + __version__)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "tendmem.bat").write_text("@echo %s\n" % text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "here")
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)  # some shells turn that search off
+    monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.path.join(os.environ["SYSTEMROOT"], "System32"))
+    connect.check_command()

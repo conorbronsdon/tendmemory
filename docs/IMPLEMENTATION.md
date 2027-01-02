@@ -3134,7 +3134,9 @@ each decision was confirmed from its commit message.
 `.claude/tendmem/connected.json`, before it writes anything else. Removal takes
 out a listed value only while it still matches, so a value that was there
 first, or that a person changed, stays. The record could arrive with a cloned
-project, so it can name only the command files connect writes.
+project, so one that names anything connect does not itself add is refused.
+Change `HOOKS` and this record's version together, or an older setup could not
+be removed.
 
 Settings can hold secrets. Output names the values added or taken out and
 never prints a line around them, and a parse error gives only its line number.
