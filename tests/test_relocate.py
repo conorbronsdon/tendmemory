@@ -194,3 +194,31 @@ def test_a_committed_rename_of_a_name_with_brackets(standard, src):
     git(src, "commit", "-q", "-m", "rename")
     [item] = rot(standard).items
     assert item["moves"] == [["a[12].md", "b.md"]]
+
+
+@pytest.mark.parametrize("other", ["renamed", "deleted", "kept"])
+def test_two_files_with_one_text_are_told_apart_only_while_one_is_left(standard, src, at_terminal, other):
+    commit_files(src, {"a.md": GUIDE, "b.md": GUIDE})
+    sources = [SourceInput(ref=ref, select={"kind": "whole"}) for ref in ("a.md", "b.md")]
+    rid = standard.capture(basic_input(claim="Ship with make.", sources=sources)).id
+    git(src, "mv", "a.md", "c.md")
+    git(src, "commit", "-q", "-m", "first")
+    if other == "renamed":
+        git(src, "mv", "b.md", "d.md")
+    elif other == "deleted":
+        git(src, "rm", "-q", "b.md")
+    result = rot(standard)
+    if other == "kept":
+        accept(standard, result.run, result.items[0])
+        assert [s["ref"] for s in standard.load(rid)[1]["sources"]] == ["c.md", "b.md"]
+    else:
+        assert result.items and all(i["action"] == "flag" for i in result.items)
+
+
+def test_the_same_text_in_an_untouched_file_does_not_stop_a_repair(standard, src):
+    commit_files(src, {"a.md": "# A\n\nSame words.\n", "b.md": "# B\n\nSame words.\n"})
+    standard.capture(basic_input(claim="Ship with make.", sources=[
+        SourceInput(ref="a.md", select=heading("A")), SourceInput(ref="b.md", select=heading("B"))]))
+    write_files(src, {"a.md": "# C\n\nSame words.\n"})
+    [item] = rot(standard).items
+    assert item["action"] == "amend" and item["evidence"][0]["select"] == heading("# C")
