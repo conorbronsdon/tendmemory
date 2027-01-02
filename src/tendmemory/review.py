@@ -412,6 +412,14 @@ def _moved_source(store, record: dict, sources: list, src: dict):
         path, _ = root.path_for(old.get("ref"))
         if path is not None and _gone(path):
             found.append(i)
+    return _only(sources, found, src)
+
+
+def _only(sources: list, found: list, src: dict):
+    """The one source src stands for, or None. Where several hold the same
+    text, only the one at the same place in its file can be told apart."""
+    if len(found) > 1:
+        found = [i for i in found if sources[i].get("select") == src.get("select")]
     return found[0] if len(found) == 1 else None
 
 
@@ -433,20 +441,30 @@ def amend_sources(store, record: dict, evidence: list, reviewed=None) -> tuple:
     digest covers them. Apply passes them back: it replaces those files and no
     others, and refuses if one of them is no longer a move."""
     updated, sources, moves = record, [dict(s) for s in record.get("sources") or []], []
+    untouched = set(range(len(sources)))   # the record's own sources, not replaced yet
     for e in evidence:
         src = _as_source(e)
         same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
         if any(sources[i].get("select") == src.get("select") for i in same):
             continue
+        # Where the record cites one file twice, the digest says which moved.
+        mine = [i for i in same if i in untouched]
+        alike = [i for i in mine if sources[i].get("sha256") == src.get("sha256")]
+        there = _only(sources, alike, src)
         moved = None
-        if not same and (reviewed is None or any(new == src["ref"] for _, new in reviewed)):
+        if there is None and (reviewed is None or any(new == src["ref"] for _, new in reviewed)):
             moved = _moved_source(store, record, sources, src)
-        if same:
-            sources[same[0]] = src     # a repaired selector on the same locator
+        if there is not None:
+            sources[there] = src
+            untouched.discard(there)
         elif moved is not None:
+            untouched.discard(moved)
             was, sources[moved] = sources[moved]["ref"], src
             updated = _follow_move(updated, was, src["ref"], sources)
             moves.append([was, src["ref"]])
+        elif mine and not alike:
+            sources[mine[0]] = src     # a repaired selector on the same locator
+            untouched.discard(mine[0])
         else:
             sources.append(src)
     if reviewed is not None and moves != reviewed:

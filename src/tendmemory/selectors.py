@@ -212,8 +212,15 @@ def _heading(text: str, sel) -> Selection:
     if len(hits) != 1:
         return _no("heading matched %d times" % len(hits))
     start, level, _ = hits[0]
+    span = section(lines, start, level)
+    return Selection(OK, span, span)
+
+
+def section(lines, start, level) -> str:
+    """The text under the heading at index start, up to the next one of its
+    level or higher."""
     end = len(lines)
-    for i, lvl, _ in heads:
+    for i, lvl, _ in _headings(lines):
         if i > start and lvl <= level:
             end = i
             break
@@ -223,8 +230,7 @@ def _heading(text: str, sel) -> Selection:
         body = body[1:]
     while body and not body[-1].strip():
         body = body[:-1]
-    span = "\n".join(body)
-    return Selection(OK, span, span)
+    return "\n".join(body)
 
 
 # -------------------------------------------------------------- table_row
