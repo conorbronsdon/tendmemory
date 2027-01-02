@@ -114,6 +114,13 @@ def test_long_input_is_quick(unit):
     assert time.perf_counter() - start < 5
 
 
+@pytest.mark.parametrize("text", ["Freeze: 5 apr\u0131l 2026", "Freeze: apr\u0131l 5, 2026"])
+def test_a_month_matched_only_by_case_folding_is_no_date(text):
+    # re.IGNORECASE matches a dotless i to i, and str.lower does not.
+    assert gap(text, text) == []
+    assert gap("The freeze starts on 2026-04-05.", text) == ["2026-04-05"]
+
+
 def test_a_date_that_is_not_text_is_left_to_the_validator():
     assert note("The limit is 60.", [("limit 60", "a.md", None)], 20261005) is None
 

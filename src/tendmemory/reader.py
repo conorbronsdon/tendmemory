@@ -207,7 +207,10 @@ class SourceRoot:
         problem = self.ref_problem(ref)
         if problem:
             return None, problem
-        target = (self.root / ref).resolve()
+        try:
+            target = (self.root / ref).resolve()
+        except (OSError, RuntimeError):  # a symlink loop raises RuntimeError before Python 3.13
+            return None, "the locator cannot be resolved to a file"
         if not _within(target, self.root):
             return None, "the locator resolves outside the source root"
         for s in self.store_roots:
