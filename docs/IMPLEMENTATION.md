@@ -524,7 +524,9 @@ a capture to supply.
     result says how many matches were omitted and how many of those rank above
     one shown. After the first skip a tenth of the budget is kept to name
     them by ID, subject and read state. A claim too long by itself costs no
-    source read, and checking ends after three checked frames did not fit.
+    source read, and checking ends after three checked frames did not fit. A
+    fresh recall still reads a skipped record that another names in
+    `depends_on`, so the dependent one is withheld if it changed.
 34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
     claim. A pointer's claim is a label: it comes after the source frame as
     `Label, not the value: ...`, never where an answer would be, and

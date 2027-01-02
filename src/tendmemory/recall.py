@@ -573,11 +573,13 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
         index = SearchIndex(eligible)
     flags = open_flag_labels(store, bool(store.config["modules"].get("authority")), readable)
     # Decide once, before this batch refreshes any cached comparisons.
-    changed = set()
+    changed, assumed = set(), set()
     if store.config["modules"].get("dependencies") and any(found.record.get("depends_on") for _, found in eligible):
         changed = dependencies.changed_ids(store)
+        if fresh:
+            assumed = dependencies.assumed_ids(store, eligible)
     batch = _Batch(store, chk.Budget(max(0, read_budget)), chk.ChecksFile(store.root), store.source_root(),
-                   _ts(store.clock()), flags, changed, resolve_pointers, fresh)
+                   _ts(store.clock()), flags, changed, resolve_pointers, fresh, assumed)
     results = []
     for position, search in enumerate(searches):
         matches = (index.matches(search, eligible) if index is not None else
@@ -616,6 +618,7 @@ class _Batch:
     changed: set
     resolve_pointers: bool
     fresh: bool
+    assumed: set = field(default_factory=set)  # a fresh recall reads these even when skipped
     served: list = field(default_factory=list)
     changes: list = field(default_factory=list)
 
@@ -633,12 +636,16 @@ class _Batch:
             if self.fresh and not self.budget.remaining:
                 result.withheld += len(candidates) - n
                 break
-            if misfits == MAX_MISFITS or used + _least_tokens(rid, found.record) > room:
+            fits = misfits < MAX_MISFITS and used + _least_tokens(rid, found.record) <= room
+            if not fits and rid not in self.assumed:
                 leave_out(n, rid, found, NOT_CHECKED)
                 continue
             state = chk.read_state(found.record, self.root, self.budget, self.checks, self.at)
             if self.fresh and state.state == chk.CHANGED:
                 self.changes.append((found.record, state.sources))
+            if not fits:
+                leave_out(n, rid, found, state.state)
+                continue
             entry, refusal = checked_entry(self.store, rid, found, state, self.resolve_pointers,
                                            room - used, self.at, self.budget,
                                            fresh=self.fresh, changed_dependencies=self.changed)

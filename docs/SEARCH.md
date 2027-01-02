@@ -213,7 +213,8 @@ the budget.
 
 A match whose claim alone is too long is left out before its source is read,
 and recall stops checking after three checked matches did not fit. These say
-`not checked`.
+`not checked`. With `--fresh`, a memory that another one depends on is still
+checked, so a change to it withholds the dependent one.
 `--read-budget` (default 10) limits source reads separately. A match may
 still have an unverifiable or changed source. Read its label before relying
 on the claim.
