@@ -7,6 +7,12 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 
 ### Added
 
+- Capture warns when a claim states a number, date, version or code name that
+  the text it cites does not contain. The inbox and `tendmem review` show the
+  same note. It never refuses a record. See [the inbox guide](docs/INBOX.md).
+- `tendmem lint` suggests rewording a rule that opens with a bare "No:". In one
+  project's test, agents broke a rule worded that way more often than the same
+  rule without the prefix. Tend has not reproduced that.
 - Recall names the file and place to check when a source changed or can't be
   read. `recall --path FILE` lists the memories that cite a file.
 - Capture warns when a claim was already replaced by a newer memory. An
@@ -14,10 +20,17 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - `tendmem curate rot` looks for cited text that moved, under a renamed
   heading, at other lines or in a renamed file. One match becomes a proposed
   repair for you to review. A missing file with no match raises a flag.
+- Recall skips a memory that is too long for the budget and keeps going. It
+  names what it left out and says when a skipped match ranked higher.
 - Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
+
+### Fixed
+
+- On macOS, `impact`, `ci report` and `check --since` no longer miss a changed
+  file when its name on disk spells an accent as a letter and a mark.
 
 ## 0.1.0a2 (2027-01-01)
 

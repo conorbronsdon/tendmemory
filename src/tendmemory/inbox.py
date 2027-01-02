@@ -224,9 +224,15 @@ def _plan(store, name):
         plan["parents"] = {pid: record_digest(store, pid) for pid in record["derived_from"]}
         if not all(plan["parents"].values()):
             raise StoreError("a derivation parent is unavailable")
-    note = store.superseded_claim_note(record["claim"])
-    if note:
-        plan["warning"] = note
+    from .claim_details import note
+    # Capture's default start date is the day it ran. That is no evidence.
+    given = record["valid_from"] if record["valid_from"] != record["recorded_at"][:10] else None
+    detail = note(record["claim"], [(span, s["ref"], s["select"]) for span, s in zip(spans, record["sources"])], given)
+    if detail:
+        plan["claim_details"] = detail
+    replaced = store.superseded_claim_note(record["claim"])
+    if replaced:
+        plan["warning"] = replaced
     plan["review_sha256"] = digest(plan)
     return plan, text
 

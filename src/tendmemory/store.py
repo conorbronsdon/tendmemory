@@ -33,6 +33,7 @@ import yaml
 from . import ancestry
 from . import audit_json
 from . import authority as auth
+from . import claim_details
 from . import config as cfg
 from .credentials import credential_findings
 from .eligibility import core_reasons, eligibility_reasons
@@ -2124,6 +2125,7 @@ class Store:
         root = self.source_root()
         warnings = []
         sources = []
+        cited = []   # the text each source rests on, or None, for claim_details
         for s in inp.sources:
             if not isinstance(s, SourceInput):
                 s = SourceInput(**s)
@@ -2154,9 +2156,13 @@ class Store:
                 if s.quote is not None:
                     src["quote"] = s.quote
                 src["sha256"] = selection.sha256
+                cited.append((selection.span, s.ref, s.select))
             elif s.quote is not None:
                 src["quote"] = s.quote
                 src["sha256"] = span_digest(s.quote)
+                cited.append((s.quote, s.ref, None))
+            else:
+                cited.append((None, s.ref, None))
             if s.select is None and inp.pointer is None and is_local_ref(s.ref) and root.read(s.ref).ok:
                 warnings.append(NO_SELECTOR % n)
             sources.append(src)
@@ -2193,6 +2199,11 @@ class Store:
             raise CaptureRejected("volatility must be one of %s and consequence one of %s"
                                   % ("/".join(cfg.VOLATILITY), "/".join(cfg.CONSEQUENCE)))
         valid_from = inp.valid_from or today.isoformat()
+        if pointer is None:
+            # A date the caller gave, not the default of today.
+            detail = claim_details.note(inp.claim, cited, inp.valid_from)
+            if detail:
+                warnings.append(detail)
         days = cfg_["review_days"][volatility][consequence]
         record = {
             "schema_version": 1,
@@ -2409,8 +2420,8 @@ class Store:
                 raise CaptureRejected(HOT_SENSITIVE)
             if sensitive:
                 # Field names and reasons only: no locator digest either, in
-                # either pointer warning.
-                build_warnings = [_withhold_locator(w) for w in build_warnings]
+                # either pointer warning, and no detail from the claim.
+                build_warnings = [claim_details.withheld(_withhold_locator(w)) for w in build_warnings]
             build_warnings = build_warnings + notes
             if record["id"] is None:
                 record["id"] = (sidecar_capture.new_id(self._taken_ids()) if sensitive
@@ -3809,7 +3820,8 @@ class Store:
         self._lint_selectors(record, rel, report)
         errs, warns = policy_findings(record, profile)
         report.errors += ["%s: %s" % (rel, e) for e in errs]
-        report.warnings += ["%s: %s" % (rel, w) for w in warns]
+        rule = claim_details.rule_note(record.get("claim"), record.get("type")) if d in ACTIVE_DIRS else None
+        report.warnings += ["%s: %s" % (rel, w) for w in warns + ([rule] if rule else [])]
         if d in ACTIVE_DIRS and status == "active" and record.get("subject"):
             if policy is not None:
                 from .subject_policy import check

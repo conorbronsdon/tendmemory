@@ -51,6 +51,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/checking.py` | `check` and `impact` |
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
+| `src/tendmemory/claim_details.py` | The note naming numbers, dates, versions and code names a claim states and its cited text lacks |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
@@ -67,6 +68,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
+| `eval/tools/claim_details.py` | Counts how often that note appears on the example and eval records |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
 | `src/tendmemory/hotset.py` | The hot set: `.derived/INDEX.md`, regenerated on every load, its budget, `recall --hot` |
 | `src/tendmemory/session.py` | Capture's per-session off switch |
@@ -518,9 +520,15 @@ a capture to supply.
     words change another's score. The score of a record depends on that record alone, so adding
     records, untrusted ones included, cannot reorder the others. Ties break
     on down-weight, then id. Untrusted records (recomputed class) come after
-    all others under their own section line. Output is cut by rank at the
-    token budget (default 2,000, estimated as characters over four) and says
-    how many matching records were omitted.
+    all others under their own section line. Output fills the token budget
+    (default 2,000, estimated as characters over four) in rank order. A frame
+    that does not fit is skipped and later ones are tried (issue 173). The
+    result says how many matches were omitted and how many of those rank above
+    one shown. After the first skip a tenth of the budget is kept to name
+    them by ID, subject and read state. A claim too long by itself costs no
+    source read, and checking ends after three checked frames did not fit. A
+    fresh recall still reads a skipped record that another names in
+    `depends_on`, so the dependent one is withheld if it changed.
 34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
     claim. A pointer's claim is a label: it comes after the source frame as
     `Label, not the value: ...`, never where an answer would be, and
@@ -2195,7 +2203,10 @@ Numbered after slice C's 71 to 93.
     after NFC normalization and casefold; none or several keep the ref as
     given), because `Path.resolve` keeps the given spelling on POSIX. A case
     respelling then binds the rejection on Windows and macOS alike, and so
-    does another Unicode spelling of an accent on macOS (issue 145). Inode and device are
+    does another Unicode spelling of an accent on macOS (issue 145). There an
+    accent is stored as one character, because Git lists it so whatever the
+    disk holds, and `impact` and `check --since` compare with Git's list
+    (issue 184). Inode and device are
     never used: the rejection log is in git and they do not survive a
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape
