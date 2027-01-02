@@ -7,7 +7,7 @@ import os
 import pytest
 
 from conftest import ACME_ROW, basic_input, git, selected_input
-from tendmemory import adapters, hotset, mcp, person, session
+from tendmemory import adapters, hotset, mcp, person, read_receipts, session
 from tendmemory.history import render_why, why
 from tendmemory.recall import recall, render
 from tendmemory.store import StoreError
@@ -80,7 +80,8 @@ def test_repeated_hot_loads_and_actual_hook_session(standard, monkeypatch):
     monkeypatch.setenv("TENDMEM_SESSION", "inherited")
     rid = standard.capture(basic_input(hot=True)).id
     hotset.generate(standard)
-    assert not logs(standard).exists()
+    made = {"id": rid, "saved": True}
+    assert rows(logs(standard) / "inherited.jsonl") == [made]
     load = hotset.load(standard)
     line, = [l for l in load.text.splitlines() if rid in l]
     assert not hotset.load(standard).regenerated
@@ -89,7 +90,7 @@ def test_repeated_hot_loads_and_actual_hook_session(standard, monkeypatch):
     adapters.claude_code_start(lambda _: standard, None)
     monkeypatch.setattr(hotset, "MAX_LINES", 0)
     assert not hotset.load(standard).ok
-    assert rows(logs(standard) / "inherited.jsonl") == [expected, expected]
+    assert rows(logs(standard) / "inherited.jsonl") == [made, expected, expected]
     assert rows(logs(standard) / "actual.jsonl") == [expected]
 
 
@@ -103,7 +104,8 @@ def test_disabled_modules_and_capture_switch(standard, minimal, monkeypatch):
     assert recall(standard, "quick").entries
     monkeypatch.delenv("TENDMEM_CAPTURE")
     session.turn_off(standard)
-    assert hotset.load(standard).ok and not logs(standard).exists()
+    assert hotset.load(standard).ok
+    assert rows(logs(standard) / "off.jsonl") == [{"id": rid, "saved": True}]
     assert not why(standard, rid)["sessions"]
 
 
@@ -175,3 +177,96 @@ def test_failed_restore_check_writes_nothing(standard, monkeypatch):
     with pytest.raises(StoreError):
         recall(standard, "quick")
     assert not hotset.load(standard).ok and not logs(standard).exists()
+
+
+def save(store, n, **kw):
+    return store.capture(basic_input(subject="books/n%d" % n, claim="Book number %d is on the shelf." % n), **kw).id
+
+
+def test_why_lists_what_a_session_saved_after_loading(standard, monkeypatch):
+    rid = standard.capture(basic_input()).id
+    loaded = standard.capture(basic_input(subject="garden/trees", claim="Trees grow slowly.")).id
+    monkeypatch.setenv("TENDMEM_SESSION", "reader")
+    before = save(standard, 1)
+    recall(standard, "quick")
+    recall(standard, "trees")
+    after = save(standard, 2)
+    draft = save(standard, 3, proposal_only=True)
+    monkeypatch.setenv("TENDMEM_SESSION", "other")
+    unrelated = save(standard, 4)
+    monkeypatch.delenv("TENDMEM_SESSION")
+    save(standard, 5)
+    path = logs(standard) / "reader.jsonl"
+    assert [row["id"] for row in rows(path)] == [before, rid, loaded, after, draft]
+    assert rows(path)[3] == {"id": after, "saved": True}
+    result = why(standard, rid)
+    assert result["saved_after"] == sorted(
+        [{"id": after, "status": "active", "sessions": ["reader"]},
+         {"id": draft, "status": None, "sessions": ["reader"]}], key=lambda row: row["id"])
+    assert result["sessions"] == ["reader"]
+    text = render_why(result)
+    assert "  - %s | active | session reader\n" % after in text
+    assert "  - %s | draft, or no longer in the store | session reader\n" % draft in text
+    assert before not in text and unrelated not in text
+    assert not git(standard.root, "status", "--porcelain")
+
+
+def test_the_session_that_saved_a_memory_counts_as_having_seen_it(standard, monkeypatch):
+    monkeypatch.setenv("TENDMEM_SESSION", "author")
+    rid = standard.capture(basic_input()).id
+    later = save(standard, 1)
+    result = why(standard, rid)
+    assert result["sessions"] == []  # Saving is not loading.
+    assert result["saved_after"] == [{"id": later, "status": "active", "sessions": ["author"]}]
+    assert why(standard, later)["saved_after"] == []
+    assert "saved by a session" not in render_why(why(standard, later))
+
+
+def test_a_sensitive_save_logs_only_its_id(standard, monkeypatch):
+    rid = standard.capture(basic_input()).id
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    recall(standard, "quick")
+    private = standard.capture(basic_input(subject="books/private", claim="A private note.", sensitive=True)).id
+    assert rows(logs(standard) / "s.jsonl")[-1] == {"id": private, "saved": True}
+    row, = why(standard, rid)["saved_after"]
+    assert row["id"] == private
+
+
+def test_nothing_is_logged_for_a_refused_save_or_with_the_module_off(standard, minimal, monkeypatch):
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    rid = standard.capture(basic_input()).id
+    with pytest.raises(StoreError):
+        standard.capture(basic_input())
+    assert rows(logs(standard) / "s.jsonl") == [{"id": rid, "saved": True}]
+    rid = minimal.capture(basic_input()).id
+    assert not logs(minimal).exists() and "saved_after" not in why(minimal, rid)
+
+
+def test_an_unwritable_log_never_fails_a_save(standard, monkeypatch):
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    monkeypatch.setattr(read_receipts, "_append", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    rid = standard.capture(basic_input()).id
+    assert why(standard, rid)["status"] == "active"
+
+
+def test_loads_ignore_saves_and_a_malformed_save_is_damage(standard, monkeypatch):
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    rid = standard.capture(basic_input()).id
+    path = logs(standard) / "s.jsonl"
+    with path.open("ab") as fh:
+        for bad in ({"id": rid, "saved": 1}, {"id": rid, "saved": False}, {"id": rid, "saved": True, "x": 1}):
+            fh.write(json.dumps(bad).encode() + b"\n")
+    assert list(read_receipts.rows(path)) == [None] * 3
+    assert read_receipts.sessions_for(standard, rid) == []
+
+
+def test_long_list_is_cut_in_text_and_whole_in_json(standard, monkeypatch):
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    rid = standard.capture(basic_input()).id
+    with (logs(standard) / "s.jsonl").open("ab") as fh:
+        for n in range(23):
+            fh.write(b'{"id":"made-up-%02d","saved":true}\n' % n)
+    result = why(standard, rid)
+    assert len(result["saved_after"]) == 23
+    text = render_why(result)
+    assert text.count("  - made-up-") == 20 and "and 3 more. Use --json" in text

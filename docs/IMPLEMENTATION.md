@@ -3161,3 +3161,18 @@ it in the review plan, inside the digest the person confirms.
 
 `recall --path` filters on the locator a record stores, before scoring, over
 the same eligible records as any other search. It opens no extra file.
+
+## What a session saved after it saw a memory
+
+A capture's `created_by.run_id` is caller input, so it cannot be matched to a
+read receipt's session. `Store.capture` instead appends `{"id", "saved": true}`
+to the same `.local/reads/<session>.jsonl` once its commit succeeds. A session
+id therefore never enters Git. The position in the file is the only order, so
+receipts still carry no time. `read_receipts.rows` skips these lines: load
+counts and cost estimates do not change. An earlier version reads them as
+damaged lines and ignores them.
+
+`why` lists the ids saved after a load or save of the record in question, with
+each record's current status. Inbox apply keeps a draft's id, so the line stays
+good after approval and apply does not add one for the person's session. The
+list marks nothing and has no authority.

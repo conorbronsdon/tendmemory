@@ -18,7 +18,7 @@ from . import checks as chk
 from . import selectors as sel
 from .recall import escape_line, inline, kind_of
 from .textsafe import visible
-from .read_receipts import sessions_for
+from .read_receipts import saved_after, sessions_for
 from .recordfile import RecordFileError, split_record_file
 from .store import (RECORD_DIRS, NoRecord, Store, StoreError, _store_git_args, _ts, git_env,
                     refuses_unfinished_restore, unsafe_id, valid_id)
@@ -235,6 +235,33 @@ def render_history(result: dict) -> str:
 
 # -------------------------------------------------------------------- why
 
+SAVED_AFTER_LINES = 20
+
+
+def _status(store, rid):
+    """A record's status by id. None when no record file has the id: a draft
+    that is waiting or declined, or a record since removed."""
+    path = store._record_path(rid)[1]
+    if path is None:
+        return None
+    try:
+        return split_record_file(store._read_record_text(path))[0].get("status")
+    except (OSError, UnicodeDecodeError, RecordFileError, StoreError):
+        return "unreadable"
+
+
+def _saved_after_lines(rows) -> list:
+    if not rows:
+        return []
+    lines = ["saved by a session after it loaded or saved this memory (local history, may be incomplete):"]
+    for row in rows[:SAVED_AFTER_LINES]:
+        lines.append("  - %s | %s | session %s" % (
+            row["id"], inline(row["status"] or "draft, or no longer in the store"), ", ".join(row["sessions"])))
+    if len(rows) > SAVED_AFTER_LINES:
+        lines.append("  and %d more. Use --json for the full list" % (len(rows) - SAVED_AFTER_LINES))
+    lines.append("  Being saved later does not show that a memory relied on this one. Check each yourself.")
+    return lines
+
 
 @refuses_unfinished_restore
 def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> dict:
@@ -255,6 +282,8 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
            "eligible_now": eligibility.eligible, "ineligible_because": eligibility.reasons}
     if store.config["modules"].get("read-receipts"):
         out["sessions"] = sessions_for(store, rid)
+        out["saved_after"] = [{"id": other, "status": _status(store, other), "sessions": sessions}
+                              for other, sessions in saved_after(store, rid).items()]
     if record.get("sensitive") or record.get("status") == "erased":
         out["note"] = "sensitive record, content not available here"
         return out
@@ -330,6 +359,7 @@ def render_why(w: dict) -> str:
     lines = [w["banner"], NOT_EVIDENCE]
     if "sessions" in w:
         lines.append("local sessions served: " + (", ".join(w["sessions"]) or "none recorded"))
+        lines += _saved_after_lines(w.get("saved_after"))
     if w.get("note"):
         lines.append("[why %s | %s]" % (w["id"], inline(w["status"])))
         lines.append(w["note"])

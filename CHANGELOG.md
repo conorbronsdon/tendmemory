@@ -22,6 +22,9 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   repair for you to review. A missing file with no match raises a flag.
 - Recall skips a memory that is too long for the budget and keeps going. It
   names what it left out and says when a skipped match ranked higher.
+- `tendmem why` lists the memories a session saved after it loaded the one you
+  ask about, so you can check whether a mistake spread. It reads
+  [local session history](docs/READ_RECEIPTS.md) and may be incomplete.
 - Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),

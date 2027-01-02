@@ -2516,6 +2516,9 @@ class Store:
                 raise
             if sealed is not None:
                 warnings = warnings + sealed.notes
+            from .read_receipts import record_save
+
+            record_save(self, record["id"])
             return CaptureResult(record["id"], path, inbox, warnings)
 
     @staticmethod
