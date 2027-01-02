@@ -19,6 +19,7 @@ from . import selectors as sel
 from .recall import escape_line, inline, kind_of
 from .textsafe import visible
 from .read_receipts import saved_after, sessions_for
+from .similar import alike
 from .recordfile import RecordFileError, split_record_file
 from .store import (RECORD_DIRS, NoRecord, Store, StoreError, _store_git_args, _ts, git_env,
                     refuses_unfinished_restore, unsafe_id, valid_id)
@@ -238,16 +239,24 @@ def render_history(result: dict) -> str:
 SAVED_AFTER_LINES = 20
 
 
-def _status(store, rid):
-    """A record's status by id. None when no record file has the id: a draft
-    that is waiting or declined, or a record since removed."""
-    path = store._record_path(rid)[1]
-    if path is None:
-        return None
-    try:
-        return split_record_file(store._read_record_text(path))[0].get("status")
-    except (OSError, UnicodeDecodeError, RecordFileError, StoreError):
-        return "unreadable"
+def _saved_after(store, asked, record) -> list:
+    """What sessions saved after they saw the record with id `asked`, the ones
+    that look like it first. A file holding another id is compared to nothing.
+    A status of None means no record file has the id: a draft that is waiting
+    or declined, or a record since removed."""
+    rows = []
+    for rid, sessions in saved_after(store, asked).items():
+        path, status, reason = store._record_path(rid)[1], None, ""
+        if path is not None:
+            try:
+                other = split_record_file(store._read_record_text(path))[0]
+                status = other.get("status")
+                if record.get("id") == asked and other.get("id") == rid:
+                    reason = alike(store, record, other)
+            except (OSError, ValueError, RecordFileError, StoreError):
+                status = "unreadable"
+        rows.append({"id": rid, "status": status, "similar": reason, "sessions": sessions})
+    return sorted(rows, key=lambda row: (not row["similar"], row["id"]))
 
 
 def _saved_after_lines(rows) -> list:
@@ -255,8 +264,9 @@ def _saved_after_lines(rows) -> list:
         return []
     lines = ["saved by a session after it loaded or saved this memory (local history, may be incomplete):"]
     for row in rows[:SAVED_AFTER_LINES]:
-        lines.append("  - %s | %s | session %s" % (
-            row["id"], inline(row["status"] or "draft, or no longer in the store"), ", ".join(row["sessions"])))
+        lines.append("  - %s | %s%s | session %s" % (
+            row["id"], inline(row["status"] or "draft, or no longer in the store"),
+            " | " + row["similar"] if row["similar"] else "", ", ".join(row["sessions"])))
     if len(rows) > SAVED_AFTER_LINES:
         lines.append("  and %d more. Use --json for the full list" % (len(rows) - SAVED_AFTER_LINES))
     lines.append("  Being saved later does not show that a memory relied on this one. Check each yourself.")
@@ -282,8 +292,7 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
            "eligible_now": eligibility.eligible, "ineligible_because": eligibility.reasons}
     if store.config["modules"].get("read-receipts"):
         out["sessions"] = sessions_for(store, rid)
-        out["saved_after"] = [{"id": other, "status": _status(store, other), "sessions": sessions}
-                              for other, sessions in saved_after(store, rid).items()]
+        out["saved_after"] = _saved_after(store, rid, record)
     if record.get("sensitive") or record.get("status") == "erased":
         out["note"] = "sensitive record, content not available here"
         return out
