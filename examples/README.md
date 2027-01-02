@@ -15,6 +15,7 @@ named below.
 | [`records/cross-family-code-review.md`](records/cross-family-code-review.md) | A standing rule, confirmed by the owner | standard |
 | [`records/export-api-rate-limit-reported.md`](records/export-api-rate-limit-reported.md) | A claim from an untrusted source, with an expiry date | standard |
 | [`records/billing-event-sourcing-declined.md`](records/billing-event-sourcing-declined.md) | A team-scoped decision with explicit readers | strict |
+| [`records/queue-batch-mode-rejected.md`](records/queue-batch-mode-rejected.md) | An approach that was tried and rejected, tied to the version it failed on | standard |
 | [`records/staging-deploy-command.md`](records/staging-deploy-command.md) | A value record with `depends_on` assumptions | standard |
 | [`records/s-7k2m9x4q1d8f.md`](records/s-7k2m9x4q1d8f.md) | A sensitive record: the stub that lives in git | standard |
 | [`sidecar/s-7k2m9x4q1d8f.json`](sidecar/s-7k2m9x4q1d8f.json) | The same record's sidecar entry, shown before encryption | sidecar schema |

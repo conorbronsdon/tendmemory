@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tendmemory"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Agent memory that reads the source before it answers, and expires what it cannot check."
 readme = "PYPI.md"
 license = "Apache-2.0"

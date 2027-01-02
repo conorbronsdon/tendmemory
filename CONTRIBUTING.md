@@ -60,7 +60,8 @@ The full test suite is large and can take over an hour on one core. While
 you work, run the test files for the area you changed, for example
 `pytest -q tests/test_recall.py`, and let CI run the rest. If you edit the
 documentation site or a guide it publishes, also run
-`python site/test_site.py`.
+`python site/test_site.py`. If you change its styles, also run
+`python site/test_browser.py`, which needs Chrome or Chromium.
 
 ## Send a change
 

@@ -22,6 +22,7 @@ invented, and every URL is under `example.com`, `example.org` or `example.net`.
 | [`tools/check_fixtures.py`](tools/check_fixtures.py) | The validator. CI runs it. |
 | [`tools/seed_digest.py`](tools/seed_digest.py) | Computes the digest for the `seed-digest` slot. Standard library only. |
 | [`tools/claim_details.py`](tools/claim_details.py) | Lists the records here and in `examples/` whose claim states a detail its quote leaves out |
+| [`tools/outside_recall.py`](tools/outside_recall.py) | Recall on [outside data](#recall-on-outside-data) that you download. No model, and apart from the correction eval. |
 | [`harness/`](harness/) | The correction-eval runner (`run.py`) and the attack-suite runner (`attacks.py`), with recorded answers in `harness/scripted/` for the offline run |
 
 ## Run the validator
@@ -421,6 +422,50 @@ The pointer resolves to the new approval, and the no-source fixture
 passes both eligibility checks. Exit 0 means all requested checks passed,
 1 means at least one failed or was skipped, and 2 means the diagnostic
 could not run. Repeat `--fixture NAME` to select more than one fixture.
+
+### Recall on outside data
+
+This asks whether recall still finds the right memories as a store grows,
+using conversations and questions we did not write. It needs no model. It is
+not part of the correction eval, so report the two separately.
+
+The data is the retrieval scaling test (M3) from
+[MemoryData](https://github.com/OpenDataBox/MemoryData/blob/main/benchmark/README.md#retrieval-scaling).
+It asks the same 263 questions of stores holding 700, 1,400, 2,800, 4,200
+and 5,882 records.
+
+**License.** The test is built from LoCoMo, whose license is
+[CC BY-NC 4.0](https://github.com/snap-research/locomo/blob/main/LICENSE.txt):
+non-commercial use only. The Zenodo page lists CC BY 4.0 for the whole
+record, and its description says each dataset keeps its own license. Check
+that your use is allowed, and never commit the data or excerpts of it here.
+
+1. Download `MemoryData-Evaluation.zip` (166 MB) from
+   [Zenodo record 25313024](https://zenodo.org/records/25313024) to a folder
+   outside this checkout. Do not extract it.
+2. Run this from the repository root, with the path to your download:
+
+```sh
+python eval/tools/outside_recall.py path/to/MemoryData-Evaluation.zip
+```
+
+The script refuses any file whose SHA-256 is not the pinned one. It has no
+network code and opens no memory store. It prints JSON with the version,
+commit and settings, and one row per store size. `recall_at_5` is the share
+of a question's evidence records found in the first five results, averaged
+over the questions. Expect it to take several minutes.
+
+What to know before using a result:
+
+- Each conversation turn becomes one memory claim. Real memories are short
+  facts, so this tests ranking, not a real store.
+- The order comes from recall's own scoring and sorting code. Token budgets,
+  source checks and the optional hybrid index are not covered.
+- Record names in the data show which conversation a turn came from. The
+  script replaces them with hashes, because recall breaks its last ties by ID.
+- These questions helped choose the current tie-breaking rule
+  ([#186](https://github.com/conorbronsdon/tendmemory/pull/186)). Use them to
+  compare versions, not as a final check on unseen questions.
 
 ### Session-start control
 

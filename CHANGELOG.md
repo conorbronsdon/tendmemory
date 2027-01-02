@@ -13,12 +13,21 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - `tendmem lint` suggests rewording a rule that opens with a bare "No:". In one
   project's test, agents broke a rule worded that way more often than the same
   rule without the prefix. Tend has not reproduced that.
+- Guidance, an example and a session-close prompt for recording
+  [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
+  so the note says why and what would reopen it.
+
+## 0.1.0a2 (2027-01-01)
+
+A security fix. Upgrade with `pipx upgrade tendmemory` or
+`uv tool upgrade tendmemory`.
 
 ### Security
 
 - Reading a store, or the history of a registered source, no longer runs a
   signature program named in Git's configuration. Before this, `git log` could
-  run one when `log.showSignature` was on and a commit was signed.
+  run one when `log.showSignature` was on and a commit was signed. 0.1.0a1 is
+  affected.
 
 ## 0.1.0a1 (2026-12-31)
 

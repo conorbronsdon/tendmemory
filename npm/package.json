@@ -1,6 +1,6 @@
 {
   "name": "tendmemory",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Launcher that runs the tendmemory Python CLI (tendmem) through uvx.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/conorbronsdon/tendmemory",
@@ -22,9 +22,9 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/launcher.test.js"
+    "test": "node --test test/launcher.test.js test/dist_tag.test.js"
   },
   "tendmemory": {
-    "pythonVersion": "0.1.0a1"
+    "pythonVersion": "0.1.0a2"
   }
 }

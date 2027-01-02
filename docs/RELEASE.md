@@ -5,34 +5,53 @@
 An alpha or beta goes to PyPI so people can install a fixed version. It does
 not claim any of the 1.0 gates below.
 
-**Once, by the maintainer**
+**To release:** merge a pull request that
 
-1. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/):
-   project `tendmemory`, owner `conorbronsdon`, repository `tendmemory`,
-   workflow `publish.yml`, environment `pypi`. No token is created or stored.
-2. In the repository settings, create the environment `pypi`. Add the
-   maintainer as a required reviewer and allow only tags that match `v*`.
-   Turn off "Allow administrators to bypass configured protection rules". If
-   anyone else can push tags, also turn on "Prevent self-review".
+- sets the version in `pyproject.toml`, `src/tendmemory/__init__.py`,
+  `npm/package.json` (`python npm/check_version.py` checks them) and, in both
+  places, [`server.json`](../server.json) (`pytest` checks it);
+- adds a dated entry for it to the [changelog](../CHANGELOG.md), such as
+  `## 0.1.0a2 (2027-01-01)`. This becomes the release notes.
 
-**For each release**
+**Merging it is the decision to publish.** Nothing asks again. To merge a
+version without releasing it, leave the date out of the changelog entry.
 
-1. In a pull request, set the version in `pyproject.toml`,
-   `src/tendmemory/__init__.py`, `npm/package.json`
-   (`python npm/check_version.py` checks them) and, in both places,
-   [`server.json`](../server.json) (`pytest` checks it). Put the release
-   date in the [changelog](../CHANGELOG.md).
-2. After it merges and CI passes on `main`, tag that commit `v` plus the
-   version, such as `v0.1.0a1`, and push the tag.
-3. The [publish workflow](../.github/workflows/publish.yml) builds the
-   package, installs the wheel in a clean environment and runs the packaged
-   checks. It then waits for the maintainer to approve the upload.
-4. Install the published version on a clean machine, then create the GitHub
-   release from the tag, marked as a pre-release.
-5. List that version in the [MCP registry](https://modelcontextprotocol.io/registry/quickstart):
-   run `mcp-publisher login github`, then `mcp-publisher publish` beside
-   `server.json`. The registry checks the `mcp-name` line in
-   [PYPI.md](../PYPI.md) on PyPI, so this works only after the upload.
+Once conformance, npm-launcher and site pass on that `main` commit, the
+[release workflow](../.github/workflows/release.yml) tags it, and the
+[publish workflow](../.github/workflows/publish.yml):
+
+1. builds the package and checks the wheel in a clean environment;
+2. uploads it to PyPI, then installs that version and runs the packaged checks
+   on Linux and Windows;
+3. creates the GitHub release, marked as a pre-release for an alpha, beta or
+   release candidate, and starts the [npm workflow](../npm/RELEASING.md);
+4. at the same time, lists the version in the
+   [MCP registry](https://modelcontextprotocol.io/registry/quickstart).
+
+No step uses a stored token. PyPI, npm and the registry each check that the
+request came from this repository's workflow.
+
+**If it stops partway,** fix the cause and start the publish workflow again on
+its tag. It skips whatever is already published:
+
+```sh
+gh workflow run publish.yml --ref vX.Y.Z
+```
+
+This works for versions after 0.1.0a2. If the release workflow itself failed,
+rerun it. If it had already made the tag, it starts publishing from there,
+unless `main` has moved on to another version. Publishing the older one then
+could make it npm's default, so that takes the command above.
+
+If a check failed on `main` by chance, rerun it. The release starts when it
+passes, unless `main` has moved on to another version by then.
+
+**Settings this needs (done).** On PyPI, a
+[trusted publisher](https://docs.pypi.org/trusted-publishers/) for owner
+`conorbronsdon`, repository `tendmemory`, workflow `publish.yml`, environment
+`pypi`. In the repository settings, the environment `pypi`, which allows only
+tags that match `v*`. Adding a required reviewer to it makes every release wait
+for approval.
 
 PyPI never accepts the same version twice. If a release is broken, yank it
 and publish the next number.
