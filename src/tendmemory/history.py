@@ -239,17 +239,20 @@ def render_history(result: dict) -> str:
 SAVED_AFTER_LINES = 20
 
 
-def _saved_after(store, record) -> list:
-    """What sessions saved after they saw `record`, the ones that look like it
-    first. A status of None means no record file has the id: a draft that is
-    waiting or declined, or a record since removed."""
+def _saved_after(store, asked, record) -> list:
+    """What sessions saved after they saw the record with id `asked`, the ones
+    that look like it first. A file holding another id is compared to nothing.
+    A status of None means no record file has the id: a draft that is waiting
+    or declined, or a record since removed."""
     rows = []
-    for rid, sessions in saved_after(store, record["id"]).items():
+    for rid, sessions in saved_after(store, asked).items():
         path, status, reason = store._record_path(rid)[1], None, ""
         if path is not None:
             try:
                 other = split_record_file(store._read_record_text(path))[0]
-                status, reason = other.get("status"), alike(store, record, other)
+                status = other.get("status")
+                if record.get("id") == asked and other.get("id") == rid:
+                    reason = alike(store, record, other)
             except (OSError, ValueError, RecordFileError, StoreError):
                 status = "unreadable"
         rows.append({"id": rid, "status": status, "similar": reason, "sessions": sessions})
@@ -289,7 +292,7 @@ def why(store: Store, rid: str, read_budget: int = chk.DEFAULT_READ_BUDGET) -> d
            "eligible_now": eligibility.eligible, "ineligible_because": eligibility.reasons}
     if store.config["modules"].get("read-receipts"):
         out["sessions"] = sessions_for(store, rid)
-        out["saved_after"] = _saved_after(store, record)
+        out["saved_after"] = _saved_after(store, rid, record)
     if record.get("sensitive") or record.get("status") == "erased":
         out["note"] = "sensitive record, content not available here"
         return out

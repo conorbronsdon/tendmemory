@@ -291,3 +291,17 @@ def test_later_saves_that_look_alike_are_marked_and_come_first(sstore, monkeypat
     # Asked from the sensitive side, nothing is compared either.
     put("Run the quick test suite with make quick.", "ci/last", 1)
     assert [row["similar"] for row in why(sstore, private)["saved_after"]] == [""]
+
+
+@pytest.mark.parametrize("written", ["another-id", None])
+def test_why_follows_the_id_asked_for_not_the_one_in_the_file(standard, monkeypatch, written):
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    rid = standard.capture(basic_input()).id
+    later = standard.capture(basic_input(subject="other/subject")).id
+    assert why(standard, rid)["saved_after"][0]["similar"]
+    path = standard.root / "records" / (rid + ".md")
+    text = path.read_text(encoding="utf-8")
+    assert "\nid: %s\n" % rid in text
+    path.write_text(text.replace("\nid: %s\n" % rid, "\nid: %s\n" % written if written else "\n"), encoding="utf-8")
+    row, = why(standard, rid)["saved_after"]
+    assert (row["id"], row["similar"]) == (later, "")
