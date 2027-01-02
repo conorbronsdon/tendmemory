@@ -3127,6 +3127,17 @@ item as `moves`, which the item's digest covers and a runtime cannot supply.
 The review shows it, and apply replaces those files and no others. If one of
 them came back after review, apply refuses the item.
 
+The `rot` curator proposes that amend itself (`relocate.py`). Only the stored
+digest says what the text was, so it compares digests: each heading's section
+for a `heading` selector, each run of as many lines for a `lines` selector, and
+the same selector for any kind in a renamed file. A rename is a file added with
+the missing file's blob in the staged changes or in the newest commit that
+deleted it, followed for up to five renames. Files opened for this count
+against `curation.source_reads`. One place becomes an amend, several become a
+flag that names up to five, and a missing file with none becomes a flag. An
+amend still waiting for a decision is not proposed again. When a record cites
+one file twice, an amend replaces the source whose digest matches.
+
 `Store.superseded_claim_note` warns when a new capture repeats the claim of a
 superseded record, under any subject. It uses the comparison that refuses a
 retracted claim, so reworded text is not caught. It never refuses, because a

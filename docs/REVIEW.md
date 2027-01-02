@@ -260,7 +260,15 @@ record, so `--follow-up` does not apply to an add.
 
 ## Repair a memory whose file moved
 
-Propose an `amend` whose evidence selects the same text at its new path.
+`tendmem curate rot` looks for the cited text when a source changed or its
+file is missing. It finds the exact text under another heading, at other lines
+of the same file, or in a file that Git shows was renamed without changes.
+A rename you have not committed counts once it is staged. One match becomes a
+proposed `amend` that names the old and new place. Check that the words still
+mean the same there. Several matches, or a missing file with no match, raise
+a flag instead. A pointer memory is never repaired this way.
+
+To repair one yourself, propose an `amend` whose evidence selects the same text at its new path.
 When the cited file no longer exists and the new text has the stored digest,
 the proposal replaces the old source with the new one. A `source_changed` condition
 that named the old file follows it. The review says which file replaces

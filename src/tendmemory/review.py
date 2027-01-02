@@ -433,20 +433,29 @@ def amend_sources(store, record: dict, evidence: list, reviewed=None) -> tuple:
     digest covers them. Apply passes them back: it replaces those files and no
     others, and refuses if one of them is no longer a move."""
     updated, sources, moves = record, [dict(s) for s in record.get("sources") or []], []
+    untouched = set(range(len(sources)))   # the record's own sources, not replaced yet
     for e in evidence:
         src = _as_source(e)
         same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
         if any(sources[i].get("select") == src.get("select") for i in same):
             continue
+        # Where the record cites one file twice, the digest says which moved.
+        mine = [i for i in same if i in untouched]
+        there = next((i for i in mine if sources[i].get("sha256") == src.get("sha256")), None)
         moved = None
-        if not same and (reviewed is None or any(new == src["ref"] for _, new in reviewed)):
+        if there is None and (reviewed is None or any(new == src["ref"] for _, new in reviewed)):
             moved = _moved_source(store, record, sources, src)
-        if same:
-            sources[same[0]] = src     # a repaired selector on the same locator
+        if there is not None:
+            sources[there] = src
+            untouched.discard(there)
         elif moved is not None:
+            untouched.discard(moved)
             was, sources[moved] = sources[moved]["ref"], src
             updated = _follow_move(updated, was, src["ref"], sources)
             moves.append([was, src["ref"]])
+        elif mine:
+            sources[mine[0]] = src     # a repaired selector on the same locator
+            untouched.discard(mine[0])
         else:
             sources.append(src)
     if reviewed is not None and moves != reviewed:

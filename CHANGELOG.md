@@ -11,6 +11,9 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   read. `recall --path FILE` lists the memories that cite a file.
 - Capture warns when a claim was already replaced by a newer memory. An
   approved repair replaces the old path of a file that moved.
+- `tendmem curate rot` looks for cited text that moved, under a renamed
+  heading, at other lines or in a renamed file. One match becomes a proposed
+  repair for you to review. A missing file with no match raises a flag.
 - Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),

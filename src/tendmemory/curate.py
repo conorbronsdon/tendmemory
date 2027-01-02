@@ -28,6 +28,7 @@ from pathlib import Path
 from . import config as cfg
 from . import dependencies
 from . import gate as gt
+from . import relocate
 from . import selectors as sel
 from .checks import CHANGED, ChecksFile, checkable_sources
 from .proposals import (
@@ -407,12 +408,67 @@ def _sensitive_outside(store, ids, pool) -> set:
 # ------------------------------------------------------------ kernel proposals
 
 
-def _rot_proposals(store, chosen) -> list:
-    out = []
+def _moved_to(root, entry, r):
+    """Where a source's exact text is now: (places, whether its file is gone).
+    A pointer keeps the place it reads, so it is never looked for."""
+    from .review import _gone
+
+    path, _ = root.path_for(r["ref"])
+    gone = r["outcome"] == "failed" and path is not None and _gone(path)
+    if entry["record"].get("mode") == "pointer" or not (gone or r["outcome"] in ("changed", "no_match")):
+        return [], gone
+    found = relocate.places(root, {"ref": r["ref"], "select": r["select"], "sha256": r["stored_sha256"]})
+    return [(ref, select) for ref, select in found if gt.locate(root.store, ref)[0] == "ok"], gone
+
+
+def _open_amends(store) -> set:
+    """(target, its digest, evidence) of each amend no one has decided yet."""
+    from .proposals import RunRefused, load_run
+
+    out = set()
+    for run in iter_runs(store):
+        try:
+            data = load_run(store, run)
+        except RunRefused:
+            continue
+        done = {i for _, _, d in data["decisions"] for i in [*(e["id"] for e in d["accepted"]), *d["rejected"]]}
+        out |= {_amend_key(i) for i in data["items"] if i["action"] == "amend" and i["id"] not in done}
+    return out
+
+
+def _amend_key(item) -> tuple:
+    return (item["target"], item["base_sha256"],
+            digest([{k: e.get(k) for k in ("ref", "select")} for e in item["evidence"]]))
+
+
+def _rot_proposals(store, chosen, root) -> list:
+    """`root` is the pass's own reader, so a file opened to look for moved
+    text counts against the pass's source reads."""
+    out, amends = [], []
     for entry in chosen["selected"]:
         rid, base = entry["id"], entry["base_sha256"]
+        moves, notes = [], []
         for r in entry.get("reads") or []:
             n = r["source"] + 1
+            places, gone = _moved_to(root, entry, r)
+            if len(places) == 1 and sel.select(root.read(places[0][0]).text, places[0][1], places[0][0]).ok:
+                [(ref, select)] = places
+                moves.append({"ref": ref, "select": select})
+                notes.append("Source %d: the same text was %s and is now %s. Check that it still means the same there."
+                             % (n, relocate.describe(r["ref"], r["select"]), relocate.describe(ref, select)))
+                continue
+            if places:
+                named = "; ".join(relocate.describe(*p) for p in places[:relocate.MAX_PLACES])
+                out.append({"action": "flag", "target": rid, "base_sha256": base,
+                            "cites": [{"id": rid, "sha256": base}],
+                            "reasoning": ("Source %d: its text is no longer at the cited place and is now in %d places: %s"
+                                          % (n, len(places), named))[:gt.MAX_REASONING]})
+                continue
+            if gone:
+                out.append({"action": "flag", "target": rid, "base_sha256": base,
+                            "cites": [{"id": rid, "sha256": base}],
+                            "reasoning": "Source %d: the file is missing and its text was not found elsewhere." % n})
+                continue
             if r["outcome"] == "changed":
                 ev = {"ref": r["ref"], "select": r["select"], "sha256": r["sha256"]}
                 if len(r["span"]) <= 500:
@@ -424,7 +480,11 @@ def _rot_proposals(store, chosen) -> list:
                             "cites": [{"id": rid, "sha256": base}],
                             "reasoning": "Source %d: the selector no longer matches exactly once (%s)."
                                          % (n, r["reason"])})
-    return out
+        if moves:
+            amends.append({"action": "amend", "target": rid, "base_sha256": base, "evidence": moves,
+                           "reasoning": " ".join(notes)[:gt.MAX_REASONING]})
+    waiting = _open_amends(store) if amends else set()
+    return out + [a for a in amends if _amend_key(a) not in waiting]
 
 
 _FILE_MSG = re.compile(r"^(records|review)/(?P<id>[a-z0-9][a-z0-9-]*)\.md: (?P<msg>.+)$")
@@ -689,7 +749,7 @@ def curate(store, curator: str, proposals=None, model=None, budget_tokens=None,
             report = None
         due = {r["flag"]: r["records"] for r in chosen["rechecks"]}
         if curator == "rot":
-            kernel = _rot_proposals(store, chosen)
+            kernel = _rot_proposals(store, chosen, reads.limited(chosen["budget"]["source_reads"]))
         elif curator == "lint":
             kernel = _lint_proposals(store)
         else:
