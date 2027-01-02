@@ -424,24 +424,24 @@ def _moved_to(root, entry, r):
     return [(ref, select) for ref, select in found if gt.locate(root.store, ref)[0] == "ok"], gone
 
 
-def _shared(root, record, r, select) -> bool:
-    """Whether the place found may belong to another source with the same
-    text: one in the same file when the place has another selector, or one
-    with the same selector whose file is gone too. review.amend_sources
-    could not tell those apart."""
-    from .review import _gone
+def _repairs(store, record, found) -> tuple:
+    """(moves to propose, moves a person has to place). Each is a (read,
+    locator, selector). The amend is worked out as apply will do it, and a
+    move is proposed only if it replaces the very source it was found for:
+    sources that hold the same text cannot always be told apart."""
+    from .review import amend_sources
 
-    for i, other in enumerate(record["sources"]):
-        if i == r["source"] or other.get("sha256") != r["stored_sha256"]:
-            continue
-        if select != r["select"]:
-            if other.get("ref") == r["ref"]:
-                return True
-        elif other.get("select") == select and other.get("ref") != r["ref"]:
-            path, _ = root.path_for(other.get("ref"))
-            if path is not None and _gone(path):
-                return True
-    return False
+    good, unclear = list(found), []
+    while good:
+        sources = amend_sources(store, record, [
+            {"ref": ref, "select": select, "sha256": r["stored_sha256"]} for r, ref, select in good])[0]["sources"]
+        wrong = [m for m in good if (sources[m[0]["source"]].get("ref"), sources[m[0]["source"]].get("select"))
+                 != (m[1], m[2])]
+        if not wrong:
+            break
+        unclear += wrong
+        good = [m for m in good if m not in wrong]
+    return good, unclear
 
 
 def _open_amends(store) -> set:
@@ -470,7 +470,7 @@ def _rot_proposals(store, chosen, root) -> list:
     out, amends = [], []
     for entry in chosen["selected"]:
         rid, base = entry["id"], entry["base_sha256"]
-        moves, notes = [], []
+        found = []
         for r in entry.get("reads") or []:
             n = r["source"] + 1
             places, gone = _moved_to(root, entry, r)
@@ -480,18 +480,9 @@ def _rot_proposals(store, chosen, root) -> list:
                             "reasoning": "Source %d: the file is missing. This pass had no source reads left to look "
                                          "for its text." % n})
                 continue
-            if places and len(places) == 1 and _shared(root, entry["record"], r, places[0][1]):
-                out.append({"action": "flag", "target": rid, "base_sha256": base,
-                            "cites": [{"id": rid, "sha256": base}],
-                            "reasoning": ("Source %d: its text is no longer at the cited place and is now %s. Another "
-                                          "source holds the same text, so a person has to say which one moved."
-                                          % (n, relocate.describe(*places[0])))[:gt.MAX_REASONING]})
-                continue
             if places and len(places) == 1 and sel.select(root.read(places[0][0]).text, places[0][1], places[0][0]).ok:
                 [(ref, select)] = places
-                moves.append({"ref": ref, "select": select})
-                notes.append("Source %d: the same text was %s and is now %s. Check that it still means the same there."
-                             % (n, relocate.describe(r["ref"], r["select"]), relocate.describe(ref, select)))
+                found.append((r, ref, select))
                 continue
             if places:
                 named = "; ".join(relocate.describe(*p) for p in places[:relocate.MAX_PLACES])
@@ -516,9 +507,20 @@ def _rot_proposals(store, chosen, root) -> list:
                             "cites": [{"id": rid, "sha256": base}],
                             "reasoning": "Source %d: the selector no longer matches exactly once (%s)."
                                          % (n, r["reason"])})
+        moves, unclear = _repairs(store, entry["record"], found)
+        for r, ref, select in unclear:
+            out.append({"action": "flag", "target": rid, "base_sha256": base,
+                        "cites": [{"id": rid, "sha256": base}],
+                        "reasoning": ("Source %d: its text is no longer at the cited place and is now %s. Another "
+                                      "source holds the same text, so a person has to say which one moved."
+                                      % (r["source"] + 1, relocate.describe(ref, select)))[:gt.MAX_REASONING]})
         if moves:
-            amends.append({"action": "amend", "target": rid, "base_sha256": base, "evidence": moves,
-                           "reasoning": " ".join(notes)[:gt.MAX_REASONING]})
+            amends.append({"action": "amend", "target": rid, "base_sha256": base,
+                           "evidence": [{"ref": ref, "select": select} for _, ref, select in moves],
+                           "reasoning": " ".join(
+                               "Source %d: the same text was %s and is now %s. Check that it still means the same there."
+                               % (r["source"] + 1, relocate.describe(r["ref"], r["select"]),
+                                  relocate.describe(ref, select)) for r, ref, select in moves)[:gt.MAX_REASONING]})
     waiting = _open_amends(store) if amends else set()
     return out + [a for a in amends if _amend_key(a) not in waiting]
 

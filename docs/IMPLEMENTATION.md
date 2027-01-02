@@ -3137,9 +3137,9 @@ commit is not seen. Files opened for this count
 against `curation.source_reads`. One place becomes an amend, several become a
 flag that names up to five, and a missing file with none becomes a flag. An
 amend still waiting for a decision is not proposed again. When a record cites
-one file twice, an amend replaces the source whose digest matches. Two sources
-with one text are told apart only by an unchanged selector, as in a renamed
-file; otherwise the record is flagged. A pass with no source reads left says
+one file twice, an amend replaces the source whose digest matches. The
+curator first works out the amend as apply will, and flags a move that would
+not replace the source it was found for, as when two sources hold one text. A pass with no source reads left says
 so, and does not say the text was not found.
 
 `Store.superseded_claim_note` warns when a new capture repeats the claim of a

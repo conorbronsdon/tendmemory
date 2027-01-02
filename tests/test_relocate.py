@@ -222,3 +222,42 @@ def test_the_same_text_in_an_untouched_file_does_not_stop_a_repair(standard, src
     write_files(src, {"a.md": "# C\n\nSame words.\n"})
     [item] = rot(standard).items
     assert item["action"] == "amend" and item["evidence"][0]["select"] == heading("# C")
+
+
+def test_every_proposed_repair_replaces_the_source_that_moved(standard, src, at_terminal):
+    """Two sources with one text, each kept, edited, moved inside its file,
+    renamed, renamed with a new heading, or deleted, in one file or two. A
+    proposal leaves no source pointing at a place its text has left."""
+    def change(text, name, how):
+        return text.replace(name, name + "2") if how in ("moved", "both") else (
+            text.replace("Same", "Other") if how == "edited" else text)
+
+    hows = ("kept", "edited", "moved", "renamed", "both", "deleted")
+    for n, (one, two) in enumerate((a, b) for a in hows for b in hows):
+        names = ["f%da.md" % n, "f%db.md" % n]
+        texts = ["# %s\n\nSame words %d.\n" % (h, n) for h in "AB"]
+        commit_files(src, dict(zip(names, texts)))
+        rid = standard.capture(basic_input(
+            subject="x/n%d" % n, claim="Fact %d." % n,
+            sources=[SourceInput(ref=f, select=heading(h)) for f, h in zip(names, "AB")])).id
+        for name, text, head, how in zip(names, texts, "AB", (one, two)):
+            if how in ("renamed", "both"):
+                git(src, "mv", name, "new-" + name)
+                git(src, "commit", "-q", "-m", "rename")
+                name = "new-" + name
+            if how == "deleted":
+                git(src, "rm", "-q", name)
+                git(src, "commit", "-q", "-m", "delete")
+            else:
+                write_files(src, {name: change(text, "# " + head, how)})
+        record = standard.load(rid)[1]
+        entry = {"id": rid, "base_sha256": "0" * 64, "record": record, "reads": curate._read_sources(standard, record)}
+        root = curate.gt.PassReads(standard)
+        for item in curate._rot_proposals(standard, {"selected": [entry]}, root):
+            if item["action"] != "amend":
+                continue
+            evidence = [dict(e, sha256=record["sources"][0]["sha256"]) for e in item["evidence"]]
+            after = review.amend_sources(standard, record, evidence)[0]["sources"]
+            assert len(after) == 2, (one, two)
+            changed = [s for s, was in zip(after, record["sources"]) if s != was]
+            assert len(changed) == len(evidence), (one, two)
