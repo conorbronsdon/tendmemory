@@ -90,6 +90,7 @@ new captures.
 
 | Command | Use it to | Effect |
 | --- | --- | --- |
+| `connect` | [Set up a project for Claude Code](../adapters/claude-code/README.md#set-up-one-project-with-a-command), check the setup or undo it. | Writes to the project after asking. `--dry-run` and `--status` only read. |
 | `mcp` | Connect an [agent over standard input and output](MCP.md). | Read by default. Optional requests write. |
 | `adapter` | Load startup context for [supported runtimes](ADAPTERS.md). | Can write local state and hook exports |
 | `session` | Check capture status or switch capture off. | Switching off writes a local marker |

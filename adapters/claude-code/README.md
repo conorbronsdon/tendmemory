@@ -37,6 +37,47 @@ retired records, add the `permissions.deny` rule from
 adapter up by hand before, remove those hooks and commands first, or each
 hook runs twice.
 
+## Set up one project with a command
+
+`tendmem connect` makes the changes in [Install by hand](#install-by-hand)
+for you, in one project. It needs a version of Tend after 0.1.0a2. Use it or
+the plugin, not both.
+
+1. [Install the CLI](../../docs/INSTALL.md) and create a store outside your
+   project's repository, as in step 1 below.
+2. From your project, look at the changes, then make them:
+
+   ```
+   tendmem --store ~/memory/myproject connect claude-code --dry-run
+   tendmem --store ~/memory/myproject connect claude-code
+   ```
+
+3. Start a new Claude Code session in the project, then check it:
+
+   ```
+   tendmem connect claude-code --status
+   ```
+
+   It says whether the setup is installed, and separately whether the start
+   hook has run since you connected.
+
+To undo it, run `tendmem connect claude-code --remove`.
+
+- It prints every change and asks before writing. With no terminal to ask in,
+  it writes nothing unless you add `--yes`.
+- The commands go in `.claude/commands/`. The rest goes in
+  `.claude/settings.local.json`, because your store's path belongs to this
+  machine. It tells you if Git would commit that file.
+- It stops without writing if a command file differs, a setting already has
+  another value, or Tend is already set up in your other Claude Code settings.
+  It leaves a settings file alone if that is not plain JSON.
+- It keeps a copy of a settings file it edits in `.claude/tendmem/`, which Git
+  ignores. Delete that folder when you no longer want the copies.
+- Removing takes out only what it added. Anything you changed since stays, and
+  it tells you what.
+- To show whether the hook ran, each start writes the time to a small file in
+  the store's `.local/` folder, outside Git. Nothing is sent anywhere.
+
 ## Install by hand
 
 1. [Install the CLI](../../docs/INSTALL.md)

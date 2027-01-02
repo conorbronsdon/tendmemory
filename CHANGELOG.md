@@ -32,6 +32,10 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - `tendmem why` lists the memories a session saved after it loaded the one you
   ask about, so you can check whether a mistake spread. It reads
   [local session history](docs/READ_RECEIPTS.md) and may be incomplete.
+- `tendmem connect claude-code` sets up one project for Claude Code. It shows
+  the changes and asks first. `--status` says whether the setup is installed
+  and whether its hook has run, and `--remove` takes out only what it added.
+  See [the adapter guide](adapters/claude-code/README.md#set-up-one-project-with-a-command).
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
