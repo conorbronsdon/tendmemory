@@ -259,5 +259,9 @@ def test_every_proposed_repair_replaces_the_source_that_moved(standard, src, at_
             evidence = [dict(e, sha256=record["sources"][0]["sha256"]) for e in item["evidence"]]
             after = review.amend_sources(standard, record, evidence)[0]["sources"]
             assert len(after) == 2, (one, two)
-            changed = [s for s, was in zip(after, record["sources"]) if s != was]
+            changed = [i for i in (0, 1) if after[i] != record["sources"][i]]
             assert len(changed) == len(evidence), (one, two)
+            for i in changed:   # its own file, renamed or not, and its own heading
+                assert after[i]["ref"] in (names[i], "new-" + names[i]), (one, two)
+                assert after[i]["select"]["heading"] in ("AB"[i], "# %s2" % "AB"[i]), (one, two)
+                assert (one, two)[i] in ("moved", "renamed", "both"), (one, two)
