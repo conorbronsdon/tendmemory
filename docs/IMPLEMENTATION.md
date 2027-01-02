@@ -528,7 +528,9 @@ a capture to supply.
     them by ID, subject and read state. A claim too long by itself costs no
     source read, and checking ends after three checked frames did not fit. A
     fresh recall still reads a skipped record that another names in
-    `depends_on`, so the dependent one is withheld if it changed.
+    `depends_on`, so the dependent one is withheld if it changed. If a
+    named record was not found verified during the call, the dependent one is
+    labelled `depends on a record not checked` (issue 206).
 34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
     claim. A pointer's claim is a label: it comes after the source frame as
     `Label, not the value: ...`, never where an answer would be, and

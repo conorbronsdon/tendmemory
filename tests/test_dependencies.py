@@ -137,6 +137,45 @@ def test_fresh_recall_checks_an_assumption_too_long_to_show(graph, src, edge, pa
     assert not after.entries and after.withheld == 1 and after.omitted == 1
 
 
+@pytest.mark.parametrize("edge", [{"record": "base-p"}, {"subject": "vendor/p"}, {"ref": "ops/approvals.md"}])
+def test_fresh_recall_says_when_an_assumption_was_not_checked(graph, src, monkeypatch, edge):
+    write_files(src, {"ops/plan.txt": "release"})
+    graph.capture(selected_input(id="base-p", subject="vendor/p", claim="Acme parent."))
+    child = graph.capture(selected_input(subject="project/release", claim="Acme release.",
+                          sources=[SourceInput(ref="ops/plan.txt", select={"kind": "whole"})])).id
+    hand_write(graph, "records", dict(graph.get(child).record, retrieval={"hot": True}, depends_on=[edge]))
+    receipts = []
+    monkeypatch.setattr(sdk.recall, "record_load", lambda store, rows: receipts.append(dict(rows)))
+
+    def labelled(queries, **options):
+        results = sdk.recall.recall_many(graph, queries, **options)
+        entries = [e for r in results for e in r.entries if e["id"] == child]
+        assert len(entries) == 1 and receipts[-1][child] == sdk.recall.render(entries[0])
+        return dependencies.UNCHECKED in entries[0]["labels"]
+
+    assert labelled(["acme"], fresh=True, read_budget=1)        # no read left for it
+    assert labelled(["release"], fresh=True)                    # the search did not match it
+    assert not labelled(["acme"], fresh=True)                   # read after the dependent one
+    assert not labelled(["release", "parent"], fresh=True)      # read for a later query
+    assert not labelled(["acme"], read_budget=1)                # an ordinary recall promises nothing
+    (src / "ops" / "approvals.md").unlink()
+    assert labelled(["acme"], fresh=True)                       # read, but not confirmed
+
+
+def test_an_assumed_source_is_enough_when_only_another_source_changed(graph, src):
+    write_files(src, {"ops/plan.txt": "release", "ops/extra.txt": "one"})
+    whole = {"kind": "whole"}
+    graph.capture(selected_input(id="base-p", subject="vendor/p", claim="Acme parent.", sources=[
+        SourceInput(ref="ops/plan.txt", select=whole), SourceInput(ref="ops/extra.txt", select=whole)]))
+    child = graph.capture(selected_input(subject="project/release", claim="Acme release.")).id
+    record = graph.get(child).record
+    for edge, expected in (({"ref": "ops/plan.txt"}, []), ({"ref": "ops/extra.txt"}, None)):
+        hand_write(graph, "records", dict(record, depends_on=[edge]))
+        write_files(src, {"ops/extra.txt": "two"})
+        shown = [e for e in recall(graph, "acme", fresh=True).entries if e["id"] == child]
+        assert (shown[0]["labels"] if shown else None) == expected
+
+
 def test_fresh_lookup_withholds_a_verified_value_with_a_changed_assumption(graph):
     retired(graph)
     saved = graph.capture(selected_input())

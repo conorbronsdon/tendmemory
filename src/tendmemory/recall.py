@@ -573,13 +573,13 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
         index = SearchIndex(eligible)
     flags = open_flag_labels(store, bool(store.config["modules"].get("authority")), readable)
     # Decide once, before this batch refreshes any cached comparisons.
-    changed, assumed = set(), set()
+    changed, assumptions = set(), {}
     if store.config["modules"].get("dependencies") and any(found.record.get("depends_on") for _, found in eligible):
         changed = dependencies.changed_ids(store)
         if fresh:
-            assumed = dependencies.assumed_ids(store, eligible)
+            assumptions = dependencies.assumptions(store, eligible)
     batch = _Batch(store, chk.Budget(max(0, read_budget)), chk.ChecksFile(store.root), store.source_root(),
-                   _ts(store.clock()), flags, changed, resolve_pointers, fresh, assumed)
+                   _ts(store.clock()), flags, changed, resolve_pointers, fresh, assumptions)
     results = []
     for position, search in enumerate(searches):
         matches = (index.matches(search, eligible) if index is not None else
@@ -601,9 +601,10 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
             for match in result.omitted_matches:
                 if match["id"] in affected:
                     match["read_state"] = NOT_CHECKED
-        batch.served = [pair for pair in batch.served if pair[0] not in affected]
+        batch.served = [row for row in batch.served if row[0] not in affected]
+    batch.settle()
     batch.checks.save()
-    return results, batch.served
+    return results, [(rid, frame) for rid, frame, _ in batch.served]
 
 
 @dataclass
@@ -618,9 +619,39 @@ class _Batch:
     changed: set
     resolve_pointers: bool
     fresh: bool
-    assumed: set = field(default_factory=set)  # a fresh recall reads these even when skipped
-    served: list = field(default_factory=list)
+    assumptions: dict = field(default_factory=dict)  # from dependencies.assumptions, on a fresh recall
+    served: list = field(default_factory=list)       # (id, frame or None, entry)
     changes: list = field(default_factory=list)
+    checked: set = field(default_factory=set)        # (id, ref) or (id, None) found verified
+
+    def __post_init__(self):
+        # A fresh recall reads these even when they are skipped.
+        self.assumed = {rid for needs in self.assumptions.values() for rid, _ in needs}
+
+    def unchecked(self, rid) -> bool:
+        return not self.assumptions.get(rid, set()) <= self.checked
+
+    def note_read(self, rid, state):
+        if state.state == chk.VERIFIED:
+            self.checked.add((rid, None))
+        found = {}
+        for s in state.sources:
+            found.setdefault(s.ref, []).append(s.outcome == chk.VERIFIED)
+        self.checked.update((rid, ref) for ref, same in found.items() if all(same))
+
+    def settle(self):
+        """Drop the label from entries whose assumptions a later read
+        confirmed. It was put on early so that its tokens were counted."""
+        for n, (rid, frame, entry) in enumerate(self.served):
+            if dependencies.UNCHECKED in entry["labels"] and not self.unchecked(rid):
+                entry["labels"].remove(dependencies.UNCHECKED)
+                if frame is not None:
+                    self.served[n] = (rid, self._receipt(entry), entry)
+
+    @staticmethod
+    def _receipt(entry) -> str:
+        """The frame to log, without a pointer's live answer."""
+        return render(dict(entry, resolved=None) if "resolved" in entry else entry)
 
     def serve(self, search, candidates, token_budget):
         result = RecallResult(search.query, token_budget=token_budget, withheld=0 if self.fresh else None)
@@ -641,6 +672,8 @@ class _Batch:
                 leave_out(n, rid, found, NOT_CHECKED)
                 continue
             state = chk.read_state(found.record, self.root, self.budget, self.checks, self.at)
+            if rid in self.assumed:
+                self.note_read(rid, state)
             if self.fresh and state.state == chk.CHANGED:
                 self.changes.append((found.record, state.sources))
             if not fits:
@@ -653,6 +686,8 @@ class _Batch:
                 result.withheld += 1
                 continue
             entry["labels"] += self.flags.get(rid, [])
+            if self.unchecked(rid):
+                entry["labels"].append(dependencies.UNCHECKED)
             frame = render(entry)
             cost = _tokens(frame)
             if used + cost > room:
@@ -667,8 +702,8 @@ class _Batch:
             if found.record.get("sensitive"):
                 frame = None
             elif "resolved" in entry:
-                frame = render(dict(entry, resolved=None))
-            self.served.append((rid, frame))
+                frame = self._receipt(entry)
+            self.served.append((rid, frame, entry))
         result.omitted = len(left_out)
         listing = min(token_budget - used, token_budget // LISTING_SHARE)
         for match in left_out:
