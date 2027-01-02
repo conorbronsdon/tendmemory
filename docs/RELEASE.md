@@ -28,6 +28,10 @@ Once conformance, npm-launcher and site pass on that `main` commit, the
 4. at the same time, lists the version in the
    [MCP registry](https://modelcontextprotocol.io/registry/quickstart).
 
+After that, the [demo check](../.github/workflows/released-demo.yml) runs the
+README's first command from PyPI on Linux, Windows and macOS. Nothing waits for
+it: if it fails, the release is already out.
+
 No step uses a stored token. PyPI, npm and the registry each check that the
 request came from this repository's workflow.
 
