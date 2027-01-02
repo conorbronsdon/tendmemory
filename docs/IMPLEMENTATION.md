@@ -3132,11 +3132,15 @@ digest says what the text was, so it compares digests: each heading's section
 for a `heading` selector, each run of as many lines for a `lines` selector, and
 the same selector for any kind in a renamed file. A rename is a file added with
 the missing file's blob in the staged changes or in the newest commit that
-deleted it, followed for up to five renames. Files opened for this count
+deleted it, followed for up to five renames. A rename made only inside a merge
+commit is not seen. Files opened for this count
 against `curation.source_reads`. One place becomes an amend, several become a
 flag that names up to five, and a missing file with none becomes a flag. An
 amend still waiting for a decision is not proposed again. When a record cites
-one file twice, an amend replaces the source whose digest matches.
+one file twice, an amend replaces the source whose digest matches. Two sources
+with one text are told apart only by an unchanged selector, as in a renamed
+file; otherwise the record is flagged. A pass with no source reads left says
+so, and does not say the text was not found.
 
 `Store.superseded_claim_note` warns when a new capture repeats the claim of a
 superseded record, under any subject. It uses the comparison that refuses a

@@ -410,7 +410,8 @@ def _sensitive_outside(store, ids, pool) -> set:
 
 def _moved_to(root, entry, r):
     """Where a source's exact text is now: (places, whether its file is gone).
-    A pointer keeps the place it reads, so it is never looked for."""
+    places is None when the pass had no source reads left to look. A pointer
+    keeps the place it reads, so it is never looked for."""
     from .review import _gone
 
     path, _ = root.path_for(r["ref"])
@@ -418,6 +419,8 @@ def _moved_to(root, entry, r):
     if entry["record"].get("mode") == "pointer" or not (gone or r["outcome"] in ("changed", "no_match")):
         return [], gone
     found = relocate.places(root, {"ref": r["ref"], "select": r["select"], "sha256": r["stored_sha256"]})
+    if found is None:
+        return None, gone
     return [(ref, select) for ref, select in found if gt.locate(root.store, ref)[0] == "ok"], gone
 
 
@@ -451,7 +454,23 @@ def _rot_proposals(store, chosen, root) -> list:
         for r in entry.get("reads") or []:
             n = r["source"] + 1
             places, gone = _moved_to(root, entry, r)
-            if len(places) == 1 and sel.select(root.read(places[0][0]).text, places[0][1], places[0][0]).ok:
+            if gone and places is None:
+                out.append({"action": "flag", "target": rid, "base_sha256": base,
+                            "cites": [{"id": rid, "sha256": base}],
+                            "reasoning": "Source %d: the file is missing. This pass had no source reads left to look "
+                                         "for its text." % n})
+                continue
+            # Two sources with one text: a place found at other lines or under
+            # another heading may belong to either.
+            twins = sum(s.get("sha256") == r["stored_sha256"] for s in entry["record"]["sources"]) > 1
+            if twins and places and len(places) == 1 and places[0][1] != r["select"]:
+                out.append({"action": "flag", "target": rid, "base_sha256": base,
+                            "cites": [{"id": rid, "sha256": base}],
+                            "reasoning": ("Source %d: its text is no longer at the cited place and is now %s. Another "
+                                          "source holds the same text, so a person has to say which one moved."
+                                          % (n, relocate.describe(*places[0])))[:gt.MAX_REASONING]})
+                continue
+            if places and len(places) == 1 and sel.select(root.read(places[0][0]).text, places[0][1], places[0][0]).ok:
                 [(ref, select)] = places
                 moves.append({"ref": ref, "select": select})
                 notes.append("Source %d: the same text was %s and is now %s. Check that it still means the same there."

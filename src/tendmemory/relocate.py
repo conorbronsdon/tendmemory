@@ -8,6 +8,7 @@ becomes a proposal for a person to review.
 from __future__ import annotations
 
 from . import selectors as sel
+from .checks import BUDGET_SPENT
 from .reader import _git_bytes
 
 MAX_HOPS = 5            # renames followed from one missing file
@@ -91,7 +92,7 @@ def _renamed_to(root, ref) -> list:
         log = _git_bytes(top, "log", "-1", "--no-show-signature", "--format=%H", "--diff-filter=D", "--no-renames",
                          "--", name)
         commit = log.stdout.decode("ascii", "replace").strip()
-        rows = _raw(top, "diff-tree", "-r", "--no-commit-id", commit) if commit else []
+        rows = _raw(top, "diff", commit + "^", commit) if commit else []
     blob = next((old for old, _, status, p in rows if status == "D" and p == name), _NO_BLOB)
     out = []
     for _, new, status, p in rows:
@@ -103,8 +104,9 @@ def _renamed_to(root, ref) -> list:
     return out
 
 
-def places(root, source: dict) -> list:
-    """[(locator, selector)] where the source's text is now."""
+def places(root, source: dict):
+    """[(locator, selector)] where the source's text is now, or None when the
+    pass has no source reads left to look."""
     path, _ = root.path_for(source["ref"])
     if path is None:
         return []
@@ -112,6 +114,8 @@ def places(root, source: dict) -> list:
     out = []
     for ref in refs:
         read = root.read(ref)
+        if read.reason == BUDGET_SPENT:
+            return None
         if read.ok:
             out += [(ref, select) for select in in_text(read.text, dict(source, ref=ref))]
     return out

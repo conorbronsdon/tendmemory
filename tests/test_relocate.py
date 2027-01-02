@@ -134,3 +134,63 @@ def test_a_long_line_range_is_not_searched():
     source = {"ref": "x.md", "select": {"kind": "lines", "from": 1, "to": 1000}, "sha256": "0" * 64}
     assert relocate.in_text("line\n" * 5000, source) == []
     assert relocate.in_text(REGISTER, dict(source, select=dict(ACME_ROW))) == []
+
+
+TWINS = "# A\n\nSame words.\n\n# B\n\nSame words.\n"
+
+
+def test_two_sources_with_one_text_follow_a_renamed_file(standard, src, at_terminal):
+    commit_files(src, {"guide.md": TWINS})
+    rid = cite(standard, heading("A"), heading("B"))
+    git(src, "mv", "guide.md", "manual.md")
+    result = rot(standard)
+    accept(standard, result.run, result.items[0])
+    assert [(s["ref"], s["select"]["heading"]) for s in standard.load(rid)[1]["sources"]] == [
+        ("manual.md", "A"), ("manual.md", "B")]
+
+
+def test_which_of_two_sources_with_one_text_moved_is_left_to_a_person(standard, src):
+    commit_files(src, {"guide.md": TWINS})
+    cite(standard, heading("A"), heading("B"))
+    write_files(src, {"guide.md": "# A\n\nOther words.\n\n# C\n\nSame words.\n"})
+    items = rot(standard).items
+    assert len(items) == 2 and all(i["action"] == "flag" and "which one moved" in i["reasoning"] for i in items)
+
+
+def test_an_ambiguous_repair_adds_a_source_and_replaces_none(standard, src):
+    commit_files(src, {"guide.md": TWINS})
+    record = standard.load(cite(standard, heading("A"), heading("B")))[1]
+    new = {"ref": "guide.md", "select": heading("C"), "sha256": record["sources"][0]["sha256"]}
+    updated, moves = review.amend_sources(standard, record, [new])
+    assert [s["select"]["heading"] for s in updated["sources"]] == ["A", "B", "C"] and not moves
+
+
+def test_a_pass_with_no_reads_left_does_not_say_the_text_is_gone(standard, src):
+    standard.config_change("curation.source_reads", 1)
+    standard.capture(selected_input())
+    git(src, "mv", "ops/approvals.md", "ops/register.md")
+    [item] = rot(standard).items
+    assert item["action"] == "flag" and "no source reads left" in item["reasoning"]
+
+
+def test_a_rename_made_only_in_a_merge_commit_is_flagged(standard, src):
+    commit_files(src, {"a[12].md": GUIDE})
+    cite(standard, heading("Deploy"), ref="a[12].md")
+    git(src, "checkout", "-q", "-b", "side")
+    commit_files(src, {"other.md": "x"})
+    git(src, "checkout", "-q", "-")
+    commit_files(src, {"more.md": "y"})
+    git(src, "merge", "-q", "--no-commit", "--no-ff", "side")
+    git(src, "mv", "a[12].md", "b.md")
+    git(src, "commit", "-q", "-m", "merge")
+    [item] = rot(standard).items
+    assert item["action"] == "flag" and "missing" in item["reasoning"]
+
+
+def test_a_committed_rename_of_a_name_with_brackets(standard, src):
+    commit_files(src, {"a[12].md": GUIDE})
+    cite(standard, heading("Deploy"), ref="a[12].md")
+    git(src, "mv", "a[12].md", "b.md")
+    git(src, "commit", "-q", "-m", "rename")
+    [item] = rot(standard).items
+    assert item["moves"] == [["a[12].md", "b.md"]]
