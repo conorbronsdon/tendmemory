@@ -13,6 +13,10 @@ memory may have saved a new one that repeats it. `tendmem why <id>` also lists
 the memories and inbox drafts a session saved after it loaded or saved this
 one. With `--json`, the list is in `saved_after`.
 
+Memories that cite the same text or use similar wording come first and say so.
+A repeat in quite different words gets no mark, and neither does a draft or a
+sensitive memory, so read the rest of the list too.
+
 This list is a place to start looking. A memory being saved later does not
 show that it relied on the earlier one. The list leaves out saves made on
 another machine, in a shell with no session ID, through MCP, or before Tend

@@ -3184,5 +3184,8 @@ damaged lines and ignores them.
 
 `why` lists the ids saved after a load or save of the record in question, with
 each record's current status. Inbox apply keeps a draft's id, so the line stays
-good after approval and apply does not add one for the person's session. The
-list marks nothing and has no authority.
+good after approval and apply does not add one for the person's session.
+
+`similar.alike` marks the ones that cite the same text or share enough words,
+with the threshold the inbox uses. It compares nothing sensitive, in either
+direction. The list changes no record and has no authority.

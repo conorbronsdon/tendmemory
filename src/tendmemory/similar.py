@@ -58,6 +58,18 @@ def _showable(record) -> bool:
     return not find_credentials(text) and not personal_data_shapes(text)
 
 
+def _reason(same: bool, overlap: float) -> str:
+    return " and ".join(["cites the same text"] * same + ["similar wording"] * (overlap >= MIN_OVERLAP))
+
+
+def alike(store, record, other) -> str:
+    """Why two records look alike, or "" when they do not or when either one
+    may not be compared. It says nothing about which came first."""
+    if any(not _showable(r) or access.read_problem(store, r) for r in (record, other)):
+        return ""
+    return _reason(bool(_cited(record) & _cited(other)), _overlap(_terms(record["claim"]), _terms(other["claim"])))
+
+
 def similar(store, claim, sources=()) -> list:
     """Up to MAX_LISTED active or replaced memories that cite the same text or
     share many of the claim's words, whatever their subject. The same cited
@@ -77,10 +89,11 @@ def similar(store, claim, sources=()) -> list:
         if access.read_problem(store, record):
             continue
         same, overlap = bool(cited & _cited(record)), _overlap(mine, _terms(record["claim"]))
-        if not same and overlap < MIN_OVERLAP:
+        why = _reason(same, overlap)
+        if not why:
             continue
         row = {"id": line(record["id"]), "status": "replaced" if wanted == "superseded" else "active",
                "subject": line(record["subject"]), "claim": line(record["claim"]),
-               "why": " and ".join(["cites the same text"] * same + ["similar wording"] * (overlap >= MIN_OVERLAP))}
+               "why": why}
         rows.append(((not same, -overlap, wanted != "active", row["id"]), row))
     return [row for _, row in sorted(rows, key=lambda pair: pair[0])[:MAX_LISTED]]

@@ -133,3 +133,20 @@ def test_guided_capture_lists_them_before_saving(tmp_path, clock, src, monkeypat
     out = capsys.readouterr().out
     assert "  project-tests · active · project/tests · cites the same text and similar wording\n  > " + CLAIM in out
     assert out.index("Similar memories") < out.index("3 · Review before saving")
+
+
+@pytest.mark.parametrize("which", [0, 1])
+@pytest.mark.parametrize("hide", [{"sensitive": True}, {"access": {"readers": []}},
+                                  {"claim": "Run the quick test suite. Ask pat@example.com."}])
+def test_alike_compares_nothing_when_either_side_is_closed(sstore, which, hide):
+    pair = [sstore.load(saved(sstore, CLAIM_A, "tests/n%d" % n).id)[1] for n in range(2)]
+    assert module.alike(sstore, *pair) == "cites the same text and similar wording"
+    pair[which] = {**pair[which], **hide}
+    assert module.alike(sstore, *pair) == ""
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_alike_respects_who_may_read(sstore, monkeypatch, which):
+    pair = [sstore.load(saved(sstore, CLAIM_A, "tests/n%d" % n).id)[1] for n in range(2)]
+    monkeypatch.setattr(module.access, "read_problem", lambda _, r: "closed" if r["id"] == pair[which]["id"] else None)
+    assert module.alike(sstore, *pair) == ""

@@ -10,7 +10,7 @@ from conftest import ACME_ROW, basic_input, git, selected_input
 from tendmemory import adapters, hotset, mcp, person, read_receipts, session
 from tendmemory.history import render_why, why
 from tendmemory.recall import recall, render
-from tendmemory.store import StoreError
+from tendmemory.store import SourceInput, StoreError
 
 
 def logs(store):
@@ -201,8 +201,8 @@ def test_why_lists_what_a_session_saved_after_loading(standard, monkeypatch):
     assert rows(path)[3] == {"id": after, "saved": True}
     result = why(standard, rid)
     assert result["saved_after"] == sorted(
-        [{"id": after, "status": "active", "sessions": ["reader"]},
-         {"id": draft, "status": None, "sessions": ["reader"]}], key=lambda row: row["id"])
+        [{"id": after, "status": "active", "similar": "", "sessions": ["reader"]},
+         {"id": draft, "status": None, "similar": "", "sessions": ["reader"]}], key=lambda row: row["id"])
     assert result["sessions"] == ["reader"]
     text = render_why(result)
     assert "  - %s | active | session reader\n" % after in text
@@ -217,7 +217,7 @@ def test_the_session_that_saved_a_memory_counts_as_having_seen_it(standard, monk
     later = save(standard, 1)
     result = why(standard, rid)
     assert result["sessions"] == []  # Saving is not loading.
-    assert result["saved_after"] == [{"id": later, "status": "active", "sessions": ["author"]}]
+    assert result["saved_after"] == [{"id": later, "status": "active", "similar": "", "sessions": ["author"]}]
     assert why(standard, later)["saved_after"] == []
     assert "saved by a session" not in render_why(why(standard, later))
 
@@ -270,3 +270,24 @@ def test_long_list_is_cut_in_text_and_whole_in_json(standard, monkeypatch):
     assert len(result["saved_after"]) == 23
     text = render_why(result)
     assert text.count("  - made-up-") == 20 and "and 3 more. Use --json" in text
+
+
+def test_later_saves_that_look_alike_are_marked_and_come_first(sstore, monkeypatch):
+    def put(claim, subject, line, **kw):
+        source = SourceInput(ref="ops/approvals.md", select={"kind": "lines", "from": line, "to": line})
+        return sstore.capture(selected_input(claim=claim, subject=subject, sources=[source], **kw)).id
+
+    monkeypatch.setenv("TENDMEM_SESSION", "s")
+    rid = put("Run the quick test suite with make test-fast.", "tests/fast", 1)
+    plain = [put("Trees in garden %d grow slowly." % n, "garden/n%d" % n, 2) for n in range(4)]
+    worded = put("Run the quick test suite with npm test.", "ci/fast", 2)
+    cited = put("Somebody decides who may publish.", "ops/who", 1)
+    private = put("Run the quick test suite with make fast.", "ci/private", 1, sensitive=True)
+    result = why(sstore, rid)
+    assert {row["id"]: row["similar"] for row in result["saved_after"]} == {
+        worded: "similar wording", cited: "cites the same text", private: "", **dict.fromkeys(plain, "")}
+    assert [row["id"] for row in result["saved_after"]] == sorted([worded, cited]) + sorted([*plain, private])
+    assert "  - %s | active | similar wording | session s\n" % worded in render_why(result)
+    # Asked from the sensitive side, nothing is compared either.
+    put("Run the quick test suite with make quick.", "ci/last", 1)
+    assert [row["similar"] for row in why(sstore, private)["saved_after"]] == [""]

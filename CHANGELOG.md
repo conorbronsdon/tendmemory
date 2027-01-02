@@ -30,7 +30,8 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   in the same search, for example because source reads ran out.
 - Search finds a word inside Chinese, Japanese and Korean text.
 - `tendmem why` lists the memories a session saved after it loaded the one you
-  ask about, so you can check whether a mistake spread. It reads
+  ask about, so you can check whether a mistake spread. Ones that cite the
+  same text or use similar wording come first. It reads
   [local session history](docs/READ_RECEIPTS.md) and may be incomplete.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
