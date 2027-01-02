@@ -24,6 +24,9 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   heading, at other lines or in a renamed file. One match becomes a proposed
   repair for you to review, with the lines around the text before and now. A
   missing file with no match raises a flag.
+- An optional Claude Code hook shows the memories that cite a file when an agent
+  opens it. It is off unless you add it. See
+  [the adapter guide](adapters/claude-code/README.md#optional-show-memories-when-a-file-is-opened).
 - Recall skips a memory that is too long for the budget and keeps going. It
   names what it left out and says when a skipped match ranked higher.
 - A fresh recall labels a memory when something it depends on was not checked

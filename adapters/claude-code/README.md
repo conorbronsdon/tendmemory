@@ -100,6 +100,45 @@ characters of a command's output, or quotes it, is stamped `untrusted`, and
 `capture --hot` is refused in a session that read anything from outside,
 shell output included.
 
+## Optional: show memories when a file is opened
+
+An agent often doesn't ask for memories. This hook shows the ones that cite a
+file when the agent opens or edits it. Nothing turns it on for you. It needs
+a version of Tend after 0.1.0a2. To use it, merge this into the `hooks` in your settings:
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Read|Edit|Write|NotebookEdit",
+    "hooks": [
+      { "type": "command", "command": "tendmem-file-hook", "timeout": 5 }
+    ]
+  }
+]
+```
+
+If you already have a `PreToolUse` list, add the entry to it. With the plugin,
+or wherever `TENDMEM_STORE` is not set, use
+`tendmem-file-hook --store /path/to/store`.
+
+- It shows each memory once per session, with its claim and read state. It
+  shows one again if that changed or after the conversation is compacted. A
+  subagent is shown its own copy.
+- It says nothing when no memory cites the file. Sensitive memories are left
+  out. One open shows about 2,400 characters at most and says how many more cite
+  the file. The next open shows the next ones.
+- Claude Code adds the text next to the tool's result, so it can shape what the
+  agent does next, not the read or edit that caused it.
+- It never blocks or approves a tool call. If it fails or runs out of time, the
+  agent carries on without it.
+- Each memory shown counts as loaded in your
+  [read receipts](../../docs/READ_RECEIPTS.md). To remember what it showed, the
+  hook keeps digests in `.local/shown/` in the store, outside Git.
+
+On a Windows 11 laptop with 500 memories it added about 0.15 seconds to open a
+file that no memory cites, and about 1 second for one that a memory does. We
+have not yet measured whether it improves an agent's work.
+
 ## Commands
 
 | Command | What it runs |
