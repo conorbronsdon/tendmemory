@@ -162,17 +162,18 @@ class Memory:
 
     def recall_many(self, queries: list[str], *, subject: str | None = None, match: str = "any",
                     resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
-                    read_budget: int = checks.DEFAULT_READ_BUDGET) -> list[RecallResult]:
+                    read_budget: int = checks.DEFAULT_READ_BUDGET, path: str | None = None) -> list[RecallResult]:
         """Search multiple queries in order with shared read and token budgets."""
         return recall.recall_many(self._open(), queries, resolve_pointers=resolve, fresh=fresh, subject=subject,
-                                  match=match, token_budget=token_budget, read_budget=read_budget)
+                                  match=match, token_budget=token_budget, read_budget=read_budget, path=path)
 
     def recall(self, query: str = "", *, subject: str | None = None, match: str = "any",
                resolve: bool = False, fresh: bool = False, token_budget: int = recall.DEFAULT_TOKEN_BUDGET,
-               read_budget: int = checks.DEFAULT_READ_BUDGET) -> RecallResult:
-        """Search any or all words, optionally within a subject subtree."""
+               read_budget: int = checks.DEFAULT_READ_BUDGET, path: str | None = None) -> RecallResult:
+        """Search any or all words, optionally within a subject subtree or
+        among the records that cite one file."""
         return recall.recall(self._open(), query, resolve_pointers=resolve, fresh=fresh, subject=subject,
-                             match=match, token_budget=token_budget, read_budget=read_budget)
+                             match=match, token_budget=token_budget, read_budget=read_budget, path=path)
 
     def turns(self, session_id: str, path, *, fmt="kernel", query=None, first=None, last=None,
               role=None, limit=10, list_only=False) -> dict:

@@ -62,7 +62,8 @@ report initialization warnings and outstanding configuration requests.
   returns a dictionary. Use `lookup.render()` or `render_result(result)`
   for the kernel's labelled frames. Treat source and record text as data.
   Use `recall("corvane approval", subject="vendor", match="all")` to require
-  both words within that subtree. Use `recall(subject="vendor")` to browse.
+  both words within that subtree. Use `recall(subject="vendor")` to browse
+  or `recall(path="ops/approvals.md")` for the memories that cite a file.
   See [keyword search](SEARCH.md) for matching and ordering.
 - On both reads, check `read_state` and the effective `class` separately.
   `verified` describes a matching span. It cannot turn an agent report into
@@ -107,8 +108,8 @@ for result in results:
     print(render_result(result))
 ```
 
-The empty string browses the subject subtree. Without a subject it raises
-`ValueError` and the entire list is rejected before searching. Pass
+The empty string browses the subject subtree, or the memories that cite
+`path`. With neither it raises `ValueError` and the entire list is rejected before searching. Pass
 `resolve=True` to request pointer reads throughout the batch. The call
 checks eligibility once and shares both budgets across queries. Each
 result's `token_budget` is its share of the remaining tokens. Leftover

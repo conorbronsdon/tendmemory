@@ -1939,7 +1939,23 @@ class Store:
         return next((rid for rid, _ in self.retracted_claims(claim)), None)
 
     def retracted_claims(self, claim):
-        """(id, record) of each retracted record in history/ that held this claim.
+        """(id, record) of each retracted record in history/ that held this claim."""
+        return self._history_claims(claim, "retracted")
+
+    def superseded_claim_note(self, claim):
+        """A warning when a replaced record held this claim, or None. A note
+        and never a refusal: a fact can change back."""
+        found = next(self._history_claims(claim, "superseded"), None)
+        if found is None:
+            return None
+        rid, record = found
+        successor = record.get("superseded_by")
+        return ("a replaced record (%s) held this claim until %s%s. Check that it is true again before relying on it"
+                % (rid, record.get("valid_to") or "it was replaced",
+                   "; %s replaced it" % successor if isinstance(successor, str) else ""))
+
+    def _history_claims(self, claim, status):
+        """(id, record) of each history/ record with this status and claim.
         Compared after textsafe.fold: NFKC, case folded, zero-width and
         bidirectional characters removed, whitespace collapsed."""
         from .proposals import plain_file
@@ -1958,7 +1974,7 @@ class Store:
                 record, _ = split_record_file(self._read_record_text(p))
             except (OSError, UnicodeDecodeError, RecordFileError):
                 continue
-            if (isinstance(record, dict) and record.get("status") == "retracted"
+            if (isinstance(record, dict) and record.get("status") == status
                     and isinstance(record.get("claim"), str)
                     and fold(record["claim"]) == want):
                 yield record.get("id") if isinstance(record.get("id"), str) else p.stem, record
@@ -2451,6 +2467,10 @@ class Store:
                 # transcript putting the same claim back.
                 raise CaptureRejected("a retracted record (%s) held this claim; it is not captured again. "
                                       "Nothing was written." % retracted)
+            if not sensitive:
+                note = self.superseded_claim_note(record["claim"])
+                if note:
+                    warnings = warnings + [note]
             if (record.get("retrieval") or {}).get("hot") is True:
                 from .hotset import check_capture
 

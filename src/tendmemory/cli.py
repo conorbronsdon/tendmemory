@@ -363,18 +363,18 @@ def cmd_recall(args) -> int:
             raise StoreError("expected a UTF-8 JSON list of queries on stdin, up to 2 MiB") from None
         results = recall_many(store, queries, resolve_pointers=args.resolve, fresh=args.fresh,
                               token_budget=args.budget, read_budget=args.read_budget,
-                              subject=args.subject, match=args.match)
+                              subject=args.subject, match=args.match, path=args.path)
         _json_out([r.as_json() for r in results])
         return 0
     if args.hot:
         if args.fresh:
             raise StoreError("--fresh cannot be combined with --hot")
-        if args.subject is not None or args.match != "any":
-            raise StoreError("--hot cannot be combined with subject or match filters")
+        if args.subject is not None or args.path is not None or args.match != "any":
+            raise StoreError("--hot cannot be combined with subject, path or match filters")
         return _hot(store, args)
     result = recall(store, " ".join(args.query), resolve_pointers=args.resolve, fresh=args.fresh,
                     token_budget=args.budget, read_budget=args.read_budget,
-                    subject=args.subject, match=args.match)
+                    subject=args.subject, match=args.match, path=args.path)
     if args.json:
         _json_out(result.as_json())
     else:
@@ -1257,6 +1257,8 @@ def _add_recall(sub) -> None:
     s.add_argument("--batch", action="store_true",
                    help="with --json, read 1 to 32 queries as a JSON array on stdin. Budgets cover the whole batch")
     s.add_argument("--subject", metavar="PREFIX", help="search within one subject subtree")
+    s.add_argument("--path", metavar="FILE",
+                   help="only memories that cite this file, given from the source root or as an absolute path")
     s.add_argument("--match", choices=("any", "all"), default="any", help="match any or all query words")
     s.add_argument("--hot", action="store_true",
                    help="load the hot set through the kernel (session start); takes no query")

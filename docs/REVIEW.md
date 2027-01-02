@@ -258,6 +258,16 @@ the replacement too, since the replacement still cites its unchanged spans
 curator again for a fresh proposal; a follow-up flag needs an existing
 record, so `--follow-up` does not apply to an add.
 
+## Repair a memory whose file moved
+
+Propose an `amend` whose evidence selects the same text at its new path.
+When the cited file no longer exists and the new text has the stored digest,
+the proposal replaces the old source with the new one. A `source_changed` condition
+that named the old file follows it. The review says which file replaces
+which, and apply refuses if the old file has come back since. If the text differs, or the old file is still there, the new source is
+added beside the old one as before. A pointer keeps the target it reads: use
+`repoint` to change that.
+
 ## Recheck a conflict
 
 A forced pass can replace a stale flag by raising another flag covering

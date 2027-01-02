@@ -58,6 +58,10 @@ one. Three of those are planted wrong claims. The other eight leave out of
 the quote something the claim rightly says, usually a date or a release
 number. Run `python eval/tools/claim_details.py` in a checkout to list them.
 
+If a replaced memory once held the same claim, the plan includes a
+`warning` that names it and its replacement. A fact can change back, so this
+does not block you. Check the source before you accept.
+
 If the claim is correct, copy the **Review SHA256** from the last line,
 replace both placeholders below and type the phrase shown at the terminal.
 The prompt displays the reviewed material again. Press Enter without typing

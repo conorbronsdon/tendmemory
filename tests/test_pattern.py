@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import basic_input, commit_files
+from conftest import basic_input, commit_files, git
 from tendmemory import curate, gate, pattern, review
 from tendmemory import proposals as proposals_module
 from tendmemory.cli import main
@@ -894,6 +894,31 @@ def test_a_unicode_only_rename_does_not_evade_a_rejection(pstore, src, before, a
     result = curate.curate(pstore, "pattern", proposals=[add(evidence=[
         heading("notes/%s-%s.md" % (after, n)) for n in "ab"])])
     assert not result.items and "check 7" in result.rejected[0]["reasons"][0]
+
+
+def test_an_accent_is_stored_as_git_lists_it(pstore, src):
+    # On disk a letter and a mark. macOS opens the file by either spelling
+    # and Git lists the composed one; elsewhere those are two names.
+    split, composed = "notes/cafe\u0301-%s.md", "notes/caf\u00e9-%s.md"
+    commit_files(src, {split % n: NOTES["notes/session-%s.md" % n] for n in "ab"})
+    mac = (src / (composed % "a")).exists()
+    run = curate.curate(pstore, "pattern", proposals=[add(evidence=[heading((composed if mac else split) % n)
+                                                                    for n in "ab"])])
+    stored = [e["ref"] for e in run.items[0]["evidence"]]
+    assert stored == [(composed if mac else split) % n for n in "ab"]
+    listed = git(src, "-c", "core.quotepath=off", "ls-files", "-z", "notes").split("\0")
+    assert set(stored) <= set(listed)
+
+
+def test_a_composed_name_is_used_only_for_the_same_file(pstore, src, monkeypatch):
+    from tendmemory import gate
+
+    ref = "notes/cafe\u0301.md"
+    commit_files(src, {ref: "x"})
+    monkeypatch.setattr(gate, "_same_file", lambda a, b: True)    # as on macOS
+    assert gate._canonical_ref(pstore, ref) == "notes/caf\u00e9.md"
+    monkeypatch.setattr(gate, "_same_file", lambda a, b: False)   # two files, as Linux allows
+    assert gate._canonical_ref(pstore, ref) == ref
 
 
 def test_subjects_that_slug_alike_get_distinct_ids(pstore):

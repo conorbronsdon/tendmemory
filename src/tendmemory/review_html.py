@@ -151,7 +151,9 @@ def _after(item, records):
     if action == "amend" and "depends_on" in item:
         return _text(review.dependency_preview(records[item["target"]], item))
     if action == "amend":
-        return "Keep this claim and update its sources using the evidence below."
+        return "Keep this claim and update its sources using the evidence below." + "".join(
+            f" <code>{_text(old)}</code> is gone, so <code>{_text(new)}</code> replaces it."
+            for old, new in review.moves_notice(item))
     if action == "retract":
         return f'Retract this claim ({_text(item["kind"])}).'
     if action == "merge":

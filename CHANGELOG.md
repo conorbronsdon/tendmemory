@@ -13,9 +13,19 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - `tendmem lint` suggests rewording a rule that opens with a bare "No:". In one
   project's test, agents broke a rule worded that way more often than the same
   rule without the prefix. Tend has not reproduced that.
+- Recall names the file and place to check when a source changed or can't be
+  read. `recall --path FILE` lists the memories that cite a file.
+- Capture warns when a claim was already replaced by a newer memory. An
+  approved repair replaces the old path of a file that moved.
+- Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
+
+### Fixed
+
+- On macOS, `impact`, `ci report` and `check --since` no longer miss a changed
+  file when its name on disk spells an accent as a letter and a mark.
 
 ## 0.1.0a2 (2027-01-01)
 

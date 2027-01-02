@@ -230,6 +230,9 @@ def _plan(store, name):
     detail = note(record["claim"], [(span, s["ref"], s["select"]) for span, s in zip(spans, record["sources"])], given)
     if detail:
         plan["claim_details"] = detail
+    replaced = store.superseded_claim_note(record["claim"])
+    if replaced:
+        plan["warning"] = replaced
     plan["review_sha256"] = digest(plan)
     return plan, text
 

@@ -46,7 +46,7 @@ RESOLUTION_HELP = ("original (unchanged target), or retract:never_true, retract:
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 # Fields the kernel adds to an item that are not part of a proposal's own
 # shape; stripped before an item goes back through the gate.
-_KERNEL_ONLY = ("gate", "origin", "held_for_person", "review_tier")
+_KERNEL_ONLY = ("gate", "origin", "held_for_person", "review_tier", "moves")
 
 
 def _err(msg):
@@ -387,6 +387,79 @@ def _as_source(e: dict) -> dict:
     return src
 
 
+def _gone(path) -> bool:
+    """No file there. A folder that cannot be read is not an answer."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _moved_source(store, record: dict, sources: list, src: dict):
+    """The index of the one source whose file is gone and whose cited text
+    src now holds elsewhere, or None. The stored digest has to match, so
+    different text is always an added source. A pointer keeps the target it
+    reads; `repoint` changes that."""
+    root = store.source_root(remote_sources=False)
+    pointer = record.get("pointer") if isinstance(record.get("pointer"), dict) else {}
+    found = []
+    for i, old in enumerate(sources):
+        if old.get("sha256") != src.get("sha256") or old.get("ref") in (src["ref"], pointer.get("ref")):
+            continue
+        path, _ = root.path_for(old.get("ref"))
+        if path is not None and _gone(path):
+            found.append(i)
+    return found[0] if len(found) == 1 else None
+
+
+def _follow_move(record: dict, was: str, now: str, sources: list) -> dict:
+    """Conditions that name the old file name the new one, once no source
+    cites the old file any more."""
+    conditions = record.get("invalidated_if")
+    if any(s.get("ref") == was for s in sources) or not isinstance(conditions, list):
+        return record
+    return dict(record, invalidated_if=[
+        dict(c, ref=now) if isinstance(c, dict) and c.get("ref") == was else c for c in conditions])
+
+
+def amend_sources(store, record: dict, evidence: list, reviewed=None) -> tuple:
+    """(record with the amend's sources, [[old file, new file], ...]).
+
+    The gate calls this without `reviewed` when the amend is proposed, and
+    keeps the moves in the item, so the person reviews them and the item's
+    digest covers them. Apply passes them back: it replaces those files and no
+    others, and refuses if one of them is no longer a move."""
+    updated, sources, moves = record, [dict(s) for s in record.get("sources") or []], []
+    for e in evidence:
+        src = _as_source(e)
+        same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
+        if any(sources[i].get("select") == src.get("select") for i in same):
+            continue
+        moved = None
+        if not same and (reviewed is None or any(new == src["ref"] for _, new in reviewed)):
+            moved = _moved_source(store, record, sources, src)
+        if same:
+            sources[same[0]] = src     # a repaired selector on the same locator
+        elif moved is not None:
+            was, sources[moved] = sources[moved]["ref"], src
+            updated = _follow_move(updated, was, src["ref"], sources)
+            moves.append([was, src["ref"]])
+        else:
+            sources.append(src)
+    if reviewed is not None and moves != reviewed:
+        raise Refused("a file this amend replaces is back, or changed since review; run the curator again and "
+                      "review the new proposal")
+    return dict(updated, sources=sources), moves
+
+
+def moves_notice(item: dict) -> list:
+    """What an amend replaces, as the gate recorded it: [(old, new)]."""
+    return [tuple(pair) for pair in item.get("moves") or []]
+
+
 def _wording_notice(store, item: dict) -> tuple:
     """(text, shown) for a person who confirms a correction's wording: the
     claim and the sources it rests on, escaped, inside the person check
@@ -698,17 +771,9 @@ def plan_writes(store, item: dict, shown: dict, run: str, confirmation=None) -> 
             updated.pop("depends_on", None)
         out.append((path, render_record_file(_check_record(store, updated, body), body)))
     elif action == "amend":
-        sources = [dict(s) for s in record.get("sources") or []]
-        for e in item.get("evidence") or []:
-            src = _as_source(e)
-            same = [i for i, s in enumerate(sources) if s.get("ref") == src["ref"]]
-            if any(sources[i].get("select") == src.get("select") for i in same):
-                continue
-            if same:
-                sources[same[0]] = src     # a repaired selector on the same locator
-            else:
-                sources.append(src)
-        out.append((path, render_record_file(_check_record(store, dict(record, sources=sources), body), body)))
+        # `shown` is the reviewed item: the gate does not carry its own stamp.
+        updated, _ = amend_sources(store, record, item.get("evidence") or [], shown.get("moves") or [])
+        out.append((path, render_record_file(_check_record(store, updated, body), body)))
     elif action in ("supersede", "repoint"):
         problem = gt.successor_dates_problem(record, item, today)
         if problem:
@@ -1234,6 +1299,8 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         from .bind_json import summary
 
         lines.append("  " + summary(item))
+    for old, new in moves_notice(item):
+        lines.append("  %s is gone, so %s replaces it as a source" % (old, new))
     if "depends_on" in item:
         record = preview_record(store, item["target"], item["base_sha256"])
         lines.append("  " + dependency_preview(record, item))
