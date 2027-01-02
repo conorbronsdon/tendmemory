@@ -1,8 +1,9 @@
 """Local, untracked session history (MODULES section 17).
 
-The history answers which sessions were served a record. It confers no
-authority. A receipt is optional: a missing identity, a private session or
-an unavailable local log must never turn a read into a failure.
+The history answers which sessions were served a record, and what each one
+saved after that. It confers no authority. A receipt is optional: a missing
+identity, a private session or an unavailable local log must never turn a
+read or a save into a failure.
 """
 from __future__ import annotations
 
@@ -76,8 +77,31 @@ def record_load(store, served, *, session_id=None):
         pass  # Optional local history. Do not print a path or session id.
 
 
+def record_save(store, rid):
+    """Append the id of a memory this session just saved, as a record or an
+    inbox draft. Its place among the loads is the only order kept: no time,
+    and no content, so a sensitive id needs no separate rule."""
+    if not store.logs_saves or not store.config["modules"].get("read-receipts"):
+        return
+    sid = session.identity()[1]
+    if not _usable(sid):
+        return
+    try:
+        row = json.dumps({"id": rid, "saved": True}, separators=(",", ":")) + "\n"
+        _append(store, _directory(store) / (sid + ".jsonl"), row.encode("ascii"))
+    except (OSError, StoreError, ValueError):
+        pass  # The memory is already committed. Never report that as a failure.
+
+
 def rows(path, *, limit=None):
-    """One validated receipt per complete line, None for a damaged row."""
+    """One validated load per complete line, None for a damaged row."""
+    for row in _events(path, limit=limit):
+        if row is None or "saved" not in row:
+            yield row
+
+
+def _events(path, *, limit=None):
+    """Loads and saves in the order this session made them."""
     with path.open("rb") as stream:
         # A complete receipt is under 256 bytes. Bound memory even for
         # a damaged file, skipping all of a long or interrupted row.
@@ -102,8 +126,10 @@ def rows(path, *, limit=None):
                 row = None
             if not isinstance(row, dict) or not valid_id(row.get("id")):
                 yield None
-            elif set(row) == {"id"} or (set(row) == {"id", "digest"} and isinstance(row["digest"], str)
-                                        and re.fullmatch("[0-9a-f]{64}", row["digest"])):
+            elif set(row) == {"id"} or (set(row) == {"id", "saved"} and row["saved"] is True):
+                yield row
+            elif (set(row) == {"id", "digest"} and isinstance(row["digest"], str)
+                  and re.fullmatch("[0-9a-f]{64}", row["digest"])):
                 yield row
             else:
                 yield None
@@ -142,3 +168,24 @@ def sessions_for(store, rid):
     except (OSError, StoreError, ValueError):
         return []
     return sorted(sessions)
+
+
+def saved_after(store, rid):
+    """{record id: sessions that saved it after they loaded or saved `rid`}.
+    Order within one file is the order of the calls. It cannot show that the
+    later memory used the earlier one."""
+    found = {}
+    try:
+        for path in local_logs(store):
+            try:
+                seen = False
+                for row in _events(path):
+                    if row and row["id"] == rid:
+                        seen = True
+                    elif row and seen and "saved" in row:
+                        found.setdefault(row["id"], set()).add(path.stem)
+            except (OSError, ValueError):
+                continue
+    except (OSError, StoreError, ValueError):
+        return {}
+    return {other: sorted(found[other]) for other in sorted(found)}

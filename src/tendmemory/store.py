@@ -2262,6 +2262,7 @@ class Store:
             record["created_by"]["principal"] = cfg_["principal"]
         return record, inp.body or "", warnings
 
+    logs_saves = True  # False where the environment may not name the caller's session (mcp.py)
     _shared_root = None   # set by shared_reads() for one read call
 
     @contextlib.contextmanager
@@ -2516,6 +2517,9 @@ class Store:
                 raise
             if sealed is not None:
                 warnings = warnings + sealed.notes
+            from .read_receipts import record_save
+
+            record_save(self, record["id"])
             return CaptureResult(record["id"], path, inbox, warnings)
 
     @staticmethod

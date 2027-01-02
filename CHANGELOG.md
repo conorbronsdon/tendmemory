@@ -29,6 +29,9 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - A fresh recall labels a memory when something it depends on was not checked
   in the same search, for example because source reads ran out.
 - Search finds a word inside Chinese, Japanese and Korean text.
+- `tendmem why` lists the memories a session saved after it loaded the one you
+  ask about, so you can check whether a mistake spread. It reads
+  [local session history](docs/READ_RECEIPTS.md) and may be incomplete.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.

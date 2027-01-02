@@ -162,7 +162,9 @@ def test_requests_are_opt_in_and_cannot_integrate(sstore, monkeypatch):
     monkeypatch.setattr(sidecar, "open_entry", lambda *_: pytest.fail("opened sidecar"))
     read(session, "capture", error=True, **dict(args, claim="Contact me at test@example.com."))
     assert not list((sstore.root / "inbox").glob("*.json"))
+    monkeypatch.setenv("TENDMEM_SESSION", "inherited")  # One server can outlive or span sessions.
     draft = json.loads(read(session, "capture", **args))["draft"]
+    assert not (sstore.root / ".local" / "reads").exists()
     assert (sstore.root / "inbox" / (draft + ".json")).is_file()
     assert not list(sstore.iter_eligible())
     assert sstore.config["writers"] == "one"

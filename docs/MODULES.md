@@ -890,7 +890,8 @@ not derived data, because it cannot be rebuilt, and it is lost with the
 machine. `why <id>` reads it to answer "which sessions loaded this", and an
 adapter can add a `Memory-Read: id@digest` trailer to a commit so the
 question can be asked of a change later. Sensitive records appear by opaque
-id only.
+id only. A capture appends its id to the same file, so `why` can also list what
+a session saved after it loaded a record. That order is not evidence of use.
 
 **ci.** A pre-push hook and a GitHub Action around `impact --ci` and
 `check --since`. The report is markdown for a pull request comment: each
