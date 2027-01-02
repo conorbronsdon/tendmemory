@@ -108,7 +108,9 @@ jobs:
         run: |
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           if ! grep -qxF "$GITHUB_REF_NAME" <<< "$releases"; then
-            python ci/release_plan.py notes > "$RUNNER_TEMP/notes.md"
+            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+              --jq '.[].ref | ltrimstr("refs/tags/")')
+            python ci/release_plan.py notes <<< "$tags" > "$RUNNER_TEMP/notes.md"
             case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) kind=--prerelease ;; *) kind=--latest ;; esac
             gh release create "$GITHUB_REF_NAME" --verify-tag "$kind" \
               --title "tendmemory ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"

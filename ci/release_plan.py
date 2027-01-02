@@ -5,7 +5,9 @@ dated heading in CHANGELOG.md. The release workflow also checks that it has no
 tag yet. See docs/RELEASE.md.
 
     python ci/release_plan.py version   prints the version, or nothing
-    python ci/release_plan.py notes     prints that version's release notes
+    python ci/release_plan.py notes     prints that version's release notes;
+                                        takes the existing tags, one per line,
+                                        on standard input
 
 Needs Python 3.11 or later.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import re
 import sys
 import tomllib
+from collections.abc import Collection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,8 +26,11 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
 HEADING = re.compile(r"^## (\S+)(?: \((\d{4}-\d{2}-\d{2})\))?\s*$", re.M)
 
 
-def plan(root: Path) -> tuple[str, str]:
-    """Return the version to release and its notes, or the reason there is none."""
+def plan(root: Path, tags: Collection[str] = ()) -> tuple[str, str]:
+    """Return the version to release and its notes, or the reason there is none.
+
+    The notes link to the changes since the newest older version in tags.
+    """
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     version = pyproject["project"]["version"]
     if not VERSION.fullmatch(version):
@@ -40,8 +46,8 @@ def plan(root: Path) -> tuple[str, str]:
         notes = text[heading.end():later.start() if later else len(text)].strip()
         if not notes:
             return "", f"CHANGELOG.md says nothing about {version}"
-        # An entry without a date was never released, so it has no tag.
-        previous = next((h[1] for h in headings[i + 1:] if h[2]), None)
+        # A dated entry may still have no tag, if its release never happened.
+        previous = next((h[1] for h in headings[i + 1:] if f"v{h[1]}" in tags), None)
         if previous:
             notes += (f"\n\n[All changes since {previous}]"
                       f"({REPO}/compare/v{previous}...v{version})")
@@ -53,7 +59,8 @@ def main(argv: list[str]) -> int:
     if argv not in (["version"], ["notes"]):
         print(__doc__, file=sys.stderr)
         return 2
-    version, detail = plan(ROOT)
+    tags = sys.stdin.read().split() if argv == ["notes"] else []
+    version, detail = plan(ROOT, tags)
     if not version:
         print(f"no release: {detail}", file=sys.stderr)
         return 1 if argv == ["notes"] else 0
