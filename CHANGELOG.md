@@ -7,6 +7,12 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 
 ### Added
 
+- Capture warns when a claim states a number, date, version or code name that
+  the text it cites does not contain. The inbox and `tendmem review` show the
+  same note. It never refuses a record. See [the inbox guide](docs/INBOX.md).
+- `tendmem lint` suggests rewording a rule that opens with a bare "No:". In one
+  project's test, agents broke a rule worded that way more often than the same
+  rule without the prefix. Tend has not reproduced that.
 - Recall names the file and place to check when a source changed or can't be
   read. `recall --path FILE` lists the memories that cite a file.
 - Capture warns when a claim was already replaced by a newer memory. An

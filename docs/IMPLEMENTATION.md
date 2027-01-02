@@ -51,6 +51,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/checking.py` | `check` and `impact` |
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
+| `src/tendmemory/claim_details.py` | The note naming numbers, dates, versions and code names a claim states and its cited text lacks |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
@@ -67,6 +68,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/export.py` | The export bundle, and `bundle_from_files` for record files outside any store |
 | `src/tendmemory/restore.py` | Restore into an empty store: bundle checks, the authority guard, the all or nothing write |
 | `src/tendmemory/evalsupport.py` | `restore_fixture`: loads a committed eval fixture into a new store through restore |
+| `eval/tools/claim_details.py` | Counts how often that note appears on the example and eval records |
 | `eval/tools/fixture_bundle.py` | Writes an eval fixture's store as a bundle file, by manifest name or path |
 | `src/tendmemory/hotset.py` | The hot set: `.derived/INDEX.md`, regenerated on every load, its budget, `recall --hot` |
 | `src/tendmemory/session.py` | Capture's per-session off switch |

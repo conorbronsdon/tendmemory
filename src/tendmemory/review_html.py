@@ -211,6 +211,7 @@ def _item(store, item, decision, ancestors):
     lines.append(f'<div class="grid"><section><h3>Before</h3><blockquote>{_text(before["claim"])}</blockquote>'
                  f'<small>{_text(before["subject"])}</small></section>'
                  f'<section><h3>Proposed result</h3>{_after(proposed, records)}</section></div>')
+    lines += _claim_note(store, item)
     for cite in item.get("cites", []):
         rid = cite["id"]
         if rid != item["target"]:
@@ -226,6 +227,11 @@ def _item(store, item, decision, ancestors):
     if not item["evidence"]:
         lines.append("<p>No source evidence attached.</p>")
     return "".join(lines) + "</article>"
+
+
+def _claim_note(store, item) -> list:
+    detail = review.claim_note(store, item)
+    return [f'<p><strong>Check · {_text(detail)}</strong></p>'] if detail else []
 
 
 def _add_item(store, item, decision):
@@ -244,6 +250,7 @@ def _add_item(store, item, decision):
                  f'<section><h3>Proposed result</h3><blockquote>{_text(payload["claim"])}</blockquote>'
                  f'<small>{_text(payload["subject"])} · {_text(payload.get("type", "semantic"))}</small>'
                  f'</section></div>')
+    lines += _claim_note(store, item)
     if item.get("reasoning"):
         lines.append(f'<h3>Rationale · not evidence</h3><blockquote>{_text(item["reasoning"])}</blockquote>')
     for evidence in item["evidence"]:
