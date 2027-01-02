@@ -151,6 +151,9 @@ def _require_enabled(store):
 
 
 class _MCPStore(Store):
+    # The session id in this process's environment may not be the caller's.
+    logs_saves = False
+
     def _require_receipted_config(self):
         super()._require_receipted_config()
         # Recheck the module after the writer acquires the store lock.

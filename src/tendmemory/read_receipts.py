@@ -81,7 +81,7 @@ def record_save(store, rid):
     """Append the id of a memory this session just saved, as a record or an
     inbox draft. Its place among the loads is the only order kept: no time,
     and no content, so a sensitive id needs no separate rule."""
-    if not store.config["modules"].get("read-receipts"):
+    if not store.logs_saves or not store.config["modules"].get("read-receipts"):
         return
     sid = session.identity()[1]
     if not _usable(sid):
