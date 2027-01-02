@@ -62,6 +62,15 @@ If a replaced memory once held the same claim, the plan includes a
 `warning` that names it and its replacement. A fact can change back, so this
 does not block you. Check the source before you accept.
 
+When `similar_memories` appears, it lists up to three memories that cite the
+same text or share many of the claim's words, whatever their subject. Each
+entry says whether that memory is active or was replaced, and why it is
+listed. Use it to spot a repeat or a conflict that a different subject would
+hide. It is for your information: it refuses nothing, and the review digest
+does not cover it. Similar words do not mean the claims agree, a reworded
+repeat can be missed, and sensitive memories are never listed.
+[Guided capture](SELECTORS.md) prints the same list before you save.
+
 If the claim is correct, copy the **Review SHA256** from the last line,
 replace both placeholders below and type the phrase shown at the terminal.
 The prompt displays the reviewed material again. Press Enter without typing

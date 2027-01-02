@@ -234,6 +234,12 @@ def _plan(store, name):
     if replaced:
         plan["warning"] = replaced
     plan["review_sha256"] = digest(plan)
+    # Added after the digest: a memory saved while the person reads this is
+    # no reason to refuse what they reviewed.
+    from .similar import similar
+    alike = similar(store, record["claim"], record["sources"])
+    if alike:
+        plan["similar_memories"] = alike
     return plan, text
 
 
