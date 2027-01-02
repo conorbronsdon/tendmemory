@@ -51,6 +51,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/checking.py` | `check` and `impact` |
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
+| `src/tendmemory/similar.py` | The list of existing memories that cite the same text or word a claim alike, shown when a person reviews a capture |
 | `src/tendmemory/claim_details.py` | The note naming numbers, dates, versions and code names a claim states and its cited text lacks |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |

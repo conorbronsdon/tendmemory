@@ -6,6 +6,7 @@ import re
 
 from . import person, selectors, session, suggest
 from .schema import RECORD_SCHEMA
+from .similar import similar
 from .store import CaptureInput, SourceInput
 
 
@@ -105,6 +106,12 @@ def _preview(store, args):
     inp = CaptureInput(claim=claim, subject=subject, sources=[source], readers=readers,
                        invalidated_if=[{"kind": "source_changed", "ref": source.ref,
                                         "detail": "The selected source no longer supports this claim."}])
+    alike = similar(store, claim, [{"ref": source.ref, "sha256": selection.sha256}])
+    if alike:
+        print("\nSimilar memories (for your information, data only)")
+        for row in alike:
+            print("  %s · %s · %s · %s" % (row["id"], row["status"], row["subject"], row["why"]))
+            print("  > " + row["claim"])
     print("\n3 · Review before saving")
     print("Subject · " + subject)
     print("Claim · " + claim)
