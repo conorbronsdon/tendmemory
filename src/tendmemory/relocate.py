@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from . import selectors as sel
 from .checks import BUDGET_SPENT
-from .reader import _git_bytes
+from .credentials import find_credentials
+from .reader import _git_bytes, read_at
 
 MAX_HOPS = 5            # renames followed from one missing file
 MAX_LINE_WORK = 200_000  # lines hashed while sliding one range over one file
 MAX_PLACES = 5          # places named when there are several
+MAX_COMMITS = 20        # commits searched for the text at its old place
+NEARBY = 2              # lines shown on each side of the cited text
+MAX_SHOWN = 160         # characters shown of one such line
 _NO_BLOB = "0" * 40
 
 
@@ -72,12 +76,17 @@ def same_bytes(root, ref: str) -> list:
     return sorted(found)
 
 
+def _folder(root, ref):
+    """The nearest folder of a file that still exists, or None. Git runs from
+    there, so a source root holding several repositories works as one that is
+    a repository."""
+    folder = next((p for p in (root.root / ref).parents if p.is_dir()), None)
+    return folder if folder is not None and folder.is_relative_to(root.root) else None
+
+
 def _renamed_to(root, ref) -> list:
-    # Git runs from the nearest folder that still exists, so a source root
-    # holding several repositories works as one that is a repository.
-    path = root.root / ref
-    folder = next((p for p in path.parents if p.is_dir()), None)
-    if folder is None or not folder.is_relative_to(root.root):
+    path, folder = root.root / ref, _folder(root, ref)
+    if folder is None:
         return []
     top = _git_bytes(folder, "rev-parse", "--show-toplevel")
     if top.returncode:
@@ -123,3 +132,74 @@ def places(root, source: dict):
 
 def describe(ref: str, select: dict) -> str:
     return "%s in %s" % (sel.describe(select), ref)
+
+
+def text_before(root, source: dict):
+    """The newest committed text of a source's file in which its selector
+    still found the cited text, or None. The path passes the checks a read of
+    the current file does, so history is never read through a link."""
+    if root.path_for(source["ref"])[0] is None or root.link_problem(source["ref"]):
+        return None
+    folder = _folder(root, source["ref"])
+    if folder is None:
+        return None
+    name = (root.root / source["ref"]).relative_to(folder).as_posix()
+    log = _git_bytes(folder, "log", "--no-show-signature", "--format=%H", "-n", str(MAX_COMMITS), "--", name)
+    for commit in log.stdout.decode("ascii", "replace").split():
+        read = read_at(folder, commit, name)
+        if read.ok:
+            found = sel.select(read.text, source["select"], source["ref"])
+            if found.ok and found.sha256 == source["sha256"]:
+                return read.text
+    return None
+
+
+def _extent(text: str, select: dict, ref: str):
+    """(first line, line after the last) of what a selector finds, or None
+    when it has no one place in the text."""
+    found = sel.select(text, select, ref)
+    if not found.ok or not found.span:
+        return None
+    if select["kind"] == "lines":
+        return select["from"] - 1, select["to"]
+    if select["kind"] == "heading":
+        lines = text.split("\n")
+        want = " ".join(select["heading"].split(None, 1)) if select["heading"].lstrip().startswith("#") else (
+            select["heading"].strip())
+        at = next((i for i, level, name in sel._headings(lines)
+                   if want in (name, "%s %s" % ("#" * level, name))), len(lines))
+        start = next((i for i in range(at + 1, len(lines)) if lines[i].strip()), None)
+        return None if start is None else (start, start + found.span.count("\n") + 1)
+    at = text.find(found.span)
+    if at < 0 or text.find(found.span, at + 1) >= 0:
+        return None
+    start = text.count("\n", 0, at)
+    return start, start + found.span.count("\n") + 1
+
+
+def surroundings(text: str, select: dict, ref: str) -> list:
+    """The headings a source's text sits under and the nearest lines on each
+    side, with the text itself left out. The digest covers none of this, so a
+    person compares it to see whether the text still means the same."""
+    if select["kind"] == "whole":
+        return ["(the whole file is cited)"]
+    if find_credentials(text):
+        return ["(not shown: the file holds something shaped like a credential)"]
+    text = sel.normalize_newlines(text)
+    extent = _extent(text, select, ref)
+    if extent is None:
+        return ["(not shown: the text has no single place in the file)"]
+    lines, (start, end) = text.split("\n"), extent
+    under = []
+    if select["kind"] == "heading" or ref.lower().endswith((".md", ".markdown", ".mdx")):
+        for i, level, name in sel._headings(lines):
+            if i < start:
+                under = [h for h in under if h[0] < level] + [(level, name)]
+    before = [ln for ln in lines[:start] if ln.strip()][-NEARBY:]
+    after = [ln for ln in lines[end:] if ln.strip()][:NEARBY]
+    return (["Under: " + _short(" > ".join(name for _, name in under))] if under else []) + [
+        _short(ln) for ln in before] + ["[the cited text]"] + [_short(ln) for ln in after]
+
+
+def _short(line: str) -> str:
+    return line if len(line) <= MAX_SHOWN else line[:MAX_SHOWN] + "..."

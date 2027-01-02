@@ -19,7 +19,8 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   approved repair replaces the old path of a file that moved.
 - `tendmem curate rot` looks for cited text that moved, under a renamed
   heading, at other lines or in a renamed file. One match becomes a proposed
-  repair for you to review. A missing file with no match raises a flag.
+  repair for you to review, with the lines around the text before and now. A
+  missing file with no match raises a flag.
 - Recall skips a memory that is too long for the budget and keeps going. It
   names what it left out and says when a skipped match ranked higher.
 - A fresh recall labels a memory when something it depends on was not checked
