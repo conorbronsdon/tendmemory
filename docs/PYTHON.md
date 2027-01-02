@@ -108,8 +108,8 @@ for result in results:
     print(render_result(result))
 ```
 
-The empty string browses the subject subtree. Without a subject it raises
-`ValueError` and the entire list is rejected before searching. Pass
+The empty string browses the subject subtree, or the memories that cite
+`path`. With neither it raises `ValueError` and the entire list is rejected before searching. Pass
 `resolve=True` to request pointer reads throughout the batch. The call
 checks eligibility once and shares both budgets across queries. Each
 result's `token_budget` is its share of the remaining tokens. Leftover

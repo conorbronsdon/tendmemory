@@ -62,7 +62,7 @@ _SHORT_ROOT = re.compile(r"[^aeiouy]*[aeiouy][^aeiouwxy]")
 
 # Han, kana and Hangul: scripts written without a space at every word break.
 _UNSPACED = re.compile("[\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
-                       "\uac00-\ud7a3\uf900-\ufaff\U00020000-\U0003ffff]+")
+                       "\uac00-\ud7a3\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]+")
 
 
 def _pieces(run: str) -> list[str]:

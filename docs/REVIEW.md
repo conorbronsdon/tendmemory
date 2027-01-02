@@ -262,9 +262,9 @@ record, so `--follow-up` does not apply to an add.
 
 Propose an `amend` whose evidence selects the same text at its new path.
 When the cited file no longer exists and the new text has the stored digest,
-apply replaces the old source with the new one. A `source_changed` condition
-that named the old file follows it. The review page says which file replaces
-which. If the text differs, or the old file is still there, the new source is
+the proposal replaces the old source with the new one. A `source_changed` condition
+that named the old file follows it. The review says which file replaces
+which, and apply refuses if the old file has come back since. If the text differs, or the old file is still there, the new source is
 added beside the old one as before. A pointer keeps the target it reads: use
 `repoint` to change that.
 

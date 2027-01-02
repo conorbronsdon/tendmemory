@@ -85,7 +85,7 @@ for (const row of batch) {
 }
 ```
 
-The empty string browses the subtree and requires a `subject`. Invalid
+The empty string browses and requires a `subject` or a `path`. Invalid
 queries reject the entire batch. Repeated queries and empty results keep
 their positions. Each query gets an equal share of the remaining tokens
 in `row.token_budget`. Unused tokens carry forward. Source checks and

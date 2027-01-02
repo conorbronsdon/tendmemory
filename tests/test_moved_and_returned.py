@@ -12,14 +12,14 @@ from test_apply import APPROVED, at_terminal, item_ids, mstore, supersede_run  #
 # ------------------------------------------------------------ a moved file
 
 
-def move(store, src, text=REGISTER, keep_old=False, **over):
+def move(store, src, text=REGISTER, keep_old=False, names=("ops/register.md",), **over):
     rid = store.capture(selected_input(**over)).id
     if not keep_old:
         (src / "ops/approvals.md").unlink()
-    write_files(src, {"ops/register.md": text})
+    write_files(src, dict.fromkeys(names, text))
     run = curate.curate(store, "rot", proposals=[{
         "action": "amend", "target": rid, "base_sha256": record_digest(store, rid),
-        "evidence": [{"ref": "ops/register.md", "select": dict(ACME_ROW)}]}]).run
+        "evidence": [{"ref": name, "select": dict(ACME_ROW)} for name in names]}]).run
     [aid] = item_ids(store, run, "amend")
     return rid, run, aid
 
@@ -32,8 +32,10 @@ def accept(store, run, aid):
 def test_an_amend_replaces_the_path_of_a_moved_file(mstore, src, at_terminal):
     rid, run, aid = move(mstore, src, invalidated_if=[{"kind": "source_changed", "detail": "The row changes."}])
     item = next(i for i in load_run(mstore, run)["items"] if i["id"] == aid)
-    preview = _after(mstore, item, {rid: mstore.load(rid)[1]})
+    assert item["moves"] == [["ops/approvals.md", "ops/register.md"]]
+    preview = _after(item, {rid: mstore.load(rid)[1]})
     assert "ops/approvals.md" in preview and "ops/register.md" in preview
+    assert "ops/approvals.md is gone, so ops/register.md replaces it" in review.show(mstore, run)
     accept(mstore, run, aid)
     record = mstore.load(rid)[1]
     assert [s["ref"] for s in record["sources"]] == ["ops/register.md"]
@@ -44,8 +46,44 @@ def test_an_amend_replaces_the_path_of_a_moved_file(mstore, src, at_terminal):
 @pytest.mark.parametrize("change", [{"text": APPROVED}, {"keep_old": True}])
 def test_other_text_or_a_file_still_there_adds_a_source(mstore, src, at_terminal, change):
     rid, run, aid = move(mstore, src, **change)
+    assert "is gone" not in review.show(mstore, run)
     accept(mstore, run, aid)
     assert [s["ref"] for s in mstore.load(rid)[1]["sources"]] == ["ops/approvals.md", "ops/register.md"]
+
+
+def test_a_file_deleted_after_review_is_not_replaced(mstore, src, at_terminal):
+    rid, run, aid = move(mstore, src, keep_old=True)
+    out = review.decide(mstore, run, accept=[aid], confirm_as_person=True)
+    (src / "ops/approvals.md").unlink()
+    assert review.apply(mstore, run, out["review_sha256"]).applied == [aid]
+    assert [s["ref"] for s in mstore.load(rid)[1]["sources"]] == ["ops/approvals.md", "ops/register.md"]
+
+
+def test_a_file_that_came_back_after_review_refuses_the_replacement(mstore, src, at_terminal):
+    rid, run, aid = move(mstore, src)
+    out = review.decide(mstore, run, accept=[aid], confirm_as_person=True)
+    write_files(src, {"ops/approvals.md": REGISTER})
+    result = review.apply(mstore, run, out["review_sha256"])
+    assert not result.applied and "is back" in result.refused[0]["reasons"][0]
+    assert [s["ref"] for s in mstore.load(rid)[1]["sources"]] == ["ops/approvals.md"]
+
+
+def test_one_old_file_is_replaced_once(mstore, src, at_terminal):
+    rid, run, aid = move(mstore, src, names=("ops/register.md", "ops/copy.md"))
+    shown = review.show(mstore, run)
+    assert shown.count("is gone") == 1 and "so ops/register.md replaces it" in shown
+    accept(mstore, run, aid)
+    assert [s["ref"] for s in mstore.load(rid)[1]["sources"]] == ["ops/register.md", "ops/copy.md"]
+
+
+def test_a_runtime_cannot_name_the_replacement_itself(mstore, src):
+    rid = mstore.capture(selected_input()).id
+    write_files(src, {"ops/register.md": REGISTER})
+    result = curate.curate(mstore, "rot", proposals=[{
+        "action": "amend", "target": rid, "base_sha256": record_digest(mstore, rid),
+        "moves": [["ops/approvals.md", "ops/register.md"]],
+        "evidence": [{"ref": "ops/register.md", "select": dict(ACME_ROW)}]}])
+    assert result.rejected and not any(i["action"] == "amend" for i in result.items)
 
 
 # ------------------------------------------------------------ a replaced claim returns

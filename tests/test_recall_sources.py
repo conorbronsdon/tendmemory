@@ -89,3 +89,4 @@ def test_unspaced_scripts_are_matched_by_pairs():
     assert score({"claim": "결제는 세 번 재시도한다"}, "결제")
     assert score({"claim": "東京都"}, "東京") and score({"claim": "東京都"}, "京都")
     assert not score({"claim": "東京都"}, "大阪")
+    assert score({"claim": "ﾘﾄﾗｲ回数"}, "ﾘﾄﾗｲ")   # halfwidth katakana
