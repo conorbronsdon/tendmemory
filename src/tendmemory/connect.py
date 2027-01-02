@@ -43,7 +43,9 @@ HOOKS = (
     ("PostToolUse", _ASK),
 )
 RECORD_KEYS = {"version", "connected", "store", "files", "env", "hooks", "deny", "made"}
-MADE = {"settings", "commands", ".claude", "env", "hooks", "permissions", "permissions.deny",
+# What connect can create: files and folders first, then keys in the settings.
+PLACES = {"settings", "commands", ".claude"}
+MADE = PLACES | {"env", "hooks", "permissions", "permissions.deny",
         *("hooks." + event for event, _ in HOOKS)}
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -218,9 +220,10 @@ def _already_elsewhere(project, local) -> None:
 def check_command() -> None:
     """The hooks and slash commands run `tendmem` from PATH, and nothing else.
     It has to be this version, which has every subcommand they name."""
-    # One folder at a time: on Windows a plain search starts in the current
-    # directory, and the shell that runs the hooks does not look there.
-    folders = [f for f in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(f)]
+    # One folder at a time, in order: on Windows a plain search starts in the
+    # current directory, and the shell that runs the hooks does not. Elsewhere
+    # an empty entry means the current directory.
+    folders = [f or "." for f in os.environ.get("PATH", "").split(os.pathsep) if f or os.name != "nt"]
     found = next(filter(None, (shutil.which(os.path.join(f, "tendmem")) for f in folders)), None)
     if not found:
         raise ConnectError("tendmem is not on your PATH, so the hooks could not run. Install it with "
@@ -258,7 +261,7 @@ class Plan:
             if there is None:
                 self.files[command] = content
             elif there.replace(b"\r\n", b"\n") != content:
-                if self.old and self.old["files"].get(command) == _sha(there):
+                if self.old and self.old["files"].get(command) == _sha(there.replace(b"\r\n", b"\n")):
                     raise ConnectError("%s is from another version of tendmem. Run tendmem connect claude-code "
                                        "--remove first" % project.name(path))
                 raise ConnectError("%s exists and is different. Move it, then run this again" % project.name(path))
@@ -383,7 +386,7 @@ class Removal:
         for command, digest in rec["files"].items():
             path = project.commands / (command + ".md")
             there = project.read(path)
-            if there is not None and _sha(there) == digest:
+            if there is not None and _sha(there.replace(b"\r\n", b"\n")) == digest:
                 self.files.append((path, there))
             elif there is not None:
                 self.kept.append(project.name(path))
@@ -407,9 +410,11 @@ class Removal:
             if rule in deny:
                 deny.remove(rule)
                 self.deny.append(rule)
+            elif any(rule[:-len("/history/**)")] in str(other) for other in deny):
+                self.kept.append("permissions.deny")
         # Innermost first, and only what connect made and nobody filled.
-        for name in sorted(rec["made"], key=lambda n: -str(n).count(".")):
-            holder, _, key = str(name).rpartition(".")
+        for name in sorted(set(rec["made"]) - PLACES, key=lambda n: -n.count(".")):
+            holder, _, key = name.rpartition(".")
             inside = data.get(holder) if holder else data
             if isinstance(inside, dict) and key in inside and inside[key] in ({}, []):
                 del inside[key]

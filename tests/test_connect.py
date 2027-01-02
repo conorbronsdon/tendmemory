@@ -505,3 +505,46 @@ def test_a_command_in_the_current_directory_does_not_hide_the_one_on_path(tmp_pa
     monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)  # some shells turn that search off
     monkeypatch.setenv("PATH", str(tmp_path / "bin") + os.pathsep + os.path.join(os.environ["SYSTEMROOT"], "System32"))
     connect.check_command()
+
+
+@pytest.mark.parametrize("key", ["settings", "commands", "claude"])
+def test_remove_keeps_an_empty_setting_someone_added(place, key):
+    project, _ = place
+    run(place, "--yes")
+    put(project, {**settings(project), key: {}})
+    assert run(place, "--remove", "--yes") == 0
+    assert settings(project) == {key: {}}
+
+
+def test_a_relative_folder_on_path_counts_as_it_does_for_a_shell(tmp_path, monkeypatch):
+    for folder, text in (("tools", "tendmem 0.0.1"), ("bin", "tendmem " + __version__)):
+        (tmp_path / folder).mkdir()
+        script = tmp_path / folder / ("tendmem.bat" if os.name == "nt" else "tendmem")
+        script.write_text("@echo %s\n" % text if os.name == "nt" else "#!/bin/sh\necho '%s'\n" % text, encoding="utf-8")
+        script.chmod(0o755)
+    system = os.path.join(os.environ["SYSTEMROOT"], "System32") if os.name == "nt" else "/bin"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["tools", str(tmp_path / "bin"), system]))
+    with pytest.raises(connect.ConnectError, match="0.0.1"):
+        connect.check_command()
+
+
+def test_remove_takes_a_command_file_whose_line_endings_changed(place):
+    project, _ = place
+    run(place, "--yes")
+    path = project / ".claude/commands/tendmem-start.md"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    assert run(place, "--remove", "--yes") == 0
+    assert tree(project) == {}
+
+
+def test_remove_says_when_it_keeps_a_changed_read_rule(place, capsys):
+    project, store = place
+    run(place, "--yes")
+    data = settings(project)
+    data["permissions"]["deny"] = [connect.read_rule(str(store.root)).replace("/history/**", "/**"), "Read(x)"]
+    put(project, data)
+    capsys.readouterr()
+    assert run(place, "--remove", "--yes") == 0
+    assert "Keep permissions.deny" in capsys.readouterr().out
+    assert settings(project) == {"permissions": {"deny": data["permissions"]["deny"]}}
