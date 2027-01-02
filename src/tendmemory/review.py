@@ -1217,6 +1217,31 @@ def dependency_preview(record, item):
     return "Replace dependencies from %s to %s" % (before, json.dumps(item["depends_on"], sort_keys=True))
 
 
+def claim_note(store, item) -> str | None:
+    """What a proposed claim states that its evidence does not contain
+    (claim_details.py), or None."""
+    from .claim_details import note
+    from .review_html import span_view
+
+    item = item.get("original", item)
+    new = item.get("record") if item.get("action") == "add" else item.get("successor")
+    if not isinstance(new, dict) or new.get("mode") == "pointer" or "pointer" in new:
+        return None
+    cited = []
+    for e in item.get("evidence") or []:
+        text = e.get("quote")
+        if text is None:
+            try:
+                # Nothing about a span the viewer withholds: a note, or its
+                # absence, would say what the hidden text contains.
+                status, text = span_view(store, e)
+                text = text if status == "match" else None
+            except (OSError, ValueError, RuntimeError):
+                text = None
+        cited.append((text, e.get("ref") or "", e.get("select")))
+    return note(new.get("claim"), cited, new.get("valid_from") or item.get("valid_from"))
+
+
 def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
     head = ["item %s" % item.get("id"), item.get("action"), "target %s" % item.get("target"),
             "tier %s" % item.get("review_tier")]
@@ -1250,6 +1275,9 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
             lines += ["    > " + line for line in span.split("\n")]
         if item.get("action") == "add" and isinstance(e, dict):
             lines += _add_span_lines(store, e)
+    detail = claim_note(store, item)
+    if detail:
+        lines.append("  Check: " + detail)
     for c in item.get("cites") or []:
         lines.append("  cites record %s (sha256 %s)" % (c.get("id"), c.get("sha256", "")[:12]))
     if "original" in item:

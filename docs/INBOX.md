@@ -46,6 +46,18 @@ Read the claim, body, subject, scope, review date, authority and
 source actually supports the claim. A matching digest tells you only that
 the selected text matches what was captured.
 
+When `claim_details` appears, the claim states a number, date, version or
+code name that the selected text does not contain. `capture` prints the same
+note as a warning, and `tendmem review` shows it beside a proposed claim. It
+refuses nothing, and its absence does not mean the source supports the claim:
+ordinary words are not compared, and nothing is said when a source's text was
+not kept. For a sensitive record the note names no detail.
+
+A note is often harmless. Of the repository's made-up records, 11 of 39 get
+one. Three of those are planted wrong claims. The other eight leave out of
+the quote something the claim rightly says, usually a date or a release
+number. Run `python eval/tools/claim_details.py` in a checkout to list them.
+
 If a replaced memory once held the same claim, the plan includes a
 `warning` that names it and its replacement. A fact can change back, so this
 does not block you. Check the source before you accept.
