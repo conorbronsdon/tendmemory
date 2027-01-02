@@ -7,6 +7,11 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 
 ### Added
 
+- Recall names the file and place to check when a source changed or can't be
+  read. `recall --path FILE` lists the memories that cite a file.
+- Capture warns when a claim was already replaced by a newer memory. An
+  approved repair replaces the old path of a file that moved.
+- Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.

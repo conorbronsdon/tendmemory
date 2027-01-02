@@ -671,6 +671,11 @@ def _check(store, proposal, ctx: GateContext) -> GateResult:
             flag["id"] = item["id"]
         return GateResult(FLAG, [downgrade], flag)
     item["review_tier"] = 3 if hot_change(item) else review_tier(store, action, target, classes, confidence)
+    if ctx.phase == "curate" and action == "amend" and not {"bind_json", "depends_on"} & set(item):
+        from .review import amend_sources
+        moves = amend_sources(store, target, item.get("evidence") or [])[1]
+        if moves:
+            item["moves"] = moves
     return GateResult(PASS, reasons, item)
 
 

@@ -3111,3 +3111,27 @@ other key and refuses if the configuration changed since the question.
 The setting is a top-level `chat_approval: true` in `config.yaml`, absent
 when off. Earlier versions ignore the key. `tendmem review RUN` reads how
 each decision was confirmed from its commit message.
+
+## Sources that moved and claims that return
+
+A frame names the sources that did not match (`unmatched_sources`: locator,
+selector and reason, at most three in text). It never shows their text, which
+would put unlabelled source content inside a record's own frame.
+
+`review.amend_sources` lets an `amend` replace a source instead of adding one.
+It needs all of these: the old file is missing from the working tree, the new
+span has the old source's stored digest, exactly one source fits, and it is not
+the file a pointer reads. A source root that cannot be read counts as nothing
+missing. The gate decides this when the amend is proposed and keeps it in the
+item as `moves`, which the item's digest covers and a runtime cannot supply.
+The review shows it, and apply replaces those files and no others. If one of
+them came back after review, apply refuses the item.
+
+`Store.superseded_claim_note` warns when a new capture repeats the claim of a
+superseded record, under any subject. It uses the comparison that refuses a
+retracted claim, so reworded text is not caught. It never refuses, because a
+fact can change back. A sensitive capture gets no note. An inbox draft shows
+it in the review plan, inside the digest the person confirms.
+
+`recall --path` filters on the locator a record stores, before scoring, over
+the same eligible records as any other search. It opens no extra file.

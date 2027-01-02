@@ -341,6 +341,9 @@ FIELDS = {
     "promote_hot": lambda value: value is True,
     "bind_json": valid_binding,
     "depends_on": valid_dependencies,
+    # [old file, new file] for each source an amend replaces (review.amend_sources).
+    "moves": _list(lambda v: isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) and x for x in v),
+                   nonempty=True),
     "id": _item_id, "action": _text, "target": _rid, "base_sha256": _hex, "reasoning": _text,
     "evidence": _list(_EVIDENCE), "confidence": _one_of("high", "medium", "low"),
     "review_tier": lambda v: _int(v) and 0 <= v <= 3, "origin": _one_of("kernel", "runtime", "request"),
@@ -365,7 +368,7 @@ FIELDS = {
 # Per action: (required, optional) beyond what every item of its kind has.
 ACTION_KEYS = {
     "confirm": ((), ()),
-    "amend": ((), ("depends_on", "bind_json", "demote_hot", "promote_hot")),
+    "amend": ((), ("depends_on", "bind_json", "demote_hot", "promote_hot", "moves")),
     "supersede": (("successor",), ("valid_to", "valid_from")),
     "repoint": (("successor",), ("valid_to", "valid_from")),
     "retract": (("kind", "reason"), ()),

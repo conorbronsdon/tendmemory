@@ -82,6 +82,7 @@ effective authority, review flags and any resolved source's own class.
 | Require every word, in any order | `recall --match all migration approval` |
 | Browse a subject and its descendants | `recall --subject vendor` |
 | Require both the subtree and the words | `recall --subject vendor --match all corvane approval` |
+| Find the memories that cite a file | `recall --path ops/approvals.md` |
 | Get structured results | `recall --json --subject vendor approval` |
 
 A subject filter matches whole path segments. For example,
@@ -90,6 +91,12 @@ A subject filter matches whole path segments. For example,
 Use a valid subject path without wildcards. A path typed as a search
 query, such as `recall vendor/acme`, gives subjects beginning with that
 text a ranking bonus and can also return other word matches.
+
+`--path` keeps only memories with a source or pointer in that exact file.
+Run it before you edit a file to see what depends on it. Give the path from
+the source root, as the memory cites it, or as an absolute path. It combines
+with words and `--subject`, and does not match folders or wildcards.
+A memory that cites the file under an old name is not found by the new one.
 
 Search checks the **subject, entities and claim** of each eligible memory.
 Words can match across those fields. A pointer's claim is its label.
@@ -103,9 +110,15 @@ recognizes equivalent Unicode spellings. A search for `STRASSE` finds
 
 Plurals and the endings `-ed` and `-ing` match in either direction, so
 `approvals` finds "approval" and `approved` finds "approve". `approval` and
-`approve` are different words, and neither finds the other. Words in other
-scripts or with accents must match whole. For instance, `東京` finds a
-standalone `東京` and skips `東京都`.
+`approve` are different words, and neither finds the other. Words with
+accents must match whole.
+
+Chinese, Japanese and Korean text is matched by overlapping pairs of
+characters, because words often run together. `東京` finds `東京都`. So
+does `京都`, which is a different place: pairs can match across a word
+boundary, so read the claim. A one-character query finds that character
+anywhere in such text. With `--match all`, every pair in the query must
+appear. Thai, Lao and Khmer text still has to match whole.
 
 With the default `--match any`, filler such as "who", "should" and "the" is
 left out of the search, unless the query has nothing else. `--match all`
@@ -166,6 +179,13 @@ With [read receipts](READ_RECEIPTS.md) enabled, a repeated result can
 produce a receipt for each time the frame was served.
 
 ## Read the results
+
+When a stored value's source did not match, the frame names the file, the
+place in it and what this read found, such as `Changed source: ops/approvals.md,
+table row Vendor = "Acme" (the selected span differs from the stored digest)`
+or `Could not check: ... (file not found)`. It names up to three sources. JSON
+lists them all under `unmatched_sources`. The source's current text is not
+shown. Open the file, or run `tendmem why ID`.
 
 By default, each distinct matching word scores 2 points, plus 1 if it is in
 the subject. A slash-containing query that prefixes the subject adds 10.

@@ -45,7 +45,7 @@ If the register becomes unreadable, no earlier value fills the gap.
 | --- | --- |
 | `get(id, { resolve, fresh })` | One checked entry and its frame from the same read. A superseded ID can lead to a successor. Use `fresh: true` before acting to require a verified read and resolve pointers. Withheld reads have a null entry and empty frame. |
 | `eligible(id)` | Whether this exact ID can be returned now. A successor does not count. |
-| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `match`, `resolve`, `fresh`, `tokenBudget` and `readBudget`. With `fresh: true`, check `withheld` for matches lacking current evidence. |
+| `recall(query, options)` | Ranked entries, omitted count and remaining read budget. Options include `subject`, `path`, `match`, `resolve`, `fresh`, `tokenBudget` and `readBudget`. With `fresh: true`, check `withheld` for matches lacking current evidence. |
 | `recallMany(queries, options)` | One `RecallResult` per query, in order, using a single CLI process and shared budgets. |
 | `frames(query, options)` | A fresh recall rendered and escaped by the kernel. Preserve the labels and frame boundaries when using this text. |
 | `hot()` | Session-start text and a regeneration indicator. |
@@ -85,7 +85,7 @@ for (const row of batch) {
 }
 ```
 
-The empty string browses the subtree and requires a `subject`. Invalid
+The empty string browses and requires a `subject` or a `path`. Invalid
 queries reject the entire batch. Repeated queries and empty results keep
 their positions. Each query gets an equal share of the remaining tokens
 in `row.token_budget`. Unused tokens carry forward. Source checks and
