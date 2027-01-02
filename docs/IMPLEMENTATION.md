@@ -3143,7 +3143,9 @@ source is sealed in a sidecar, which this hook never shows.
 What a context was shown is kept as digests in `.local/shown/`, one file per
 session or subagent, apart from read receipts because that module can be off.
 A compaction adds a reset line. If the log cannot be written, nothing is shown,
-since the same text would repeat at every open.
+since the same text would repeat at every open. Two calls can overlap, so each
+logs its digests with a tag of its own and shows only those it logged first. No
+call waits on a lock. The last 1 MiB of the log counts.
 
 ## Sources that moved and claims that return
 

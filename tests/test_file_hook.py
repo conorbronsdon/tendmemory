@@ -212,3 +212,57 @@ def test_nothing_is_shown_when_it_cannot_be_remembered(sstore, src, opened):
 def test_no_preset_turns_it_on():
     for name in ("settings.json", "hooks/hooks.json"):
         assert "file-hook" not in (REPO / "adapters" / "claude-code" / name).read_text(encoding="utf-8")
+
+
+def test_a_record_that_vanishes_does_not_end_the_quick_check(sstore, src, opened, monkeypatch):
+    """As when a file is removed between listing and opening it."""
+    rid = line_memory(sstore, 1)
+    gone = sstore.root / "records" / "aaa.md"
+    gone.write_text("x")
+    real = open
+
+    def missing(path, *args, **kw):
+        if os.fspath(path) == str(gone):
+            raise FileNotFoundError(path)
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(file_hook, "open", missing, raising=False)
+    path = src / "ops" / "approvals.md"
+    assert file_hook.may_cite(sstore.root, str(path))
+    monkeypatch.undo()
+    gone.unlink()
+    assert rid in opened(sstore, payload(path))
+
+
+def test_a_long_log_still_remembers_and_resets(sstore, src, opened, monkeypatch):
+    sstore.capture(selected_input())
+    path = src / "ops" / "approvals.md"
+    assert opened(sstore, payload(path))
+    log, = (sstore.root / ".local" / "shown").iterdir()
+    filler = b"".join(b"%064x %032x\n" % (n, n) for n in range(300))
+    log.write_bytes(filler + log.read_bytes())
+    monkeypatch.setattr(file_hook, "MAX_SHOWN", 1000)
+    assert opened(sstore, payload(path)) == ""
+    file_hook.context_lost(sstore, "s1")
+    assert opened(sstore, payload(path))
+    assert opened(sstore, payload(path)) == ""
+
+
+def test_of_two_hooks_at_once_only_the_first_shows_it(sstore, src, opened, monkeypatch):
+    """Both read the log before either writes, as for two parallel reads."""
+    from tendmemory import read_receipts
+
+    rid = sstore.capture(selected_input()).id
+    path, append = str(src / "ops" / "approvals.md"), read_receipts._append
+    first = []
+
+    def other_goes_first(store, target, data):
+        if target.parent.name == "shown" and not first:
+            first.append(None)
+            first[0] = file_hook.notice(store, path, "s1")
+        append(store, target, data)
+
+    monkeypatch.setattr(read_receipts, "_append", other_goes_first)
+    assert opened(sstore, payload(path)) == ""
+    assert rid in first[0]
+    assert receipts(sstore) == [rid]

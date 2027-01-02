@@ -16,12 +16,13 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 
 EVENTS = ("PreToolUse", "PostToolUse")
 MAX_TOKENS = 600     # about 2,400 characters of memories
 MAX_READS = 8        # source reads for one opened file
-MAX_SHOWN = 1 << 20  # bytes of one session's own log that are read back
+MAX_SHOWN = 1 << 20  # bytes read back from the end of one session's log
 # The directories recall scans (store.RECORD_DIRS, which would load the kernel).
 DIRS = ("records", "review", "history")
 # A name YAML writes as it is. Any other name skips the raw check.
@@ -37,18 +38,21 @@ def may_cite(root, path) -> bool:
         return True
     wanted = [name.encode("ascii") for name in names]
     for directory in DIRS:
+        folder = os.path.join(root, directory)
         try:
-            with os.scandir(os.path.join(root, directory)) as entries:
-                for entry in entries:
-                    if entry.name.endswith(".md"):
-                        with open(entry.path, "rb") as stream:
-                            raw = stream.read()
-                        if any(name in raw for name in wanted):
-                            return True
+            files = [name for name in os.listdir(folder) if name.endswith(".md")]
         except FileNotFoundError:
             continue
         except OSError:
-            return True  # Let recall decide what it can read.
+            return True
+        for file in files:
+            try:
+                with open(os.path.join(folder, file), "rb") as stream:
+                    raw = stream.read()
+            except OSError:
+                return True  # Missing or unreadable: let recall decide.
+            if any(name in raw for name in wanted):
+                return True
     return False
 
 
@@ -60,15 +64,22 @@ def _log_path(store, sid, agent=None):
     return store.root / ".local" / "shown" / (name + ".txt")
 
 
-def _shown(store, path) -> set:
-    """Digests since the last reset."""
+def _shown(store, path) -> dict:
+    """{digest: the tag of the call that logged it first} since the last reset."""
     if store._crosses_a_link(path) or not store._is_plain_file(path):
-        return set()
+        return {}
     with path.open("rb") as stream:
-        lines = stream.read(MAX_SHOWN).decode("ascii", "replace").split("\n")
-    if _RESET in lines:
-        lines = lines[len(lines) - lines[::-1].index(_RESET):]
-    return set(lines)
+        # New lines and resets go at the end, so that is the part to keep.
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - MAX_SHOWN))
+        lines = stream.read().decode("ascii", "replace").split("\n")
+    first = {}
+    for entry in lines:
+        mark, _, tag = entry.partition(" ")
+        if entry == _RESET:
+            first.clear()
+        elif tag:
+            first.setdefault(mark, tag)
+    return first
 
 
 def context_lost(store, sid) -> None:
@@ -84,7 +95,9 @@ def context_lost(store, sid) -> None:
 def notice(store, path, sid, agent=None) -> str:
     """The memories citing `path` that this context has not been shown in
     their present form, or "". Logs them first: if that fails they would
-    repeat at every open, so nothing is shown."""
+    repeat at every open, so nothing is shown. When two calls overlap, each
+    logs its own tag and only the one whose line came first shows the memory.
+    That needs no lock, so no call waits for another."""
     from .read_receipts import _append, record_load
     from .recall import _compile, _recall, _source, render
 
@@ -103,8 +116,11 @@ def notice(store, path, sid, agent=None) -> str:
             fresh.append((entry["id"], frame, mark))
     if not fresh:
         return ""
-    _append(store, log, "".join(mark + "\n" for _, _, mark in fresh).encode("ascii"))
-    if not {mark for _, _, mark in fresh} <= _shown(store, log):
+    tag = secrets.token_hex(16)
+    _append(store, log, "".join("%s %s\n" % (mark, tag) for _, _, mark in fresh).encode("ascii"))
+    first = _shown(store, log)
+    fresh = [row for row in fresh if first.get(row[2]) == tag]
+    if not fresh:
         return ""
     ids = {rid for rid, _, _ in fresh}
     record_load(store, [row for row in served if row[0] in ids], session_id=sid)
