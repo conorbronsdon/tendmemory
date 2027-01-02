@@ -164,8 +164,10 @@ includes `withheld`, even when zero.
 
 With dependency tracking enabled, fresh search checks direct assumptions
 against changes it observes in non-sensitive records read during the call,
-even in later queries. It does not recursively fetch dependencies. A source
-skipped for lack of budget can still have changed. Removing a dependent
+even in later queries. It does not fetch a dependency that the search did
+not match. When one was not read, or its source could not be confirmed, the
+memory is still shown, labelled **depends on a record not checked**. Look up
+what it depends on before you act. Removing a dependent
 frame at the end of the batch does not redistribute its budget.
 
 **Both budgets cover the full batch.** Each query gets an equal share of

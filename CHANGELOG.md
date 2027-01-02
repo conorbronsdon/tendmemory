@@ -22,6 +22,8 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
   repair for you to review. A missing file with no match raises a flag.
 - Recall skips a memory that is too long for the budget and keeps going. It
   names what it left out and says when a skipped match ranked higher.
+- A fresh recall labels a memory when something it depends on was not checked
+  in the same search, for example because source reads ran out.
 - Search finds a word inside Chinese, Japanese and Korean text.
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),

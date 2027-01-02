@@ -14,6 +14,7 @@ from .recordfile import parsed_file_errors, split_record_file
 from .store import RECORD_DIRS, StoreError, refuses_unfinished_restore, unsafe_id, valid_id
 
 LABEL = "depends on a changed record"
+UNCHECKED = "depends on a record not checked"
 NOTICE = "Forecast from readable record metadata only. This is not evidence. No changes made."
 # A record id is store-wide. Subject and locator names are local to a scope.
 _Key = tuple[str, str, tuple]
@@ -39,19 +40,27 @@ def affected_by_reads(store, eligible, changes) -> set[str]:
                    for edge in found.record.get("depends_on") or [] for kind, value in edge.items())}
 
 
-def assumed_ids(store, eligible) -> set[str]:
-    """Eligible records that another one names as an assumption: those whose
-    change affected_by_reads could act on."""
-    edges = {_key(kind, value, store.scope_key(found.record)) for _, found in eligible
-             for edge in found.record.get("depends_on") or [] for kind, value in edge.items()}
-    out = set()
-    for rid, found in eligible if edges else ():
-        record, scope = found.record, store.scope_key(found.record)
+def assumptions(store, eligible) -> dict:
+    """What a fresh recall has to check for each record with assumptions: the
+    eligible records they name, as {id: {(assumed id, ref or None)}}. The ref
+    is set when only that source matters. Sensitive records are left out, as
+    in affected_by_reads."""
+    edges = {rid: {_key(kind, value, store.scope_key(found.record))
+                   for edge in found.record.get("depends_on") or [] for kind, value in edge.items()}
+             for rid, found in eligible if found.record.get("depends_on")}
+    named = {key: set() for keys in edges.values() for key in keys}
+    for rid, found in eligible if named else ():
+        record = found.record
+        if record.get("sensitive"):
+            continue
+        scope = store.scope_key(record)
         names = [("record", rid), ("subject", record.get("subject"))]
         names += [("ref", s.get("ref")) for s in record.get("sources") or [] if isinstance(s, dict)]
-        if any(value and _key(kind, value, scope) in edges for kind, value in names):
-            out.add(rid)
-    return out
+        for kind, value in names:
+            key = _key(kind, value, scope) if value else None
+            if key in named:
+                named[key].add((rid, value if kind == "ref" else None))
+    return {rid: set().union(*(named[key] for key in keys)) for rid, keys in edges.items()}
 
 
 @dataclass(frozen=True)

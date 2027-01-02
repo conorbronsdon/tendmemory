@@ -97,6 +97,12 @@ multi-source check reports one outcome for the record. A change can prompt
 review of any checked locator on that record. Missing or obsolete cache
 entries supply no warning. Absence of a warning does not verify a source.
 
+A fresh recall can also show **depends on a record not checked**. The
+memory's own source matched, but this search did not confirm a record it
+depends on: the search did not match that record, the source reads ran out,
+or its source could not be checked. Look that record up with `--fresh`
+before you act. The label says nothing about sensitive records.
+
 A curator pass prioritizes affected dependents within the usual budget.
 Look for `dependency_changed: true` in the selected entry. Review the
 dependent against its own evidence and correct the assumption if needed.
