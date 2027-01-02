@@ -54,10 +54,18 @@ export interface Lookup {
   frame: string;
 }
 
+export interface OmittedMatch {
+  id: string;
+  subject: string;
+  read_state: string;
+}
+
 export interface RecallResult {
   query: string;
   results: Entry[];
   omitted: number;
+  skipped: number;
+  omitted_matches: OmittedMatch[];
   withheld?: number;
   token_budget: number;
   reads_left: number;

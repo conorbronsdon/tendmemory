@@ -39,6 +39,21 @@ def affected_by_reads(store, eligible, changes) -> set[str]:
                    for edge in found.record.get("depends_on") or [] for kind, value in edge.items())}
 
 
+def assumed_ids(store, eligible) -> set[str]:
+    """Eligible records that another one names as an assumption: those whose
+    change affected_by_reads could act on."""
+    edges = {_key(kind, value, store.scope_key(found.record)) for _, found in eligible
+             for edge in found.record.get("depends_on") or [] for kind, value in edge.items()}
+    out = set()
+    for rid, found in eligible if edges else ():
+        record, scope = found.record, store.scope_key(found.record)
+        names = [("record", rid), ("subject", record.get("subject"))]
+        names += [("ref", s.get("ref")) for s in record.get("sources") or [] if isinstance(s, dict)]
+        if any(value and _key(kind, value, scope) in edges for kind, value in names):
+            out.add(rid)
+    return out
+
+
 @dataclass(frozen=True)
 class _Node:
     path: str

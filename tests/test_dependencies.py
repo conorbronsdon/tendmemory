@@ -118,6 +118,25 @@ def test_fresh_batch_withholds_newly_disproved_assumptions(graph, src, monkeypat
     assert not receipts
 
 
+@pytest.mark.parametrize("edge", [{"record": "base-long"}, {"subject": "vendor/long"}, {"ref": "ops/approvals.md"}])
+@pytest.mark.parametrize("parent_first", [True, False])
+def test_fresh_recall_checks_an_assumption_too_long_to_show(graph, src, edge, parent_first):
+    write_files(src, {"ops/plan.txt": "release"})
+    graph.capture(selected_input(id="base-long", subject="vendor/long", claim="Acme " + "x" * 490))
+    child = graph.capture(selected_input(subject="project/release", claim="Acme release.",
+                          sources=[SourceInput(ref="ops/plan.txt", select={"kind": "whole"})]))
+    for rid, hints, edges in (("base-long", {"hot": parent_first}, []), (child.id, {"hot": not parent_first}, [edge])):
+        record = dict(graph.get(rid).record, retrieval=hints)
+        if edges:
+            record["depends_on"] = edges
+        hand_write(graph, "records", record)
+    before = recall(graph, "acme", fresh=True, token_budget=120)
+    assert [e["id"] for e in before.entries] == [child.id] and before.omitted == 1
+    write_files(src, {"ops/approvals.md": REGISTER.replace("Pending", "Approved")})
+    after = recall(graph, "acme", fresh=True, token_budget=120)
+    assert not after.entries and after.withheld == 1 and after.omitted == 1
+
+
 def test_fresh_lookup_withholds_a_verified_value_with_a_changed_assumption(graph):
     retired(graph)
     saved = graph.capture(selected_input())
