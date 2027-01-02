@@ -264,8 +264,9 @@ record, so `--follow-up` does not apply to an add.
 file is missing. It finds the exact text under another heading, at other lines
 of the same file, or in a file that Git shows was renamed without changes.
 A rename you have not committed counts once it is staged. One match becomes a
-proposed `amend` that names the old and new place. Check that the words still
-mean the same there. Several matches, or a missing file with no match, raise
+proposed `amend` that names the old and new place. The review shows the
+headings and nearest lines around the text before and now, so you can check
+that the words still mean the same there. Several matches, or a missing file with no match, raise
 a flag instead. A pointer memory is never repaired this way.
 
 To repair one yourself, propose an `amend` whose evidence selects the same text at its new path.

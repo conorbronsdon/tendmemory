@@ -212,6 +212,11 @@ def _item(store, item, decision, ancestors):
                  f'<small>{_text(before["subject"])}</small></section>'
                  f'<section><h3>Proposed result</h3>{_after(proposed, records)}</section></div>')
     lines += _claim_note(store, item)
+    for was, around_then, now, around_now in ([] if decision else review.moved_text(store, item)):
+        lines.append('<div class="grid">' + "".join(
+            f'<section><h3>{label} · {_text(place)}</h3><blockquote>{_text(chr(10).join(around))}</blockquote></section>'
+            for label, place, around in (("Around it before", was, around_then), ("Around it now", now, around_now)))
+            + "</div>")
     for cite in item.get("cites", []):
         rid = cite["id"]
         if rid != item["target"]:

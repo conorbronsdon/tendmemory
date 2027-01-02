@@ -39,7 +39,7 @@ from .proposals import (
 )
 from .recordfile import RecordFileError, read_text, render_record_file, replace_file, split_record_file, write_text_lf
 from .store import refuses_unfinished_restore
-from .textsafe import visible
+from .textsafe import line as _line, visible
 
 RESOLUTION_HELP = ("original (unchanged target), or retract:never_true, retract:withdrawn, confirm or "
                    "supersede, each optionally @ID of the flag's target or a record it cites")
@@ -476,6 +476,42 @@ def amend_sources(store, record: dict, evidence: list, reviewed=None) -> tuple:
 def moves_notice(item: dict) -> list:
     """What an amend replaces, as the gate recorded it: [(old, new)]."""
     return [tuple(pair) for pair in item.get("moves") or []]
+
+
+def moved_text(store, item: dict) -> list:
+    """What surrounded each moved source's text and what surrounds it now, as
+    (old place, lines, new place, lines). Read when the review is shown and
+    kept nowhere. A source moved when the amend replaces it with one that has
+    its digest. Nothing for a memory that is sensitive or changed since."""
+    from . import relocate
+    from .review_html import read_span
+
+    if item.get("action") != "amend" or not item.get("evidence"):
+        return []
+    record = preview_record(store, item["target"], item["base_sha256"])
+    if record is None:
+        return []
+    out = []
+    try:
+        old = record.get("sources") or []
+        new = amend_sources(store, record, item["evidence"], item.get("moves") or [])[0]["sources"]
+        root = store.source_root(remote_sources=False)
+        for was, now in zip(old, new):
+            if (was.get("sha256") != now.get("sha256") or not was.get("select") or not now.get("select")
+                    or (was.get("ref"), was["select"]) == (now.get("ref"), now["select"])):
+                continue
+            then = relocate.text_before(root, was)
+            status, _, text = read_span(store, now)
+            out.append((
+                relocate.describe(was["ref"], was["select"]),
+                ["(not found in the file's recent Git history)"] if then is None else
+                relocate.surroundings(then, was["select"], was["ref"]),
+                relocate.describe(now["ref"], now["select"]),
+                ["(the source changed or can't be read; run the curator again)"] if text is None else
+                relocate.surroundings(text, now["select"], now["ref"])))
+    except (Refused, OSError, ValueError, RuntimeError):
+        return []
+    return out
 
 
 def _wording_notice(store, item: dict) -> tuple:
@@ -1319,6 +1355,10 @@ def _render_item(store, item, decision, as_diff, run, ancestors) -> list:
         lines.append("  " + summary(item))
     for old, new in moves_notice(item):
         lines.append("  %s is gone, so %s replaces it as a source" % (old, new))
+    for was, before, now, after in ([] if decision else moved_text(store, item)):
+        for label, place, around in (("Before", was, before), ("Now", now, after)):
+            lines.append("  %s, %s:" % (label, _line(place)))
+            lines += ["    | " + _line(text) for text in around]
     if "depends_on" in item:
         record = preview_record(store, item["target"], item["base_sha256"])
         lines.append("  " + dependency_preview(record, item))

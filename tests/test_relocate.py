@@ -2,7 +2,7 @@
 import pytest
 
 from conftest import ACME_ROW, REGISTER, basic_input, commit_files, git, selected_input, store_on, write_files
-from tendmemory import curate, relocate, review
+from tendmemory import curate, relocate, review, review_html
 from tendmemory.recall import recall
 from tendmemory.sdk import SourceInput
 from test_apply import at_terminal  # noqa: F401 - fixture
@@ -222,6 +222,76 @@ def test_the_same_text_in_an_untouched_file_does_not_stop_a_repair(standard, src
     write_files(src, {"a.md": "# C\n\nSame words.\n"})
     [item] = rot(standard).items
     assert item["action"] == "amend" and item["evidence"][0]["select"] == heading("# C")
+
+
+def moved_guide(store, src, now, select=None):
+    commit_files(src, {"guide.md": GUIDE})
+    rid = cite(store, select or heading("Deploy"))
+    commit_files(src, {"guide.md": now})
+    return rid, rot(store)
+
+
+def test_the_review_shows_what_surrounded_the_text_before_and_now(standard, src):
+    now = "# Guide\n\n## Retired steps\n\nDo not use these.\n\n### Old deploy\n\nRun make ship.\nThen wait.\n"
+    _, result = moved_guide(standard, src, now)
+    shown = review.show(standard, result.run)
+    assert """  Before, the section under heading "Deploy" in guide.md:
+    | Under: Guide > Deploy
+    | # Guide
+    | ## Deploy
+    | [the cited text]
+    | ## Test
+    | Run make test.
+  Now, the section under heading "### Old deploy" in guide.md:
+    | Under: Guide > Retired steps > Old deploy
+    | Do not use these.
+    | ### Old deploy
+    | [the cited text]
+""" in shown
+    page = review_html.render(standard, result.run)
+    assert "Guide &gt; Retired steps &gt; Old deploy" in page and "Under: Guide &gt; Deploy" in page
+
+
+def test_surroundings_of_a_row_in_a_renamed_file(standard, src):
+    standard.capture(selected_input())
+    git(src, "mv", "ops/approvals.md", "ops/register.md")
+    shown = review.show(standard, rot(standard).run)
+    assert shown.count("[the cited text]") == 2 and "in ops/approvals.md:" in shown and "in ops/register.md:" in shown
+
+
+def test_surroundings_hide_a_file_that_holds_a_credential(standard, src):
+    secret = "api_key = " + "abcd1234" * 3
+    _, result = moved_guide(standard, src, GUIDE.replace("## Deploy", "## Ship") + "\n" + secret + "\n")
+    shown = review.show(standard, result.run)
+    assert secret not in shown and "shaped like a credential" in shown and "| ## Test" in shown
+
+
+def test_surroundings_say_when_the_old_text_is_not_in_git(standard, src):
+    write_files(src, {"loose.md": GUIDE})
+    cite(standard, heading("Deploy"), ref="loose.md")
+    write_files(src, {"loose.md": GUIDE.replace("## Deploy", "## Ship")})
+    assert "not found in the file's recent Git history" in review.show(standard, rot(standard).run)
+
+
+def test_surroundings_are_for_open_repairs_only(standard, src, at_terminal):
+    _, result = moved_guide(standard, src, GUIDE.replace("## Deploy", "## Ship"))
+    assert "[the cited text]" in review.show(standard, result.run)
+    accept(standard, result.run, result.items[0])
+    assert "[the cited text]" not in review.show(standard, result.run)
+
+
+@pytest.mark.parametrize("select,first,last", [
+    (heading("##  Deploy"), 4, 6), (heading("Deploy"), 4, 6), ({"kind": "lines", "from": 5, "to": 5}, 4, 5),
+    ({"kind": "regex", "pattern": "Run make (ship)"}, 4, 5), ({"kind": "regex", "pattern": "## (Test)"}, 7, 8)])
+def test_where_the_cited_text_sits(select, first, last):
+    assert relocate._extent(GUIDE, select, "guide.md") == (first, last)
+
+
+def test_text_found_twice_has_no_single_place():
+    text = "one two\ntwo\n"
+    assert "no single place" in relocate.surroundings(text, {"kind": "regex", "pattern": "one (two)"}, "a.txt")[0]
+    assert relocate.surroundings("x" * 500 + "\nhere\n", {"kind": "lines", "from": 2, "to": 2}, "a.txt") == [
+        "x" * 160 + "...", "[the cited text]"]
 
 
 def test_every_proposed_repair_replaces_the_source_that_moved(standard, src, at_terminal):

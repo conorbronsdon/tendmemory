@@ -3153,6 +3153,13 @@ curator first works out the amend as apply will, and flags a move that would
 not replace the source it was found for, as when two sources hold one text. A pass with no source reads left says
 so, and does not say the text was not found.
 
+`review.moved_text` shows what surrounds a moved source, before and now: the
+headings above it and two lines on each side. The old text comes from the
+newest of the file's last 20 commits where the old selector still finds the
+stored digest. It is read each time an open item is shown and stored nowhere,
+because no digest covers it. A file holding a credential shape shows none of
+its lines, and a sensitive memory shows nothing.
+
 `Store.superseded_claim_note` warns when a new capture repeats the claim of a
 superseded record, under any subject. It uses the comparison that refuses a
 retracted claim, so reworded text is not caught. It never refuses, because a
