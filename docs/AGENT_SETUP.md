@@ -41,8 +41,8 @@ If `tendmem --version` already prints a version, go to step 3. Otherwise
 *ask*, then run one of these.
 
 ```sh
-uv tool install git+https://github.com/conorbronsdon/tendmemory
-pipx install git+https://github.com/conorbronsdon/tendmemory
+uv tool install tendmemory
+pipx install tendmemory
 ```
 
 Check it with `tendmem --version`. If the command is not found, see

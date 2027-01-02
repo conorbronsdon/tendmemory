@@ -8,7 +8,8 @@ alone, never on other records (no corpus statistics), so adding records,
 untrusted ones included, cannot reorder the others (DESIGN section 7, rule 1;
 conformance test 26). Untrusted records are listed after the others, in their
 own labelled section (rule 4). Equal scores are ordered by the record's own
-retrieval hints, hot first and then the higher importance, and then by id.
+retrieval hints, hot first and then the higher importance, then by the total
+length of the query words it matched, and then by id.
 
 Every record is rendered in a fixed frame the kernel writes. The record's own
 text never controls a label. Text read through a pointer is rendered in a
@@ -24,6 +25,7 @@ import os
 import posixpath
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -210,6 +212,16 @@ class _Search:
         if self.path and isinstance(subject, str) and subject.startswith(self.path):
             total += 10
         return total
+
+    def tie_key(self, record: dict) -> int:
+        """Total length of the query's words this record matches. Between two
+        records with the same score and hints, the one matching longer words
+        comes first: "database" says more about the topic than "last". The
+        length stands in for how rare a word is, which would depend on the
+        other records and let one record reorder them (test 26)."""
+        present = word_forms(record.get("subject") or "").union(
+            word_forms(record.get("claim")), *map(word_forms, record.get("entities") or []))
+        return sum(map(len, self._found(present)))
 
 
 def score(record: dict, query: str) -> int:
@@ -515,6 +527,21 @@ def _run_searches(store, searches, resolve_pointers, token_budget, read_budget, 
     return results
 
 
+def _ranked(search, matches) -> list[tuple]:
+    """Order (id, found, score) matches as recall lists them. The recall check
+    on outside data (eval/tools/outside_recall.py) uses this same order."""
+    candidates = []
+    for rid, found, score in matches:
+        if score <= 0:
+            continue
+        down = bool((found.record.get("retrieval") or {}).get("down_weight"))
+        candidates.append((found.authority == "untrusted", -score, down, hint_key(found.record), rid, found))
+    # Only records level on everything else need the tie key.
+    level = Counter(c[:4] for c in candidates)
+    candidates.sort(key=lambda c: (c[:4], -search.tie_key(c[5].record) if level[c[:4]] > 1 else 0, c[4]))
+    return candidates
+
+
 @refuses_unfinished_restore
 def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh) -> tuple:
     eligible = list(store.iter_eligible())
@@ -535,13 +562,7 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
     for position, search in enumerate(searches):
         matches = (index.matches(search, eligible) if index is not None else
                    ((rid, found, search.score(found.record)) for rid, found in eligible))
-        candidates = []
-        for rid, found, score in matches:
-            if score <= 0:
-                continue
-            down = bool((found.record.get("retrieval") or {}).get("down_weight"))
-            candidates.append((found.authority == "untrusted", -score, down, hint_key(found.record), rid, found))
-        candidates.sort(key=lambda c: c[:5])
+        candidates = _ranked(search, matches)
         # Reserve a fair share for later queries, carrying forward any unused tokens.
         allocation = token_budget // (len(searches) - position)
         result, used = batch.serve(search, candidates, allocation)

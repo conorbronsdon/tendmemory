@@ -42,7 +42,7 @@ EXAMPLES = sorted(
 
 
 def test_examples_found():
-    assert len(EXAMPLES) == 10
+    assert len(EXAMPLES) == 11
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=[os.path.basename(p) for p in EXAMPLES])

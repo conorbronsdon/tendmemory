@@ -33,7 +33,10 @@ def commands(path):
 
 
 def adapter_files(name):
-    return sorted((ADAPTERS / name).rglob("*.md"))
+    # Files only the plugins use have their own checks in test_plugins.py.
+    root = ADAPTERS / name
+    return sorted(p for p in root.rglob("*.md")
+                  if not {"skills", "plugin-commands"} & set(p.relative_to(root).parts))
 
 
 FILLS = {"CLAIM": "The adapter test suite runs with pytest -q.", "SOURCE": "session:adapter-test/turn-1",

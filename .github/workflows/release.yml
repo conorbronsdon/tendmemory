@@ -1,0 +1,122 @@
+# Merging a version bump releases it. When every check on a main commit has
+# passed, this tags the commit if its version is new, then starts publish.yml
+# on the tag. See docs/RELEASE.md.
+name: release
+
+on:
+  workflow_run:
+    workflows: [conformance, npm-launcher, site]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, so two finished checks cannot both create the tag.
+concurrency:
+  group: release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # A fork's branch can also be called main, so check where the run came from.
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Is this commit a new version, with every check passed?
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          version=$(python ci/release_plan.py version)
+          [ -n "$version" ] || exit 0
+          tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" \
+            --jq ".[] | select(.ref == \"refs/tags/v$version\") | .object.sha")
+          if [ -n "$tagged" ]; then
+            if [ "$tagged" != "$SHA" ]; then
+              echo "v$version is already tagged."
+              exit 0
+            fi
+            # This commit has the tag. Carry on only if publishing never started.
+            started=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs?branch=v$version&per_page=1" --jq .total_count)
+            if [ "$started" != 0 ]; then
+              echo "v$version is already tagged, and publishing has started."
+              exit 0
+            fi
+          fi
+          # Checks can pass late, after main has moved on to a newer version.
+          # Publishing the older one then could make it npm's default, even if
+          # it has its tag, so that is left to a person.
+          git fetch -q --depth=1 origin main
+          git show FETCH_HEAD:pyproject.toml > "$RUNNER_TEMP/main.toml"
+          latest=$(python -c "import sys, tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['project']['version'])" "$RUNNER_TEMP/main.toml")
+          if [ "$latest" != "$version" ]; then
+            echo "main is now at $latest, so $version is not released."
+            exit 0
+          fi
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&event=push&branch=main&per_page=100" \
+            --jq '.workflow_runs[] | [.name, (.conclusion // .status)] | @tsv')
+          echo "$runs"
+          for name in conformance npm-launcher site; do
+            if ! grep -qxF "$name"$'\t'"success" <<< "$runs"; then
+              echo "Waiting for $name."
+              exit 0
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # No checkout and no repository code: only this job can write.
+  tag:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Tag the commit and start publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          # "Re-run failed jobs" skips the plan job, so check again here.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/contents/pyproject.toml?ref=main" \
+            -H "Accept: application/vnd.github.raw" | sed -n 's/^version = "\(.*\)"\r*$/\1/p')
+          if [ "v$latest" != "$TAG" ]; then
+            echo "main is now at $latest, so $TAG is not released."
+            exit 1
+          fi
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs?branch=$TAG&per_page=1" --jq .total_count)
+          if [ "$started" != 0 ]; then
+            echo "Publishing $TAG has already started."
+            exit 0
+          fi
+          # Rerunning this job after a failure finds its own tag and carries on.
+          tagged=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [ -z "$tagged" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" --silent
+          elif [ "$tagged" != "$SHA" ]; then
+            echo "$TAG already names $tagged."
+            exit 1
+          fi
+          # A tag made with this token does not start workflows by itself.
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

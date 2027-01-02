@@ -38,6 +38,10 @@ what would make the claim false, such as `event:The make target is renamed`:
 tendmem capture --claim "CLAIM" --subject "SUBJECT" --source "SOURCE" --invalidated-if "event:CONDITION" --transcript-format codex
 ```
 
+When SOURCE is a file, always add a selector for the part that supports the
+claim, such as `--select '{"kind": "heading", "heading": "Status"}'`. Without
+one, tendmem cannot tell when the file changes.
+
 If the user asks you not to remember anything from this session, run
 `/prompts:tendmem-off` (or `tendmem session capture-off`) and capture
 nothing.

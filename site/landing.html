@@ -48,7 +48,7 @@
       <h1>Agent memory that reads the source before it answers</h1>
       <p class="lead">Saving a memory is easy. Keeping it true is harder. tendmemory ties a saved fact to the source it came from. A fresh recall checks that source again and holds the fact back if the source has changed. Facts it can’t check come up for review and expire.</p>
       <p class="actions"><a class="primary" href="#play">Try it here</a> <a class="second" href="quickstart.html">Quickstart</a> <a href="https://github.com/conorbronsdon/tendmemory"><svg class="mark" aria-hidden="true" width="20" height="20" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> View on GitHub</a></p>
-      <p class="fine">Open source under Apache-2.0. Pre-release, so expect rough edges.</p>
+      <p class="fine">Open source under Apache-2.0. The first alpha is on <a href="https://pypi.org/project/tendmemory/">PyPI</a>, so expect rough edges.</p>
     </div>
     <picture>
       <source media="(max-width: 60rem)" srcset="art/garden-small.webp" width="1000" height="934">
@@ -222,7 +222,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
     <div>
     <h3>Run the demo yourself</h3>
     <p><a href="https://docs.astral.sh/uv/getting-started/installation/">Install uv</a> first if you don’t have it. You also need Git and Python 3.10 or newer. The demo uses made-up data in a temporary store. It runs on your computer, with no model or API key.</p>
-    <pre tabindex="0" aria-label="Demo command"><code>uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo</code></pre>
+    <pre tabindex="0" aria-label="Demo command"><code>uvx tendmemory ui --demo</code></pre>
     <ol>
       <li>Open the address it prints in your terminal.</li>
       <li>Select <strong>Source changed</strong> to see why the saved claim no longer holds.</li>
@@ -288,7 +288,7 @@ Read ops/approvals.md, table row Vendor = "Corvane Hosting", columns Status, Dat
     </div>
     <div><h2>Start</h2><ul><li><a href="quickstart.html">Quickstart</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="explorer/index.html">Recorded explorer</a></li><li><a href="faq.html">Questions</a></li></ul></div>
     <div><h2>Read</h2><ul><li><a href="guides.html">All guides</a></li><li><a href="docs/COMMANDS.html">Commands</a></li><li><a href="docs/SPEC.html">Record format</a></li><li><a href="docs/DESIGN.html">Design</a></li></ul></div>
-    <div><h2>Project</h2><ul><li><a href="https://github.com/conorbronsdon/tendmemory">GitHub</a></li><li><a href="docs/ROADMAP.html">Roadmap</a></li><li><a href="SECURITY.html">Security</a></li><li><a href="https://github.com/conorbronsdon/tendmemory/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/conorbronsdon/tendmemory">GitHub</a></li><li><a href="https://pypi.org/project/tendmemory/">PyPI</a></li><li><a href="docs/ROADMAP.html">Roadmap</a></li><li><a href="SECURITY.html">Security</a></li><li><a href="https://github.com/conorbronsdon/tendmemory/blob/main/CONTRIBUTING.md">Contribute</a></li></ul></div>
   </div>
 </footer>
 </body>

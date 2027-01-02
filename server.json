@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.conorbronsdon/tendmemory",
+  "title": "tendmemory",
+  "description": "Local agent memory that rereads its sources and flags the ones that changed.",
+  "websiteUrl": "https://tendmemory.com/docs/MCP",
+  "repository": {
+    "url": "https://github.com/conorbronsdon/tendmemory",
+    "source": "github"
+  },
+  "version": "0.1.0a2",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "tendmemory",
+      "version": "0.1.0a2",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--store",
+          "description": "Absolute path to an existing tendmemory store. Create one with tendmem init.",
+          "isRequired": true,
+          "format": "filepath"
+        },
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "TENDMEM_REMOTE_OFFLINE",
+          "description": "Set to 1 to keep source checks on this computer.",
+          "default": "1"
+        }
+      ]
+    }
+  ]
+}

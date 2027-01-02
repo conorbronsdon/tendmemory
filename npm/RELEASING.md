@@ -1,22 +1,20 @@
 # Releasing the npm launcher
 
-Publishing is the maintainer's decision. The
-[workflow](../.github/workflows/npm-publish.yml) runs only when someone starts
-it by hand.
+The launcher is released with the Python package: merging a version bump
+publishes both. See [docs/RELEASE.md](../docs/RELEASE.md).
 
-## Order of a release
+The launcher pins one exact Python version, so the
+[npm workflow](../.github/workflows/npm-publish.yml) runs last. The publish
+workflow starts it on the release tag. It refuses any other branch or tag, and
+a version that is not on PyPI. To run it again on its own:
 
-The launcher pins one exact Python version, so the Python package has to be
-on PyPI before the launcher that points at it:
+```sh
+gh workflow run npm-publish.yml --ref vX.Y.Z
+```
 
-1. Set the version in `pyproject.toml` and `src/tendmemory/__init__.py`.
-2. Set `npm/package.json`: `tendmemory.pythonVersion` to the same string, and
-   `version` to its semver form (`python npm/check_version.py` prints the
-   expected value when they differ).
-3. Publish the Python package to PyPI.
-4. Start the npm workflow on the release tag, for example
-   `gh workflow run npm-publish.yml --ref v0.1.0a1`. It refuses any other
-   branch or tag, and a version that is not on PyPI.
+In `npm/package.json`, set `tendmemory.pythonVersion` to the Python version and
+`version` to its semver form (`python npm/check_version.py` prints the expected
+value when they differ).
 
 ## Trusted publishing with provenance
 
@@ -25,36 +23,37 @@ OIDC token instead of a stored npm token, and npm then attaches a provenance
 statement that links the package to the commit and workflow run that built
 it. There is no long-lived secret to leak.
 
-One-time setup, by the maintainer:
+These settings are in place:
 
-1. **npm package.** Check that the name `tendmemory` is still free on npm.
-   npm configures trusted publishers on a package's settings page, so the
-   package may need to exist first. If so, publish the first version by hand
-   once its Python version is on PyPI. From the root of a clean checkout of
-   the release tag, run `npm publish ./npm --access public --tag next`.
-   npm accepts a version only once, so do not run the workflow for that
-   version. It has no provenance; the workflow takes over with the next one.
-2. **Trusted publisher.** On npmjs.com, in the package settings, add a
-   trusted publisher: GitHub Actions, repository `conorbronsdon/tendmemory`,
-   workflow file `npm-publish.yml`, environment `npm-publish`. Then set the
-   package to require two-factor authentication and disallow tokens, so only
-   the trusted workflow can publish.
-3. **Protected environment.** In the repository settings, create the
-   environment `npm-publish`, add the maintainer as a required reviewer, and
-   allow only tags that match `v*`. Turn off "Allow administrators to bypass
-   configured protection rules" for this environment; otherwise a repository
-   admin can publish without the review. Also tick "Prevent self-review" if
-   anyone other than the maintainer can start the workflow. Every run then
-   waits for a person to approve it.
+- **npm trusted publisher:** GitHub Actions, repository
+  `conorbronsdon/tendmemory`, workflow file `npm-publish.yml`, environment
+  `npm-publish`, allowed to run `npm publish`. npm does not check these values
+  when you save them, and it drops a new trusted publisher that has not
+  published within two days.
+- **npm package access:** two-factor authentication is required and tokens that
+  bypass it are not allowed.
+- **GitHub environment `npm-publish`:** allows only tags that match `v*`. Adding
+  a required reviewer makes every npm release wait for approval.
 
-Check the npm documentation on trusted publishing before step 2; the
+`0.1.0-alpha.1` was published by hand from the `v0.1.0a1` tag, so it has no
+provenance.
+
+Check the npm documentation on trusted publishing before you change these; the
 required npm version and settings may have changed since this was written.
 It needed npm 11.5.1 or later then, which Node 24 includes.
 
+## Which version people get
+
+`npx tendmemory` runs whatever npm's `latest` tag points at. Until the first
+full release, the workflow publishes each prerelease as `latest`, so everyone
+gets the newest one. After that, prereleases go to `next`, and `latest` stays on
+the last full release. `npm dist-tag ls tendmemory` shows the tags.
+
+npm also lists `0.0.0-stage`, a placeholder it created while it processed the
+first version. Nothing points at it.
+
 ## Notes on the workflow
 
-- Prerelease versions such as `0.1.0-alpha.1` go to the `next` tag, so
-  `npx tendmemory` keeps resolving to the last full release.
 - `npm/LICENSE` and `npm/NOTICE` are copies of the repository's, listed in
   `files`. A launcher test fails if they drift from the root copies, and
   another checks with `npm pack --dry-run --json` that both are in the

@@ -322,15 +322,20 @@ def _refuse_config_hooks(root) -> None:
 
 def _store_git_args(root) -> list:
     dot_git = Path(root) / ".git"
+    # A folder without a .git of its own still gets the settings below: git
+    # then uses whatever repository is around it, and that one's configuration.
+    place = ["--git-dir", str(dot_git), "--work-tree", str(root)]
     if not dot_git.exists() and not dot_git.is_symlink():
-        return []
-    if dot_git.is_symlink() or not dot_git.is_dir():
+        place = []
+    elif dot_git.is_symlink() or not dot_git.is_dir():
         raise StoreError("the store's .git is not a directory; refusing to follow it")
-    return ["--git-dir", str(dot_git), "--work-tree", str(root),
+    return [*place,
             # HEAD is always a regular file in a git dir, so nothing can exist
             # under this absolute path on any OS: no hook can be found there.
             "-c", "core.hooksPath=" + str(dot_git / "HEAD" / "no-hooks"),
             "-c", "core.fsmonitor=false",
+            # git log checks signatures with a program the configuration names.
+            "-c", "log.showSignature=false",
             # Keep any automatic Git maintenance inside the writer's
             # lifetime. Detached jobs outlive the lock and accumulate in
             # containers whose PID 1 does not collect exited children.
@@ -845,6 +850,9 @@ def locator_digest(ref: str) -> str:
 # The earlier name, kept for callers; it no longer shows any of the locator.
 redact_locator = locator_digest
 
+# Names the source by number: its locator can be private.
+NO_SELECTOR = ("source %d is a file cited without a selector, so Tend cannot tell when it changes. "
+               "tendmem suggest --claim CLAIM --source FILE can find one to pass with --select")
 POINTER_NO_READER = "pointer target %s has no reader in this version; recall returns the instruction and no value"
 POINTER_UNREADABLE_NOW = ("pointer target %s cannot be read now (%s); recall returns the instruction and no value "
                           "until it can")
@@ -927,7 +935,8 @@ def _recite_continuity(root, ref, old, text, new_span, new_at, pointer_select):
     repo, name = path.parent, path.name
     # git_env sets GIT_LITERAL_PATHSPECS, so the name is a path, never a
     # pattern (report[1].md does not also match report1.md's history).
-    log = _git(repo, "log", "--format=%H", "-n", str(RECITE_HISTORY), "--", name, check=False, store=False)
+    log = _git(repo, "log", "--no-show-signature", "--format=%H", "-n", str(RECITE_HISTORY), "--", name,
+               check=False, store=False)
     baseline = None
     for commit in log.stdout.split():
         try:
@@ -1668,7 +1677,7 @@ class Store:
     def _lock(self, unfinished_restore_ok: bool = False, erases=None):
         """Hold the store's write lock (storelock.py). erases is the id of the
         record an erase is for: it may finish an interrupted erase of it."""
-        if not _store_git_args(self.root):  # refuses a .git that is not a plain folder
+        if "--git-dir" not in _store_git_args(self.root):  # refuses a .git that is not a plain folder
             raise StoreError("the store at %s has no .git folder of its own, so tendmem cannot write to it. "
                              "Put the folder back from a backup" % self.root)
         with contextlib.ExitStack() as stack:
@@ -2148,6 +2157,8 @@ class Store:
             elif s.quote is not None:
                 src["quote"] = s.quote
                 src["sha256"] = span_digest(s.quote)
+            if s.select is None and inp.pointer is None and is_local_ref(s.ref) and root.read(s.ref).ok:
+                warnings.append(NO_SELECTOR % n)
             sources.append(src)
         for what, text in [("the claim", inp.claim)] + [
                 ("the quote of source %d" % (i + 1), s.get("quote")) for i, s in enumerate(sources)]:

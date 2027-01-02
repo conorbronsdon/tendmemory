@@ -3,7 +3,32 @@
 Versions follow Python's [version format](https://packaging.python.org/en/latest/specifications/version-specifiers/).
 The record format has its own version, described in [the spec](docs/SPEC.md).
 
-## 0.1.0a1 (unreleased)
+## Unreleased
+
+### Added
+
+- Recall names the file and place to check when a source changed or can't be
+  read. `recall --path FILE` lists the memories that cite a file.
+- Capture warns when a claim was already replaced by a newer memory. An
+  approved repair replaces the old path of a file that moved.
+- Search finds a word inside Chinese, Japanese and Korean text.
+- Guidance, an example and a session-close prompt for recording
+  [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
+  so the note says why and what would reopen it.
+
+## 0.1.0a2 (2027-01-01)
+
+A security fix. Upgrade with `pipx upgrade tendmemory` or
+`uv tool upgrade tendmemory`.
+
+### Security
+
+- Reading a store, or the history of a registered source, no longer runs a
+  signature program named in Git's configuration. Before this, `git log` could
+  run one when `log.showSignature` was on and a commit was signed. 0.1.0a1 is
+  affected.
+
+## 0.1.0a1 (2026-12-31)
 
 The first alpha. Commands, settings and the Python and TypeScript clients may
 still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
@@ -15,11 +40,6 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
 - Memories tied to a place in a file, a GitHub issue or pull request, or a
   GitLab issue or merge request. Recall rereads the source and says whether
   it changed.
-- Recall names the file and place to check when a source changed or can't be
-  read. `recall --path FILE` lists the memories that cite a file.
-- Capture warns when a claim was already replaced by a newer memory. An
-  approved repair replaces the old path of a file that moved.
-- Search finds a word inside Chinese, Japanese and Korean text.
 - Proposed corrections that a person reviews before anything is applied, in
   the terminal or with `tendmem ui --approve`. `tendmem review --batch` goes
   through several at once and asks you to confirm once. With `chat_approval`
@@ -28,7 +48,8 @@ still change. It makes no claim to meet the [1.0 gates](docs/RELEASE.md).
   wording with `--confirm-successor`. The flag needs a `--statement`; without
   one it is now refused, where it used to be ignored.
 - A local browser view, a demo with made-up data and an MCP server.
-- Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode.
+- Setup files for Claude Code, Codex, Cursor, Copilot CLI and OpenCode, and
+  plugins for Claude Code and Codex.
 - Sensitive memories kept encrypted outside Git, with erase. They can be
   captured from a file, so the text stays out of shell history.
 - Import previews, export and restore.

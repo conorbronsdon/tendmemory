@@ -90,6 +90,39 @@ script leaves this check unchanged. Changing the test script makes recall
 show **source changed**. With several writers, capture first creates an
 [inbox draft](INBOX.md).
 
+Always pass `--select` when the source is a file. A quote on its own is kept
+as text and never compared with the file, so the memory stays
+**unverifiable** and recall cannot say that the file changed. Capture warns
+when this happens. If you want any edit to count, use `{"kind":"whole"}`.
+
+## Record an approach you rejected
+
+"We tried this and it failed" is worth keeping, because the code does not
+show it. Written loosely, it turns into a permanent "don't" that outlives its
+reason. Say these four things:
+
+1. **What was tried, and where.** Name the project part, not the whole idea.
+2. **Why it failed.** Cite the written result, or the session if there is
+   none.
+3. **What would reopen it,** as `--invalidated-if`. Repeat it for each reason.
+   Use `event` for one that no file shows.
+4. **The version or setting it depends on.** When there is one, cite that line
+   too. After an upgrade, recall says the source changed, so the reader knows
+   to check again.
+
+```sh
+tendmem --store PATH capture --subject project/infra/upload-worker/queue-batch-mode \
+  --claim 'Batch mode in the upload worker was tried and rejected: a restart lost files.' \
+  --source worker/package.json --select '{"kind":"json_path","path":"$.dependencies.acme-queue"}' \
+  --source docs/trials/queue-batch-mode.md --select '{"kind":"heading","heading":"Result"}' \
+  --invalidated-if 'source_changed:The queue client is upgraded.' \
+  --invalidated-if 'event:Uploads become safe to repeat.'
+```
+
+Write or approve each one yourself. Tend never creates them on its own.
+`source_changed` is stored with the first source, so put the version first. See
+[a complete example](../examples/records/queue-batch-mode-rejected.md).
+
 ## What Tend recognizes
 
 | Mention in the claim | Suggested span |

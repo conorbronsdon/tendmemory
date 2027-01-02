@@ -5,12 +5,13 @@ from datetime import timedelta
 
 import pytest
 
+from tendmemory.checks import checkable_sources
 from tendmemory.recordfile import split_record_file
 from tendmemory.store import (
     LAYOUT, CaptureRejected, CredentialRejected, SourceInput, Store, StoreError, SubjectHeld,
 )
 
-from conftest import NOW, basic_input, git_log, make_store
+from conftest import ACME_ROW, NOW, basic_input, git_log, make_store
 
 
 # ------------------------------------------------------------------ init
@@ -105,6 +106,38 @@ def test_quote_gets_kernel_digest(standard):
     result = standard.capture(basic_input(sources=[SourceInput(ref="Makefile", quote="test-fast:  \r\n\tpytest")]))
     _, record, _ = standard.load(result.id)
     assert record["sources"][0]["sha256"] == span_digest("test-fast:\n\tpytest")
+
+
+def test_a_file_cited_without_a_selector_is_called_out(sstore, src):
+    """Nothing compares such a source again, so its memory outlives a change."""
+    quote = "| Vendor | Status |"
+    (src / "table.md").write_text(quote + "\n", encoding="utf-8")
+    bare = sstore.capture(basic_input(sources=[
+        SourceInput(ref="session:a"), SourceInput(ref="table.md", quote=quote)]))
+    warning, = bare.warnings
+    assert warning.startswith("source 2 is a file cited without a selector") and "tendmem suggest" in warning
+    assert "table.md" not in warning  # a locator can be private
+    # What the warning says is so.
+    assert checkable_sources(sstore.load(bare.id)[1]) == []
+
+
+@pytest.mark.parametrize("source", [
+    SourceInput(ref="session:a"),
+    SourceInput(ref="https://example.org/limits", quote="60", channel="external"),
+    SourceInput(ref="ops/missing.md"),
+    SourceInput(ref="ops/approvals.md", select={"kind": "whole"}),
+])
+def test_only_a_readable_file_without_a_selector_is_called_out(sstore, source):
+    assert sstore.capture(basic_input(sources=[source])).warnings == []
+
+
+def test_a_pointers_source_needs_no_selector(sstore):
+    """Its value is read from the pointer, not from the source."""
+    result = sstore.capture(basic_input(
+        claim="Read the register for the vendor's status.", mode="pointer",
+        sources=[SourceInput(ref="ops/approvals.md")],
+        pointer={"ref": "ops/approvals.md", "select": dict(ACME_ROW)}))
+    assert result.warnings == []
 
 
 def test_fast_high_value_record_must_be_a_pointer(standard):

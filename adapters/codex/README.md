@@ -2,11 +2,38 @@
 
 An instruction file and custom prompts over the `tendmem` CLI.
 
-## Install
+## Install the plugin
+
+1. [Install the CLI](../../docs/INSTALL.md) so that `tendmem` is on your
+   PATH, and create a store outside your project's repository
+   (`tendmem init ~/memory/myproject --scope project`).
+2. Set the store in `~/.codex/config.toml`, with its absolute path:
+
+   ```toml
+   [shell_environment_policy.set]
+   TENDMEM_STORE = "/absolute/path/to/store"
+   TENDMEM_RUNTIME = "codex"
+   ```
+
+3. Add the plugin and start a new session:
+
+   ```
+   codex plugin marketplace add conorbronsdon/tendmemory
+   codex plugin add tendmemory@tendmemory
+   ```
+
+The plugin adds five skills: `tendmem-start`, `tendmem-close`,
+`tendmem-off`, `tendmem-curate` and `tendmem-review`. Type `$` to pick one.
+They run only when you ask, so begin a session with
+`$tendmemory:tendmem-start`. The plugin has no hooks and no MCP server,
+because a Codex plugin cannot ask where your store is. To add the MCP tools, follow
+[the MCP guide](../../docs/MCP.md).
+
+## Install by hand
 
 1. [Install the CLI](../../docs/INSTALL.md)
-   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
-   a store outside your project's repository
+   (`pipx install tendmemory`) and create a store outside your project's
+   repository
    (`tendmem init ~/memory/myproject --scope project`).
 2. Set `TENDMEM_STORE` to the store's path, and `TENDMEM_RUNTIME=codex`, in
    the environment Codex runs shell commands in (for example

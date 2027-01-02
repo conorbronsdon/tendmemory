@@ -355,7 +355,8 @@ a capture to supply.
     again on the same path. No absolute path is stored in the repository,
     so the rename leaves git pointing at the store. The store's own `.git/config` and
     `.gitattributes` are still trusted: a filter defined there runs when
-    records are added (SECURITY.md, "What it is not").
+    records are added and when a command asks git what has changed
+    (SECURITY.md, "What it is not").
 
 ## Slice B choices
 
@@ -2191,21 +2192,22 @@ Numbered after slice C's 71 to 93.
     receipt walk) and adds each add it writes to it. Each kept evidence ref is rewritten to
     the resolved path under the source root with every part matched
     against its directory listing (an exact name, else the one name equal
-    under casefold; none or several keep the ref as given), because
-    `Path.resolve` keeps the given case on POSIX. A case respelling then
-    binds the rejection on Windows and macOS alike. Inode and device are
+    after NFC normalization and casefold; none or several keep the ref as
+    given), because `Path.resolve` keeps the given spelling on POSIX. A case
+    respelling then binds the rejection on Windows and macOS alike, and so
+    does another Unicode spelling of an accent on macOS (issue 145). Inode and device are
     never used: the rejection log is in git and they do not survive a
     clone. Hard links have no portable canonical name and count as new
     paths. A canonical name holding a personal-data or credential shape
     is not stored; the ref stays as given.
     Stored refs keep the spelling of their day, so before comparing, open,
     applied and rejected adds are put under their files' current names by
-    the same rule (issue 78): renaming a file by case only does not make its
-    passages new. The log holds digests only, so a rejected add's names come
+    the same rule (issue 78): renaming a file only by case or Unicode
+    spelling does not make its passages new. The log holds digests only, so a rejected add's names come
     from its run, and only while the run's item still has the digests the
     log recorded. If the run is gone or was edited, the logged digests
     alone decide. On a case-sensitive file system where two current names
-    differ only by case, neither is taken for the renamed file, so that
+    differ only that way, neither is taken for the renamed file, so that
     rename does count as a new path.
     For an add, `rejections.jsonl` keeps the kernel-assigned id as its
     target, a digest of each span's canonical locator and text digest
@@ -2714,12 +2716,22 @@ N+4 (lane iss). **A schema error never echoes the rejected value.**
 N+3 (lane iss). **Recall breaks score ties on the retrieval hints (issue
     20).** Recall sorts by section, score, `down_weight`, then
     `retrieval.hot` (hot first), then `retrieval.importance` (higher
-    first), then id. A missing or malformed hint counts as none: not hot,
-    and below importance 1, so any stated importance ranks above none.
+    first), then the matched query words (next paragraph), then id. A
+    missing or malformed hint counts as none: not hot, and below importance
+    1, so any stated importance ranks above none.
     The hints never outrank the score. Both are fields of the record
     itself, so adding records still cannot reorder the others (test 26).
     The selection-manipulation fixture's two trusted records tie on score,
     and its pinned order follows their hints.
+
+    **Records level on all of that go by the total length of the distinct
+    query words they match, longest first (issue 185).** In a large store
+    many records match the same number of words, and the id says nothing
+    about the question. Longer words tend to carry the topic. A rarity
+    weight would say so more directly, but it counts other records, so
+    adding one could reorder the rest. The length comes from the query and
+    the record alone. It is a stand-in: a short name can matter more than a
+    long common word. It is worked out only for records that are level.
 
 N+5 (lane iss). **`restore_fixture` keeps a fixture's declared classes
     without loosening the byte pin (issue 26).** Restore re-renders a record

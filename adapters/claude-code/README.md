@@ -5,11 +5,43 @@ the hot set through the kernel at session start and hands the session's
 transcript path to every later `tendmem` call, so captures are checked for
 restatement of what the session read from outside.
 
-## Install
+## Install the plugin
+
+1. [Install the CLI](../../docs/INSTALL.md) so that `tendmem` is on your
+   PATH, and create a store outside your project's repository:
+
+   ```
+   tendmem init ~/memory/myproject --scope project
+   ```
+
+2. In Claude Code 2.1.275 or later, run:
+
+   ```
+   /plugin install tendmemory --marketplace conorbronsdon/tendmemory
+   ```
+
+3. Enter the absolute path to your store when Claude Code asks for it, or run
+   `/plugin configure tendmemory@tendmemory` to set or change it. Then start a
+   new session.
+
+The plugin adds the hooks and commands described below, and the four
+[read-only MCP tools](../../docs/MCP.md) with remote checks off. Its commands
+carry the plugin's name, such as `/tendmemory:tendmem-start`. It uses one
+store for every project where it is on, and each command names that store.
+Claude Code asks you before it runs one, unless your own rules allow it.
+Choose a store path without an apostrophe, which would break those commands.
+
+A plugin cannot set a permission rule. To keep the agent's Read tool out of
+retired records, add the `permissions.deny` rule from
+[`settings.json`](settings.json) to your own settings. If you set the
+adapter up by hand before, remove those hooks and commands first, or each
+hook runs twice.
+
+## Install by hand
 
 1. [Install the CLI](../../docs/INSTALL.md)
-   (`pipx install git+https://github.com/conorbronsdon/tendmemory`) and create
-   a store outside your project's repository:
+   (`pipx install tendmemory`) and create a store outside your project's
+   repository:
 
    ```
    tendmem init ~/memory/myproject --scope project
@@ -40,8 +72,9 @@ restatement of what the session read from outside.
 `tendmem adapter claude-code-start` reads the hook's input on stdin. It
 writes `TENDMEM_SESSION`, `TENDMEM_TRANSCRIPT` and
 `TENDMEM_TRANSCRIPT_FORMAT=claude-code` to the file Claude Code names in
-`CLAUDE_ENV_FILE`, so every later shell call in the session carries them,
-and prints the hot set, an optional
+`CLAUDE_ENV_FILE`, so every later shell call in the session carries them.
+When its own arguments name a store, as the plugin's do, it writes
+`TENDMEM_STORE` and `TENDMEM_RUNTIME` too. It then prints the hot set, an optional
 [source check](../../docs/ADAPTERS.md#session-start-source-check) and the
 session's capture state. Claude Code adds this output to the session's
 context. If the hot set cannot be regenerated, the hook reports that
@@ -73,4 +106,4 @@ shell output included.
 |---|---|
 | `/tendmem-start` | Reloads the hot set, for example after a reviewed change was applied mid-session |
 | `/tendmem-close` | Proposes captures at session close, with the transcript |
-| `/tendmem-off` | Turns capture off for the rest of this session |
+| `/tendmem-off` | Turns capture off for this store until a person deletes the switch file |

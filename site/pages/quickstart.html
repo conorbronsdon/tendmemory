@@ -25,15 +25,15 @@ description: Run the tendmemory demo, install the command, save one fact with it
     <section id="demo">
       <h2>1. Look at the demo</h2>
       <p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> installed, one command opens the memory explorer on made-up data. It uses a temporary store and cleans up when you press Ctrl-C.</p>
-      <pre tabindex="0" aria-label="Demo command"><code>uvx --from git+https://github.com/conorbronsdon/tendmemory tendmem ui --demo</code></pre>
+      <pre tabindex="0" aria-label="Demo command"><code>uvx tendmemory ui --demo</code></pre>
       <p>Open the address it prints and select <strong>Source changed</strong>. Prefer not to install anything? <a href="explorer/index.html">Click through a recorded copy</a>.</p>
     </section>
 
     <section id="install">
       <h2>2. Install the command</h2>
-      <p>Use uv or <a href="https://pipx.pypa.io/stable/installation/">pipx</a>. Both install from GitHub.</p>
-      <pre tabindex="0" aria-label="Install with uv"><code>uv tool install git+https://github.com/conorbronsdon/tendmemory</code></pre>
-      <pre tabindex="0" aria-label="Install with pipx"><code>pipx install git+https://github.com/conorbronsdon/tendmemory</code></pre>
+      <p>Use uv or <a href="https://pipx.pypa.io/stable/installation/">pipx</a>. Both install the released package from <a href="https://pypi.org/project/tendmemory/">PyPI</a>.</p>
+      <pre tabindex="0" aria-label="Install with uv"><code>uv tool install tendmemory</code></pre>
+      <pre tabindex="0" aria-label="Install with pipx"><code>pipx install tendmemory</code></pre>
       <p>Check it with <code>tendmem --version</code>. If the command isn’t found, run <code>uv tool update-shell</code> or <code>pipx ensurepath</code> and open a new terminal. <a href="docs/INSTALL.html">The install guide</a> covers virtual environments and pinning a version.</p>
     </section>
 
