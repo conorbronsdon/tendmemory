@@ -256,6 +256,13 @@ def claude_code_start(store_factory, args) -> int:
     except (StoreError, ConfigError, OSError, ValueError, RuntimeError):
         print("[tendmem | no store loaded. Check TENDMEM_STORE and run tendmem doctor.]")
         return 0
+    if sid and data.get("source") == "compact":
+        from .file_hook import context_lost
+
+        try:
+            context_lost(store, sid)
+        except (StoreError, OSError, ValueError):
+            pass  # The optional file hook may stay quiet. The start goes on.
     session_start(store, session_id=sid or "", hook=True)
     reason = session.capture_off_reason(store, ("session", sid) if sid else None)
     # The local diagnostic can name the session that opted out. Keep it

@@ -32,6 +32,9 @@ The record format has its own version, described in [the spec](docs/SPEC.md).
 - Guidance, an example and a session-close prompt for recording
   [an approach you rejected](docs/SELECTORS.md#record-an-approach-you-rejected),
   so the note says why and what would reopen it.
+- An optional Claude Code hook shows the memories that cite a file when an agent
+  opens it. It is off unless you add it. See
+  [the adapter guide](adapters/claude-code/README.md#optional-show-memories-when-a-file-is-opened).
 
 ### Fixed
 

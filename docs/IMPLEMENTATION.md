@@ -52,6 +52,7 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/proposals.py` | Runs under `proposals/`, decision records, `rejections.jsonl`, open flags and their recall labels |
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
 | `src/tendmemory/similar.py` | The list of existing memories that cite the same text or word a claim alike, shown when a person reviews a capture |
+| `src/tendmemory/file_hook.py` | `tendmem-file-hook`, an optional Claude Code hook that shows the memories citing a file when an agent opens it |
 | `src/tendmemory/claim_details.py` | The note naming numbers, dates, versions and code names a claim states and its cited text lacks |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
@@ -3171,3 +3172,21 @@ it in the review plan, inside the digest the person confirms.
 
 `recall --path` filters on the locator a record stores, before scoring, over
 the same eligible records as any other search. It opens no extra file.
+
+## The file hook
+
+`tendmem-file-hook` (`file_hook.py`) is a command of its own, not a `tendmem`
+subcommand. Claude Code treats exit 2 as "block this tool call", and an older
+`tendmem` exits 2 on a subcommand it does not know. The hook always exits 0.
+
+Starting the kernel costs more than a search, and most opened files are cited
+by nothing. So it first looks for the file's name in the raw bytes of the
+record files, using the standard library only. A name YAML might escape or
+quote skips that check. Recall then decides what cites the file, so the check
+can cost time but cannot hide a memory recall would find, except one whose
+source is sealed in a sidecar, which this hook never shows.
+
+What a context was shown is kept as digests in `.local/shown/`, one file per
+session or subagent, apart from read receipts because that module can be off.
+A compaction adds a reset line. If the log cannot be written, nothing is shown,
+since the same text would repeat at every open.
