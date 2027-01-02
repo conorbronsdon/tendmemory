@@ -125,8 +125,8 @@ or wherever `TENDMEM_STORE` is not set, use
   shows one again if that changed or after the conversation is compacted. A
   subagent is shown its own copy.
 - It says nothing when no memory cites the file. Sensitive memories are left
-  out. One open shows about 2,400 characters at most, then says how many more
-  cite the file.
+  out. One open shows about 2,400 characters at most and says how many more cite
+  the file. The next open shows the next ones.
 - Claude Code adds the text next to the tool's result, so it can shape what the
   agent does next, not the read or edit that caused it.
 - It never blocks or approves a tool call. If it fails or runs out of time, the

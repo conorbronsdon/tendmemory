@@ -46,7 +46,7 @@ def receipts(store, sid="s1"):
 
 def line_memory(store, n, ref="ops/approvals.md", **over):
     return store.capture(selected_input(
-        claim="Fact number %d holds." % n, subject="facts/n%d" % n,
+        claim="Fact number %d holds. %s" % (n, "It was checked again by hand. " * 4), subject="facts/n%d" % n,
         sources=[SourceInput(ref=ref, select={"kind": "lines", "from": 1, "to": 1})], **over)).id
 
 
@@ -140,7 +140,7 @@ def test_the_quick_check_never_misses_what_recall_finds(tmp_path, clock, opened,
     rid = line_memory(store, 1, ref=name)
     assert [e["id"] for e in recall(store, path=str(repo / name)).entries] == [rid]
     assert file_hook.may_cite(store.root, str(repo / name))
-    assert "Fact number 1 holds." in opened(store, payload(repo / name))
+    assert "Fact number 1 holds. " in opened(store, payload(repo / name))
     assert opened(store, payload(repo / "other.md")) == ""
 
 
@@ -158,6 +158,14 @@ def test_output_is_capped_and_says_what_it_left_out(sstore, src, opened):
     assert 0 < shown < 30 and len(text.encode("utf-8")) < 3000
     assert "[%d more cite it. Run tendmem recall --path FILE]" % (30 - shown) in text
     assert len(receipts(sstore)) == shown
+    seen = {line for line in text.splitlines() if "Fact number" in line}
+    while more := opened(sstore, payload(src / "ops" / "approvals.md")):
+        page = {line for line in more.splitlines() if "Fact number" in line}
+        assert page and not page & seen and len(more.encode("utf-8")) < 3000
+        seen |= page
+    assert len(seen) == 30 and "more cite it" not in text.splitlines()[-2]
+    assert sorted(receipts(sstore)) == sorted({e["id"] for e in recall(
+        sstore, path="ops/approvals.md", token_budget=100_000).entries})
 
 
 def test_a_sensitive_memory_is_never_shown(sstore, src, opened):
@@ -259,10 +267,37 @@ def test_of_two_hooks_at_once_only_the_first_shows_it(sstore, src, opened, monke
     def other_goes_first(store, target, data):
         if target.parent.name == "shown" and not first:
             first.append(None)
-            first[0] = file_hook.notice(store, path, "s1")
+            first[0], rows = file_hook.notice(store, path, "s1")
+            read_receipts.record_load(store, rows, session_id="s1")
         append(store, target, data)
 
     monkeypatch.setattr(read_receipts, "_append", other_goes_first)
     assert opened(sstore, payload(path)) == ""
     assert rid in first[0]
     assert receipts(sstore) == [rid]
+
+
+def test_a_later_memory_is_shown_even_when_the_first_page_was_full(sstore, src, opened):
+    for n in range(30):
+        line_memory(sstore, n)
+    path = src / "ops" / "approvals.md"
+    while opened(sstore, payload(path)):
+        pass
+    late = line_memory(sstore, 99)
+    assert late in opened(sstore, payload(path))
+
+
+def test_a_load_is_logged_only_after_the_agent_has_it(sstore, src, opened, monkeypatch):
+    sstore.capture(selected_input())
+
+    class Closed(io.StringIO):
+        def flush(self):
+            raise BrokenPipeError
+
+    raw = json.dumps(payload(src / "ops" / "approvals.md")).encode()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+    monkeypatch.setattr(sys, "argv", ["x", "--store", str(sstore.root)])
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", Closed())
+        assert file_hook.main() == 0
+    assert receipts(sstore) == []

@@ -3145,7 +3145,9 @@ session or subagent, apart from read receipts because that module can be off.
 A compaction adds a reset line. If the log cannot be written, nothing is shown,
 since the same text would repeat at every open. Two calls can overlap, so each
 logs its digests with a tag of its own and shows only those it logged first. No
-call waits on a lock. The last 1 MiB of the log counts.
+call waits on a lock. The last 1 MiB of the log counts. Because the log comes
+first, a hook killed before it prints loses that showing until a compaction. A
+read receipt is written only after the text is handed over.
 
 ## Sources that moved and claims that return
 
