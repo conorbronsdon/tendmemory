@@ -257,6 +257,9 @@ def claude_code_start(store_factory, args) -> int:
         print("[tendmem | no store loaded. Check TENDMEM_STORE and run tendmem doctor.]")
         return 0
     session_start(store, session_id=sid or "", hook=True)
+    from .connect import hook_ran
+
+    hook_ran(store, sid)  # so `tendmem connect --status` can tell a hook that never fires
     reason = session.capture_off_reason(store, ("session", sid) if sid else None)
     # The local diagnostic can name the session that opted out. Keep it
     # out of other sessions and the context sent to a model.

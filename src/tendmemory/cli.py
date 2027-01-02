@@ -1319,7 +1319,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("Find and inspect", ("recall", "get", "why", "history", "turns", "hot", "sample")),
         ("Check sources", ("check", "impact", "renew", "recite", "registry", "context", "attest", "bind-json")),
         ("Review changes", ("curate", "review", "apply", "whatif", "retract", "budget")),
-        ("Connect tools", ("mcp", "adapter", "session", "ci", "drift")),
+        ("Connect tools", ("connect", "mcp", "adapter", "session", "ci", "drift")),
         ("Manage the store", ("config", "subjects", "lint", "remote", "migrate", "erase", "scrub")),
         ("Export and restore", ("export", "restore", "restore-confirm", "restore-recover")),
     )
@@ -1682,6 +1682,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _add_cli_surface(sub) -> None:
     """Read interfaces, sample, the hot set load, and adapter entry points."""
+
+    from . import connect
+    connect.add_parser(sub, _store)
 
     s = sub.add_parser("mcp", help="serve MCP over stdio (read-only by default)")
     s.add_argument("--allow-requests", action="store_true",

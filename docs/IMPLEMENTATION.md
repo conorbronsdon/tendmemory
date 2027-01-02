@@ -53,6 +53,8 @@ and the choices the code had to make that the docs do not settle.
 | `src/tendmemory/gate.py` | The gate every proposal passes, at curate and again in full at apply |
 | `src/tendmemory/similar.py` | The list of existing memories that cite the same text or word a claim alike, shown when a person reviews a capture |
 | `src/tendmemory/claim_details.py` | The note naming numbers, dates, versions and code names a claim states and its cited text lacks |
+| `src/tendmemory/connect.py` | `tendmem connect`: set up one project for Claude Code, check the setup and undo it |
+| `src/tendmemory/claude_code/` | Copies of `adapters/claude-code/commands/`. `tests/test_connect.py` fails if they differ. |
 | `src/tendmemory/curate.py` | Curator passes: selection, budgets, the kernel's own `lint` and `rot` findings, pass receipts, `retract` |
 | `src/tendmemory/pattern.py` | The optional `pattern` curator: its plan selection, the shape of an `add`, and the record apply builds from it |
 | `src/tendmemory/curators/` | The prompt the kernel issues for each curator; its digest goes in every pass receipt |
@@ -3125,6 +3127,27 @@ other key and refuses if the configuration changed since the question.
 The setting is a top-level `chat_approval: true` in `config.yaml`, absent
 when off. Earlier versions ignore the key. `tendmem review RUN` reads how
 each decision was confirmed from its commit message.
+
+## Connecting an agent
+
+`tendmem connect claude-code` (`connect.py`) records each value it adds in
+`.claude/tendmem/connected.json`, before it writes anything else. Removal takes
+out a listed value only while it still matches, so a value that was there
+first, or that a person changed, stays. The record could arrive with a cloned
+project, so one that names anything connect does not itself add is refused.
+Change `HOOKS` and this record's version together, or an older setup could not
+be removed.
+
+Settings can hold secrets. Output names the values added or taken out and
+never prints a line around them, and a parse error gives only its line number.
+A settings file with a comment or a repeated key is refused, since writing it
+back would lose them. The file is read again just before the write.
+
+The hooks and commands run `tendmem` from PATH, so connect requires that one
+to be its own version. The tests check that this version has every subcommand
+they name. The start hook notes its last run in `.local/connected/`, one file
+per project, named by a digest of the project's path. It writes nothing while
+capture is off.
 
 ## Sources that moved and claims that return
 
