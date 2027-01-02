@@ -322,6 +322,15 @@ def pointer_instruction(pointer: dict) -> str:
     return "Read %s, %s." % (pointer.get("ref"), sel.describe(pointer.get("select")))
 
 
+# Once a match is skipped, this share of the token budget is kept for naming
+# the matches left out.
+LISTING_SHARE = 10
+# Stop after checking this many matches that then did not fit, so reads are
+# not spent on matches that are only named.
+MAX_MISFITS = 3
+NOT_CHECKED = "not checked"
+
+
 @dataclass
 class RecallResult:
     query: str
@@ -330,9 +339,20 @@ class RecallResult:
     token_budget: int = DEFAULT_TOKEN_BUDGET
     reads_left: int = 0
     withheld: int | None = None
+    omitted_matches: list = field(default_factory=list)
+    # Rank of each match shown or passed over, to tell which were passed over.
+    shown_ranks: dict = field(default_factory=dict, repr=False)
+    omitted_ranks: list = field(default_factory=list, repr=False)
+
+    @property
+    def skipped(self) -> int:
+        """Omitted matches that rank above one that is shown."""
+        last = max((self.shown_ranks.get(entry["id"], -1) for entry in self.entries), default=-1)
+        return sum(rank < last for rank in self.omitted_ranks)
 
     def as_json(self) -> dict:
         data = {"query": self.query, "results": self.entries, "omitted": self.omitted,
+                "skipped": self.skipped, "omitted_matches": self.omitted_matches,
                 "token_budget": self.token_budget, "reads_left": self.reads_left}
         if self.withheld is not None:
             data["withheld"] = self.withheld
@@ -576,6 +596,9 @@ def _recall(store, searches, resolve_pointers, token_budget, read_budget, fresh)
             kept = [entry for entry in result.entries if entry["id"] not in affected]
             result.withheld += len(result.entries) - len(kept)
             result.entries = kept
+            for match in result.omitted_matches:
+                if match["id"] in affected:
+                    match["read_state"] = NOT_CHECKED
         batch.served = [pair for pair in batch.served if pair[0] not in affected]
     batch.checks.save()
     return results, batch.served
@@ -598,16 +621,26 @@ class _Batch:
 
     def serve(self, search, candidates, token_budget):
         result = RecallResult(search.query, token_budget=token_budget, withheld=0 if self.fresh else None)
-        used = 0
+        used, room, misfits, left_out = 0, token_budget, 0, []
+
+        def leave_out(rank, rid, found, state):
+            nonlocal room
+            room = token_budget - token_budget // LISTING_SHARE
+            result.omitted_ranks.append(rank)
+            left_out.append({"id": rid, "subject": found.record.get("subject"), "read_state": state})
+
         for n, (_, _, _, _, rid, found) in enumerate(candidates):
             if self.fresh and not self.budget.remaining:
                 result.withheld += len(candidates) - n
                 break
+            if misfits == MAX_MISFITS or used + _least_tokens(rid, found.record) > room:
+                leave_out(n, rid, found, NOT_CHECKED)
+                continue
             state = chk.read_state(found.record, self.root, self.budget, self.checks, self.at)
             if self.fresh and state.state == chk.CHANGED:
                 self.changes.append((found.record, state.sources))
             entry, refusal = checked_entry(self.store, rid, found, state, self.resolve_pointers,
-                                           token_budget - used, self.at, self.budget,
+                                           room - used, self.at, self.budget,
                                            fresh=self.fresh, changed_dependencies=self.changed)
             if refusal:
                 result.withheld += 1
@@ -615,11 +648,13 @@ class _Batch:
             entry["labels"] += self.flags.get(rid, [])
             frame = render(entry)
             cost = _tokens(frame)
-            if used + cost > token_budget:
-                result.omitted = len(candidates) - n
-                break
+            if used + cost > room:
+                misfits += 1
+                leave_out(n, rid, found, state.state)
+                continue
             used += cost
             result.entries.append(entry)
+            result.shown_ranks[rid] = n
             # Never digest sensitive text or a pointer's live answer. The
             # latter is separate source content, not part of the memory.
             if found.record.get("sensitive"):
@@ -627,8 +662,26 @@ class _Batch:
             elif "resolved" in entry:
                 frame = render(dict(entry, resolved=None))
             self.served.append((rid, frame))
+        result.omitted = len(left_out)
+        listing = min(token_budget - used, token_budget // LISTING_SHARE)
+        for match in left_out:
+            cost = _tokens(_omitted_line(match))
+            if cost > listing:
+                break
+            listing -= cost
+            used += cost
+            result.omitted_matches.append(match)
         result.reads_left = self.budget.remaining
         return result, used
+
+
+def _least_tokens(rid: str, record: dict) -> int:
+    """A floor on the tokens a record's frame takes, known without a read."""
+    return _tokens("[memory %s]%s" % (rid, " ".join(str(record.get("claim") or "").split())))
+
+
+def _omitted_line(match: dict) -> str:
+    return visible("  %s | subject %s | %s\n" % tuple(inline(match[k]) for k in ("id", "subject", "read_state")))
 
 
 def render_result(result: RecallResult) -> str:
@@ -636,6 +689,9 @@ def render_result(result: RecallResult) -> str:
     if result.withheld:
         out.append(f"[recall | {result.withheld} withheld for lack of fresh evidence | "
                    "Check the current source or ask before acting.]\n")
+    if result.skipped:
+        noun = "match that ranks" if result.skipped == 1 else "matches that rank"
+        out.append(f"[recall | skipped {result.skipped} {noun} above some shown here: too long for the budget]\n")
     for entry in result.entries:
         if entry["section"] == "untrusted" and section == "main":
             out.append("[section | untrusted records | listed after the others]\n")
@@ -647,5 +703,6 @@ def render_result(result: RecallResult) -> str:
     if result.omitted:
         more = "more " if result.entries else ""
         noun = "record" if result.omitted == 1 else "records"
-        out.append(f"[recall | {result.omitted} {more}matching {noun} omitted by the {result.token_budget}-token budget]\n")
+        out.append(f"[recall | {result.omitted} {more}matching {noun} omitted by the {result.token_budget}-token budget]\n"
+                   + "".join(_omitted_line(match) for match in result.omitted_matches))
     return visible("\n".join(out))

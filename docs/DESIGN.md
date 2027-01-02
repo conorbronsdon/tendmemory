@@ -1471,7 +1471,7 @@ measurements.
 | Budget | Default | When exceeded |
 |---|---|---|
 | Hot set size | 100 lines and 10 KB, whichever is hit first | The write fails. Something must be demoted first. No silent truncation. |
-| Recall per query | 2,000 tokens | Results are cut by rank and the response says how many were omitted. A `whole` selector that does not fit is unreadable. |
+| Recall per query | 2,000 tokens | Filled in rank order, skipping what does not fit. The response counts and names what was omitted. A `whole` selector that does not fit is unreadable. |
 | Captures per session | 5 records | Further captures are refused with the reason. |
 | Read-time source checks | 10 source reads per recall, local files only unless a reader is registered | The remaining records are labelled `unverifiable`, with the outcome and date of their last check, or `never checked` if they have none. Recall is never blocked. |
 | Curation pass | 40 records reviewed, 60 source reads, 20 proposals, and a token cap | The pass stops, records what it did not reach, and those records keep their priority. |

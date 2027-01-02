@@ -37,8 +37,7 @@ The checks below apply to each eligible match in rank order.
 Search still succeeds with zero results. With `--fresh`, JSON adds
 `withheld` for unverified matches, including unreadable pointers,
 changed assumptions and matches left unchecked when source reads run out. Text warns before showing any remaining matches.
-`omitted` counts the remaining candidates when a frame exceeds the
-token budget. If either count is positive, treat the search as partial.
+`omitted` counts the matches that did not fit the token budget. If either count is positive, treat the search as partial.
 Check the exact subject or ask before acting. The session hot set
 does not support `--fresh`.
 
@@ -203,9 +202,18 @@ event-stage cues break ties between matches. Both single and batch calls
 use this setting. A batch builds the index once and discards it after the
 call. No model or extra package is needed.
 
-Recall stops at the first frame that would exceed `--budget` (default
-2,000 estimated tokens). Check `omitted` in JSON or the summary line in
-text output. Narrow the search or raise the budget to see more.
+Recall fills `--budget` (default 2,000 estimated tokens) in rank order. A
+memory too long for what is left is skipped, and shorter ones after it are
+still tried. `omitted` counts every match left out. `skipped` counts those
+that rank above a memory you were shown, so the first result may not be the
+best match. Once something is skipped, a tenth of the budget is kept for
+naming what was left out: `omitted_matches` gives the ID, subject and read
+state of as many as fit. Look one up by its ID, narrow the search or raise
+the budget.
+
+A match whose claim alone is too long is left out before its source is read,
+and recall stops checking after three checked matches did not fit. These say
+`not checked`.
 `--read-budget` (default 10) limits source reads separately. A match may
 still have an unverifiable or changed source. Read its label before relying
 on the claim.

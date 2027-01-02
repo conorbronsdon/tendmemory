@@ -518,9 +518,13 @@ a capture to supply.
     words change another's score. The score of a record depends on that record alone, so adding
     records, untrusted ones included, cannot reorder the others. Ties break
     on down-weight, then id. Untrusted records (recomputed class) come after
-    all others under their own section line. Output is cut by rank at the
-    token budget (default 2,000, estimated as characters over four) and says
-    how many matching records were omitted.
+    all others under their own section line. Output fills the token budget
+    (default 2,000, estimated as characters over four) in rank order. A frame
+    that does not fit is skipped and later ones are tried (issue 173). The
+    result says how many matches were omitted and how many of those rank above
+    one shown. After the first skip a tenth of the budget is kept to name
+    them by ID, subject and read state. A claim too long by itself costs no
+    source read, and checking ends after three checked frames did not fit.
 34. **Frames.** `[memory ID | KIND | CLASS | READ STATE | extras]`, then the
     claim. A pointer's claim is a label: it comes after the source frame as
     `Label, not the value: ...`, never where an answer would be, and
