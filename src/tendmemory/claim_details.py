@@ -65,7 +65,9 @@ def _dates(text: str):
 
     def take(match):
         month = match.group("month")
-        month = int(month) if month.isdigit() else _MONTHS[month.lower()]
+        month = int(month) if month.isdigit() else _MONTHS.get(month.lower())
+        if month is None:   # matched without regard to case only: a dotless i in "april"
+            return match.group()
         year, day = match.group("year"), int(match.group("day"))
         try:
             date(int(year or 2000), month, day)

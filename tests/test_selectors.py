@@ -207,6 +207,26 @@ def test_reads_refuse_symlinks_out_of_the_root_and_into_the_store(tmp_path):
     assert "inside a memory store" in sr.read("mem/r.md").reason
 
 
+def test_a_source_in_a_symlink_loop_is_a_failed_read(tmp_path):
+    sr = SourceRoot(tmp_path)
+    try:
+        os.symlink("b.md", tmp_path / "a.md")
+        os.symlink("a.md", tmp_path / "b.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    assert not sr.read("a.md").ok
+
+
+def test_a_path_that_cannot_be_resolved_is_a_failed_read(tmp_path, monkeypatch):
+    sr = SourceRoot(tmp_path)
+
+    def loop(self, strict=False):  # what Python before 3.13 does for a symlink loop
+        raise RuntimeError("Symlink loop from %r" % str(self))
+
+    monkeypatch.setattr(type(tmp_path), "resolve", loop)
+    assert sr.read("a.md").reason == "the locator cannot be resolved to a file"
+
+
 # ---------------------------------------------------- eval fixture spans
 
 
